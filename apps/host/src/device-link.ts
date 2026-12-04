@@ -224,6 +224,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   // (the target's canWrite port), because the desktop's own target owns the profile's record and block then.
   sshAccessTarget: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
+  remoteTerminal: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];
@@ -505,6 +506,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
+    // Account switch and in-Host login routes are desktop-window local only (S2: never over device-link).
+    if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
         if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {

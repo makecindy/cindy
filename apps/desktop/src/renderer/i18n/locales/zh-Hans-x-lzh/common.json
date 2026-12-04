@@ -1263,6 +1263,7 @@
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",
+      "label": "桌面",
       "checking": "方察远程桌面…",
       "opening": "方启远程桌面…",
       "unavailable": "不能连远程桌面：{{reason}}",
@@ -3877,6 +3878,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件方行",
+          "awaiting_other": "{{count}} 件待君",
+          "error_other": "{{count}} 件有误",
+          "idle_other": "{{count}} 件差事在用",
+          "awaitingAtLeast": "{{amount}}+ 件待君",
+          "errorAtLeast": "{{amount}}+ 件有误",
+          "idleAtLeast": "{{amount}}+ 件差事在用"
+        },
+        "status": {
+          "running": "方行",
+          "awaiting": "待君处置",
+          "error": "有误",
+          "idle": "闲置"
+        },
+        "close": "阖",
+        "title": "方用 {{provider}} 之差事",
+        "total_other": "凡 {{count}} 件",
+        "menu": "在用之差事",
+        "activeGroup_other": "方动 <qty>{{count}}</qty>",
+        "idleGroup_other": "闲置 <qty>{{count}}</qty>",
+        "tip_other": "凡 {{count}} 件差事用此供方。点阅之",
+        "tipRunning_other": "凡 {{count}} 件差事用此供方，{{running}} 件方行。点阅之",
+        "allShown_other": "已悉示 {{count}} 件",
+        "smartRouting": "智能路由",
+        "hint": "欲少用此供方，启差事而易模型。标「智能路由」者由路由分配，调其路由更有效。",
+        "totalAtLeast": "凡 {{amount}}+ 件",
+        "activeGroupAtLeast": "方动 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "闲置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "凡 {{amount}}+ 件差事用此供方。点阅之",
+        "tipRunningAtLeast": "凡 {{amount}}+ 件差事用此供方，{{running}} 件方行。点阅之",
+        "recentShown_other": "已示近动 {{count}} 件"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服务方行于他一 Cindy 实例中。请于彼处取下模型或改上下文，或先止该实例之服务。",
         "primaryPick": "首荐 · 先试此",
@@ -11164,6 +11199,60 @@
         "openAria": "观并设本器之详（遥观桌面、SSH 及通途）",
         "controlOff": "未启遥御"
       }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽记",
+      "default": "复旧制",
+      "defaultPlatformHint": "旧制（随本机系统）",
+      "defaultCloudHint": "旧制（官署云机）",
+      "ownImage": "自备图样",
+      "imageError": "此图不辨，请易 PNG、JPG 或 WebP。",
+      "cancel": "罢",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 云机",
+        "laptop": "行囊机",
+        "desktop": "案头机",
+        "pc-case": "主机",
+        "server": "枢机",
+        "cloud": "云端",
+        "smartphone": "掌机",
+        "tablet": "手版",
+        "terminal": "端机",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公干",
+        "globe": "远域",
+        "sparkles": "主器",
+        "rocket": "构筑颁行",
+        "wrench": "修治调校",
+        "shield": "守御专用",
+        "bot": "智械主机",
+        "gamepad": "试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍机",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨为 {{label}}"
     }
   },
   "accountDeletion": {
@@ -14098,6 +14187,8 @@
       "title": "立同伴",
       "generate": "造同伴",
       "modelRequired": "请于上方择可用模型，乃续。",
+      "remoteDefaultModelRequired": "请于「{{device}}」先择同伴可用之预设模型，再试。",
+      "remoteCreateUnconfirmed": "「{{device}}」建伴与否未明。可重试，以启原同伴。",
       "modelFollowsDefault": "从同伴预设模型。",
       "modelForThisBot": "此择仅用于此同伴。",
       "duplicateName": "已有同名同伴，易一易辨之名可也。",
@@ -17461,6 +17552,7 @@
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",
+      "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",
@@ -19015,7 +19107,7 @@
         "tasksLoadFailed": "暂读 {{device}} 上之差事不得，方自动再试…",
         "tasksPartiallyFailed": "暂读 {{device}} 上之差事不得，方自动再试；先示已载者",
         "devicesLoading": "方读远程设备…",
-        "remoteSettings": "远程连接规制",
+        "manageDevices": "理设备",
         "multiSelect": "兼选",
         "deselect": "去勾",
         "menuTrigger": "差事范围",
@@ -19168,8 +19260,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness 图标",
-        "project": "案徽与名",
+        "project": "案徽",
+        "projectName": "案名",
+        "automation": "自运徽",
         "teammate": "同伴像",
+        "remote": "远机徽",
         "time": "时",
         "pr": "PR 之状",
         "worktree": "worktree",
@@ -26043,5 +26138,10 @@
         "restoreDetail": "上线即自复诸务。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "许远程终端",
+    "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
+    "saveError": "未能更远程终端之设，请重试。"
   }
 }

@@ -33,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Archive,
   ArchiveRestore,
+  CirclePause,
   Copy,
   Folder,
   Link2,
@@ -123,6 +124,8 @@ export interface SessionExtraDirBrowserState {
 }
 
 export interface SessionMenuWorkerActions {
+  /** 非空闲 Worker 可置为空闲(停止当前轮次或清除完成/出错态，保留对话记录)。 */
+  onIdle?: (onConfirmed: () => void) => void;
   /**
    * 查不到自身记录时为 undefined。确认弹窗在详情面板仍展开时弹出(iOS 原生 sheet 正在收起时
    * 弹 Alert 会丢),确认后由 onConfirmed 收起面板。
@@ -1287,7 +1290,7 @@ function menuActionIcon(action: SessionMenuAction, session: Pick<RemoteSession, 
 }
 
 /**
- * 协同 Worker 任务的详情操作:只有归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
+ * 协同 Worker 任务的详情操作:置为空闲(非空闲时)与归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
  * 「焦点」只影响电脑端协同面板展开哪个 Worker,手机上不提供。
  */
 function WorkerMenuActions({
@@ -1299,31 +1302,57 @@ function WorkerMenuActions({
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const onIdle = worker?.onIdle;
   const onArchive = worker?.onArchive;
-  if (!onArchive) return null;
+  if (!onIdle && !onArchive) return null;
+  const idle = onIdle ? () => onIdle(onClose) : undefined;
   // 确认弹窗在面板仍展开时弹出,确认后由 onClose 收起(见 SessionMenuWorkerActions.onArchive)。
-  const archive = () => onArchive(onClose);
+  const archive = onArchive ? () => onArchive(onClose) : undefined;
   if (Platform.OS === 'ios') {
+    // 遵循 ios-native-design.md §4：危险操作（归档 Worker）独立成组，与常规操作（置为空闲）分离。
     return (
-      <SessionDetailsNativeActions
-        actions={[{
-          label: t('session.collab.archiveConfirm'),
-          danger: true,
-          onPress: archive,
-          testID: 'session.workerArchive',
-        }]}
-      />
+      <>
+        {idle ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.idleAction'),
+              onPress: idle,
+              testID: 'session.workerIdle',
+            }]}
+          />
+        ) : null}
+        {archive ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.archiveConfirm'),
+              danger: true,
+              onPress: archive,
+              testID: 'session.workerArchive',
+            }]}
+          />
+        ) : null}
+      </>
     );
   }
   return (
     <View style={styles.actionGroup} testID="session.workerActions">
-      <MenuActionRow
-        danger
-        icon={Archive}
-        label={t('session.collab.archiveConfirm')}
-        onPress={archive}
-        testID="session.workerArchive"
-      />
+      {idle ? (
+        <MenuActionRow
+          icon={CirclePause}
+          label={t('session.collab.idleAction')}
+          onPress={idle}
+          testID="session.workerIdle"
+        />
+      ) : null}
+      {archive ? (
+        <MenuActionRow
+          danger
+          icon={Archive}
+          label={t('session.collab.archiveConfirm')}
+          onPress={archive}
+          testID="session.workerArchive"
+        />
+      ) : null}
     </View>
   );
 }

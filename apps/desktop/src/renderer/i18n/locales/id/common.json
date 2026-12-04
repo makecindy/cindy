@@ -1275,6 +1275,7 @@
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
       "open": "Buka desktop jarak jauh",
+      "label": "Desktop",
       "checking": "Memeriksa desktop jarak jauh…",
       "opening": "Membuka desktop jarak jauh…",
       "unavailable": "Desktop jarak jauh tidak tersedia: {{reason}}",
@@ -3919,6 +3920,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} berjalan",
+          "awaiting_other": "{{count}} menunggu tanggapan Anda",
+          "error_other": "{{count}} gagal",
+          "idle_other": "{{count}} tugas menggunakan",
+          "awaitingAtLeast": "{{amount}}+ menunggu tanggapan Anda",
+          "errorAtLeast": "{{amount}}+ gagal",
+          "idleAtLeast": "{{amount}}+ tugas menggunakan"
+        },
+        "status": {
+          "running": "Berjalan",
+          "awaiting": "Menunggu tanggapan Anda",
+          "error": "Gagal",
+          "idle": "Menganggur"
+        },
+        "close": "Tutup",
+        "title": "Tugas yang menggunakan {{provider}}",
+        "total_other": "Total {{count}}",
+        "menu": "Tugas yang menggunakan",
+        "activeGroup_other": "Aktif (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Menganggur (<qty>{{count}}</qty>)",
+        "tip_other": "{{count}} tugas menggunakan penyedia ini. Klik untuk melihat",
+        "tipRunning_other": "{{count}} tugas menggunakan penyedia ini; {{running}} berjalan. Klik untuk melihat",
+        "allShown_other": "Semua {{count}} tugas ditampilkan",
+        "smartRouting": "Grup model",
+        "hint": "Untuk mengurangi penggunaan penyedia ini, buka tugas dan ganti modelnya. Untuk tugas bertanda “Grup model”, lebih efektif menyesuaikan perutean.",
+        "totalAtLeast": "Total {{amount}}+",
+        "activeGroupAtLeast": "Aktif (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Menganggur (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tugas menggunakan penyedia ini. Klik untuk melihat",
+        "tipRunningAtLeast": "{{amount}}+ tugas menggunakan penyedia ini; {{running}} berjalan. Klik untuk melihat",
+        "recentShown_other": "Menampilkan {{count}} tugas yang terakhir aktif"
+      },
       "llamacpp": {
         "ownedElsewhere": "Layanan model sedang berjalan di instans Cindy lain. Unduh model atau ubah konteks di sana, atau hentikan layanannya lebih dulu.",
         "primaryPick": "Pilihan utama · coba ini dulu",
@@ -11207,6 +11242,60 @@
       "expired": "Kedaluwarsa",
       "resumed": "“{{name}}” dilanjutkan",
       "paused": "“{{name}}” dijeda"
+    },
+    "iconEditor": {
+      "title": "Ubah ikon perangkat",
+      "edit": "Ubah ikon",
+      "sectionLabel": "Ikon",
+      "default": "Kembalikan ke bawaan",
+      "defaultPlatformHint": "Bawaan (platform OS)",
+      "defaultCloudHint": "Bawaan (Cindy Cloud)",
+      "ownImage": "Gambar kustom",
+      "imageError": "Gagal membaca gambar tersebut. Coba file PNG, JPG, atau WebP.",
+      "cancel": "Batal",
+      "save": "Simpan",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Ponsel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Rumah",
+        "building": "Kantor",
+        "briefcase": "Kerja",
+        "globe": "Wilayah jarak jauh",
+        "sparkles": "Utama",
+        "rocket": "Build & rilis",
+        "wrench": "Pengembangan",
+        "shield": "Aman",
+        "bot": "Komputer AI",
+        "gamepad": "Perangkat uji",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Perangkat genggam"
+      },
+      "defaultDetectedHint": "Default · Terdeteksi {{label}}"
     }
   },
   "accountDeletion": {
@@ -14147,6 +14236,8 @@
       "title": "Buat Rekan",
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
+      "remoteDefaultModelRequired": "Atur model default yang tersedia untuk rekan di {{device}}, lalu coba lagi.",
+      "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
       "duplicateName": "Nama itu sudah dipakai. Pilih nama lain yang lebih mudah dibedakan.",
@@ -17543,6 +17634,7 @@
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",
+      "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",
@@ -19097,7 +19189,7 @@
         "tasksLoadFailed": "Sesi di {{device}} belum bisa dibaca, mencoba lagi otomatis…",
         "tasksPartiallyFailed": "Sesi di {{device}} belum bisa dibaca, mencoba lagi otomatis; menampilkan yang sudah dimuat",
         "devicesLoading": "Memuat perangkat jarak jauh…",
-        "remoteSettings": "Pengaturan koneksi jarak jauh",
+        "manageDevices": "Kelola perangkat",
         "multiSelect": "Pilih banyak",
         "deselect": "Batalkan pilihan",
         "menuTrigger": "Cakupan sesi",
@@ -19250,8 +19342,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Ikon Harness",
-        "project": "Ikon dan nama proyek",
+        "project": "Ikon proyek",
+        "projectName": "Nama proyek",
+        "automation": "Ikon otomatisasi",
         "teammate": "Foto profil Rekan",
+        "remote": "Ikon perangkat jarak jauh",
         "time": "Waktu",
         "pr": "Status PR",
         "worktree": "worktree",
@@ -26152,5 +26247,10 @@
         "restoreDetail": "Layanan otomatis aktif kembali segera setelah perangkat online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Izinkan terminal jarak jauh",
+    "allowHint": "Izinkan perangkat dengan akun yang sama untuk membuka shell interaktif di komputer ini dengan izin pengguna lokal Anda. Tidak pernah tersedia untuk tamu tugas bersama. Mematikannya segera menutup semua terminal jarak jauh yang aktif.",
+    "saveError": "Tidak dapat memperbarui pengaturan terminal jarak jauh. Coba lagi."
   }
 }

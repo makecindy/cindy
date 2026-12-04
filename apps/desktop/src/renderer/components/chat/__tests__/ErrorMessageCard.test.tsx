@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
@@ -19,6 +20,21 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
+  // #14989 · unit: persisted update interruptions must name the cause before expanding details.
+  // Same exit reason with ordinary exit text must keep the existing unclassified summary.
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: 'LAZY_CREATE_FAILED', prefix: '' },
+    { update: true, reason: 'REHYDRATE_FAILED', prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the main history summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorMessageCard reason={reason} message={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} />);
+    expect(screen.getByText(update
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(update
+      ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
   // #10385, unit: recover a persisted no-model error via real settings navigation, only for the execution host.
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],

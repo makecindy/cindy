@@ -7,6 +7,7 @@ import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -28,7 +29,7 @@ import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTra
 import { desktopDirectRuntime } from './directLink';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from './backgroundLink';
 import { deviceName, initializeDeviceName, localDeviceNameCandidates } from './deviceName';
-import { buildDeviceInfo } from './deviceInfoCore';
+import { buildDeviceInfo, warmDeviceModelLabel } from './deviceInfoCore';
 import {
   createDeviceIdentityConflictMonitor,
   type DeviceIdentityConflict,
@@ -45,6 +46,7 @@ import {
   DeviceLinkClient,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
+  DL_REMOTE_TERMINAL_CHANNEL,
   FILE_PEER_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
@@ -178,6 +180,7 @@ import {
   getControllerDisplayName,
   setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
+  invalidateRemoteTerminalAuthorization,
   setWolRemoteHandler,
 } from './dispatch.desktop';
 import {
@@ -845,6 +848,7 @@ function retriggerReopenForControlledDevices(): void {
 let appliedSettingsSnapshot: {
   remoteControlEnabled: boolean;
   remoteDesktopEnabled: boolean;
+  remoteTerminalEnabled: boolean;
   revokedControllers: string[];
 } | null = null;
 /**
@@ -1640,6 +1644,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   onQuit('notification-dismissals', () => { stopDismissals(); dismissalPublisher.dispose(); });
   onQuit('device-link-traffic', () => flushLinkTraffic(), 'post-async');
   const deviceNameReady = initializeDeviceName();
+  const deviceModelReady = warmDeviceModelLabel();
   let activityEndpointUnsupported = false;
   let lastActivityUpload: { key: string; at: number } | undefined;
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
@@ -1747,8 +1752,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 自建中转:每条对端消息签名,收到的对端消息核对签名(中转无法冒充设备);官方中转返回 null,行为不变。
     frameAuth: currentRelayFrameAuth,
     getToken: async () => {
-      // Prepare the name before the first hello without blocking Electron's main thread.
-      await deviceNameReady;
+      // Prepare the name and hardware model before the first hello without blocking Electron's main thread.
+      // Cap model detection wait so slow Windows WMI/PowerShell probes never delay initial connection.
+      await Promise.all([
+        deviceNameReady,
+        Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+      ]);
       const relay = activeSelfHostedRelay();
       // 只走 V2 的网络没有旧版凭证:不建旧版连接(主连接由 V2 承载)。
       if (relay) return authManager.getAuthState().isAuthenticated && relay.credential ? relay.credential : null;
@@ -1764,7 +1773,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     frameAuth: () => primaryUsesEncryptedTransport ? null : currentRelayFrameAuth(),
     verifyTransportAttestation: (peer, requestId, proof) => primaryUsesEncryptedTransport
       || verifyAgentNetTransportAttestation(peer, requestId, proof),
-    getToken: async () => isAgentNetActive() || agentNetRequiresEncryption() ? 'agent-net-local-node' : legacyConnectionOptions.getToken(),
+    getToken: async () => {
+      if (isAgentNetActive() || agentNetRequiresEncryption()) {
+        await Promise.all([
+          deviceNameReady,
+          Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+        ]);
+        return 'agent-net-local-node';
+      }
+      return legacyConnectionOptions.getToken();
+    },
     createWebSocket: async (url, headers) => {
       const attempt = ++primaryTransportAttempt;
       primaryUsesEncryptedTransport = false;
@@ -1788,7 +1806,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       getHello: () => hello(currentBusy()),
       getWsUrl: officialWsUrl,
       getToken: async () => {
-        await deviceNameReady;
+        await Promise.all([
+          deviceNameReady,
+          Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+        ]);
         return accountToken();
       },
     },
@@ -3249,6 +3270,22 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
 }
 
 /**
+ * 切换「允许远程终端」显式开关:落盘 + 本地广播；关闭时立即终止全部活跃远程终端会话。
+ */
+export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> {
+  await writeDeviceLinkSetting('remoteTerminalEnabled', enabled);
+  if (appliedSettingsSnapshot) {
+    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteTerminalEnabled: enabled };
+  }
+  broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
+  if (!enabled) {
+    invalidateRemoteTerminalAuthorization();
+    getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+  }
+  log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
+}
+
+/**
  * 切换「保持电脑唤醒」:落盘 + 立即 start/stop 本机 powerSaveBlocker。
  * 与被控授权 / relay 连接无关,是纯本机本地偏好。
  */
@@ -3405,10 +3442,11 @@ function refreshAppliedSettingsSnapshot(): void {
     appliedSettingsSnapshot = null;
     return;
   }
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } = readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
 }
@@ -3424,11 +3462,12 @@ function pollExternalSettingsChange(
 ): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } =
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } =
     prefetchedSettings ?? readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
   // Apply the same permission boundary for an external settings write before
@@ -3436,6 +3475,17 @@ function pollExternalSettingsChange(
   // continuity entries inside the previous permission generation.
   syncRemoteControlAccessGeneration();
   if (!prev) return;
+
+  if (prev.remoteTerminalEnabled !== remoteTerminalEnabled) {
+    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
+    if (!remoteTerminalEnabled) {
+      invalidateRemoteTerminalAuthorization();
+      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+    }
+    log.info(
+      `remote terminal ${remoteTerminalEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+    );
+  }
 
   if (prev.remoteControlEnabled !== remoteControlEnabled) {
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });
@@ -3870,9 +3920,12 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
-  // Cleanup is best effort over the existing link. A late file answer must never
+  // Cleanup is best effort over the existing link. A late file/terminal close must never
   // reopen the remote session just to dispose its now-unwanted allocation.
-  if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
+  if (
+    (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
+    || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
+  ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {
@@ -3885,7 +3938,7 @@ async function remoteInvokeLive(
       );
     }
     if (!client?.isLinkReady(deviceId))
-      throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (): Promise<InvokeResultPayload> => {

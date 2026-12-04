@@ -74,7 +74,7 @@ export interface AuthService extends AuthStateObserver {
   logout(): Promise<void>;
   listAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount(accountKey: string): Promise<void>;
+  switchAccount(accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void>;
   beginAddAccount(): Promise<DesktopLoginActionResult>;
   cancelAddAccount(): Promise<void>;
   enterLocalMode(): Promise<AuthState>;
@@ -195,8 +195,10 @@ export function createAuthService(): AuthService {
       return window.electronAPI.authSyncAccounts();
     },
 
-    switchAccount(accountKey) {
-      return window.electronAPI.authSwitchAccount(accountKey);
+    switchAccount(accountKey, options) {
+      return options === undefined
+        ? window.electronAPI.authSwitchAccount(accountKey)
+        : window.electronAPI.authSwitchAccount(accountKey, options);
     },
 
     beginAddAccount() {

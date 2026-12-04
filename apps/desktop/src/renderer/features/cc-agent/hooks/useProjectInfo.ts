@@ -62,6 +62,7 @@ function subscribe(fn: () => void) {
     }
   };
 }
+const NOOP_SUBSCRIBE = () => () => {};
 
 function getLocalSnapshot(): HostProjectAliasesSnapshot | undefined {
   return snapshot?.ownerStamp?.dataOwnerId === getDataOwnerGeneration().dataOwnerId
@@ -70,12 +71,15 @@ function getLocalSnapshot(): HostProjectAliasesSnapshot | undefined {
 }
 
 export function useProjectInfo(deviceId: string | null) {
-  const local = useSyncExternalStore(subscribe, getLocalSnapshot);
-  const remote = useSyncExternalStore(
-    remoteProjectAliases.subscribe,
-    remoteProjectAliases.getSnapshot,
+  const local = useSyncExternalStore(
+    deviceId ? NOOP_SUBSCRIBE : subscribe,
+    () => (deviceId ? undefined : getLocalSnapshot()),
   );
-  return deviceId ? remote.get(deviceId) : local;
+  const remote = useSyncExternalStore(
+    deviceId ? remoteProjectAliases.subscribe : NOOP_SUBSCRIBE,
+    () => (deviceId ? remoteProjectAliases.getSnapshot().get(deviceId) : undefined),
+  );
+  return deviceId ? remote : local;
 }
 
 export function useAllProjectInfo(): {

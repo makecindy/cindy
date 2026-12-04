@@ -197,6 +197,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   /** A newly promoted runtime must finish the current turn and hydrate before accepting a report. */
   needsOrcaRuntimeRefresh?(sessionId: string): boolean;
   /** Apply a deferred route while the per-session send lock is held. */
+  hasPendingSameAgentSelection?: (sessionId: string) => boolean;
   hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
@@ -733,7 +734,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         // User choices belong to the next new turn. Queue the original input under the
         // send lock so normal preparation restores the choice before opening a runtime.
-        if (await deps.hasSavedModelChoice?.(params.targetSessionId)) {
+        if ((params.source === 'lead' && deps.hasPendingSameAgentSelection?.(params.targetSessionId))
+          || await deps.hasSavedModelChoice?.(params.targetSessionId)) {
           return enqueueQueuedMessage('orca input queued for pending model selection');
         }
         // Orca delivery bypasses the ordinary renderer send transaction. Apply

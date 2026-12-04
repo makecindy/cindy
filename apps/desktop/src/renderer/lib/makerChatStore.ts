@@ -5845,7 +5845,7 @@ function applyInputProjection(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
     );
     const authoritativeQueue = projectedQueue.filter(
-      (item) => !persistedMessageIds.has(item.clientId),
+      (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
     // 旧 projection 先到时保留仍在 enqueue RPC 在途中的本地 sending 行；
     // 一旦权威队列出现同 clientId，就由权威条目接管并移除本地标记。
@@ -10483,7 +10483,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
-        const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== mapped.clientId);
+        const pendingQueue = s.pendingQueue.filter(
+          (item) => item.pendingBatchDispatch || item.clientId !== mapped.clientId,
+        );
         if (nextMessages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
         return {
           ...s,

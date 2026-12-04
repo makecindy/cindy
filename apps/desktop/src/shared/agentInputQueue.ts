@@ -343,6 +343,8 @@ export interface AgentInputQueuedMessage {
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  /** Projection only. The host still owns this queued batch member even if its user row exists. */
+  pendingBatchDispatch?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
   /** Main-owned delegation receipt; stripped from renderer/device-link input. */
@@ -375,6 +377,8 @@ export interface AgentInputQueuedMessage {
   orcaReportDelivery?: {
     workerId: string;
     recoveryBlocked?: true;
+    /** The host retained this report across an unacknowledged same-turn send. */
+    steerUnconfirmed?: true;
     /** Host-coalesced reports retain every delivery and relationship identity. */
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
@@ -1301,6 +1305,12 @@ export function deriveAutoTitleSeed(
   return described ? { text: described, isUserText: false } : null;
 }
 
+export function orcaDuplicateNotice(item: AgentInputQueuedMessage): string {
+  const queuedAt = new Date(item.hostAcceptedAtMs ?? NaN);
+  const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
+  return `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`;
+}
+
 export function buildMakerUserMessage(
   queued: AgentInputQueuedMessage,
   sessionReferenceContexts: AgentInputSessionReferenceContext[] = [],
@@ -1379,9 +1389,13 @@ export function buildMakerUserMessage(
     });
   }
   const first = blocks[0];
-  return blocks.length === 1 && first?.type === 'text'
+  const message: AgentInputMakerMessage = blocks.length === 1 && first?.type === 'text'
     ? { type: 'user', content: first.text as string }
     : { type: 'user', content: blocks };
+  if (queued.origin?.kind === 'orca' && queued.orcaReportDelivery?.steerUnconfirmed) {
+    return appendNoteToMakerUserMessage(message, orcaDuplicateNotice(queued));
+  }
+  return message;
 }
 
 /**

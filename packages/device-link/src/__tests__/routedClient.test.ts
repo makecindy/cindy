@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceLinkClientOptions, WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
-import { PROTOCOL_VERSION, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -129,7 +129,7 @@ describe('RoutedDeviceLinkClient', () => {
       options: options(OFFICIAL) }, { active: () => true, useForPeer: () => true, options: options(OFFICIAL) });
     client.start(); await vi.advanceTimersByTimeAsync(1);
     expect(sockets.filter(s => s.url === OFFICIAL)).toHaveLength(1);
-    for (const socket of sockets) socket.ack([SHARED_TASK_RELAY_CAPABILITY]);
+    for (const socket of sockets) socket.ack([SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY]);
     await vi.advanceTimersByTimeAsync(1);
     const compatibility = client.connectionFor(SHARED_PEER);
     expect(client.connectionFor('old-device')).toBe(compatibility);
@@ -137,6 +137,25 @@ describe('RoutedDeviceLinkClient', () => {
     client.registerScopedConnection({ kind: 'shared-task', resourceId: 'new-task' }, 'primary');
     expect(client.connectionFor(sharedTaskHostPeer('new-task', 'host-device'))).toBe(client);
     expect(client.connectionFor(SHARED_PEER)).toBe(compatibility);
+    // Releasing a mistaken primary pin restores compatibility routing instead of retiring the resource.
+    const mistaken = { kind: 'provider-share' as const, resourceId: 'legacy-v1' };
+    const guestPeer = providerShareGuestPeer('legacy-v1', 'm1', 'guest');
+    const received: Envelope[] = [];
+    client.onFrame(frame => received.push(frame));
+    client.registerScopedConnection(mistaken, 'primary');
+    expect(client.connectionFor(guestPeer)).toBe(client);
+    const officialWs = sockets.find(s => s.url === OFFICIAL)!;
+    const inbound = {
+      v: PROTOCOL_VERSION, kind: 'push' as const, src: 'guest', dst: 'dev-self',
+      providerShare: { shareId: 'legacy-v1', source: { role: 'guest' as const, memberId: 'm1' }, target: { role: 'host' as const } },
+      payload: { channel: 'provider-share:test', payload: 'v1' },
+    };
+    officialWs.push(inbound);
+    expect(received).toHaveLength(0);
+    client.releaseScopedConnectionPin(mistaken);
+    expect(client.connectionFor(guestPeer)).toBe(compatibility);
+    officialWs.push(inbound);
+    expect(received).toHaveLength(1);
     client.stop();
   });
   // V2 self-hosted parity: a resource pin overrides the official V1 route.
