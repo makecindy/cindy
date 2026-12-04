@@ -19,6 +19,7 @@ import {
   type LinkClosePayload,
   type LinkOpenPayload,
   type NotifyPayload,
+  type PushOwnerStamp,
 } from '@cindy/device-link';
 import type {
   ActiveRemoteDesktopSummary,
@@ -536,9 +537,10 @@ export function sendPushViaRemoteDaemon(
   channel: string,
   payload: unknown,
   guard?: { connectionEpoch: number; linkGeneration: number },
+  ownerStamp?: PushOwnerStamp,
 ): boolean {
   if (!activeClient || !activeClient.isConnected) return false;
-  activeClient.sendPush(targetDeviceId, channel, payload, guard);
+  activeClient.sendPush(targetDeviceId, channel, payload, guard, ownerStamp);
   return true;
 }
 

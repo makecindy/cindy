@@ -8,6 +8,7 @@ import {
   DeviceLinkError, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig, type DeviceLinkErrorCode, type LinkClosePayload,
   type PresenceSnapshot,
+  type PushOwnerStamp,
 } from '@cindy/device-link';
 import {
   isSupportedBridgeProtocol,
@@ -57,7 +58,7 @@ export interface RemoteDaemonServerOptions {
   disconnectGraceMs?: number;
   upgradePollIntervalMs?: number;
   onRequestRestart?: (targetVersion: string, activeDir: string) => Promise<void> | void;
-  onPushToRemote?: (targetDeviceId: string, channel: string, payload: unknown) => void;
+  onPushToRemote?: (targetDeviceId: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp) => void;
   onSettingsChanged?: (settings: RemoteDaemonSettings) => void;
   now?: () => number;
 }
@@ -173,7 +174,12 @@ export class RemoteDaemonServer {
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly now: () => number;
-  private readonly onPushToRemote?: (targetDeviceId: string, channel: string, payload: unknown) => void;
+  private readonly onPushToRemote?: (
+    targetDeviceId: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+  ) => void;
   private readonly onSettingsChanged?: (settings: RemoteDaemonSettings) => void;
   private readonly startedAt: number;
   private boundPort: number | null = null;
@@ -309,8 +315,13 @@ export class RemoteDaemonServer {
     this.sendToUpstream({ type: 'peer-presence', snapshot });
   }
 
-  emitRemotePush(srcDeviceId: string, channel: string, payload: unknown): void {
-    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload });
+  emitRemotePush(
+    srcDeviceId: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+  ): void {
+    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload, ...(ownerStamp ? { ownerStamp } : {}) });
   }
 
   emitRemoteLinkClose(srcDeviceId: string, reason?: LinkClosePayload['reason']): void {
@@ -887,9 +898,9 @@ export class RemoteDaemonServer {
         // included). Drop just this frame.
         try {
           if (this.onPushToRemote) {
-            this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload);
+            this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload, msg.ownerStamp);
           } else {
-            this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload, guard);
+            this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload, guard, msg.ownerStamp);
           }
         } catch (error) {
           console.warn('[cindy-remote-daemon] push delivery failed', error instanceof Error ? error.message : error);

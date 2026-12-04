@@ -529,6 +529,7 @@ export interface DaemonInboundBridge {
     channel: string,
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
   ): void;
 }
 
@@ -5702,14 +5703,11 @@ function attachDaemonInboundBridge(bridge: DaemonInboundBridge | null): void {
     canSendPush: (dst: string) => bridge.isOnline() && bridge.getPeerLinkGeneration(dst) > 0,
     getReliableSendQueueDepth: () => 0,
     hasReliableSendProgress: () => true,
-    sendPush: (dst: string, channel: string, payload: unknown) => {
+    sendPush: (dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp) => {
       const link = acceptedLinkControllers.get(dst);
-      bridge.sendPush(
-        dst,
-        channel,
-        payload,
-        link ? { connectionEpoch: link.epoch, linkGeneration: link.generation } : undefined,
-      );
+      const guard = link ? { connectionEpoch: link.epoch, linkGeneration: link.generation } : undefined;
+      if (ownerStamp === undefined) bridge.sendPush(dst, channel, payload, guard);
+      else bridge.sendPush(dst, channel, payload, guard, ownerStamp);
     },
     closeLink: () => {},
   } as unknown as PeerLinks;

@@ -1,3 +1,4 @@
+import type { PushOwnerStamp } from '@cindy/device-link';
 import { RemoteDaemonBridgeClient, waitForBridgeConnect } from '../../remote-daemon/src/bridgeClient.js';
 import { resolveRemoteDaemonRoot } from '../../remote-daemon/src/paths.js';
 import type {
@@ -45,6 +46,7 @@ export interface AttachedHostRemoteDaemonBridge {
     channel: string,
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
   ): void;
   notifyNetworkChanged(): void;
   prepareForHostUpgrade(targetVersion: string): void;
@@ -99,8 +101,8 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     configureEdge: (config) => client.configureEdge(config),
     revokeEdge: (reason) => client.revokeEdge(reason),
     revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
-    sendPush: (targetDeviceId, channel, payload, guard) =>
-      client.sendPush(targetDeviceId, channel, payload, guard),
+    sendPush: (targetDeviceId, channel, payload, guard, ownerStamp) =>
+      client.sendPush(targetDeviceId, channel, payload, guard, ownerStamp),
     notifyNetworkChanged: () => client.notifyNetworkChanged(),
     prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
     dispose: () => client.disconnect(),

@@ -7,6 +7,7 @@ import type {
   LinkOpenPayload,
   NotifyPayload,
   PresenceSnapshot,
+  PushOwnerStamp,
 } from '@cindy/device-link';
 
 /**
@@ -207,6 +208,7 @@ export type UpstreamToDaemonMessage =
       targetDeviceId: string;
       channel: string;
       payload: unknown;
+      ownerStamp?: PushOwnerStamp;
       connectionEpoch?: number;
       linkGeneration?: number;
     }
@@ -314,6 +316,7 @@ export type DaemonToUpstreamMessage =
       srcDeviceId: string;
       channel: string;
       payload: unknown;
+      ownerStamp?: PushOwnerStamp;
     }
   | {
       type: 'remote-link-close';

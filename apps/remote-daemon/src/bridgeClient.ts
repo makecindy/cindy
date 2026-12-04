@@ -13,6 +13,7 @@ import {
   type LinkOpenPayload,
   type NotifyPayload,
   type PresenceSnapshot,
+  type PushOwnerStamp,
 } from '@cindy/device-link';
 import { buildRemoteDaemonPaths } from './paths.js';
 import {
@@ -49,7 +50,12 @@ export interface RemoteDaemonBridgeClientOptions {
     reason: string;
   }) => void;
   onPeerPresence?: (snapshot: PresenceSnapshot) => void;
-  onRemotePush?: (event: { srcDeviceId: string; channel: string; payload: unknown }) => void;
+  onRemotePush?: (event: {
+    srcDeviceId: string;
+    channel: string;
+    payload: unknown;
+    ownerStamp?: PushOwnerStamp;
+  }) => void;
   onRemoteLinkClose?: (event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) => void;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
@@ -290,6 +296,7 @@ export class RemoteDaemonBridgeClient {
             srcDeviceId: msg.srcDeviceId,
             channel: msg.channel,
             payload: msg.payload,
+            ...(msg.ownerStamp ? { ownerStamp: msg.ownerStamp } : {}),
           });
           return;
         }
@@ -544,6 +551,7 @@ export class RemoteDaemonBridgeClient {
     channel: string,
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
   ): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     // Reject frames the daemon's Device Link edge would refuse before they cross
@@ -554,6 +562,7 @@ export class RemoteDaemonBridgeClient {
       targetDeviceId,
       channel,
       payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
       ...(guard
         ? { connectionEpoch: guard.connectionEpoch, linkGeneration: guard.linkGeneration }
         : {}),

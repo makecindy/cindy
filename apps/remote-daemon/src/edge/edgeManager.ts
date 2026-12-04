@@ -19,6 +19,7 @@ import {
   type DeviceLinkClientOptions,
   type DeviceLinkFrameAuth,
   type NotifyPayload,
+  type PushOwnerStamp,
 } from '@cindy/device-link';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import type {
@@ -687,8 +688,9 @@ export class RemoteDaemonEdgeManager {
     channel: string,
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
   ): void {
-    this.activeEdge?.sendPush(targetDeviceId, channel, payload, guard);
+    this.activeEdge?.sendPush(targetDeviceId, channel, payload, guard, ownerStamp);
   }
 
   sendNotify(payload: NotifyPayload): boolean {

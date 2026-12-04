@@ -681,6 +681,22 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         ),
       ).toBe(false);
 
+      // The modern owner stamp must survive the daemon bridge end to end.
+      const ownerStamp = { dataOwnerId: 'account-user', ownerGeneration: 7 };
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { stamped: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration,
+      }, ownerStamp);
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({
+            kind: 'push',
+            dst: 'mobile-viewer',
+            payload: { channel: 'sessions:changed', payload: { stamped: true }, ownerStamp },
+          }),
+        );
+      });
+
       // Incoming presence, push, and link-close events arrive on Desktop bridge callbacks.
       relaySock!.send(
         JSON.stringify({
@@ -695,7 +711,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
           kind: 'push',
           src: 'remote-peer',
           dst: 'desktop-delegated-2',
-          payload: { channel: 'sessions:changed', payload: { ok: 1 } },
+          payload: { channel: 'sessions:changed', payload: { ok: 1 }, ownerStamp: { dataOwnerId: 'account-user', ownerGeneration: 9 } },
         }),
       );
       relaySock!.send(
@@ -713,6 +729,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
           srcDeviceId: 'remote-peer',
           channel: 'sessions:changed',
           payload: { ok: 1 },
+          ownerStamp: { dataOwnerId: 'account-user', ownerGeneration: 9 },
         });
         expect(remoteCloses).toContainEqual({ srcDeviceId: 'mobile-viewer', reason: 'user' });
         expect(closedLinks).toContainEqual(expect.objectContaining({ srcDeviceId: 'mobile-viewer', reason: 'user' }));

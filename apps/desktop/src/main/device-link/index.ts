@@ -82,6 +82,7 @@ import {
   type LinkOpenPayload,
   type NotifyPayload,
   type Envelope,
+  type PushOwnerStamp,
   type PushPayload,
   type NotifySender,
   PROTOCOL_VERSION,
@@ -1243,8 +1244,8 @@ function bindDaemonInboundBridge(): void {
     isOnline: () => isDelegatedToLiveDaemon() && daemonEdgeState?.connected === true,
     getConnectionEpoch: () => getActiveRemoteDaemonBridge()?.currentConnectionEpoch ?? 0,
     getPeerLinkGeneration: (peer) => getActiveRemoteDaemonBridge()?.getInboundLinkGeneration(peer) ?? 0,
-    sendPush: (dst, channel, payload, guard) => {
-      sendPushViaRemoteDaemon(dst, channel, payload, guard);
+    sendPush: (dst, channel, payload, guard, ownerStamp) => {
+      sendPushViaRemoteDaemon(dst, channel, payload, guard, ownerStamp);
     },
   });
   for (const link of bridge.currentInboundLinks) {
@@ -1280,13 +1281,18 @@ export function handleDaemonRemotePush(event: {
   srcDeviceId: string;
   channel: string;
   payload: unknown;
+  ownerStamp?: PushOwnerStamp;
 }): void {
   if (!isDelegatedToLiveDaemon()) return;
   onIncomingFrame?.({
     v: PROTOCOL_VERSION,
     kind: 'push',
     src: event.srcDeviceId,
-    payload: { channel: event.channel, payload: event.payload },
+    payload: {
+      channel: event.channel,
+      payload: event.payload,
+      ...(event.ownerStamp ? { ownerStamp: event.ownerStamp } : {}),
+    },
   });
 }
 
@@ -1454,6 +1460,9 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
   if (delegatedToDaemon === delegated) {
     if (delegated) {
       bindDaemonInboundBridge();
+      // teardownActiveLink() reset the sync service when Desktop handed the edge
+      // over; the embedded arbiter will never run onAcquire in this mode.
+      if (authManager.getAuthState().isAuthenticated) pluginDeviceSync.setActive(true);
       void syncDesktopEdgeConfigToDaemon();
     }
     return;
@@ -1465,6 +1474,9 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
       if (!delegatedToDaemon) return;
       bindDaemonInboundBridge();
       if (authManager.getAuthState().isAuthenticated) {
+        // The takeover teardown reset plugin sync; keep installed plugins online
+        // now that their frames travel over the daemon bridge.
+        pluginDeviceSync.setActive(true);
         void syncDesktopEdgeConfigToDaemon(true);
       }
     });

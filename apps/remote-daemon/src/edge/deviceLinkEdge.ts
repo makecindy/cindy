@@ -21,6 +21,7 @@ import {
   type LinkOpenPayload,
   type NotifyPayload,
   type PresenceSnapshot,
+  type PushOwnerStamp,
   type PushPayload,
   type WsLike,
 } from '@cindy/device-link';
@@ -373,6 +374,7 @@ export class DeviceLinkEdge {
     channel: string,
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
   ): void {
     if (guard) {
       const link = this.inboundLinks.get(targetDeviceId);
@@ -386,7 +388,7 @@ export class DeviceLinkEdge {
       }
     }
     try {
-      this.client.sendPush(targetDeviceId, channel, payload);
+      this.client.sendPush(targetDeviceId, channel, payload, ownerStamp);
     } catch (error) {
       if (
         error instanceof DeviceLinkError &&
@@ -593,7 +595,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'push') {
       const p = env.payload as PushPayload | undefined;
       if (p && typeof p.channel === 'string') {
-        this.daemon.emitRemotePush(src, p.channel, p.payload);
+        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp);
       }
       return;
     }
