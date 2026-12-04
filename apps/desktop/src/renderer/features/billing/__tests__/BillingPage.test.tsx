@@ -4195,7 +4195,7 @@ describe('BillingPage order history', () => {
       expect(gmail.searchParams.get('body')).toBe(body);
       expect(uiMocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
         description: 'billing.orders.refund.gmailFallbackDescription',
-      }));
+      }), expect.any(AbortSignal));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     },
   );
@@ -4645,7 +4645,7 @@ describe('BillingPage order history', () => {
       confirmText: 'billing.orders.invoice.gmailFallbackConfirm',
       cancelText: 'billing.actions.close',
       autoFocusConfirm: true,
-    });
+    }, expect.any(AbortSignal));
   });
 
   it('also tries Gmail when opening the mail app rejects', async () => {

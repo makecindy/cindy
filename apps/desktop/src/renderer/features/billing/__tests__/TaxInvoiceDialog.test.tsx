@@ -352,6 +352,108 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  // Unit/jsdom: keep the modal recoverable when either OS launch stays pending.
+  // The existing Gmail test covers an explicit failure followed by success.
+  it.each(['mail client', 'Gmail browser'])('unlocks the dialog when the %s launch times out', async (target) => {
+    vi.useFakeTimers();
+    try {
+      let finishLaunch!: (value: { success: boolean }) => void;
+      const openExternal = vi.fn();
+      if (target === 'Gmail browser') openExternal.mockResolvedValueOnce({ success: false });
+      openExternal.mockImplementationOnce(() => new Promise((resolve) => { finishLaunch = resolve; }));
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openExternal } });
+      const onClose = vi.fn();
+      render(
+        <TaxInvoiceDialog
+          order={sampleOrder()}
+          defaultEmail="user@example.com"
+          onClose={onClose}
+          onInvoiceChange={vi.fn()}
+          onRefresh={vi.fn()}
+          onFallbackToMail={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('radio', { name: '企业抬头' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '发送开票申请' }));
+      });
+      expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', false);
+      expect(openExternal).toHaveBeenCalledTimes(target === 'mail client' ? 1 : 2);
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+      await act(async () => { finishLaunch({ success: true }); });
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('abandons the Gmail confirmation when its invoice dialog unmounts', async () => {
+    let approveGmail!: (confirmed: boolean) => void;
+    mocks.confirm.mockImplementationOnce(() => new Promise((resolve) => { approveGmail = resolve; }));
+    const openExternal = vi.fn().mockResolvedValue({ success: false });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openExternal } });
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <TaxInvoiceDialog
+        order={sampleOrder()}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: '企业抬头' }));
+    fireEvent.click(screen.getByRole('button', { name: '发送开票申请' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const signal = mocks.confirm.mock.calls[0]?.[1] as AbortSignal;
+
+    unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => { approveGmail(true); });
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  // Unit/jsdom: a remounted dialog may still receive the old write's failure.
+  // Unlike a confirmed write receipt, it must never start another history read.
+  it.each([
+    { kind: 'submit', reason: 'NOT_AVAILABLE' },
+    { kind: 'withdraw', reason: 'NOT_ALLOWED' },
+  ] as const)('ignores a late $kind failure after the dialog is replaced', async ({ kind, reason }) => {
+    const withdrawing = kind === 'withdraw';
+    let finishRequest!: (value: { ok: false; reason: typeof reason }) => void;
+    const operation = withdrawing ? mocks.cancelTaxInvoice : mocks.createTaxInvoice;
+    operation.mockImplementationOnce(() => new Promise((resolve) => { finishRequest = resolve; }));
+    const onRefresh = vi.fn();
+    const props = {
+      defaultEmail: 'user@example.com',
+      onClose: vi.fn(),
+      onInvoiceChange: vi.fn(),
+      onRefresh,
+      onFallbackToMail: vi.fn(),
+    };
+    const { rerender } = render(
+      <TaxInvoiceDialog {...props} order={sampleOrder({ taxInvoice: withdrawing ? sampleInvoice() : null })} />,
+    );
+    if (!withdrawing) {
+      fireEvent.change(screen.getByLabelText('发票抬头'), { target: { value: '张三' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: withdrawing ? '撤回申请' : '提交开票申请' }));
+    expect(operation).toHaveBeenCalledTimes(1);
+    rerender(<TaxInvoiceDialog {...props} order={sampleOrder({ taxInvoice: sampleInvoice({ status: 'SENT' }) })} />);
+    await act(async () => { finishRequest({ ok: false, reason }); });
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
   it('blocks Escape dismissal while submitting or canceling and prevents stale close across orders', async () => {
     let resolveSubmit: ((value: { ok: true; invoice: BillingTaxInvoice }) => void) | undefined;
     mocks.createTaxInvoice.mockImplementation(

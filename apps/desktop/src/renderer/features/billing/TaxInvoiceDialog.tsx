@@ -21,6 +21,7 @@ import {
 import { billingApi } from './api';
 import { formatBillingAmount as formatMoney } from './money';
 import { isSupportedBillingProvider } from './purchaseSupport';
+import { useBillingRequestEmail } from './useBillingRequestEmail';
 
 const GMAIL_COMPOSE_URL = 'https://mail.google.com/mail/?view=cm&fs=1';
 const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -162,7 +163,7 @@ function TaxInvoiceRequestForm({
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const titleInputRef = useRef<HTMLInputElement>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
-  const sendLockRef = useRef(false);
+  const { send, sending } = useBillingRequestEmail();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -181,8 +182,7 @@ function TaxInvoiceRequestForm({
   const [emailError, setEmailError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [sendingMail, setSendingMail] = useState(false);
-  const busy = submitting || sendingMail;
+  const busy = submitting || sending;
 
   const amount = order.amount == null
     ? t('billing.orders.history.unknownAmount')
@@ -192,10 +192,11 @@ function TaxInvoiceRequestForm({
     : t('billing.orders.invoice.notAvailable');
   const providerTransactionId = order.providerTransactionId ?? t('billing.orders.invoice.notAvailable');
 
-  const reportSubmitError = (message: string) => {
+  const reportSubmitError = (message: string, refreshOrder = false) => {
     if (!mountedRef.current) return;
     setSubmitError(message);
     toast.error(message);
+    if (refreshOrder) onRefresh();
   };
 
   const submitPersonal = async () => {
@@ -233,8 +234,10 @@ function TaxInvoiceRequestForm({
       });
       if (result.ok) {
         onInvoiceChange(order.recordId, result.invoice);
-        toast.success(t('billing.orders.invoice.selfService.toasts.submitted'));
-        if (mountedRef.current) onClose();
+        if (mountedRef.current) {
+          toast.success(t('billing.orders.invoice.selfService.toasts.submitted'));
+          onClose();
+        }
         return;
       }
       if (result.reason === 'UNSUPPORTED') {
@@ -245,8 +248,7 @@ function TaxInvoiceRequestForm({
         reportSubmitError(t('billing.orders.invoice.selfService.errors.invalidParams'));
         return;
       }
-      reportSubmitError(t('billing.orders.invoice.selfService.errors.notAvailable'));
-      onRefresh();
+      reportSubmitError(t('billing.orders.invoice.selfService.errors.notAvailable'), true);
     } catch {
       reportSubmitError(t('billing.orders.invoice.selfService.errors.submitFailed'));
     } finally {
@@ -264,9 +266,7 @@ function TaxInvoiceRequestForm({
   };
 
   const sendCompanyEmail = () => {
-    if (sendLockRef.current || submitting) return;
-    sendLockRef.current = true;
-    setSendingMail(true);
+    if (submitting) return;
     const subject = t('billing.orders.invoice.emailSubject', { orderId: order.sourceId });
     const body = t('billing.orders.invoice.emailBody', {
       orderId: order.sourceId,
@@ -283,47 +283,19 @@ function TaxInvoiceRequestForm({
       body,
     }).toString()}`;
 
-    const openGmailFallback = async () => {
-      try {
-        const confirmed = await confirm({
-          title: t('billing.orders.invoice.gmailFallbackTitle'),
-          description: t('billing.orders.invoice.gmailFallbackDescription'),
-          confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
-          cancelText: t('billing.actions.close'),
-          autoFocusConfirm: true,
-        });
-        if (!confirmed) return false;
-        const result = await window.electronAPI.openExternal(gmailComposeUrl);
-        return result.success;
-      } catch {
-        return false;
-      }
-    };
-
-    void window.electronAPI
-      .openExternal(mailto)
-      .then(async (result) => {
-        if (result.success) {
-          if (mountedRef.current) onClose();
-          return;
-        }
-        if (await openGmailFallback()) {
-          if (mountedRef.current) onClose();
-          return;
-        }
-        toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
-      })
-      .catch(async () => {
-        if (await openGmailFallback()) {
-          if (mountedRef.current) onClose();
-          return;
-        }
-        toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
-      })
-      .finally(() => {
-        sendLockRef.current = false;
-        if (mountedRef.current) setSendingMail(false);
-      });
+    void send({
+      mailto,
+      gmailComposeUrl,
+      confirmGmail: (signal) => confirm({
+        title: t('billing.orders.invoice.gmailFallbackTitle'),
+        description: t('billing.orders.invoice.gmailFallbackDescription'),
+        confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
+        cancelText: t('billing.actions.close'),
+        autoFocusConfirm: true,
+      }, signal),
+      onOpened: onClose,
+      onFailed: () => reportSubmitError(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL })),
+    });
   };
 
   const canSubmitPersonal =
@@ -618,10 +590,11 @@ function TaxInvoiceDetailView({
     }
   };
 
-  const reportCancelError = (message: string) => {
+  const reportCancelError = (message: string, refreshOrder = false) => {
     if (!mountedRef.current) return;
     setError(message);
     toast.error(message);
+    if (refreshOrder) onRefresh();
   };
 
   const handleCancel = async () => {
@@ -632,17 +605,15 @@ function TaxInvoiceDetailView({
       const result = await billingApi.cancelTaxInvoice(invoice.id);
       if (result.ok) {
         onInvoiceChange(order.recordId, result.invoice);
-        toast.success(t('billing.orders.invoice.selfService.toasts.canceled'));
-        if (mountedRef.current) onClose();
+        if (mountedRef.current) {
+          toast.success(t('billing.orders.invoice.selfService.toasts.canceled'));
+          onClose();
+        }
         return;
       }
-      if (result.reason === 'NOT_ALLOWED') {
-        reportCancelError(t('billing.orders.invoice.selfService.errors.cancelNotAllowed'));
-        onRefresh();
-        return;
-      }
-      reportCancelError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
-      onRefresh();
+      reportCancelError(t(result.reason === 'NOT_ALLOWED'
+        ? 'billing.orders.invoice.selfService.errors.cancelNotAllowed'
+        : 'billing.orders.invoice.selfService.errors.cancelFailed'), true);
     } catch {
       reportCancelError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
     } finally {

@@ -83,6 +83,7 @@ import {
   type PlanChangeCandidate,
 } from './PlanChangeDialog';
 import { isGiftCardCheckout, useBillingCheckout } from './useBillingCheckout';
+import { useBillingRequestEmail } from './useBillingRequestEmail';
 import { usePlanChange, type PlanChangeSettledKind } from './usePlanChange';
 import { SETTINGS_SECTION_TITLE_CLASS, SettingsPageHeader } from '@/components/ui/settings-rows';
 import appI18n from 'i18next';
@@ -2420,7 +2421,7 @@ function BillingRequestDialog({
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
-  const sendLockRef = useRef(false);
+  const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
@@ -2471,52 +2472,21 @@ function BillingRequestDialog({
       toast.error(t('billing.orders.invoice.emailCopyFailed'));
     }
   };
-  const openGmailFallback = async () => {
-    if (!gmailComposeUrl) return false;
-    try {
-      const confirmed = await confirm({
+  const sendRequest = () => {
+    if (!requestMailto) return;
+    void send({
+      mailto: requestMailto,
+      gmailComposeUrl,
+      confirmGmail: (signal) => confirm({
         title: t('billing.orders.invoice.gmailFallbackTitle'),
         description: t(`${translationPrefix}.gmailFallbackDescription`),
         confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
         cancelText: t('billing.actions.close'),
         autoFocusConfirm: true,
-      });
-      if (!confirmed) return false;
-      const result = await window.electronAPI.openExternal(gmailComposeUrl);
-      return result.success;
-    } catch {
-      return false;
-    }
-  };
-  const showSendFailed = () => {
-    toast.error(t('billing.orders.invoice.sendFailed', { email: recipient }));
-  };
-  const sendRequest = () => {
-    if (!order || !requestMailto || sendLockRef.current) return;
-    sendLockRef.current = true;
-    void window.electronAPI
-      .openExternal(requestMailto)
-      .then(async (result) => {
-        if (result.success) {
-          onClose();
-          return;
-        }
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .catch(async () => {
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .finally(() => {
-        sendLockRef.current = false;
-      });
+      }, signal),
+      onOpened: onClose,
+      onFailed: () => toast.error(t('billing.orders.invoice.sendFailed', { email: recipient })),
+    });
   };
 
   const requestContent = order ? (
@@ -2585,7 +2555,7 @@ function BillingRequestDialog({
     <ConfirmDialog
       open={request !== null}
       onOpenChange={(open) => {
-        if (open || sendLockRef.current) return;
+        if (open || isSending()) return;
         onClose();
       }}
       title={t(`${translationPrefix}.title`)}
