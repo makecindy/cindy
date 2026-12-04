@@ -907,6 +907,18 @@ describe('model advanced editor', () => {
   });
 
 
+  // Unit #15359: an unrelated interface failure on a relay must not receive the official search explanation.
+  it('uses the model route to explain the OpenAI search restriction', () => {
+    const search = { ...model, id: 'gpt-5-search-api', mode: 'web_search', interfaceUnavailable: true };
+    const source = { ...provider, routing: { codex: { upstream: 'https://api.openai.com/v1' } } } as ProviderView;
+    const view = render(drawer(search, null, [], source));
+    const reason = 'settings.providers.models.advanced.searchModelUnavailable';
+    expect(screen.getByText(reason)).toBeTruthy();
+    view.rerender(drawer({ ...search, route: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat' } },
+      null, [], source));
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   it('keeps useful identity fields without exposing internal defaults, normal lifecycle or raw descriptions', () => {
     draw({ ...model, status: 'active', defaultEnabled: false, description: 'GPT for coding tasks' });
     expect(screen.queryByText('active')).toBeNull();

@@ -410,7 +410,13 @@ export class DesktopViewerController {
   };
   private updateScope(scope: RemoteViewerState): void {
     if (this.disposed || scope.generation < this.scope.generation) return;
-    if (scope.generation === this.scope.generation && scope.active === this.scope.active) return;
+    if (scope.generation === this.scope.generation && scope.active === this.scope.active) {
+      const target = this.state.target;
+      if (target && scope.target && target.name !== scope.target.name) {
+        this.publish({ target: { ...target, name: scope.target.name } });
+      }
+      return;
+    }
     this.cancel();
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;

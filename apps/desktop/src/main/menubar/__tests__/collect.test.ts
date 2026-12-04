@@ -25,7 +25,7 @@ import {
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
-import { ANTIGRAVITY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo } from '../logos';
+import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
@@ -1404,16 +1404,22 @@ describe('plugin engine quota collection', () => {
     });
   });
 
-  // Unit: quota cards must keep the Antigravity silhouette across installed,
-  // scoped and older catalog identities, and preserve other engines' monograms.
+  // Unit: quota cards are provider surfaces (Google Gemini logo across installed,
+  // scoped and older catalog identities), while task rows keep the Antigravity harness logo.
   it.each([
-    ['agy', 'acp-plugin:agy:agy', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:_root__agy-plugin:agy', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:_ns__local__agy-acp:agy~second', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:legacy:cli', 'Antigravity', ANTIGRAVITY_LOGO],
+    ['agy', 'acp-plugin:agy:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:_root__agy-plugin:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:_ns__local__agy-acp:agy~second', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:legacy:cli', 'Antigravity', logoForKind('google', 'Google Gemini')],
     ['other', 'acp-plugin:other:cli', 'Another engine', monogramLogo('Another engine')],
   ])('uses the correct quota card logo for %s / %s', (ghostId, providerId, name, logoSvg) => {
     expect(pluginEngineSource({ key: providerId, providerId, ghostId, name }, null, NOW).logoSvg).toBe(logoSvg);
+  });
+
+  it('uses the Google Gemini mark for shared Antigravity plugin subscriptions via providerLogo', () => {
+    expect(providerLogo('acp-plugin:_root__cindy-antigravity-acp:antigravity', 'Google Gemini')).toBe(
+      logoForKind('google', 'Google Gemini'),
+    );
   });
 
   // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。

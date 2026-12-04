@@ -10,6 +10,9 @@ import {
   recordSubscriptionCapacityTurn,
   recordTurnUsageOnMessage,
 } from './turnUsagePorts.js';
+import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
+import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
+import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
 
 function referenceValue(raw: unknown, tokens: number[]): RegionalMoney | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -58,6 +61,8 @@ export function recordSessionAcpTurnUsage(
   session: Session,
   event: AgentEvent,
   turnAssistantPersistId?: string,
+  tokenAttribution?: (model: string) => UsageAttribution,
+  pluginEngine?: { providerId: string; engineName?: string },
 ): void {
   // The controller owns the task ledger even when another device hosts its engine.
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
@@ -91,8 +96,8 @@ export function recordSessionAcpTurnUsage(
     }
   }
 
+  const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
   if (isPromptEnd) {
-    const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
     if (generation <= (lastRecordedGeneration.get(session) ?? -1)) return;
     lastRecordedGeneration.set(session, generation);
   }
@@ -101,8 +106,18 @@ export function recordSessionAcpTurnUsage(
   // ACP has already separated cache tokens from input in the prompt response.
   if (!mayRecordTurnUsage()) return;
   const recordedAt = Date.now();
+  const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
+  recordCompanyUsage?.(deltas.filter(delta => delta.model !== 'unknown').map(delta => ({
+    model: delta.model,
+    input: delta.inputTokensDelta,
+    output: delta.outputTokensDelta,
+    cacheRead: delta.cacheReadTokensDelta,
+    cacheWrite: delta.cacheCreateTokensDelta,
+  })));
   void Promise.all(deltas.map(delta => recordModelTurnUsage({
-    ...delta, agentKind: 'acp', sessionId: session.id,
+    ...delta, ...pluginEngine, agentKind: 'acp', sessionId: session.id,
+    attribution: session.agentDeviceId ? undefined
+      : tokenAttribution?.(delta.model) ?? { provider: OTHER_PLUGIN, billingSource: 'unknown' },
   }))).then(() => {
     if (mayRecordTurnUsage()) return rebroadcastTodaySpend(scope);
   });
