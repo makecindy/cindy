@@ -5664,9 +5664,12 @@ export function ChatInput({
           .focus()
           .command(({ tr }) => {
             const next = tr.doc.resolve(to).nodeAfter;
-            const separate = next?.isText && !/^[\s\p{P}]/u.test(next.text ?? '');
+            const nextText = next?.isText ? next.text ?? '' : '';
+            const hasTypedPathSeparator = /^[\\/]/.test(nextText);
+            const replaceTo = hasTypedPathSeparator ? to + 1 : to;
+            const separate = !hasTypedPathSeparator && next?.isText && !/^[\s\p{P}]/u.test(nextText);
             const prefix = `@${directoryQuery}`;
-            tr.replaceWith(from, to, editor.schema.text(separate ? prefix + ' ' : prefix));
+            tr.replaceWith(from, replaceTo, editor.schema.text(separate ? prefix + ' ' : prefix));
             if (separate) tr.setSelection(TextSelection.create(tr.doc, from + prefix.length));
             return true;
           })

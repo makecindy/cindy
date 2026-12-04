@@ -462,6 +462,42 @@ it('keeps punctuation adjacent after selecting a directory child', async () => {
   expect(parseMentionToken(tokens[1] ?? '').ref).toBe('folder/item.txt');
 });
 
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 目录下钻后，用户保留的路径文字仍是单斜杠且可继续选子资源。
+// - Bug／规则依据：当前 PR 的 Codex P1（目录下钻重复路径分隔符）。
+// - 现有覆盖缺口：既有用例只覆盖逗号和空格，没有覆盖光标后已有 `/` 的路径补全。
+// - 最小失败输入：`@folder|/item.txt` 选择 `folder` 后应为 `@folder/item.txt`，不能重复成 `//`。
+// - tier：unit；通过真实 ChatInput 组件、内存扫描假数据验证。
+// - 实测耗时：整文件 7.51s（包含 4.36s 收集，新增用例运行 0.16s）；未新建测试文件。
+it('reuses a typed path separator when drilling into a directory', async () => {
+  h.showPluginChoices = true;
+  const originalApi = window.electronAPI;
+  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
+  window.electronAPI = new Proxy(originalApi, {
+    get: (target, key) => key === 'maker'
+      ? new Proxy(target.maker, {
+          get: (maker, method) => method === 'scanAtResources'
+            ? async () => ({ success: true, items: [directory], truncated: false })
+            : Reflect.get(maker, method),
+        })
+      : Reflect.get(target, key),
+  });
+  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  const editor = h.editor!;
+  editor.view.setProps({ handleScrollToSelection: () => true });
+  await act(async () => {
+    editor.commands.setContent('<p>/item.txt</p>');
+    editor.commands.setTextSelection(1);
+    editor.commands.insertContent('@folder');
+  });
+
+  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'folder' })); });
+
+  expect(editor.getText()).toBe('@folder/item.txt');
+  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
+  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
+});
+
 // #8232, unit: the real composer Escape listener must not cancel a covered
 // voice draft. Existing voice cases cover sending, not foreground previews.
 // #9056: keep the card mounted when switching from rendered Markdown to source;
