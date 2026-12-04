@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
   resolve: vi.fn(),
   prepare: vi.fn(),
   dismiss: vi.fn(),
+  messages: [] as { role: string; clientId: string }[],
   file: { name: 'diagnostics.ndjson.gz', uri: 'file:///cache/diagnostics.ndjson.gz', exists: true, open: vi.fn(), delete: vi.fn() },
   writeBytes: vi.fn(),
   closeFile: vi.fn(),
@@ -90,6 +91,7 @@ vi.mock('@/session/inputProjection', () => ({ buildQueuedTextMessage: fixture.pr
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: {
     getSessions: () => [{ id: 'task', deviceLinkDeviceId: 'desktop', status: 'active' }],
+    getMessages: () => fixture.messages,
     setInputProjection: vi.fn(), settleOptimisticInteractionDismiss: vi.fn(), dismissInteraction: fixture.dismiss,
   },
 }));
@@ -130,6 +132,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
   fixture.enabled = false;
+  fixture.messages = [];
   fixture.openedAt = undefined;
   fixture.listeners.clear();
   fixture.appStateListeners.clear();
@@ -296,6 +299,44 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.enqueue).toHaveBeenCalledOnce();
     expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
+  // Unit: a lost durable enqueue receipt followed by the host transcript
+  // push must not cause a second upload or enqueue on the user's retry.
+  it('settles an accepted message after its enqueue receipt is lost', async () => {
+    fixture.enabled = true;
+    fixture.enqueue.mockRejectedValueOnce(new Error('Durable input was cancelled'));
+    await mount();
+    await click('upload');
+    expect(button('retry')).toBeDefined();
+    expect(fixture.resolve).not.toHaveBeenCalled();
+    fixture.messages.push({ role: 'user', clientId: 'phone-diagnostics:' + requestId });
+    await click('retry');
+    expect(fixture.upload).toHaveBeenCalledOnce();
+    expect(fixture.enqueue).toHaveBeenCalledOnce();
+    expect(fixture.resolve).toHaveBeenCalledWith(requestId, { kind: 'phone_diagnostics', action: 'uploaded' });
+    expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
+  });
+
+  // Unit: decline can fail while the initial estimate is outstanding. The
+  // original estimate must still settle so the user can choose upload.
+  it('keeps an ongoing estimate when declining fails', async () => {
+    fixture.enabled = true;
+    let finishEstimate!: (bytes: number) => void;
+    fixture.read.mockImplementationOnce((_since, _until, options) => new Promise((resolve, reject) => {
+      finishEstimate = resolve;
+      options.signal.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+    fixture.resolve.mockRejectedValueOnce(new Error('offline'));
+    await mount();
+    expect(button('upload').disabled).toBe(true);
+    await click('noUpload');
+    expect(container.textContent).toContain('interaction.phoneDiagnostics.failed');
+    await act(async () => finishEstimate(1024));
+    expect(button('upload').disabled).toBe(false);
+    await click('upload');
+    expect(fixture.enqueue).toHaveBeenCalledOnce();
+    expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
+  });
+
   it('offers a retry after a file transfer failure without sending an incomplete message', async () => {
     fixture.enabled = true;
     fixture.upload.mockRejectedValueOnce(new Error('offline'));

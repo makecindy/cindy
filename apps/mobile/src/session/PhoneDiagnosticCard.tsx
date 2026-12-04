@@ -100,7 +100,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   const run = async (action: 'enable' | 'upload' | 'declined') => {
     if (!requestId || !ready || busyRef.current || (action === 'upload' && !canUpload)) return;
     busyRef.current = true;
-    estimateAbort.current?.abort();
+    if (action === 'upload') estimateAbort.current?.abort();
     setBusy(true);
     setFailedAction(null);
     setPhase('working');
@@ -110,6 +110,12 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
     const assertCurrent = () => {
       if (controller.signal.aborted || !owner.accountKey || !isMobileAuthOwnerCurrent(owner)) throw new Error('Diagnostic request cancelled');
     };
+    const clientId = `phone-diagnostics:${requestId}`;
+    // This card never inserts an optimistic message. Only a host transcript
+    // row proves acceptance; a transient pending queue item may still fail.
+    const hasReceivedMessage = () =>
+      remoteSessionStore.getSessions().some(s => s.id === sessionId && s.deviceLinkDeviceId === deviceId && s.status === 'active')
+      && remoteSessionStore.getMessages(sessionId).some(message => message.role === 'user' && message.clientId === clientId);
     let file: File | undefined;
     try {
       assertCurrent();
@@ -117,7 +123,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
         if (!diagnosticsEnabled()) await setDiagnosticsEnabled(true, { autoClose, requestId });
         return;
       }
-      if (action === 'upload' && !sent) {
+      if (action === 'upload' && !sent && !hasReceivedMessage()) {
         await flushDiagnostics();
         assertCurrent();
         if (!diagnosticsEnabled()) throw new Error('Recording disabled');
@@ -155,17 +161,24 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
         const queued = buildQueuedTextMessage(session, t(actualOpenedAt !== undefined
           ? 'interaction.phoneDiagnostics.messageSinceEnabled'
           : all ? 'interaction.phoneDiagnostics.messageAll' : 'interaction.phoneDiagnostics.messageRecent'), new Date(),
-          `phone-diagnostics:${requestId}`, { attachments: [attachment] });
+          clientId, { attachments: [attachment] });
         // Wait for the same durable queue receipt as ordinary mobile delivery;
         // retrying this card keeps the request-scoped clientId.
         queued.durableDelivery = true;
         setPhase('sending');
-        const projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
-        assertCurrent();
-        remoteSessionStore.setInputProjection(sessionId, projection);
-        setSent(true);
+        try {
+          const projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
+          assertCurrent();
+          remoteSessionStore.setInputProjection(sessionId, projection);
+        } catch (error) {
+          assertCurrent();
+          // The original durable receipt can be lost after the queue has
+          // already dispatched the message. Use existing local host evidence.
+          if (!hasReceivedMessage()) throw error;
+        }
       }
       assertCurrent();
+      if (action === 'upload') setSent(true);
       const result = await maker.resolveInteraction(requestId, { kind: 'phone_diagnostics', action: action === 'declined' ? 'declined' : 'uploaded' });
       assertCurrent();
       // A definitive negative receipt means the desktop forgot or replaced this
