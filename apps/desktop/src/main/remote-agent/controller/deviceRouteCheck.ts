@@ -22,7 +22,9 @@ export function deviceOffersModel(
     if (view.removed || (providerId !== null && view.id !== providerId)) return false;
     const model = findCatalogModel(view, modelId, agent);
     // Connected routes retain the normal downstream model admission checks.
-    return !!model && (view.connected || model.status !== 'retired');
+    if (!model) return false;
+    if (view.connected) return true;
+    return !view.suspended && !view.routing?.[agent]?.disabled && !model.disabled && model.status !== 'retired';
   });
 }
 
