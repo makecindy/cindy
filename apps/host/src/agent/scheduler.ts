@@ -18,8 +18,11 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
-import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
+import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
@@ -479,14 +482,22 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         return { ok: false, errorCode: error.code, message: error.message };
       }
     }
-    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [] };
     const [views, locations] = await Promise.all([
       ports.listProviders(),
-      ports.agentLocation?.locations().catch(() => undefined),
+      agent === 'acp' ? undefined : ports.agentLocation?.locations().catch(() => undefined),
     ]);
     assertOwner();
     assertActive();
-    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
+    await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+    assertOwner();
+    assertActive();
+    const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), { providers: views });
+    const routesPayload = {
+      ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+      ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+    };
+    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [], ...routesPayload };
+    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent), ...routesPayload };
   };
 
   const hookScript = {

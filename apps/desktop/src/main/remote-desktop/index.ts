@@ -152,6 +152,7 @@ import {
   requestDesktopInputPermission,
 } from './inputHost';
 import { getDeepLinkMainWindow } from '../deepLink';
+import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
 import { RemoteDesktopPermissionsService } from './permissions';
 import { LiveScreenRetirement, LiveScreenSession, type LiveScreenProvider } from './liveScreen';
 import {
@@ -393,7 +394,18 @@ export interface RemoteDesktopControllerDirectory {
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 // The privacy masks replace the overlay for as long as they are requested.
 let privacyRequested = false;
-function syncControlledOverlay(): void {
+export function syncControlledOverlay(): void {
+  const bridge = getActiveRemoteDaemonBridge();
+  if (bridge?.isConnected) {
+    const active = bridge.currentRemoteDesktop;
+    controlledOverlay.update(active ? {
+      displayId: active.displayId,
+      controlling: active.controlling,
+      peer: active.peer,
+      noticeOnly: true,
+    } : null);
+    return;
+  }
   const state = remoteDesktop.state;
   const displayId = remoteDesktop.displayId;
   // A new lease decides again in its own offer.
@@ -1880,9 +1892,12 @@ export function registerRemoteDesktopIpc(
     if (checkWindowsSupport !== undefined && typeof checkWindowsSupport !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid Windows support status request');
     const enabled = readDeviceLinkSettings().remoteDesktopEnabled;
+    const bridge = getActiveRemoteDaemonBridge();
+    const active = bridge?.isConnected ? bridge.currentRemoteDesktop : null;
     return {
       enabled,
       permissionGuide: permissions.guideOpen,
+      ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
       ...(enabled && checkWindowsSupport === true
         ? { windowsSupport: await readWindowsDesktopSupport() }
         : {}),
@@ -1944,8 +1959,14 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     permissions.dismiss();
   });
-  ipcMain.handle(DESKTOP_LOCAL.STOP, (event) => {
+  ipcMain.handle(DESKTOP_LOCAL.STOP, async (event) => {
     assertTrustedAppRendererEvent(event);
+    const bridge = getActiveRemoteDaemonBridge();
+    if (bridge?.isConnected) {
+      const lease = bridge.currentRemoteDesktop?.lease;
+      if (lease) await bridge.stopRemoteDesktopLease(lease);
+      return;
+    }
     remoteDesktop.stopByUser();
   });
   ipcMain.handle(DESKTOP_LOCAL.REGISTER, (event) => {

@@ -6235,6 +6235,37 @@ describe('Teammate model selection shares profile persistence and route reconcil
       id: JSON.stringify(['pi', 'xd', model.id]), model };
   }
 
+  // DB regression (model-groups §6.2): the profile must not save a per-buddy effort that a group ignores.
+  // Concrete-model tests do not cover a model-group id plus an explicit effort.
+  it('requires a custom route to own the teammate effort', async () => {
+    const { service, sessionId, model } = await setupModelControl();
+    const { configureTaskModelGroupPreview } = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    const id = 'model-group:fixture-expert';
+    const picked = { harness: 'pi' as const, providerId: 'xd', model: model.id, effort: 'low', fastMode: false };
+    try {
+      writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id: 'fixture-expert', name: 'Fixture expert',
+        strategy: 'order', effort: 'low', candidates: [{ agentKind: 'pi', providerId: 'xd', model: model.id }] }] });
+      configureTaskModelGroupPreview(async groupId => groupId === 'fixture-expert' ? picked : null);
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const patch = { callerSessionId: sessionId, expectedVersion: before.currentVersion };
+      for (const effort of ['high', '']) {
+        expect(await service.updateProfile({ ...patch, modelChain: [{ id, effort }] }))
+          .toMatchObject({ ok: false, errorCode: 'BOT_PROFILE_UPDATE_FAILED' });
+      }
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(await service.updateProfile({ ...patch, modelChain: [{ id }] })).toMatchObject({ ok: true });
+      const after = await invoke('local-db:bots:get', 'bot-1');
+      expect(after.capabilities.modelChainOverride).toEqual([{ ...picked, modelGroup: 'fixture-expert' }]);
+      const listed = await service.models({ callerSessionId: sessionId });
+      expect(listed).toMatchObject({ ok: true, available: expect.arrayContaining([expect.objectContaining({ id, efforts: [] })]) });
+    } finally {
+      configureTaskModelGroupPreview(null);
+      writeModelGroupsConfig(previous);
+    }
+  });
+
   // #7177, DB tier: an explicit same-value tool selection must reach the
   // acceptance transaction; a plain metadata edit must retain the old scope.
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {
