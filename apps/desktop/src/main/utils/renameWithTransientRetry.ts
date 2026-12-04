@@ -130,8 +130,9 @@ async function areAnchorsCurrent(anchors: readonly AnchorIdentity[]): Promise<bo
  * 退避重试之后的清理（删除临时文件、把临时文件归位）沿旧路径执行前用的目录链守卫：
  * 在首次尝试前调用，记下 anchorPaths 每一项的身份；返回的函数复验它们仍是同一对象。
  * 退避窗口内任一级目录被换成 junction/symlink 时返回 false，调用方应保留残片而不是删除。
- * 非 win32 不退避、不读取身份，恒为 true；任一项锚定不了时 withWin32TransientRetry 也不会退避，
- * 清理窗口与不带重试的旧行为相同，同样恒为 true。
+ * 非 win32 不退避、不读取身份，恒为 true。win32 上任一项锚定不了（如 lstat 短暂报 EPERM）时
+ * fail-closed、恒为 false：之后的重试会独立重新锚定，可能成功并进入退避，此时无法证明清理路径
+ * 仍在库内，调用方保留残片（由 tmp 清扫回收），不沿旧路径删除。
  */
 export async function captureWin32RetryAnchors(
   anchorPaths: readonly string[],
@@ -140,7 +141,7 @@ export async function captureWin32RetryAnchors(
   const anchors: AnchorIdentity[] = [];
   for (const anchorPath of new Set(anchorPaths)) {
     const identity = await readAnchorIdentity(anchorPath);
-    if (identity === null) return async () => true;
+    if (identity === null) return async () => false;
     anchors.push(identity);
   }
   return () => areAnchorsCurrent(anchors);

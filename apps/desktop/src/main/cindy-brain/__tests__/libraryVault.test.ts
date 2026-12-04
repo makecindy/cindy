@@ -2711,6 +2711,86 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
     });
 
+    it('win32 writeCommit 重试耗尽保留流后、下次提交前暂存目录被换成库外链接时，中止流不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let locked = true;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (locked && String(dst).includes('.cindy-library-publish-')) throw errno('EBUSY', 'stream move lock');
+        await realRename(src, dst);
+      });
+      const first = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(first).toMatchObject({ ok: false, retryable: true });
+      locked = false;
+
+      // 两次提交调用之间：暂存目录被换成指向库外的链接，库外恰有同名暂存文件。
+      const tmpDir = path.join(libraryRoot, '.cindy-library', 'tmp');
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      const outsideTwin = path.join(outside, `${begin.streamId}.stream`);
+      await fs.promises.writeFile(outsideTwin, 'outside-original');
+      await realRename(tmpDir, `${tmpDir}-old`);
+      await fs.promises.symlink(outside, tmpDir, 'junction');
+
+      const second = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(second.ok).toBe(false);
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+    });
+
+    it('win32 write 清理锚点首次读取短暂失败、重试锚定成功后进入退避时，退避期间临时目录被换也不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+
+      const tmpDir = path.join(libraryRoot, '.cindy-library', 'tmp');
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      const target = path.join(libraryRoot, 'docs', 'item.txt');
+      const realLstat = fs.promises.lstat.bind(fs.promises) as typeof fs.promises.lstat;
+      let lstatFailures = 0;
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
+        // 只让 atomicWrite 采集清理锚点时那一次读取暂存目录短暂报 EPERM。
+        if (String(p) === tmpDir && lstatFailures === 0) {
+          lstatFailures += 1;
+          throw errno('EPERM', 'lstat lock');
+        }
+        return realLstat(p, opts);
+      }) as typeof fs.promises.lstat);
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let outsideTwin = '';
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          if (attempts === 1) {
+            outsideTwin = path.join(outside, path.basename(String(src)));
+            await fs.promises.writeFile(outsideTwin, 'outside-original');
+            await realRename(tmpDir, `${tmpDir}-old`);
+            await fs.promises.symlink(outside, tmpDir, 'junction');
+          }
+          throw errno('EPERM', 'defender lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.write({ path: 'docs/item.txt', content: 'new!' }));
+      expect(lstatFailures).toBe(1);
+      expect(attempts).toBe(1);
+      expect(res).toMatchObject({ ok: false });
+      expect(outsideTwin).not.toBe('');
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+    });
+
     it('win32 writeCommit 首次搬运退避期间流暂存目录被换成库外链接时，中止流不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
