@@ -14,9 +14,10 @@ import type { RemoteSession } from './types';
 import { fontWeight, lineHeight, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 /** This picker only owns selection; the existing task page owns every editor. */
-export function SideChatsSheet({ visible, session, maker, remoteAvailable = true, onClose, onCreate, onSelect, readPending }: {
+export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAvailable = true, onClose, onCreate, onSelect, readPending }: {
   visible: boolean;
   session: RemoteSession;
+  cachedParent?: RemoteSession | null;
   maker: Pick<MobileMakerTransport, 'listSideChats' | 'getSession'>;
   remoteAvailable?: boolean;
   onClose(): void;
@@ -43,8 +44,11 @@ export function SideChatsSheet({ visible, session, maker, remoteAvailable = true
   const creatingRef = useRef(false);
   const generation = useRef(0);
 
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
+  const matchingParent = cachedParent && cachedParent.id === parentId ? cachedParent : null;
+  const offlineParent = remoteAvailable ? null : matchingParent;
+  const localParent = session.id === parentId ? session : matchingParent;
+  const localParentRef = useRef(localParent);
+  localParentRef.current = localParent;
   useEffect(() => {
     const epoch = ++generation.current;
     if (!visible || !parentId) return;
@@ -56,14 +60,19 @@ export function SideChatsSheet({ visible, session, maker, remoteAvailable = true
     setRows([]);
     setParent(null);
     setSnap('half');
-    const offlineParent = !remoteAvailable && sessionRef.current.id === parentId;
-    if (offlineParent) setError(t('session.sideChat.loadFailed'));
+    if (!remoteAvailable) setError(t('session.sideChat.loadFailed'));
+    const fallbackParent = localParentRef.current;
+    const readParent = session.id === parentId || !remoteAvailable ? Promise.resolve(fallbackParent)
+      : maker.getSession(parentId).catch(() => {
+        if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
+        return fallbackParent;
+      });
     void Promise.all([
-      (sessionRef.current.id === parentId ? Promise.resolve(sessionRef.current) : maker.getSession(parentId)).then(main => {
+      readParent.then(main => {
         if (generation.current === epoch) setParent(main?.status === 'active' ? main : null);
         return main;
       }),
-      offlineParent ? Promise.resolve([]) : maker.listSideChats(parentId).then(ids => Promise.all(ids.map(({ id }) => maker.getSession(id)))).catch(() => {
+      !remoteAvailable ? Promise.resolve([]) : maker.listSideChats(parentId).then(ids => Promise.all(ids.map(({ id }) => maker.getSession(id)))).catch(() => {
         if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
         return [];
       }),
@@ -77,7 +86,7 @@ export function SideChatsSheet({ visible, session, maker, remoteAvailable = true
       if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
     }).finally(() => { if (generation.current === epoch) setLoading(false); });
     return () => { ++generation.current; };
-  }, [visible, parentId, session.id, maker, remoteAvailable, attempt, readPending, t]);
+  }, [visible, parentId, session.id, maker, remoteAvailable, offlineParent, attempt, readPending, t]);
 
   const choose = useCallback((row: RemoteSession) => {
     selected.current = row;

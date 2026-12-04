@@ -185,23 +185,39 @@ describe('side chat picker', () => {
     } finally { act(() => root.unmount()); }
   });
 
-  it('opens a saved draft from the parent without requesting the offline host list', async () => {
+  it.each([
+    { entry: 'offline parent', session: main, cachedParent: null, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child with cached parent', session: child, cachedParent: main, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child without cached parent', session: child, cachedParent: null, remoteAvailable: false, canRecover: false },
+    { entry: 'online child after host failure', session: child, cachedParent: main, remoteAvailable: true, canRecover: true },
+  ])('opens the picker from $entry without depending on a host reply', async ({ session, cachedParent, remoteAvailable, canRecover }) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement('div'), root = createRoot(host);
-    const maker = { listSideChats: vi.fn(), getSession: vi.fn() };
-    const draft = { ...child, pendingLocalCreation: true };
+    const maker = {
+      listSideChats: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+      getSession: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+    };
+    const draft = { ...child, id: 'saved-draft', pendingLocalCreation: true };
     const readPending = vi.fn(async () => [draft]);
     const onClose = vi.fn(), onSelect = vi.fn();
     try {
-      await act(async () => root.render(<Picker visible session={main} maker={maker} remoteAvailable={false}
-        onClose={onClose} onSelect={onSelect} onCreate={async () => null} readPending={readPending} />));
-      expect(maker.listSideChats).not.toHaveBeenCalled();
-      expect(maker.getSession).not.toHaveBeenCalled();
-      expect(readPending).toHaveBeenCalledExactlyOnceWith(main, new Set());
-      act(() => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.child"]')!.click());
-      expect(onClose).toHaveBeenCalledOnce();
-      act(() => sheet.props.onClosed());
-      expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
+      await act(async () => root.render(<Picker visible session={session} cachedParent={cachedParent}
+        maker={maker} remoteAvailable={remoteAvailable} onClose={onClose} onSelect={onSelect}
+        onCreate={async () => null} readPending={readPending} />));
+      const draftEntry = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.saved-draft"]');
+      if (canRecover) {
+        expect(readPending).toHaveBeenCalledExactlyOnceWith(main, new Set());
+        act(() => draftEntry!.click());
+        expect(onClose).toHaveBeenCalledOnce();
+        act(() => sheet.props.onClosed());
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
+      } else {
+        expect(draftEntry).toBeNull();
+        expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(true);
+        expect(readPending).not.toHaveBeenCalled();
+      }
+      expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+      expect(maker.getSession).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
     } finally { act(() => root.unmount()); }
   });
 
