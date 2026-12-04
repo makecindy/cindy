@@ -3218,12 +3218,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // 这份草稿是在某一家自己那一格里选的（或远端插件引擎目录尚未就绪）：面板不再把休眠内置模型算进合并供应商。
           memberPinned: sourcePinnedForRouting || unresolvedDraftPluginEngine,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
-          ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
+          ...(isDeviceLinkDraft ? {} : {
+            onManage: (routeId?: string) => navigate(
+              routeId ? `/settings?tab=model-groups&route=${encodeURIComponent(routeId)}` : '/settings?tab=model-groups',
+            ),
+          }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
           ...(routeTaskEffortKey ? {
             taskEffort: {
               value: routeTaskEffortValue,
-              onChange: (effort: string) => setRouteTaskEffort({ key: routeTaskEffortKey, effort }),
+              onChange: (effort: string | null) => setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null),
             },
           } : {}),
         }

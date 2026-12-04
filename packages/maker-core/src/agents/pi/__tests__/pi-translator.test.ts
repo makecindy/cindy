@@ -1315,9 +1315,14 @@ describe('pi translator', () => {
   });
 
   it.each([
-    'The operation timed out.',
-    "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.",
-  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError) => {
+    ['The operation timed out.', 'pi-gateway-drop'],
+    ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
+    ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
+  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1341,7 +1346,7 @@ describe('pi translator', () => {
     expect(terminalErrors).toHaveLength(1);
     expect(terminalErrors[0]?.data).toMatchObject({
       message: finalError,
-      reason: 'pi-gateway-drop',
+      reason,
     });
     expect(events.find((event) => event.type === 'done')?.data)
       .not.toHaveProperty('silentStop');

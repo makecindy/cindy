@@ -375,6 +375,7 @@ import { BILLING_INVOKE, type BillingRendererApi } from '../shared/billing';
 import {
   REGION_SCREENSHOT_COMPOSE_CHANNEL,
   type RegionScreenshotComposeRequest,
+  type RegionScreenshotComposeTarget,
 } from '../shared/regionScreenshot';
 import {
   REMOTE_PRECREATED_WORKTREE_LEDGER_CHANNELS,
@@ -1963,6 +1964,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Library(持久作品库)设置面:概览/选位置(宿主弹原生选择器)/绑定/
     // 迁移/回默认/解绑/删除。删除的破坏性确认在 Renderer 完成。
     usageSummary: (id: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-summary', id),
+    recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
+      ipcRenderer.invoke('ghosts:record-view-activation', activation),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
     clearUsage: (subjectId: string | null): Promise<void> => ipcRenderer.invoke('ghosts:usage-clear', subjectId),
@@ -2031,6 +2034,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
+    authorUsage: (pluginId: string): Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null> =>
+      ipcRenderer.invoke('plugin-market:author-usage', pluginId),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -4921,7 +4926,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
-  // 全局截图交给新任务: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // 全局截图交给主窗口: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // start: 输入框「+」菜单发起截图, 完成后添加到该输入框 (只认主窗口)。
   regionScreenshotCompose: {
     onWake: (callback: () => void): (() => void) => {
       const listener = () => callback();
@@ -4930,6 +4936,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     take: (): Promise<RegionScreenshotComposeRequest | null> =>
       ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE),
+    start: (target: RegionScreenshotComposeTarget): Promise<boolean> =>
+      ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, target),
   },
 
   // ── TextLightbox (text-lightbox F4/F5) ──

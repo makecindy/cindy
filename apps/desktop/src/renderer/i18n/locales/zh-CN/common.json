@@ -970,6 +970,7 @@
     "hint": "单击选中窗口或元素，拖动框选 · 滚轮切换范围 · 空格选中整个窗口 · C 复制颜色 · Esc 退出",
     "hintWithLast": "单击选中窗口或元素，拖动框选 · 滚轮切换范围 · 空格选中整个窗口 · R 上次区域 · C 复制颜色 · Esc 退出",
     "copy": "复制",
+    "composerEntry": "截图…",
     "cancel": "退出截图",
     "captureFailed": "未能截取屏幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "问 {{appName}}",
+      "attach": "添加到输入框",
       "translate": "翻译",
       "explain": "解释",
       "extract": "提取文字"
@@ -10134,6 +10136,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删除失败",
         "pickFailed": "所选位置不可用",
+        "noFileIdentity": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）",
         "installLocationLabel": "作品库存储位置",
         "installLocationDefault": "默认（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已选择：",
@@ -10329,7 +10332,27 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
+        "author": {
+          "title": "活跃设备",
+          "average": "近 7 天日均",
+          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
+          "kind": "分项",
+          "below_minimum": "少于 5",
+          "suppressed": "已隐藏",
+          "unavailable": "暂无数据",
+          "kinds": {
+            "total": "总数",
+            "tool": "工具调用",
+            "execution": "执行",
+            "main-view": "插件页面",
+            "panel": "侧栏面板",
+            "task-view": "任务页",
+            "card-action": "卡片操作",
+            "control-point": "控制点",
+            "engine-turn": "引擎轮次"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
@@ -17898,7 +17921,7 @@
         }
       },
       "compact": {
-        "savedTokens": "节省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手动压缩",
         "auto": "自动压缩",
         "aria": "对话已压缩"
@@ -25248,8 +25271,11 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "routeSettings": "智能路由设置",
+      "customEffort": "自定义",
+      "restoreCustomEffort": "恢复自定义"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
@@ -25314,8 +25340,7 @@
       "moreStrategies": "更多选法",
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
-      "effortUnset": "不指定",
-      "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
+      "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",

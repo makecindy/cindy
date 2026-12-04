@@ -1099,10 +1099,11 @@ export function MainLayout() {
     void pullChatInvitations();
   }, [handleDeepLinkPayload, pullChatInvitations]);
 
-  // 全局截图「问 Cindy / 翻译 / 解释 / 提取文字」以及远控快捷介入: 挂载时与每次唤醒时各取一次,
+  // 全局截图「问 Cindy / 添加到输入框 / 翻译 / 解释 / 提取文字」以及远控快捷介入: 挂载时与每次唤醒时各取一次,
   // main 侧 take 是原子的(且只认主窗 sender), 副窗无需额外发 IPC。
-  const pathnameRef = useRef(location.pathname);
-  pathnameRef.current = location.pathname;
+  // 「添加到输入框」与远控快捷介入按取到时的路由决定目标任务, 路由用 ref 读, 换页不重复取。
+  const composePathnameRef = useRef(location.pathname);
+  composePathnameRef.current = location.pathname;
   useEffect(() => {
     if (isSecondaryWindow()) return;
     const compose = window.electronAPI.regionScreenshotCompose;
@@ -1111,7 +1112,7 @@ export function MainLayout() {
       void compose
         .take()
         .then((request) => {
-          if (request) applyScreenshotComposeRequest(request, navigate, pathnameRef.current);
+          if (request) applyScreenshotComposeRequest(request, navigate, composePathnameRef.current);
         })
         .catch(() => undefined);
     };

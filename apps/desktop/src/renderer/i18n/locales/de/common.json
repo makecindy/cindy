@@ -982,6 +982,7 @@
     "hint": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · C: Farbe kopieren · Esc: Beenden",
     "hintWithLast": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · R: letzter Bereich · C: Farbe kopieren · Esc: Beenden",
     "copy": "Kopieren",
+    "composerEntry": "Screenshot aufnehmen…",
     "cancel": "Screenshot-Modus verlassen",
     "captureFailed": "Bildschirm konnte nicht aufgenommen werden",
     "permission": {
@@ -1020,6 +1021,7 @@
     },
     "ai": {
       "ask": "{{appName}} fragen",
+      "attach": "Zum Eingabefeld hinzufügen",
       "translate": "Übersetzen",
       "explain": "Erklären",
       "extract": "Text extrahieren"
@@ -10181,6 +10183,7 @@
         "deleteDone": "Arbeitsdaten in den Papierkorb verschoben",
         "deleteFailed": "Löschen fehlgeschlagen",
         "pickFailed": "Der ausgewählte Speicherort ist nicht nutzbar",
+        "noFileIdentity": "Dieser Datenträger stellt keine Datei-IDs bereit, daher kann die Bibliothek hier nicht zuverlässig gelesen und geschrieben werden. Wähle einen Speicherort auf einem lokalen Laufwerk (NTFS / APFS).",
         "installLocationLabel": "Speicherort der Bibliothek",
         "installLocationDefault": "Standard (von Cindy verwalteter Speicherort)",
         "installLocationPickedPrefix": "Ausgewählt:",
@@ -10376,7 +10379,27 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
+        "author": {
+          "title": "Aktive Geräte",
+          "average": "Tagesdurchschnitt der letzten 7 Tage",
+          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
+          "kind": "Kategorie",
+          "below_minimum": "Weniger als 5",
+          "suppressed": "Ausgeblendet",
+          "unavailable": "Keine Daten",
+          "kinds": {
+            "total": "Gesamt",
+            "tool": "Tool-Aufrufe",
+            "execution": "Ausführungen",
+            "main-view": "Plugin-Seiten",
+            "panel": "Seitenleisten-Panels",
+            "task-view": "Aufgabenseiten",
+            "card-action": "Kartenaktionen",
+            "control-point": "Kontrollpunkte",
+            "engine-turn": "Engine-Runden"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -17939,7 +17962,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} Tokens gespart",
+        "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
         "manual": "Manuelle Komprimierung",
         "auto": "Automatische Komprimierung",
         "aria": "Chat komprimiert"
@@ -25361,8 +25384,11 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "routeSettings": "Routing-Einstellungen",
+      "customEffort": "Benutzerdefiniert",
+      "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -25427,8 +25453,7 @@
       "moreStrategies": "Weitere Optionen",
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
-      "effortUnset": "Nicht festgelegt",
-      "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
+      "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",

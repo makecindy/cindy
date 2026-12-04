@@ -999,6 +999,7 @@
     "hint": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · C : copier la couleur · Échap : quitter",
     "hintWithLast": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · R : dernière zone · C : copier la couleur · Échap : quitter",
     "copy": "Copier",
+    "composerEntry": "Faire une capture d'écran…",
     "cancel": "Quitter la capture d'écran",
     "captureFailed": "Impossible de capturer l'écran",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Demander à {{appName}}",
+      "attach": "Ajouter à la saisie",
       "translate": "Traduire",
       "explain": "Expliquer",
       "extract": "Extraire le texte"
@@ -10264,6 +10266,7 @@
         "deleteDone": "Données de travail déplacées vers la corbeille",
         "deleteFailed": "Échec de la suppression",
         "pickFailed": "L'emplacement sélectionné n'est pas utilisable",
+        "noFileIdentity": "Ce disque ne fournit pas d'identifiants de fichier : la bibliothèque ne peut pas y être lue ou écrite de façon fiable. Choisissez un emplacement sur un disque local (NTFS / APFS).",
         "installLocationLabel": "Emplacement de stockage de la bibliothèque",
         "installLocationDefault": "Par défaut (emplacement géré par Cindy)",
         "installLocationPickedPrefix": "Sélectionné :",
@@ -10459,7 +10462,27 @@
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
+        "author": {
+          "title": "Appareils actifs",
+          "average": "Moyenne quotidienne sur 7 jours",
+          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
+          "kind": "Catégorie",
+          "below_minimum": "Moins de 5",
+          "suppressed": "Masqué",
+          "unavailable": "Aucune donnée",
+          "kinds": {
+            "total": "Total",
+            "tool": "Appels d’outils",
+            "execution": "Exécutions",
+            "main-view": "Pages du plug-in",
+            "panel": "Panneaux latéraux",
+            "task-view": "Pages de tâche",
+            "card-action": "Actions sur les cartes",
+            "control-point": "Points de contrôle",
+            "engine-turn": "Tours du moteur"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -18107,7 +18130,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} jetons économisés",
+        "tokensBeforeAfter": "{{before}} → {{after}} jetons",
         "manual": "Compaction manuelle",
         "auto": "Compaction automatique",
         "aria": "Conversation compactée"
@@ -25624,8 +25647,11 @@
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Auto",
       "routeDefault": "Défaut de route",
-      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
-      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
+      "taskEffortHint": "Cette tâche uniquement",
+      "draftEffortHint": "Cette tâche uniquement",
+      "routeSettings": "Paramètres de routage",
+      "customEffort": "Personnalisé",
+      "restoreCustomEffort": "Revenir au personnalisé"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -25690,8 +25716,7 @@
       "moreStrategies": "Autres options",
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
-      "effortUnset": "Non défini",
-      "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
+      "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",

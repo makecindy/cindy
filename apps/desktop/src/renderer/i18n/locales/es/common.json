@@ -999,6 +999,7 @@
     "hint": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · C: copiar color · Esc: salir",
     "hintWithLast": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · R: última área · C: copiar color · Esc: salir",
     "copy": "Copiar",
+    "composerEntry": "Hacer una captura de pantalla…",
     "cancel": "Salir de la captura de pantalla",
     "captureFailed": "No se pudo capturar la pantalla",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Pregunta a {{appName}}",
+      "attach": "Agregar al editor",
       "translate": "Traducir",
       "explain": "Explicar",
       "extract": "Extraer texto"
@@ -10264,6 +10266,7 @@
         "deleteDone": "Datos de trabajo movidos a la papelera",
         "deleteFailed": "Error al eliminar",
         "pickFailed": "La ubicación seleccionada no se puede usar",
+        "noFileIdentity": "Este disco no proporciona identificadores de archivo, así que la biblioteca no puede leerse ni escribirse aquí de forma fiable. Elige una ubicación en una unidad local (NTFS / APFS).",
         "installLocationLabel": "Ubicación de almacenamiento de la biblioteca",
         "installLocationDefault": "Predeterminada (ubicación administrada por Cindy)",
         "installLocationPickedPrefix": "Seleccionada:",
@@ -10459,7 +10462,27 @@
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
+        "author": {
+          "title": "Dispositivos activos",
+          "average": "Promedio diario de 7 días",
+          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
+          "kind": "Categoría",
+          "below_minimum": "Menos de 5",
+          "suppressed": "Oculto",
+          "unavailable": "Sin datos",
+          "kinds": {
+            "total": "Total",
+            "tool": "Llamadas a herramientas",
+            "execution": "Ejecuciones",
+            "main-view": "Páginas del complemento",
+            "panel": "Paneles laterales",
+            "task-view": "Páginas de tareas",
+            "card-action": "Acciones de tarjetas",
+            "control-point": "Puntos de control",
+            "engine-turn": "Turnos del motor"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -18107,7 +18130,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} tokens ahorrados",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Compactación manual",
         "auto": "Compactación automática",
         "aria": "Chat compactado"
@@ -25624,8 +25647,11 @@
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
-      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
-      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
+      "taskEffortHint": "Solo esta tarea",
+      "draftEffortHint": "Solo esta tarea",
+      "routeSettings": "Ajustes de ruta",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Volver a personalizado"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
@@ -25690,8 +25716,7 @@
       "moreStrategies": "Más opciones",
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
-      "effortUnset": "Sin especificar",
-      "effortHint": "Si el modelo elegido no admite este nivel, se ejecuta con su valor predeterminado.",
+      "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",

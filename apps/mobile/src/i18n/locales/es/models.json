@@ -193,8 +193,9 @@
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
-      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
-      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
+      "taskEffortHint": "Solo esta tarea",
+      "draftEffortHint": "Solo esta tarea",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Otro equipo",
     "sourceRouteTitle_one": "{{name}} · Ruta inteligente ({{count}} fuente)",

@@ -970,6 +970,7 @@
     "hint": "点击择窗口或元素，拖曳框选 · 滚轮易范围 · 空白键择全窗 · C 录颜色 · Esc 终",
     "hintWithLast": "点击择窗口或元素，拖曳框选 · 滚轮易范围 · 空白键择全窗 · R 前次区域 · C 录颜色 · Esc 终",
     "copy": "录之",
+    "composerEntry": "截图…",
     "cancel": "终截屏",
     "captureFailed": "不能截取屏幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "问 {{appName}}",
+      "attach": "附于书牍框",
       "translate": "译之",
       "explain": "释之",
       "extract": "撷文字"
@@ -10120,6 +10122,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删之未成",
         "pickFailed": "所择之处不可用",
+        "noFileIdentity": "此磁盘不供文件身份之识，作品库于此不能稳妥读写；请择本机硬盘上之目录（NTFS / APFS）",
         "installLocationLabel": "作品库存放之处",
         "installLocationDefault": "常例(Cindy 所管之处)",
         "installLocationPickedPrefix": "已择：",
@@ -10315,7 +10318,27 @@
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享范围内各版本累计之工具调用次数。"
+        "usesExplanation": "今共享范围内各版本累计之工具调用次数。",
+        "author": {
+          "title": "活跃装置",
+          "average": "近 7 日均数",
+          "caption": "以 UTC 计日。一装置可见于数项，总数每日仅计每装置一次。",
+          "kind": "分项",
+          "below_minimum": "少于 5",
+          "suppressed": "已隐",
+          "unavailable": "尚无资料",
+          "kinds": {
+            "total": "总数",
+            "tool": "工具调用",
+            "execution": "执行",
+            "main-view": "法器页",
+            "panel": "侧栏面板",
+            "task-view": "任务页",
+            "card-action": "卡片操作",
+            "control-point": "控制点",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新处置之果",
@@ -17889,7 +17912,7 @@
         }
       },
       "compact": {
-        "savedTokens": "省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手压缩",
         "auto": "自压缩",
         "aria": "言谈已压缩"
@@ -25249,8 +25272,11 @@
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "自动",
       "routeDefault": "路定",
-      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
-      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
+      "taskEffortHint": "仅此务",
+      "draftEffortHint": "仅此务",
+      "routeSettings": "路由之设",
+      "customEffort": "自定",
+      "restoreCustomEffort": "复归自定"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
@@ -25315,8 +25341,7 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不设",
       "effort": "思之深浅",
-      "effortUnset": "不指定",
-      "effortHint": "所择模型不支此档时，依其常例而行。",
+      "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",

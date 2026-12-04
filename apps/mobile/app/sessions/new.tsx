@@ -1489,6 +1489,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   useNewSessionWorkspacePreferences({
     selectedDeviceId,
+    deferDefaultDevice: !!incomingShareBatch?.newSessionDevice,
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
@@ -1611,14 +1612,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
-  // 选着模式时写模式名（若已设思考强度则附带档位）：用哪个来源由被控电脑在发送时决定，草稿阶段不带模型短名括号。
-  const activeDraftRouteEffort = activeHostModelGroup ? (modelGroupDraftEffort ?? activeHostModelGroup.effort ?? null) : null;
+  // 选着自定义路由时：启用来源一致时显示具体目标强度，分来源混合设置或旧主机未下发单一档位时显示「自定义」（草稿不带模型短名括号）。
+  const CUSTOM_ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  const activeDraftRouteUniformEffort = activeHostModelGroup?.effort && (CUSTOM_ROUTE_EFFORTS as readonly string[]).includes(activeHostModelGroup.effort)
+    ? activeHostModelGroup.effort
+    : null;
+  const activeDraftRouteOverride = modelGroupDraftEffort && (CUSTOM_ROUTE_EFFORTS as readonly string[]).includes(modelGroupDraftEffort)
+    ? modelGroupDraftEffort
+    : null;
+  const activeDraftRouteEffort = activeHostModelGroup
+    ? (activeDraftRouteOverride ?? activeDraftRouteUniformEffort)
+    : null;
   const pillModelSummary = activeHostModelGroup
     ? [
         activeHostModelGroup.name,
         activeDraftRouteEffort
           ? t(`models.options.effortLevels.${activeDraftRouteEffort}`, { defaultValue: activeDraftRouteEffort })
-          : null,
+          : t('models.modelGroups.picker.customEffort'),
       ].filter(Boolean).join(' · ')
     : basePillModelSummary;
   const pillAccessibilityModel = activePluginEngine
@@ -2083,17 +2093,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [editRecoveredDraft]);
 
-  const incomingShareDeviceSettled = !!selectedDeviceId
-    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isShareTargetFocused && newSessionPreferencesLoaded && incomingShareDeviceSettled && !creating,
-    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
-      voiceDictionaryLearningTrackerRef, setDraft }, text),
-    attachmentCount: attachments.length,
-    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
-  });
-
   const handleFirstMessageInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
     const nextHeight = Math.max(
       MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
@@ -2232,6 +2231,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
+
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  useIncomingShareComposer({
+    destination: 'new',
+    ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating
+      && (!!incomingShareBatch?.newSessionDevice || incomingShareDeviceSettled),
+    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
+    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
+      voiceDictionaryLearningTrackerRef, setDraft }, text),
+    attachmentCount: attachments.length,
+    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
+  });
 
   const handleBack = useCallback(() => {
     // 弹栈返回,保留首页已挂载的状态(设备筛选等)。此前用 replace('/devices') 会重挂载
@@ -2877,16 +2889,35 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const draftModelGroupQuickEffort = useMemo(() => {
     if (!activeHostModelGroup) return null;
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-    const effort = modelGroupDraftEffort ?? activeHostModelGroup.effort ?? 'medium';
+    const uniformEffort = activeHostModelGroup.effort && (efforts as readonly string[]).includes(activeHostModelGroup.effort)
+      ? activeHostModelGroup.effort
+      : null;
+    const override = modelGroupDraftEffort && (efforts as readonly string[]).includes(modelGroupDraftEffort)
+      ? modelGroupDraftEffort
+      : null;
+    const effort = override ?? uniformEffort ?? '';
+    const customLabel = t('models.modelGroups.picker.customEffort');
     return {
       efforts,
       effort,
-      effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-      ...(activeHostModelGroup.effort && (efforts as readonly string[]).includes(activeHostModelGroup.effort)
-        ? { recommendedEffort: activeHostModelGroup.effort }
+      effortLabel: effort
+        ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
+        : customLabel,
+      ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
+      ...(uniformEffort === null
+        ? {
+            customOption: {
+              label: customLabel,
+              onSelect: () => setModelGroupChoice((current) => (current ? { ...current, effort: undefined } : current)),
+            },
+          }
         : {}),
       hint: t('models.modelGroups.picker.draftEffortHint'),
-      onChange: (next: string) => setModelGroupChoice((current) => (current ? { ...current, effort: next } : current)),
+      onChange: (next: string) => setModelGroupChoice((current) => (
+        current
+          ? { ...current, ...(uniformEffort !== null && next === uniformEffort ? { effort: undefined } : { effort: next }) }
+          : current
+      )),
     };
   }, [activeHostModelGroup, modelGroupDraftEffort, t]);
   const draftModelGroupExtra = useMemo(() => ({

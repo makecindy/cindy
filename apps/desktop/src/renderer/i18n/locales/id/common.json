@@ -982,6 +982,7 @@
     "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · C: salin warna · Esc: keluar",
     "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · R: area terakhir · C: salin warna · Esc: keluar",
     "copy": "Salin",
+    "composerEntry": "Ambil tangkapan layar…",
     "cancel": "Keluar dari tangkapan layar",
     "captureFailed": "Gagal menangkap layar",
     "permission": {
@@ -1020,6 +1021,7 @@
     },
     "ai": {
       "ask": "Tanya {{appName}}",
+      "attach": "Tambahkan ke penyusun pesan",
       "translate": "Terjemahkan",
       "explain": "Jelaskan",
       "extract": "Ekstrak teks"
@@ -10177,6 +10179,7 @@
         "deleteDone": "Data karya sudah dipindah ke keranjang sampah",
         "deleteFailed": "Gagal menghapus",
         "pickFailed": "Lokasi yang dipilih tidak dapat dipakai",
+        "noFileIdentity": "Disk ini tidak menyediakan ID file, jadi pustaka tidak dapat dibaca atau ditulis dengan andal di sini. Pilih lokasi di drive lokal (NTFS / APFS).",
         "installLocationLabel": "Lokasi penyimpanan pustaka karya",
         "installLocationDefault": "Default (lokasi yang dikelola Cindy)",
         "installLocationPickedPrefix": "Dipilih:",
@@ -10372,7 +10375,27 @@
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
         "usesValue": "{{value}} penggunaan",
-        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini."
+        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini.",
+        "author": {
+          "title": "Perangkat aktif",
+          "average": "Rata-rata harian 7 hari terakhir",
+          "caption": "Tanggal mengikuti UTC. Satu perangkat dapat muncul di beberapa kategori. Total menghitung setiap perangkat sekali per hari.",
+          "kind": "Kategori",
+          "below_minimum": "Kurang dari 5",
+          "suppressed": "Disembunyikan",
+          "unavailable": "Tidak ada data",
+          "kinds": {
+            "total": "Total",
+            "tool": "Panggilan alat",
+            "execution": "Eksekusi",
+            "main-view": "Halaman plugin",
+            "panel": "Panel samping",
+            "task-view": "Halaman tugas",
+            "card-action": "Tindakan kartu",
+            "control-point": "Titik kendali",
+            "engine-turn": "Giliran mesin"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Ada hasil baru",
@@ -17971,7 +17994,7 @@
         }
       },
       "compact": {
-        "savedTokens": "Hemat {{tokens}} token",
+        "tokensBeforeAfter": "{{before}} → {{after}} token",
         "manual": "Pemadatan manual",
         "auto": "Pemadatan otomatis",
         "aria": "Obrolan dipadatkan"
@@ -25356,8 +25379,11 @@
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
-      "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
+      "taskEffortHint": "Hanya Tugas ini",
+      "draftEffortHint": "Hanya Tugas ini",
+      "routeSettings": "Pengaturan rute",
+      "customEffort": "Kustom",
+      "restoreCustomEffort": "Kembali ke kustom"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25422,8 +25448,7 @@
       "moreStrategies": "Opsi lainnya",
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
-      "effortUnset": "Tidak ditentukan",
-      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model berjalan pada default-nya sendiri.",
+      "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",

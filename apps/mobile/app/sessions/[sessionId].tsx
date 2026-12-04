@@ -340,7 +340,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
+import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -8370,11 +8370,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null;
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
-                ? (customManagedRoute.deferredEffort
-                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
-                        defaultValue: customManagedRoute.deferredEffort,
-                      })
-                    : '')
+                ? (() => {
+                    const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+                    const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
+                    const pendingUniform = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
+                      ? matched.effort
+                      : null;
+                    const pendingEffort = customManagedRoute.deferredEffort
+                      && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
+                      ? customManagedRoute.deferredEffort
+                      : pendingUniform;
+                    return pendingEffort
+                      ? t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort })
+                      : t('models.modelGroups.picker.customEffort');
+                  })()
                 : composerPluginEngine
                   ? (() => {
                       const pluginEffort = resolvePluginEngineEffort(
@@ -10414,7 +10423,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10513,16 +10522,75 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return null;
     }
     const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
-    const routeDefaultEffort = matchedGroup?.effort;
+    const customEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const uniformEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
+      ? matchedGroup.effort
+      : null;
+    const customLabel = t('models.modelGroups.picker.customEffort');
+    const resolveSettledCandidateDefault = (running: {
+      agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+      providerId: string | null | undefined;
+      model: string | null | undefined;
+      agentDeviceId: string | null | undefined;
+    }): string | undefined => {
+      const overrides = matchedGroup?.candidateEfforts ?? [];
+      const expandedRoutes = sessionHostModelGroupsPayload?.expandedRoutes ?? [];
+      const matchesCandidate = (
+        entry: NonNullable<typeof matchedGroup>['candidateEfforts'] extends Array<infer T> | undefined ? T : never,
+        matchDevice: boolean,
+      ): boolean => {
+        if (entry.mergedId && entry.mergedModel) {
+          const child = expandedRoutes.find((route) => route.parent.id === entry.mergedId && (route.parent.model ?? route.id) === entry.mergedModel);
+          if (child?.candidates.some((member) =>
+            !member.off
+            && member.agentKind === running.agentKind
+            && member.providerId === running.providerId
+            && member.model === running.model
+            && (!matchDevice || (member.agentDeviceId ?? null) === (running.agentDeviceId ?? null))
+          )) {
+            return true;
+          }
+        }
+        return entry.agentKind === running.agentKind
+          && entry.providerId === running.providerId
+          && entry.model === running.model
+          && (!matchDevice || (entry.agentDeviceId ?? null) === (running.agentDeviceId ?? null));
+      };
+      const matchedOverride = (running.providerId && running.model)
+        ? (overrides.find((entry) => matchesCandidate(entry, true)) ?? overrides.find((entry) => matchesCandidate(entry, false)))
+        : undefined;
+      const target = matchedOverride?.effort ?? matchedGroup?.routeEffort ?? uniformEffort ?? undefined;
+      return target && (customEfforts as readonly string[]).includes(target) ? target : undefined;
+    };
+    const clampRouteDefault = (target: string | undefined, supported: readonly string[]): string | undefined => {
+      if (!target || supported.length === 0) return undefined;
+      if (supported.includes(target)) return target;
+      return nearestSupportedEffort(target, supported)
+        ?? clampEffortToSupported(target, supported)
+        ?? undefined;
+    };
     if (activeSessionModelGroupBinding.pendingSwitch) {
-      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      const deferredEffort = activeSessionModelGroupBinding.deferredEffort
+        && (customEfforts as readonly string[]).includes(activeSessionModelGroupBinding.deferredEffort)
+        ? activeSessionModelGroupBinding.deferredEffort
+        : null;
+      const effort = deferredEffort ?? uniformEffort ?? '';
       return {
-        efforts,
+        efforts: customEfforts,
         effort,
-        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
+        effortLabel: effort
+          ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
+          : customLabel,
+        ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
+        ...(uniformEffort === null
+          ? {
+              customOption: {
+                label: customLabel,
+                onSelect: () => {
+                  if (deferredEffort) void switchSessionByModelGroup(activeSessionModelGroupBinding.selection.id);
+                },
+              },
+            }
           : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
@@ -10535,13 +10603,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const efforts = pluginModel?.efforts ?? [];
       if (efforts.length < 2) return null;
       const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      const clampedDefault = clampRouteDefault(
+        resolveSettledCandidateDefault({
+          agentKind: 'acp',
+          providerId: currentSession.providerId,
+          model: currentSession.model,
+          agentDeviceId: currentSession.agentDeviceId,
+        }),
+        efforts,
+      );
       return {
         efforts,
         effort,
         effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
@@ -10558,13 +10633,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
     if (efforts.length < 2) return null;
     const effort = composerDisplaySession.effort || efforts[0] || '';
+    const clampedDefault = clampRouteDefault(
+      resolveSettledCandidateDefault({
+        agentKind: composerDisplaySession.agentKind,
+        providerId: composerDisplaySession.providerId,
+        model: composerDisplaySession.model,
+        agentDeviceId: composerDisplaySession.agentDeviceId,
+      }),
+      efforts,
+    );
     return {
       efforts,
       effort,
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
-        ? { recommendedEffort: routeDefaultEffort }
-        : {}),
+      ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
       onChange: (next: string) => {
         void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
@@ -10583,7 +10665,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pluginEngineTask,
     runControlAction,
     sessionHostModelGroups,
+    sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
+    switchSessionByModelGroup,
     t,
   ]);
   const composerModelGroupExtra = useMemo(() => ({
