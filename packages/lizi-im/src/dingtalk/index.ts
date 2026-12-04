@@ -980,8 +980,11 @@ function hasUnuploadedImage(text: string): boolean {
 
 function chunkMarkdownText(text: string): string[] | null {
   if (hasUnuploadedImage(text)) return null;
-  const chunks = splitMarkdownForCards(text, (chunk) => chunk.length <= OUTBOUND_CHUNK_SIZE);
   const maxChunks = Math.max(2, Math.ceil(text.length / OUTBOUND_CHUNK_SIZE) * 2);
+  // At the cap, reject every candidate so the shared splitter stops and
+  // returns its unsplit remainder instead of materializing more parts.
+  const chunks = splitMarkdownForCards(text, (chunk, index) =>
+    index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
   // Validate all parts before sending any of them. The shared splitter returns
   // an unsplittable remainder for its caller to handle.
   return chunks.length <= maxChunks && chunks.every((chunk) =>

@@ -288,10 +288,21 @@ describe("DingTalkIM", () => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const text = `# Result\n\n|${"h".repeat(3000)}|\n|---|\n|${"x".repeat(10000)}|`;
+    // A small row reproduces the amplification without materializing the
+    // review's 50,000-character stress case. Observe the real fits callback.
+    const text = `# Result\n\n|${"h".repeat(3488)}|\n|---|\n|${"x".repeat(240)}|`;
+    const maxChunks = Math.max(2, Math.ceil(text.length / 3500) * 2);
+    const original = cardSplit.splitMarkdownForCards;
+    let largestIndex = 0;
+    let split: { mockRestore(): void } | undefined;
     try {
       expect(cardSplit.splitMarkdownForCards(text, (chunk) => chunk.length <= 3500).length)
-        .toBeGreaterThan(Math.max(2, Math.ceil(text.length / 3500) * 2));
+        .toBeGreaterThan(maxChunks);
+      split = vi.spyOn(cardSplit, "splitMarkdownForCards").mockImplementation((source, fits) =>
+        original(source, (chunk, index) => {
+          largestIndex = Math.max(largestIndex, index);
+          return fits(chunk, index);
+        }));
       await im.init();
       await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
       const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
@@ -300,7 +311,8 @@ describe("DingTalkIM", () => {
       const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
       expect(chunks.join("").replace(/\n/g, "")).toBe(text.replace(/\n/g, ""));
-    } finally { await im.dispose(); }
+      expect(largestIndex).toBeLessThanOrEqual(maxChunks);
+    } finally { await im.dispose(); split?.mockRestore(); }
   });
 
   it.each([
