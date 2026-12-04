@@ -36,7 +36,20 @@ interface PrepareOptions {
 interface PathState {
   exists: boolean;
   isFile: boolean;
+  stamp?: string;
   reason?: string;
+}
+
+const VERIFIED_RULES_CACHE_MAX = 8;
+/** Bounded stat-validated fast path: skips re-reading/parsing AGENTS.md when unchanged. */
+const verifiedRulesStamps = new Map<string, string>();
+
+function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
+  verifiedRulesStamps.delete(cacheKey);
+  verifiedRulesStamps.set(cacheKey, stamp);
+  while (verifiedRulesStamps.size > VERIFIED_RULES_CACHE_MAX) {
+    verifiedRulesStamps.delete(verifiedRulesStamps.keys().next().value!);
+  }
 }
 
 export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir()) {
@@ -111,8 +124,14 @@ async function writeManagedRules(
 
 async function statFile(value: string, followSymlink: boolean): Promise<PathState> {
   try {
-    const stat = followSymlink ? await fsp.stat(value) : await fsp.lstat(value);
-    return { exists: true, isFile: stat.isFile() };
+    const stat = followSymlink
+      ? await fsp.stat(value, { bigint: true })
+      : await fsp.lstat(value, { bigint: true });
+    return {
+      exists: true,
+      isFile: stat.isFile(),
+      stamp: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+    };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return { exists: false, isFile: false };
@@ -260,6 +279,14 @@ async function prepareCodexGlobalRulesCopyInner(
     return makeResult(paths, 'error', false, [warning], warning);
   }
 
+  const cacheKey = `${paths.sourceRulesFile}\0${paths.managedRulesFile}`;
+  const combinedStamp = source.stamp && destination.stamp && markerState.stamp
+    ? `${source.stamp}|${destination.stamp}|${markerState.stamp}`
+    : null;
+  if (combinedStamp && verifiedRulesStamps.get(cacheKey) === combinedStamp) {
+    return makeResult(paths, 'kept', false);
+  }
+
   try {
     const [sourceBuffer, destinationBuffer] = await Promise.all([
       fsp.readFile(paths.sourceRulesFile),
@@ -267,10 +294,33 @@ async function prepareCodexGlobalRulesCopyInner(
     ]);
     const content = managedRulesContent(sourceBuffer, paths.sourceRulesFile);
     if (content.equals(destinationBuffer)) {
+      if (combinedStamp) rememberVerifiedRulesStamp(cacheKey, combinedStamp);
       return makeResult(paths, 'kept', false);
     }
-    return updateManagedCopy(paths, content);
+    const updated = await updateManagedCopy(paths, content);
+    if (updated.status === 'updated' && updated.warnings.length === 0) {
+      const [postSource, postMarker, postDestination] = await Promise.all([
+        statFile(paths.sourceRulesFile, true),
+        statFile(paths.markerFile, false),
+        statFile(paths.managedRulesFile, false),
+      ]);
+      // Only cache when source did not change between pre-read stat and post-write stat.
+      if (
+        source.stamp
+        && postSource.stamp === source.stamp
+        && postDestination.stamp
+        && postMarker.stamp
+      ) {
+        rememberVerifiedRulesStamp(cacheKey, `${postSource.stamp}|${postDestination.stamp}|${postMarker.stamp}`);
+      } else {
+        verifiedRulesStamps.delete(cacheKey);
+      }
+    } else {
+      verifiedRulesStamps.delete(cacheKey);
+    }
+    return updated;
   } catch (err) {
+    verifiedRulesStamps.delete(cacheKey);
     const warning = `cannot compare Codex rules files: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
   }

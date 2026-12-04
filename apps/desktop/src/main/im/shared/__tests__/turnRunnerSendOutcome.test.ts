@@ -7266,5 +7266,136 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
       await localRunner.disposeAllSessions();
     });
+
+    // 依据：P1-2 / P1-3 审查回归：个人 IM 在仅接 canSwitchAccount（无智能路由/伙伴回落）时，
+    // 须放行非过载账号限额进入重试、先持 send 锁（skipPrepareUnhealthySession: true）再调一次
+    // prepareUnhealthySession(id, retryOption)，且切号返回 false 时不得在原耗尽账号上重发。
+    // 最小失败输入与 tier：unit，Third-party quota reached + canSwitchAccount=true + prepareUnhealthy true/false。
+    it('switches sibling account inside send lock on non-overload quota limit and aborts when switch returns false', async () => {
+      vi.useFakeTimers();
+      try {
+        const quotaError = {
+          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const sentMessages: unknown[] = [];
+        const callOrder: string[] = [];
+        const firstHarness = createSessionHarness(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true };
+        }, SESSION_ID);
+        const secondHarness = createSessionHarness(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true };
+        }, SESSION_ID);
+        let activeSession = firstHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => activeSession),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.desktopSessionRows.mockResolvedValue([{
+          id: SESSION_ID,
+          status: 'active',
+          agentKind: 'acp',
+          workingDir: '/tmp/workspace',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          permissionMode: 'default',
+          fastMode: false,
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          agentDeviceId: null,
+          sdkSessionId: null,
+        }]);
+
+        const acquirePendingAgentSwitch = vi.fn(async (_id: string, opts?: object) => {
+          callOrder.push(`lock:${JSON.stringify(opts ?? {})}`);
+          return () => { callOrder.push('unlock'); };
+        });
+        const prepareUnhealthySession = vi.fn(async (_id: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }) => {
+          callOrder.push(retry ? `prepare:${retry.userClientId}` : 'prepare:initial');
+          if (!retry) return false;
+          // 模拟切号期间关闭旧 session（非 runtime-refresh 关闭原因同样须受 expectedSessionCloses 保护）。
+          activeSession = secondHarness.session;
+          for (const listener of [...makerEventListeners]) {
+            listener({ type: 'session:closed', sessionId: SESSION_ID, session: firstHarness.session, reason: 'agent-switch' } as MakerEvent);
+          }
+          retry.onHandoff('FULL-HANDOFF', 'DEDUP-HANDOFF');
+          return true;
+        });
+
+        // 仅注入 canSwitchAccount（不注入 canUseModelGroupOverloadFallback / canUseBotRuntimeFallback）。
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          canSwitchAccount: vi.fn(async () => true),
+          acquirePendingAgentSwitch,
+          prepareUnhealthySession,
+        });
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '帮我查日志',
+          attachments: [],
+          userMessageId: 'msg-acp-im-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-im-1' },
+          onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        callOrder.length = 0;
+
+        firstHarness.emit({ type: 'error', data: quotaError });
+        await vi.advanceTimersByTimeAsync(1_600);
+
+        expect(acquirePendingAgentSwitch).toHaveBeenLastCalledWith(SESSION_ID, {
+          channelOwned: false,
+          skipPrepareUnhealthySession: true,
+        });
+        expect(callOrder.slice(0, 2)).toEqual([
+          'lock:{"channelOwned":false,"skipPrepareUnhealthySession":true}',
+          'prepare:client-im-1',
+        ]);
+        expect(sentMessages).toHaveLength(2);
+        const retryWire = String((sentMessages[1] as { content: unknown }).content);
+        expect(retryWire).toContain('DEDUP-HANDOFF');
+        expect(retryWire).not.toContain('FULL-HANDOFF');
+        expect(retryWire).toContain('帮我查日志');
+
+        secondHarness.emit({ type: 'text', data: { text: '切号成功。', isFinal: true } });
+        secondHarness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+
+        // Case 2: prepareUnhealthySession 返回 false 时直接以终态错误收口，不得再次 send。
+        sentMessages.length = 0;
+        prepareUnhealthySession.mockResolvedValue(false);
+        const onTurnComplete2 = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '切号失败时别重发',
+          attachments: [],
+          userMessageId: 'msg-acp-im-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-im-2' },
+          onTurnComplete: onTurnComplete2,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        secondHarness.emit({ type: 'error', data: quotaError });
+        await vi.advanceTimersByTimeAsync(1_600);
+
+        expect(sentMessages).toHaveLength(1);
+        expect(onTurnComplete2).toHaveBeenCalledTimes(1);
+        await localRunner.disposeAllSessions();
+      } finally {
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
+    });
   });
 });

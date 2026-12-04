@@ -73,6 +73,7 @@ interface GroupData {
   threadUnread?: boolean;
   /** The Thread panel answers reads and keeps the reader's follow switch. */
   threadPanel?: boolean;
+  threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
   /** A server group that reports who has read a message: own messages with one or two checks and the read list. */
@@ -366,7 +367,7 @@ function groupFrom(data: GroupData) {
     ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
     ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
     // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
-    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null,
+    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',
       assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
       assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
         requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
@@ -378,7 +379,9 @@ function groupFrom(data: GroupData) {
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
         noticeCode: 'member-unavailable', runtimeFailureCode, createdAt: T0 + i * MINUTE })) : data.bodyAnswer ? bodyMessages() : data.arrangement ? arrangementMessages(data.arrangement) : data.division ? divisionMessages()
       : receipts ? receipts
-      : bubbles ? bubbles.map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
+      : bubbles ? bubbles
+        .filter(m => !data.threadRowHit || m.id === 'a1' || m.id === 'q2')
+        .map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
       : Array.from({ length: data.messages }, (_, i) => ({
       id: `m${i}`,
       ...(data.entryReadSequence ? { isSelf: false } : {}),
@@ -543,11 +546,13 @@ void mountPage({
         updateBotGroup: forbid('maker.updateBotGroup'),
       },
       deviceLink: {
+        listDevices: async () => ({ devices: [] }),
         subscribe: async () => undefined,
         unsubscribe: async () => undefined,
         onStatusChanged: subscription('deviceLinkStatus'),
         onPresenceChanged: subscription('deviceLinkPresence'),
         onResponsivenessChanged: subscription('deviceLinkResponsiveness'),
+        onControlTargetChanged: subscription('deviceLinkControlTarget'),
         invoke: async (_device: string, _channel: string, args: Array<{ ref?: { collectionId?: string } }>) => _channel === 'local-db:messages:around-client-id' ? data.processUnavailable ? Promise.reject(new Error('Process unavailable')) : (data.processEmpty || data.processVariant ? [
           { clientId: 'fixture-source', role: 'user', content: 'Request' },
           { clientId: 'fixture-end', role: 'assistant', content: 'Result', agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },

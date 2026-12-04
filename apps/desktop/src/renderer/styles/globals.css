@@ -1256,6 +1256,167 @@ body.resizing-pane [data-ghost-webview] {
   will-change: opacity;
 }
 
+/* Work activity timeline. The fixed glyph box keeps the rail aligned as details open. */
+.work-group-glyph {
+  position: relative;
+  flex: 0 0 16px;
+  height: 16px;
+  color: var(--msg-tool-card-chevron);
+}
+.work-group-glyph::after, .work-group-orbit, .work-group-ring {
+  position: absolute;
+  /* design: intrinsic-geometry — the heading glyph is a circle and an orbit. */
+  border-radius: 50%;
+}
+/* Only a mounted glyph changing state transitions. History starts at its resting values. */
+.work-group-glyph::after {
+  content: '';
+  inset: 5px;
+  background: currentColor;
+  transition: opacity var(--motion-enter) var(--motion-ease-out), transform var(--motion-enter) var(--motion-ease-out);
+}
+.work-group-orbit {
+  inset: 2px;
+  opacity: 0;
+  transform: scale(1.6);
+  transition: opacity var(--motion-enter) var(--motion-ease-out), transform var(--motion-enter) var(--motion-ease-out);
+}
+.work-group-ring {
+  inset: 0;
+  border: 1.5px solid currentColor;
+}
+.work-group-glyph[data-running]::after {
+  opacity: 0;
+  transform: scale(0.6);
+  transition: none;
+}
+.work-group-glyph[data-running] .work-group-orbit {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+.work-group-glyph[data-running] .work-group-ring {
+  border-color: var(--agent-actions-rail);
+  border-top-color: currentColor;
+  animation: work-group-orbit 1.1s linear infinite;
+}
+@keyframes work-group-orbit {
+  to { transform: rotate(1turn); }
+}
+
+/* A moving mask and an equal counter-translation keep the highlighted letters stationary.
+   Only transforms animate; both copies truncate identically at narrow widths. */
+.work-group-title { position: relative; }
+.work-group-sheen {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 50%;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent, currentColor, transparent);
+  animation: work-group-sheen 2.6s linear infinite;
+}
+.work-group-sheen::after {
+  content: attr(data-label);
+  display: block;
+  width: 200%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  animation: work-group-sheen-text 2.6s linear infinite;
+}
+@keyframes work-group-sheen {
+  from { transform: translateX(-100%); }
+  55%, to { transform: translateX(200%); }
+}
+@keyframes work-group-sheen-text {
+  from { transform: translateX(50%); }
+  55%, to { transform: translateX(-100%); }
+}
+
+.work-step {
+  --step-content-inset: 22px; /* 16px heading glyph plus its 6px label gap */
+  --step-center-y: max(12px, calc(0.5lh + 2px));
+  position: relative;
+  min-width: 0;
+}
+.work-step::before, .work-step:not([data-step-last])::after {
+  content: '';
+  position: absolute;
+  left: 7.5px;
+  width: 1px;
+  background: var(--agent-actions-rail);
+  pointer-events: none;
+}
+.work-step::before { top: 0; height: calc(var(--step-center-y) - 6px); }
+.work-step::after { top: calc(var(--step-center-y) + 6px); bottom: 0; }
+.work-step-button { min-height: 24px; }
+.work-step .work-step-button, .work-step [data-agent-action-raw-command] {
+  padding-left: var(--step-content-inset);
+}
+.work-step .work-step-details { margin-left: var(--step-content-inset); }
+.work-step-dot {
+  position: absolute;
+  top: calc(var(--step-center-y) - 2.5px);
+  left: 5.5px;
+  width: 5px;
+  height: 5px;
+  /* design: intrinsic-geometry — a timeline marker is a dot or a ring. */
+  border-radius: 50%;
+  color: var(--msg-tool-card-chevron);
+  background: currentColor;
+  opacity: 0.6;
+  pointer-events: none;
+}
+.work-step[data-step-state='empty'] .work-step-dot {
+  border: 1px solid currentColor;
+  background: transparent;
+  opacity: 1;
+}
+.work-step[data-step-live] .work-step-dot {
+  border: 0;
+  color: var(--text-primary);
+  background: currentColor;
+  opacity: 1;
+}
+.work-step[data-step-state='error'] .work-step-dot {
+  color: var(--error-fg);
+  background: currentColor;
+  border-radius: 0;
+  opacity: 1;
+}
+.work-step[data-step-live] .work-step-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* design: intrinsic-geometry — the echo expands from the circular marker. */
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  animation: work-step-halo 2.4s var(--motion-ease-out) infinite;
+}
+@keyframes work-step-halo {
+  from { opacity: 0.3; transform: scale(1); }
+  65%, to { opacity: 0; transform: scale(2.6); }
+}
+.work-step[data-step-live] :is(.work-step-label, [data-agent-action-raw-command]) { color: var(--text-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .work-step-chevron { opacity: 0; }
+  .work-step-button:is(:hover, :focus-visible, [aria-expanded='true']) .work-step-chevron { opacity: 1; }
+}
+@media (any-pointer: coarse) {
+  .work-step-chevron { opacity: 1; }
+}
+@media (forced-colors: active) {
+  .work-step[data-step-state] .work-step-dot, .work-group-glyph::after, .work-step::before, .work-step::after {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+  .work-step::before, .work-step::after { background: GrayText; }
+  .work-step[data-step-live] .work-step-dot { color: Highlight; outline: 1px solid Highlight; outline-offset: 2px; }
+  .work-group-sheen, .work-step-dot::after { display: none; }
+}
+
 /* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
    字本身是 65% 的主文字色(浅色在 #F2F2ED 上 4.6:1),一道 100% 主文字色的高光从左往右扫过
    (深色是白光、浅色是黑光;带色高光试过,负责人认为不好看)。
@@ -1478,6 +1639,10 @@ body.resizing-pane [data-ghost-webview] {
   .star-spark-a,
   .star-spark-b,
   .star-inner,
+  .work-group-ring,
+  .work-group-sheen,
+  .work-group-sheen::after,
+  .work-step-dot::after,
   .status-text-sweep,
   .status-dots-hop > i,
   .stream-word,
@@ -1492,6 +1657,9 @@ body.resizing-pane [data-ghost-webview] {
     animation: none !important;
     will-change: auto;
   }
+
+  .work-group-sheen { display: none; }
+  .work-group-glyph::after, .work-group-orbit, .work-step-chevron svg { transition: none; }
 
   .task-mode-toggle [data-mode-icon],
   .task-mode-toggle-dot {
@@ -1535,6 +1703,10 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .star-spark-a,
 [data-app-hidden='true'] .star-spark-b,
 [data-app-hidden='true'] .star-inner,
+[data-app-hidden='true'] .work-group-ring,
+[data-app-hidden='true'] .work-group-sheen,
+[data-app-hidden='true'] .work-group-sheen::after,
+[data-app-hidden='true'] .work-step-dot::after,
 [data-app-hidden='true'] .status-text-sweep,
 [data-app-hidden='true'] .status-dots-hop > i,
 [data-app-hidden='true'] .ghost-card-sweep,
@@ -1556,6 +1728,12 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] [data-mxgraph],
 [data-app-hidden='true'] [data-mxgraph] * {
   animation-play-state: paused !important;
+}
+
+/* A run ending out of view quietly adopts its final glyph. */
+[data-app-hidden='true'] .work-group-glyph::after,
+[data-app-hidden='true'] .work-group-orbit {
+  transition: none;
 }
 
 /* Cadenced 后的一次呼吸:静止态是全亮(无动画时 opacity 继承 fadeStyle 的 1),
@@ -1814,6 +1992,17 @@ body.resizing-pane [data-ghost-webview] {
     var(--model-spectrum-7)
   );
 }
+
+/* A selected source mark can sit on the opposite palette from the page.
+ * Only the explicitly measured icon subtree changes; the normal spectrum uses
+ * the existing theme tokens and path opacities unchanged. */
+[data-source-icon-scheme] [data-openai-spectrum] stop {
+  stop-color: light-dark(var(--spectrum-stop-light), var(--spectrum-stop-dark));
+}
+[data-source-icon-scheme="light"] [data-openai-spectrum] [data-spectrum-base] { opacity: 0.35; }
+[data-source-icon-scheme="light"] [data-openai-spectrum] [data-spectrum-overlay] { opacity: 0.72; }
+[data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-base] { opacity: 0.30; }
+[data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-overlay] { opacity: 0.78; }
 
 /* github.css 把 .hljs background 硬编码为 #ffffff,会盖掉 <pre> 的
  * --msg-code-block-bg;surface-elevated 非白的 light 主题(如 solarized-light

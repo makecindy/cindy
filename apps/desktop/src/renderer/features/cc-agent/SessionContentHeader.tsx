@@ -94,6 +94,8 @@ import {
   useOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { Tip } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { TaskTagDots, TaskTagMenuSection, TaskTagEditor } from '@/features/task-tags/TaskTags';
@@ -105,8 +107,7 @@ import {
   useSessionSnooze,
 } from './sidebar/SessionSnoozeAction';
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
-import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
-import { sessionRowKey } from './sidebar/sessionRowKey';
+import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 
 const log = createLogger('SessionContentHeader');
 
@@ -181,7 +182,7 @@ export function SessionContentHeader({
   // 或存量半移动行的会话，不能靠 cwd 猜归属。
   const { confirm: confirmDialog } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions();
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
   const { mode: taskListMode } = useTaskListMode();
   const markSessionsRead = useMarkSessionsRead();
 
@@ -199,8 +200,10 @@ export function SessionContentHeader({
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
+  // Explicit archive of an offline computer's task is queued and replayed on reconnect.
+  const canQueueOfflineArchive = !readOnly && !sharedGuest && canQueueOfflineSessionArchive(session);
   const canUndoOfflineComplete =
-    isArchived && canOfflineInboxQueue && offlineInboxIntent?.kind === 'complete';
+    isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   // 「移动到项目」/「导出会话…」可见性与 SessionItem 同条件。
   const canMoveToProject =
     !isEmpty && !session.remoteHostId && !session.deviceLinkDeviceId && !isArchived;
@@ -213,6 +216,7 @@ export function SessionContentHeader({
   const projectOptions = useProjectPickerOptions();
   // heartbeat schedule 绑定标识,与 SessionItem 同源数据;删除/过期后自动消失。
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
+  const isInboxWorking = useInboxWorkingTask(session, taskListMode === 'inbox', runningSessionIds.has(session.id));
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
@@ -231,6 +235,12 @@ export function SessionContentHeader({
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
+  useEffect(() => {
+    if (isInboxWorking) {
+      setSnoozePickerOpen(false);
+      setCustomSnoozeOpen(false);
+    }
+  }, [isInboxWorking]);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
@@ -472,6 +482,10 @@ export function SessionContentHeader({
    * activeSessionId 传 session.id —— archive 后跳 /cc-agent/new、delete 后
    * 优先跳到侧边栏相邻会话，没有相邻项才回新建页。 */
   const handleArchive = useCallback(async (action: 'archive' | 'complete' = 'archive') => {
+    if (remoteWritesBlocked && action === 'archive' && canQueueOfflineArchive) {
+      await queueOfflineArchive(session, session.id);
+      return;
+    }
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
@@ -481,68 +495,60 @@ export function SessionContentHeader({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const rowKey = sessionRowKey(session);
-    const attempt = taskListMode === 'inbox' ? markInboxDisposition(rowKey) : null;
-    let succeeded = false;
-    try {
-      const attached = window.electronAPI.binding
-        .resolveSession(session.id)
-        .then((binding) => binding.attached)
-        .catch(() => false);
-      const blockedByAttachment = async () => {
-        if (!(await attached)) return false;
-        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-        return true;
-      };
-      if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
-        if (await blockedByAttachment()) return;
-        const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
-        succeeded = Boolean(read);
-        if (read) {
-          toast.info(t('shortcuts.toast.taskMarkedDone'));
-        }
-        return;
+    const attached = window.electronAPI.binding
+      .resolveSession(session.id)
+      .then((binding) => binding.attached)
+      .catch(() => false);
+    const blockedByAttachment = async () => {
+      if (!(await attached)) return false;
+      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+      return true;
+    };
+    if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
+      if (await blockedByAttachment()) return;
+      const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
+      if (read) {
+        toast.info(t('shortcuts.toast.taskMarkedDone'));
       }
-      const archived = await runSessionAction(session.id, 'archive', {
-        activeSessionId: session.id,
-        prepareArchive: async (isCurrent) => {
-          if (await blockedByAttachment()) return false;
-          // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
-          const boundSchedules = action === 'complete'
-            ? []
-            : (await loadActiveBoundSchedules([
-              { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
-            ])).get(session.id) ?? [];
-          // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
-          // 一起等,dirty 先返回 clean、接管查询还在飞的那段时间就是 clean 结论的失效窗口。
-          // 改成接管结算之后再 resolve —— clean 一律重查(见 worktreeRemovalWarning),
-          // 拿到的是此刻的结论;菜单打开时的 prefetch 仍然热了 git cache。
-          // 远程列表已经乐观换桶；预检与确认期间保留当前详情，取消时恢复行。
-          const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
-          if (!isCurrent()) return false;
-          // 归档不弹确认框 —— 可逆操作(菜单里就有「恢复」),与 sidebar 同口径。
-          // 免确认的判据是「**确认**干净」:worktree 脏、或预检失败拿不到结论('unknown')
-          // 都要确认 —— 归档会顺带回收 worktree,不能静默带走改动(greptile review)。
-          // 'unknown' 只弹普通归档确认,不摆 dirty 警告文案(那会谎称有未提交改动)。
-          return preflight === 'clean' && boundSchedules.length === 0
-            ? true
-            : confirmTaskArchive(preflight, boundSchedules);
-        },
-      });
-      succeeded = Boolean(archived);
-    } finally {
-      if (attempt) settleInboxDisposition(rowKey, attempt, succeeded);
+      return;
     }
+    await runSessionAction(session.id, 'archive', {
+      activeSessionId: session.id,
+      prepareArchive: async (isCurrent) => {
+        if (await blockedByAttachment()) return false;
+        // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
+        const boundSchedules = action === 'complete'
+          ? []
+          : (await loadActiveBoundSchedules([
+            { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
+          ])).get(session.id) ?? [];
+        // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
+        // 一起等,dirty 先返回 clean、接管查询还在飞的那段时间就是 clean 结论的失效窗口。
+        // 改成接管结算之后再 resolve —— clean 一律重查(见 worktreeRemovalWarning),
+        // 拿到的是此刻的结论;菜单打开时的 prefetch 仍然热了 git cache。
+        // 远程列表已经乐观换桶；预检与确认期间保留当前详情，取消时恢复行。
+        const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
+        if (!isCurrent()) return false;
+        // 归档不弹确认框 —— 可逆操作(菜单里就有「恢复」),与 sidebar 同口径。
+        // 免确认的判据是「**确认**干净」:worktree 脏、或预检失败拿不到结论('unknown')
+        // 都要确认 —— 归档会顺带回收 worktree,不能静默带走改动(greptile review)。
+        // 'unknown' 只弹普通归档确认,不摆 dirty 警告文案(那会谎称有未提交改动)。
+        return preflight === 'clean' && boundSchedules.length === 0
+          ? true
+          : confirmTaskArchive(preflight, boundSchedules);
+      },
+    });
   }, [
+    canQueueOfflineArchive,
     confirmTaskArchive,
     markSessionsRead,
+    queueOfflineArchive,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
     session,
     showRemoteWriteBlockedToast,
     t,
-    taskListMode,
   ]);
 
   const handleUnarchive = useCallback(async () => {
@@ -652,7 +658,7 @@ export function SessionContentHeader({
           }
           return true;
         case 'snooze-task':
-          if (sharedGuest || isArchived) return false;
+          if (sharedGuest || isArchived || isInboxWorking) return false;
           if (remoteWritesBlocked && !canOfflineInboxQueue) {
             showRemoteWriteBlockedToast();
           } else {
@@ -678,11 +684,11 @@ export function SessionContentHeader({
           return false;
       }
     });
-    // 没有主侧栏处理时，由当前任务的 header 执行相同列表模式下的操作。
+    // 主侧栏没有当前任务的收件箱分类时（筛选或副窗），由顶栏按实时状态处理。
     const unsubFallback = subscribeDesktopShortcutCommand(
       (command) => {
         if (command.type !== 'archive-or-complete-task') return false;
-        if (sharedGuest || isArchived || isEmpty) return false;
+        if (sharedGuest || isArchived || isEmpty || isInboxWorking) return false;
         void handleArchive(taskListMode === 'inbox' ? 'complete' : 'archive');
         return true;
       },
@@ -702,6 +708,7 @@ export function SessionContentHeader({
     handleToggleMute,
     isArchived,
     isEmpty,
+    isInboxWorking,
     remoteWritesBlocked,
     session.deviceLinkDeviceId,
     sharedGuest,
@@ -861,9 +868,10 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
-            snoozeAction={!isArchived && !sharedGuest ? snoozeAction : undefined}
-            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue}
+            snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
+            allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}

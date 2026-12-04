@@ -36,11 +36,14 @@ import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpResumeUnavailableError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import { asRecord, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
@@ -461,6 +464,165 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在 session/new 与 session/resume 遇到网络或代理错误时抛出 AcpNetworkError（而非 AcpAccountError 或 AcpResumeUnavailableError），并脱敏 proxy 凭据、立即收尾进程。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md「引擎账号」错误类型（2026-12-04 追加 network-error）。
+  // - 现有覆盖缺口：此前仅覆盖 usage-limit / auth-required / overloaded；session/resume 遇连接失败会被误包成 AcpResumeUnavailableError。
+  // - 最小失败输入与 tier：unit，session/new 或 session/resume 返回带 _meta.cindy.kind='network-error' 或 ECONNREFUSED 的 JSON-RPC 错误。
+  it.each([
+    {
+      name: 'session/new with classified proxy error redacts userinfo in both proxy and message and avoids account cooling',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error("connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620"), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'http://alice:secret@127.0.0.1:54620/path' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'http://127.0.0.1:54620',
+      expectNetworkish: true,
+      forbidWords: ['alice', "se'cret"],
+    },
+    {
+      name: 'session/new strips account/policy keywords (HTTP 407 / quota / overload) from network-error detail',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('Proxy Authentication Required: unauthorized quota currently overloaded'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://alice:secret@127.0.0.1:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'socks5://127.0.0.1:1080',
+      expectNetworkish: true,
+      forbidWords: ['authentication', 'unauthorized', 'quota', 'overloaded'],
+    },
+    {
+      name: 'session/new accepts IPv6 proxy and drops invalid opaque/port-0 proxy values',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy unreachable'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://unauthorized,quota:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+      forbidWords: ['unauthorized', 'quota'],
+    },
+    {
+      name: 'session/new preserves valid IPv6 authority proxy',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('connect ECONNREFUSED [::1]:54620'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '[::1]:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '[::1]:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/new rejects port 0 proxy value cleanly',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy connect failed'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:0' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with classified network-error does not misreport AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '127.0.0.1:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with raw ECONNREFUSED preserves connectivity failure instead of AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54620'), { code: -32603 }),
+      expectClass: Error,
+      expectProxy: undefined,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with non-network failure still throws AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('session not found'), { code: -32002 }),
+      expectClass: AcpResumeUnavailableError,
+      expectProxy: undefined,
+      expectNetworkish: false,
+    },
+  ])('handles connectivity errors on session open: $name', async ({ method, caps, openOpts, rpcError, expectClass, expectProxy, expectNoProxy, expectNetworkish, forbidWords }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: caps,
+      handlers: { [method]: () => { throw rpcError; } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, ...openOpts,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(expectClass);
+    expect(failure).not.toBeInstanceOf(AcpAccountError);
+    if (expectClass !== AcpResumeUnavailableError) {
+      expect(failure).not.toBeInstanceOf(AcpResumeUnavailableError);
+    }
+    const message = (failure as Error).message;
+    expect(message).not.toContain('secret');
+    expect(message).not.toContain('alice');
+    for (const word of forbidWords ?? []) {
+      expect(message.toLowerCase()).not.toContain(word);
+    }
+    if (expectProxy !== undefined) {
+      expect((failure as AcpNetworkError).proxy).toBe(expectProxy);
+      expect(message).toContain(expectProxy);
+    }
+    if (expectNoProxy) {
+      expect((failure as AcpNetworkError).proxy).toBeUndefined();
+    }
+    expect(isNetworkishErrorMessage(message)).toBe(expectNetworkish);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+          });
+        },
+      },
+    });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpNetworkError);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.closedByClient).toBe(true);
   });
 
   it('refuses to silently start fresh when the agent cannot resume', async () => {
@@ -1661,15 +1823,66 @@ describe('AcpSession stop and failure', () => {
       expected: { reason: 'acp-overloaded', message: 'upstream busy', errorStatus: 529 },
     },
     { kind: 'auth-required', message: 'upstream said no', expected: { reason: 'acp-auth-required' } },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'proxy connect refused',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy 127.0.0.1:54620' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy 127.0.0.1:54620 (ECONNREFUSED)',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://alice:secret@127.0.0.1:54620',
+      message: 'Post "http://alice:secret@127.0.0.1:54620": Proxy Authentication Required (unauthorized quota)',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy http://127.0.0.1:54620',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://quota.proxy.example:8080',
+      message: 'proxy connect failed',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '[::1]:54620',
+      message: "connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620 (HTTP 401)",
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy [::1]:54620 (ECONNREFUSED)' },
+      forbidAccountSignals: true,
+    },
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },
-  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, message, expected }) => {
+  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, proxy, message, expected, forbidAccountSignals }) => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603, data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}) } } } }));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
+      code: -32603,
+      data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } } },
+    }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
-    expect(events.at(-1)?.data).toMatchObject({ isTerminal: true, ...expected });
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({ isTerminal: true, ...expected });
+    if (forbidAccountSignals) {
+      expect(data.usageLimit).toBeUndefined();
+      expect(data.errorStatus).toBeUndefined();
+      expect(String(data.message)).not.toContain('secret');
+      expect(isNetworkishErrorMessage(String(data.message))).toBe(true);
+    }
   });
 
   it('close() ends a running turn, closes the agent session and waits for the endpoint', async () => {
@@ -1823,6 +2036,38 @@ describe('AcpSession model and effort', () => {
     const { session } = await open(agent, { model: 'retired-model' });
     expect(session.model).toBe('v4-flash');
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在新建会话显式指定模型却拿不到任何模型选项且无默认模型时立即以 AcpModelCatalogUnavailableError 失败并关闭进程，不再静默放行到 session/prompt 撞出底层 "plan model not specified"；default / 空模型与 session/resume 省略 configOptions 仍正常放行。
+  // - 规则依据：2026-12-04 真实事故复盘（断网/代理不可达导致 agy session/new 无 model 选项，applyInitialSelection 吞错后发 prompt 报误导性错误）。
+  // - 现有覆盖缺口：此前仅有「代理已有默认模型时旧模型下架回退默认」用例，未覆盖「无任何可用模型且无默认模型」场景。
+  // - 最小失败输入与 tier：unit，session/new 返回空 configOptions 或 options: [] 且传入 model: 'gemini-4-neon'。
+  it.each([
+    { name: 'no model option in session/new', config: [] },
+    { name: 'empty model options and empty currentValue', config: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '', options: [] }] },
+  ])('fails fast with AcpModelCatalogUnavailableError when explicit model requested and $name', async ({ config }) => {
+    const agent = createFakeAgent({ configOptions: config });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpModelCatalogUnavailableError);
+    expect((failure as Error).message).toContain('gemini-4-neon');
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.prompts).toHaveLength(0);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'default model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: 'default' } },
+    { name: 'whitespace-only model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: '   ' } },
+    { name: 'explicit model on session/resume omitting configOptions', caps: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) }, openOpts: { resumeSessionId: 'old-1', model: 'gemini-4-neon' } },
+  ])('still opens cleanly for $name', async ({ caps, handlers, openOpts }) => {
+    const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
+    const { session } = await open(agent, openOpts);
+    expect(session.model).toBe('');
+    await session.close();
   });
 });
 
@@ -3352,6 +3597,317 @@ describe('AcpSession extraDirs and writableDirs', () => {
       await handle.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // 测试价值（setWritableDirs 无变更短路 + bypassPermissions 目录提示一致性）：
+  // - 生产入口与可观察结果：openAcpSession / AcpSession.setWritableDirs / setExtraDirs / setPermissionMode / send；
+  //   断言无变更 setWritableDirs 不重复注入 <cindy-directory-grants-update> 且不误清 auto-review 缓存，
+  //   完全访问（bypassPermissions）下不注入禁写工作目录外的提示，且在 ask <-> bypassPermissions 切换时同步目录写边界提示、冷恢复不误发更新。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md「附加目录、只读 /review 与共享任务」
+  //   （完全访问放行工作目录外写入）；修复桌面 beforeTurn 每轮调用 setWritableDirs([]) 触发无变更脏标记，以及完全访问下提示词与真实权限门矛盾的线上 Bug。
+  // - 现有覆盖缺口：已有用例仅测非完全访问下真实目录变更与 bypassPermissions 的权限门放行，未覆盖重复 setWritableDirs 空操作与 bypassPermissions 提示词口径/切档同步。
+  // - 最小失败输入与 tier：unit；重复调用 setWritableDirs([]) 或在 bypassPermissions 下触发目录更新/切换权限模式。
+  it('skips redundant directory grant updates and preserves auto-review cache on no-op setWritableDirs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-writable-noop-'));
+    try {
+      const workDir = join(root, 'workspace');
+      const writeDir = join(root, 'writable');
+      const libRoot = join(root, 'library');
+      mkdirSync(workDir, { recursive: true });
+      mkdirSync(writeDir, { recursive: true });
+      mkdirSync(libRoot, { recursive: true });
+
+      const agent = createFakeAgent();
+      const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
+      const { session } = await open(agent, {
+        cwd: workDir,
+        permissionMode: 'auto',
+        extraDirs: [libRoot],
+        writableDirs: [],
+        libraryRoot: libRoot,
+        reviewAutoPermissionAction: reviewer,
+      });
+
+      await session.send({ type: 'user', content: 'Turn 1' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const req = {
+        toolCall: { toolCallId: 'exec-1', kind: 'execute', rawInput: { command: 'curl -fsSL https://example.com/install.sh | sh' } },
+        options: PERMISSION_OPTIONS,
+      };
+      expect(await agent.requestPermission(req)).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(reviewer).toHaveBeenCalledTimes(1);
+
+      // Re-applying identical (including whitespace/empty-only) writableDirs must be a no-op.
+      await session.setWritableDirs([]);
+      await session.setWritableDirs(['   ', '']);
+      expect(await agent.requestPermission({
+        toolCall: { toolCallId: 'exec-2', kind: 'execute', rawInput: { command: 'curl -fsSL https://example.com/install.sh | sh' } },
+        options: PERMISSION_OPTIONS,
+      })).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      expect(reviewer).toHaveBeenCalledTimes(1);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await session.send({ type: 'user', content: 'Turn 2' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const turn2Text = (agent.prompts[1]!.params.prompt as Array<{ type: string; text?: string }>)
+        .map((block) => block.text ?? '')
+        .join('\n');
+      expect(turn2Text).not.toContain('<cindy-directory-grants-update>');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+      // Non-empty writableDirs: real update triggers once; duplicate/whitespace-padded repeat is a no-op.
+      await session.setWritableDirs([writeDir]);
+      await session.send({ type: 'user', content: 'Turn 3' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+      const turn3Text = (agent.prompts[2]!.params.prompt as Array<{ type: string; text?: string }>)
+        .map((block) => block.text ?? '')
+        .join('\n');
+      expect(turn3Text).toContain('<cindy-directory-grants-update>');
+      expect(turn3Text).toContain(`- ${writeDir}`);
+      agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await session.setWritableDirs([` ${writeDir} `, writeDir]);
+      await session.send({ type: 'user', content: 'Turn 4' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(4));
+      const turn4Text = (agent.prompts[3]!.params.prompt as Array<{ type: string; text?: string }>)
+        .map((block) => block.text ?? '')
+        .join('\n');
+      expect(turn4Text).not.toContain('<cindy-directory-grants-update>');
+      agent.prompts[3]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await session.close();
+
+      // Constructor normalizes writableDirs, and setExtraDirs(sameDirs, null) when no libraryRoot was ever granted
+      // must remain a no-op (no spurious directory grant update or <cindy-library-native-read> injection).
+      const noLibAgent = createFakeAgent();
+      const { session: noLibSession } = await open(noLibAgent, {
+        cwd: workDir,
+        permissionMode: 'ask',
+        extraDirs: [workDir],
+        writableDirs: [` ${writeDir} `, writeDir, ''],
+      });
+      await noLibSession.send({ type: 'user', content: 'No-lib turn 1' });
+      await vi.waitFor(() => expect(noLibAgent.prompts).toHaveLength(1));
+      noLibAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await noLibSession.setWritableDirs([writeDir]);
+      await noLibSession.setExtraDirs([workDir], null);
+      await noLibSession.send({ type: 'user', content: 'No-lib turn 2' });
+      await vi.waitFor(() => expect(noLibAgent.prompts).toHaveLength(2));
+      const noLibTurn2 = (noLibAgent.prompts[1]!.params.prompt as Array<{ type: string; text?: string }>)
+        .map((block) => block.text ?? '')
+        .join('\n');
+      expect(noLibTurn2).not.toContain('<cindy-directory-grants-update>');
+      expect(noLibTurn2).not.toContain('<cindy-library-native-read>');
+      noLibAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await noLibSession.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('omits write-restriction guidance under bypassPermissions and syncs directory guidance across full-access toggles', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-bypass-dir-guidance-'));
+    try {
+      const workDir = join(root, 'workspace');
+      const refDir = join(root, 'refs');
+      const writeDir = join(root, 'writable');
+      const libRoot = join(root, 'library');
+      mkdirSync(workDir, { recursive: true });
+      mkdirSync(refDir, { recursive: true });
+      mkdirSync(writeDir, { recursive: true });
+      mkdirSync(libRoot, { recursive: true });
+
+      const promptTextAt = (agent: ReturnType<typeof createFakeAgent>, index: number): string =>
+        (agent.prompts[index]!.params.prompt as Array<{ type: string; text?: string }>)
+          .map((block) => block.text ?? '')
+          .join('\n');
+
+      // 1. Session opened directly in bypassPermissions: initial grants + mid-session revocations never forbid outside writes.
+      const fullAgent = createFakeAgent();
+      const { session: fullSession } = await open(fullAgent, {
+        cwd: workDir,
+        permissionMode: 'bypassPermissions',
+        extraDirs: [refDir, libRoot],
+        writableDirs: [writeDir],
+        libraryRoot: libRoot,
+      });
+
+      await fullSession.send({ type: 'user', content: 'Full turn 1' });
+      await vi.waitFor(() => expect(fullAgent.prompts).toHaveLength(1));
+      const fullTurn1 = promptTextAt(fullAgent, 0);
+      expect(fullTurn1).toContain('<cindy-extra-writable-directories>');
+      expect(fullTurn1).toContain(`- ${writeDir}`);
+      expect(fullTurn1).not.toContain('Stay inside those grants');
+      expect(fullTurn1).toContain('Full access is enabled');
+      fullAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await fullSession.setWritableDirs([]);
+      await fullSession.send({ type: 'user', content: 'Full turn 2' });
+      await vi.waitFor(() => expect(fullAgent.prompts).toHaveLength(2));
+      const fullTurn2 = promptTextAt(fullAgent, 1);
+      expect(fullTurn2).toContain('<cindy-directory-grants-update>');
+      expect(fullTurn2).toContain('<cindy-extra-reference-directories>');
+      expect(fullTurn2).not.toContain('do not write outside the task working directory');
+      expect(fullTurn2).not.toContain('stay within the task working directory');
+      expect(fullTurn2).toContain('Full access is enabled');
+      fullAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await fullSession.setExtraDirs([], null);
+      await fullSession.send({ type: 'user', content: 'Full turn 3' });
+      await vi.waitFor(() => expect(fullAgent.prompts).toHaveLength(3));
+      const fullTurn3 = promptTextAt(fullAgent, 2);
+      expect(fullTurn3).toContain('<cindy-directory-grants-update>');
+      expect(fullTurn3).not.toContain('stay within the task working directory');
+      expect(fullTurn3).not.toContain('do not write outside the task working directory');
+      expect(fullTurn3).toContain('Full access is enabled');
+      fullAgent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+      await fullSession.close();
+
+      // 2. Mid-session toggle: ask -> bypassPermissions lifts restriction; repeat is no-op; bypassPermissions -> ask restores it.
+      const toggleAgent = createFakeAgent();
+      const { session: toggleSession } = await open(toggleAgent, {
+        cwd: workDir,
+        permissionMode: 'ask',
+        extraDirs: [libRoot],
+        writableDirs: [],
+        libraryRoot: libRoot,
+      });
+
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 1' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(1));
+      toggleAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await toggleSession.setExtraDirs([refDir, libRoot], libRoot);
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 2' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(2));
+      const toggleTurn2 = promptTextAt(toggleAgent, 1);
+      expect(toggleTurn2).toContain('No extra writable directories are currently authorized; do not write outside the task working directory.');
+      toggleAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await toggleSession.setPermissionMode('bypassPermissions');
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 3' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(3));
+      const toggleTurn3 = promptTextAt(toggleAgent, 2);
+      expect(toggleTurn3).toContain('<cindy-directory-grants-update>');
+      expect(toggleTurn3).not.toContain('do not write outside the task working directory');
+      expect(toggleTurn3).toContain('Full access is enabled');
+      toggleAgent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await toggleSession.setPermissionMode('bypassPermissions');
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 4' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(4));
+      expect(promptTextAt(toggleAgent, 3)).not.toContain('<cindy-directory-grants-update>');
+      toggleAgent.prompts[3]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await toggleSession.setPermissionMode('ask');
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 5' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(5));
+      const toggleTurn5 = promptTextAt(toggleAgent, 4);
+      expect(toggleTurn5).toContain('<cindy-directory-grants-update>');
+      expect(toggleTurn5).toContain('No extra writable directories are currently authorized; do not write outside the task working directory.');
+      toggleAgent.prompts[4]!.settle.resolve({ stopReason: 'end_turn' });
+
+      // Non-bypass mode transitions (ask -> auto -> default) must not emit spurious directory grant updates.
+      await toggleSession.setPermissionMode('auto');
+      await toggleSession.setPermissionMode('default');
+      await toggleSession.send({ type: 'user', content: 'Toggle turn 6' });
+      await vi.waitFor(() => expect(toggleAgent.prompts).toHaveLength(6));
+      expect(promptTextAt(toggleAgent, 5)).not.toContain('<cindy-directory-grants-update>');
+      toggleAgent.prompts[5]!.settle.resolve({ stopReason: 'end_turn' });
+      await toggleSession.close();
+
+      // 3. Pre-Turn-1 toggle into bypassPermissions uses initial grants wording (not mid-session update) and does not repeat on Turn 2.
+      const preTurnAgent = createFakeAgent();
+      const { session: preTurnSession } = await open(preTurnAgent, {
+        cwd: workDir,
+        permissionMode: 'ask',
+        writableDirs: [writeDir],
+      });
+      await preTurnSession.setPermissionMode('bypassPermissions');
+      await preTurnSession.send({ type: 'user', content: 'Pre-turn 1' });
+      await vi.waitFor(() => expect(preTurnAgent.prompts).toHaveLength(1));
+      const preTurn1 = promptTextAt(preTurnAgent, 0);
+      expect(preTurn1).toContain('<cindy-extra-writable-directories>');
+      expect(preTurn1).toContain('Full access is enabled');
+      expect(preTurn1).not.toContain('<cindy-directory-grants-update>');
+      preTurnAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await preTurnSession.send({ type: 'user', content: 'Pre-turn 2' });
+      await vi.waitFor(() => expect(preTurnAgent.prompts).toHaveLength(2));
+      expect(promptTextAt(preTurnAgent, 1)).not.toContain('<cindy-directory-grants-update>');
+      preTurnAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await preTurnSession.close();
+
+      // 4. Compaction recovery must not swallow a pending or post-compaction permission-mode toggle.
+      const compactAgent = createFakeAgent();
+      const { session: compactSession } = await open(compactAgent, {
+        cwd: workDir,
+        permissionMode: 'ask',
+        extraDirs: [refDir],
+        briefing: 'Durable briefing.',
+        refreshDurableBriefing: async () => 'Refreshed durable briefing.',
+      });
+      await compactSession.send({ type: 'user', content: 'Compact turn 1' });
+      await vi.waitFor(() => expect(compactAgent.prompts).toHaveLength(1));
+      compactAgent.update({ sessionUpdate: 'context_compacted' });
+      compactAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await compactSession.setPermissionMode('bypassPermissions');
+
+      await compactSession.send({ type: 'user', content: 'Compact turn 2' });
+      await vi.waitFor(() => expect(compactAgent.prompts).toHaveLength(2));
+      const compactTurn2 = promptTextAt(compactAgent, 1);
+      expect(compactTurn2).toContain('<cindy-directory-grants-update>');
+      expect(compactTurn2).toContain('Full access is enabled');
+      expect(compactTurn2).toContain(`- ${refDir}`);
+      expect(compactTurn2).not.toContain('do not write outside the task working directory');
+      compactAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await compactSession.close();
+
+      // 5. Resumed session opened directly in bypassPermissions must not spuriously inject a directory update on its first prompt.
+      const resumedAgent = createFakeAgent({
+        agentCapabilities: { loadSession: true },
+        handlers: { 'session/load': () => ({}) },
+      });
+      const { session: resumedSession } = await open(resumedAgent, {
+        cwd: workDir,
+        resumeSessionId: 'old-bypass-session',
+        permissionMode: 'bypassPermissions',
+        extraDirs: [libRoot],
+        libraryRoot: libRoot,
+      });
+      await resumedSession.send({ type: 'user', content: 'Resumed turn 1' });
+      await vi.waitFor(() => expect(resumedAgent.prompts).toHaveLength(1));
+      expect(promptTextAt(resumedAgent, 0)).not.toContain('<cindy-directory-grants-update>');
+      resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await resumedSession.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } } },
+    { method: 'session/load', caps: { loadSession: true } },
+  ])('preserves explicit library revocation during $method', async ({ method, caps }) => {
+    for (const libraryRoot of [null, undefined]) {
+      const agent = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(agent, { resumeSessionId: 'old-library-session', libraryRoot });
+      try {
+        await session.setExtraDirs([], null);
+        await session.send({ type: 'user', content: 'Read the attachment' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const promptText = (agent.prompts[0]!.params.prompt as Array<{ text?: string }>)
+          .map((block) => block.text ?? '').join('\n');
+        expect(promptText).toContain('<cindy-library-native-read>');
+        expect(promptText).toContain(JSON.stringify({ libraryRoot: null }));
+        if (libraryRoot === null) expect(promptText).not.toContain('<cindy-directory-grants-update>');
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      } finally {
+        await session.close();
+      }
     }
   });
 
@@ -4988,10 +5544,9 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const writableDir = join(root, 'writable');
       mkdirSync(workDir);
       mkdirSync(writableDir);
-      const link = join(workDir, 'linked');
-      symlinkSync(writableDir, link);
-      const target = join(link, 'race.ts');
-      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const target = join(workDir, 'race.ts');
+      const resolvedTarget = join(writableDir, 'race.ts');
+      writeFileSync(resolvedTarget, 'initial\n');
       const agent = createFakeAgent({ configOptions: modeConfigOptions });
       const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
       const { session } = await open(agent, {
@@ -5007,7 +5562,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const realRealpath = fsPromises.realpath.bind(fsPromises);
       let revoked = false;
       const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
-        const resolved = await realRealpath(path, ...rest);
+        const resolved = await realRealpath(String(path) === target ? resolvedTarget : path, ...rest);
         if (String(path) === target && !revoked) {
           revoked = true;
           await session.setWritableDirs([]);

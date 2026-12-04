@@ -44,7 +44,8 @@
  * 对端走直连还是中转（同一生产入口，worker 的 `path` 消息与状态快照，日志是排查线上连接的唯一记录）：
  * Bug：2026-11-21 一份对比报告据日志写「电脑之间都经中转」，实际 8 台里 6 台直连：连接都是先经中转建立再换到直连，
  * 而日志只在建立和断开时记路径。可观察结果：快照里已连上的对端换了路径时记一行「moved from … to …」，来回跳动时
- * 在间隔内只记一次、间隔过后记下最后停在哪条路；建立与断开各记一行，没连上过的对端不记。
+ * 在间隔内只记一次、间隔过后记下最后停在哪条路，并写明快照看到了几次切换（2026-12-03：现场日志里相邻两行相隔 30 秒，
+ * 仅凭时间戳无法判断其中有几次往返）；建立与断开各记一行，没连上过的对端不记。
  * 现有覆盖缺口：路径日志此前没有测试。最小失败输入：对端经中转连上，快照先后报直连、中转、直连，再断开。
  */
 import { afterEach, expect, it, vi } from 'vitest';
@@ -544,9 +545,18 @@ parentPort.on('message', (m) => {
   expect(lines()).toHaveLength(2);
   now += 1;
   await post(status('relay'));
-  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay']);
+  // The line after the interval says how many moves it stands for (2026-12-03: read as 30 s on the relay, each time).
+  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay (3 moves seen in the last 0s)']);
+  now += 39;
+  await post(status('direct'), status('relay'));
+  expect(lines()).toHaveLength(3);
+  now += 1;
+  await post(status('relay'), status('relay'));
+  expect(lines().slice(3)).toEqual(['agent-net peer peer-a back on relay (2 moves seen in the last 0s)']);
+  now += 1;
+  await post(status('direct'));
   await post({ type: 'path', id: 'peer-a', path: null }, status(null));
-  expect(lines().slice(3)).toEqual(['agent-net peer peer-a disconnected']);
+  expect(lines().slice(4)).toEqual(['agent-net peer peer-a disconnected (1 move seen since the last path log)']);
   await post({ type: 'udp-rebound', reason: 'udp-blackhole' }, { type: 'udp-rebound', reason: 'bogus' });
   expect(infos).toContain('agent-net rebound UDP socket (reason=udp-blackhole)');
   expect(infos).toContain('agent-net rebound UDP socket (reason=unknown)');
@@ -657,4 +667,151 @@ parentPort.on('message', (m) => {
   socket.terminate();
   expect(sockets[2].close).toHaveBeenCalledWith(1000, 'client_close');
   expect(sockets[2].terminate).not.toHaveBeenCalled();
+});
+
+// Unit: AgentNetWorkerSocket.scopedPeerTarget caches verified delegation snapshots from the worker (both guest and host branches),
+// freezes them against in-place tampering, immediately rejects expired or clock-rolled-back delegations/executors,
+// and invalidates on revocation, generation update, or replaceClient.
+// Entry: AgentNetWorkerSocket.open + scopedPeerTarget + replaceClient; minimal failing input: worker delivers signed delegation then expires/rolls back/revokes/replaces it; tier: unit.
+it('caches and freezes verified delegations in scopedPeerTarget across guest and host branches while enforcing expiry, clock rollback, replaceClient, and revocation', async () => {
+  const { createDelegation, generateIdentity, issueCertificate, signature } = await import('@cindy/agent-net-relay');
+  const { delegationPayload } = await import('@cindy/agent-net-protocol');
+  const { providerShareGuestPeer, providerShareHostPeer } = await import('@cindy/device-link');
+
+  const now = Date.now();
+  const root = generateIdentity('root-ws');
+  const host = generateIdentity('host-ws');
+  const exec = generateIdentity('exec-ws');
+  const guest = generateIdentity('guest-ws');
+  const hostCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:ws-test', subject: 'ws-user', identity: host, role: 'owner', now, lifetimeMs: 600_000,
+  });
+  const execCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:ws-test', subject: 'ws-user', identity: exec, role: 'member', now, lifetimeMs: 600_000,
+  });
+  const buildDelegation = (generation: string, execExpiresAt: number, delExpiresAt: number, id?: string) => {
+    const base = createDelegation(host, hostCert, {
+      ...(id ? { id } : {}),
+      kind: 'provider-share', resourceId: 'share-ws', guest,
+      scope: { memberId: 'member-ws', guestSubject: 'guest-sub', memberVersion: 1 },
+      now, lifetimeMs: delExpiresAt - now,
+    });
+    const unsigned = { ...base, executors: [{ generation, certificate: execCert, expiresAt: execExpiresAt }] };
+    return { ...unsigned, signature: signature(host.signingPrivateKey, delegationPayload(unsigned)) };
+  };
+  const initial = buildDelegation('gen-1', now + 60_000, now + 120_000);
+  const rotated = buildDelegation('gen-2', now + 60_000, now + 120_000, initial.id);
+  const renewed = buildDelegation('gen-3', now + 90_000, now + 180_000);
+  const tampered = { ...initial, resourceId: 'share-tampered' };
+
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.on('message', (m) => {
+      if (m.type === 'init') {
+        parentPort.postMessage({ type: 'ready' });
+        return;
+      }
+      if (m.type === 'renew') {
+        parentPort.postMessage({ type: 'renewed', id: m.id });
+        return;
+      }
+      if (m.type === 'frame') {
+        const cmd = JSON.parse(m.frame);
+        if (cmd.type === 'push-delegations') {
+          parentPort.postMessage({ type: 'delegations', delegations: cmd.delegations });
+        }
+      }
+    });
+  `));
+  const guestClient = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: initial, rootPublicKey: root.signingKey,
+    identity: guest, certificate: hostCert,
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+  const guestSocket = await AgentNetWorkerSocket.open({
+    workerFile, client: guestClient, userId: 'ws-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => guestSocket.terminate());
+
+  const hostPeer = providerShareHostPeer('share-ws', host.deviceId);
+  const execPeer = providerShareHostPeer('share-ws', exec.deviceId);
+  const unrelatedPeer = providerShareHostPeer('share-other', host.deviceId);
+
+  const pushDelegations = async (sock: AgentNetWorkerSocket, delegations: unknown[]) => {
+    const arrived = once(sock, 'delegations');
+    sock.send(JSON.stringify({ type: 'push-delegations', delegations }));
+    await arrived;
+  };
+
+  // Guest branch: tampered delegation is rejected on arrival; valid delegation is accepted and frozen.
+  await pushDelegations(guestSocket, [tampered, initial]);
+  const hit1 = guestSocket.scopedPeerTarget(execPeer);
+  const hit2 = guestSocket.scopedPeerTarget(execPeer);
+  expect(hit1?.relayId).toBe(exec.deviceId);
+  expect(hit1?.delegation).toBe(hit2?.delegation);
+  expect(Object.isFrozen(hit1!.delegation)).toBe(true);
+  expect(Object.isFrozen(hit1!.delegation.executors![0])).toBe(true);
+  expect(() => { (hit1!.delegation as { resourceId: string }).resourceId = 'forged'; }).toThrow(TypeError);
+  expect(guestSocket.scopedPeerTarget(unrelatedPeer)).toBeNull();
+
+  // Clock rollback (< issuedAt - 30s), executor expiry, and delegation expiry all fail immediately.
+  const dateNowSpy = vi.spyOn(Date, 'now');
+  try {
+    dateNowSpy.mockReturnValue(initial.issuedAt - 30_001);
+    expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+
+    dateNowSpy.mockReturnValue(now + 60_000);
+    expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+    expect(guestSocket.scopedPeerTarget(hostPeer)?.relayId).toBe(host.deviceId);
+
+    dateNowSpy.mockReturnValue(now + 120_000);
+    expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+  } finally {
+    dateNowSpy.mockRestore();
+  }
+
+  // Generation switch immediately replaces cached delegation; replaceClient clears stale grant binding.
+  await pushDelegations(guestSocket, [rotated]);
+  expect(guestSocket.scopedPeerTarget(execPeer)?.delegation.executors?.[0]?.generation).toBe('gen-2');
+
+  await guestSocket.replaceClient({ ...guestClient, delegation: renewed } as unknown as AgentNetClient);
+  // Old delegation (initial.id) no longer matches renewed.id after replaceClient.
+  expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+  await pushDelegations(guestSocket, [renewed]);
+  expect(guestSocket.scopedPeerTarget(execPeer)?.delegation.executors?.[0]?.generation).toBe('gen-3');
+
+  await pushDelegations(guestSocket, []);
+  expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+  expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+
+  // Host branch (`client.delegation` undefined): verifies loop lookup, freeze, clock rollback, expiry, and revocation.
+  const hostClient = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: root.signingKey,
+    identity: host, certificate: hostCert,
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+  const hostSocket = await AgentNetWorkerSocket.open({
+    workerFile, client: hostClient, userId: 'ws-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => hostSocket.terminate());
+
+  const guestPeer = providerShareGuestPeer('share-ws', 'member-ws', guest.deviceId);
+  await pushDelegations(hostSocket, [initial]);
+  const hostHit = hostSocket.scopedPeerTarget(guestPeer);
+  expect(hostHit?.relayId).toBe('guest:' + initial.id);
+  expect(Object.isFrozen(hostHit!.delegation)).toBe(true);
+
+  const hostNowSpy = vi.spyOn(Date, 'now');
+  try {
+    hostNowSpy.mockReturnValue(initial.issuedAt - 30_001);
+    expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
+    hostNowSpy.mockReturnValue(initial.expiresAt);
+    expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
+  } finally {
+    hostNowSpy.mockRestore();
+  }
+  await pushDelegations(hostSocket, []);
+  expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
 });
