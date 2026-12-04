@@ -704,4 +704,46 @@ describe('pluginHarnessModelProxy', () => {
     const [res] = await Promise.all([pendingResPromise, proxy.close()]);
     expect(res.status).toBe(503);
   });
+
+  // 回归：上游 200 SSE 流中途断开/报错时必须销毁下游连接，不得用 res.end() 把半截流伪装成正常 EOF。
+  it('destroys downstream response instead of ending cleanly when upstream SSE stream errors mid-body', async () => {
+    let failStream!: () => void;
+    const proxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'xai',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://cli-chat-proxy.grok.com/v1',
+        upstreamModelId: 'grok-4.6',
+        resolveUpstreamHeaders: async () => ({ authorization: 'Bearer real-tok' }),
+      },
+      {
+        outboundFetch: async () => new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"delta":"part"}\n\n'));
+              failStream = () => controller.error(new Error('upstream connection reset'));
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      },
+    );
+
+    try {
+      const res = await fetch(`${proxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4.6', input: [] }),
+      });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const first = await reader.read();
+      expect(first.done).toBe(false);
+      expect(new TextDecoder().decode(first.value)).toContain('"delta":"part"');
+      failStream();
+      await expect(reader.read()).rejects.toThrow();
+    } finally {
+      await proxy.close();
+    }
+  });
 });

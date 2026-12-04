@@ -446,7 +446,8 @@ export async function openPluginHarnessModelProxy(
 
       const readable = Readable.fromWeb(upstreamRes.body as unknown as import('node:stream/web').ReadableStream);
       readable.on('error', () => {
-        if (!res.writableEnded && !res.destroyed) res.end();
+        // Destroy (never `res.end()`) so a mid-stream upstream reset is not disguised as clean EOF.
+        if (!res.writableEnded && !res.destroyed) res.destroy();
       });
       const abortReadable = () => {
         readable.destroy();
@@ -477,6 +478,8 @@ export async function openPluginHarnessModelProxy(
         sendJson(res, 502, {
           error: { message: error instanceof Error ? error.message : 'Upstream model request failed' },
         });
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.destroy();
       }
     } finally {
       res.off('close', abortOnResponseClose);
