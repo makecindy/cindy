@@ -179,6 +179,7 @@ import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
 import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
+import { effectiveControllerRevocationVersion } from './settings-store.js';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -1669,6 +1670,10 @@ const acceptedLinkControllers = new Map<string, {
   githubPluginOrigin: boolean;
   /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
   openKey?: string;
+  /** Cross-instance global revocation version observed when this ordinary link was admitted. */
+  admittedControlRevocationVersion?: number;
+  /** Cross-instance per-controller revocation version observed when this ordinary link was admitted. */
+  admittedDeviceRevocationVersion?: number;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -3751,6 +3756,75 @@ function forgetControllerInvokeState(deviceId: string): void {
   clearRemoteInvokeStateFor(deviceId);
 }
 
+/** Lists all currently tracked ordinary (non-scoped) controllers for cross-instance revocation sweeps. */
+function getTrackedControllerIds(): string[] {
+  const ids = new Set<string>([
+    ...acceptedLinkControllers.keys(),
+    ...subscriptions.getControllerIds(),
+    ...topicSubscriptionControllers,
+    ...reportedControllerNameByDevice.keys(),
+  ]);
+  return [...ids].filter((id) => !isScopedPeer(id));
+}
+
+/**
+ * Returns true if `deviceId` does not hold a fresh admitted link at or above the
+ * given global and per-controller revocation versions.
+ */
+function isControllerLinkBeforeRevocation(
+  deviceId: string,
+  minControlRevocationVersion: number,
+  minDeviceRevocationVersion: number,
+): boolean {
+  const link = acceptedLinkControllers.get(deviceId);
+  if (!link) return true;
+  return (
+    (link.admittedControlRevocationVersion ?? 0) < minControlRevocationVersion ||
+    (link.admittedDeviceRevocationVersion ?? 0) < minDeviceRevocationVersion
+  );
+}
+
+/**
+ * Drops only ordinary controllers whose admitted link predates a cross-instance
+ * revocation version, leaving links admitted after restore untouched.
+ */
+function dropControllersBeforeRevocation(
+  client: PeerLinks,
+  reason: 'toggle-off' | 'revoked',
+  minControlRevocationVersion: number,
+  minDeviceRevocationVersionFor?: (deviceId: string) => number,
+): string[] {
+  const dropped: string[] = [];
+  for (const dst of getTrackedControllerIds()) {
+    const minDeviceVersion = minDeviceRevocationVersionFor?.(dst) ?? 0;
+    if (!isControllerLinkBeforeRevocation(dst, minControlRevocationVersion, minDeviceVersion)) {
+      continue;
+    }
+    try {
+      client.closeLink(dst, reason, 'inbound');
+    } catch (err) {
+      log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+    }
+    clearReportedControllerName(dst);
+    forgetControllerInvokeState(dst);
+    purgeRevokedController(dst);
+    dropped.push(dst);
+  }
+  return dropped;
+}
+
+/** Checks whether an existing ordinary link was admitted before a persisted revocation. */
+function isExistingLinkStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+  const link = acceptedLinkControllers.get(src);
+  if (!link) return false;
+  const controlVer = settings.remoteControlRevocationVersion ?? 0;
+  const deviceVer = effectiveControllerRevocationVersion(settings, src);
+  return (
+    (link.admittedControlRevocationVersion ?? 0) < controlVer ||
+    (link.admittedDeviceRevocationVersion ?? 0) < deviceVer
+  );
+}
+
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
@@ -4003,8 +4077,9 @@ function handleLinkOpen(
     flushRemoteInvokeResultOutbox(src);
     return;
   }
+  const settings = readDeviceLinkSettings();
   // 第二道开关校验(server 已是第一道)
-  if (!readDeviceLinkSettings().remoteControlEnabled) {
+  if (!settings.remoteControlEnabled) {
     syncRemoteControlAccessGeneration();
     // server 正常不会转发到这里;真到了说明状态不一致,静默不 accept
     log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
@@ -4012,7 +4087,7 @@ function handleLinkOpen(
   }
   // 逐设备黑名单:已撤销访问权限的控制端,发 link-close('revoked') 给明确信号
   // (legacy openLink 仍会超时,但控制端据此 link-close 标记「已撤销」),不接受其 link-open。
-  if (isControllerRevoked(src)) {
+  if (settings.revokedControllers.includes(src)) {
     noteControllerAccessDenied(src);
     // 清理必须每次都做:限频只挡 closeLink/日志,不能把 purge 也吞掉。
     // 否则短暂解禁再撤权时,restore 窗口里装上的订阅会在 throttle 内继续收 push。
@@ -4025,6 +4100,18 @@ function handleLinkOpen(
       client.closeLink(src, 'revoked', 'inbound');
     }
     return;
+  }
+  const admittedControlRevocationVersion = settings.remoteControlRevocationVersion ?? 0;
+  const admittedDeviceRevocationVersion = effectiveControllerRevocationVersion(settings, src);
+  // Sync in-memory access generations against persisted cross-instance revocation versions
+  // before admitting the restored link so pre-revocation queued work is fenced immediately.
+  syncRemoteControlAccessGeneration();
+  noteControllerAccessAllowed(src);
+  if (isExistingLinkStaleForSettings(src, settings)) {
+    // Retire stale pre-revocation state for this peer before accepting its fresh link,
+    // without calling client.closeLink(src) so the new inbound offer remains intact.
+    forgetControllerInvokeState(src);
+    purgeRevokedController(src, true);
   }
   const name = resolveControllerName(src, payload?.controllerName) ?? src.slice(0, 8);
   // 老控制端无 subscribe 能力:link-open 视作订阅 legacy '*'(全量转发 + 横幅),向后兼容。
@@ -4071,7 +4158,11 @@ function handleLinkOpen(
   }
   markControllerLinkActive(client, src, capabilities);
   const link = acceptedLinkControllers.get(src);
-  if (link) link.openKey = openKey;
+  if (link) {
+    link.openKey = openKey;
+    link.admittedControlRevocationVersion = admittedControlRevocationVersion;
+    link.admittedDeviceRevocationVersion = admittedDeviceRevocationVersion;
+  }
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -4483,17 +4574,27 @@ function currentRemoteInvokeAdmissionFailure(src: string): InvokeResultPayload |
     return providerShareInvokeAccessFailure(src);
   }
   if (isSharedTaskPeer(src)) return captureSharedTaskPeer(src) ? null : sharedTaskAccessFailure(src);
-  if (!readDeviceLinkSettings().remoteControlEnabled) {
+  const settings = readDeviceLinkSettings();
+  if (!settings.remoteControlEnabled) {
     // This real admission is the first local observation of an external close.
     // End retained continuity before the denial leaves, even if the controller
     // never receives a link-close.
     syncRemoteControlAccessGeneration();
     return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
   }
-  if (isControllerRevoked(src)) {
+  if (settings.revokedControllers.includes(src)) {
     noteControllerAccessDenied(src);
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
+  if (isExistingLinkStaleForSettings(src, settings)) {
+    syncRemoteControlAccessGeneration();
+    noteControllerAccessAllowed(src);
+    forgetControllerInvokeState(src);
+    purgeRevokedController(src);
+    try { activeClient?.closeLink(src, 'revoked', 'inbound'); } catch { /* ignore */ }
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  }
+  syncRemoteControlAccessGeneration();
   noteControllerAccessAllowed(src);
   return null;
 }
@@ -5509,17 +5610,29 @@ function handleSubscriptionFrame(
       return sharedTaskAccessFailure(src, sharedTask);
     }
   }
+  const settings = readDeviceLinkSettings();
   // 被控开关(server 已 gate invoke,这里二次兜底)
-  if (!isSharedTaskPeer(src) && !readDeviceLinkSettings().remoteControlEnabled) {
+  if (!isSharedTaskPeer(src) && !settings.remoteControlEnabled) {
     syncRemoteControlAccessGeneration();
     return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
   }
   // 逐设备黑名单:已撤销 → 拒绝订阅(控制端据此 ACCESS_REVOKED 标记「已撤销」+ 移除该设备)。
-  if (isControllerRevoked(src)) {
+  if (settings.revokedControllers.includes(src)) {
     if (!isSharedTaskPeer(src)) noteControllerAccessDenied(src);
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
-  if (!isSharedTaskPeer(src)) noteControllerAccessAllowed(src);
+  if (!isSharedTaskPeer(src) && isExistingLinkStaleForSettings(src, settings)) {
+    syncRemoteControlAccessGeneration();
+    noteControllerAccessAllowed(src);
+    forgetControllerInvokeState(src);
+    purgeRevokedController(src);
+    try { activeClient?.closeLink(src, 'revoked', 'inbound'); } catch { /* ignore */ }
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  }
+  if (!isSharedTaskPeer(src)) {
+    syncRemoteControlAccessGeneration();
+    noteControllerAccessAllowed(src);
+  }
   const arg = (payload.args ?? [])[0];
   const o =
     arg && typeof arg === 'object'
@@ -7131,6 +7244,9 @@ return {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateController,
   deactivateAllControllers,
   handleControllerOffline,

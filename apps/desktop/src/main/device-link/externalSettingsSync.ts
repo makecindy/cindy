@@ -1,0 +1,249 @@
+import type { PeerLinks } from '@cindy/agent-net';
+import {
+  effectiveControllerRevocationVersion,
+  type DeviceLinkSettings,
+} from './settings-store.js';
+
+export interface AppliedExternalSettingsSnapshot {
+  remoteControlEnabled: boolean;
+  remoteDesktopEnabled: boolean;
+  revokedControllers: string[];
+  remoteControlRevocationVersion: number;
+  controllerRevocationFloor: number;
+  controllerRevocationVersions: Record<string, number>;
+}
+
+export interface ExternalSettingsPollerClient {
+  sendPresence(patch: {
+    remoteControlEnabled?: boolean;
+    remoteDesktopEnabled?: boolean;
+  }): void;
+  closeLink(
+    dst: string,
+    reason: 'toggle-off' | 'revoked',
+    direction: 'inbound',
+  ): void;
+}
+
+export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPollerClient & PeerLinks> {
+  isOwner: () => boolean;
+  getClient: () => TClient | null;
+  readDeviceLinkSettings: () => Pick<
+    DeviceLinkSettings,
+    | 'remoteControlEnabled'
+    | 'remoteDesktopEnabled'
+    | 'revokedControllers'
+    | 'remoteControlRevocationVersion'
+    | 'controllerRevocationFloor'
+    | 'controllerRevocationVersions'
+  >;
+  syncRemoteControlAccessGeneration: () => number;
+  syncDeviceAccessGeneration: (deviceId: string) => number;
+  bumpDeviceAccessGeneration: (deviceId: string) => number;
+  noteControllerAccessAllowed: (deviceId: string) => void;
+  getTrackedControllerIds: () => string[];
+  isControllerLinkBeforeRevocation: (
+    deviceId: string,
+    minControlRevocationVersion: number,
+    minDeviceRevocationVersion: number,
+  ) => boolean;
+  dropAllControllers: (client: TClient, reason: 'toggle-off') => void;
+  dropControllersBeforeRevocation: (
+    client: TClient,
+    reason: 'toggle-off' | 'revoked',
+    minControlRevocationVersion: number,
+    minDeviceRevocationVersionFor?: (deviceId: string) => number,
+  ) => string[];
+  forgetControllerInvokeState: (deviceId: string) => void;
+  handleControllerOffline: (deviceId: string) => void;
+  purgeRevokedController: (deviceId: string) => void;
+  onControllerGone?: (deviceId: string) => void;
+  invalidatePluginSync?: (deviceId: string) => void;
+  broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
+  onTaskActivityShareChanged?: () => void;
+  formatDeviceRef?: (deviceId: string) => string;
+  log?: { info: (msg: string) => void; warn: (msg: string) => void };
+}
+
+function captureSnapshot(
+  settings: ReturnType<ExternalSettingsPollerDeps<never>['readDeviceLinkSettings']>,
+): AppliedExternalSettingsSnapshot {
+  return {
+    remoteControlEnabled: settings.remoteControlEnabled,
+    remoteDesktopEnabled: settings.remoteDesktopEnabled,
+    revokedControllers: [...settings.revokedControllers],
+    remoteControlRevocationVersion: settings.remoteControlRevocationVersion ?? 0,
+    controllerRevocationFloor: settings.controllerRevocationFloor ?? 0,
+    controllerRevocationVersions: { ...(settings.controllerRevocationVersions ?? {}) },
+  };
+}
+
+/**
+ * Owner-side external settings synchronizer shared by desktop runtime and unit tests.
+ *
+ * Uses persisted monotonic revocation versions to catch cross-instance disable->re-enable
+ * and revoke->restore cycles that occurred between polls, while checking each link's
+ * admitted revocation version so fresh connections established after restore are never
+ * torn down by a delayed poll.
+ */
+export function createExternalSettingsPoller<TClient extends ExternalSettingsPollerClient & PeerLinks>(
+  deps: ExternalSettingsPollerDeps<TClient>,
+) {
+  let appliedSnapshot: AppliedExternalSettingsSnapshot | null = null;
+  const ref = deps.formatDeviceRef ?? ((id: string) => id);
+
+  function reset(): void {
+    appliedSnapshot = null;
+  }
+
+  function refreshBaseline(): void {
+    if (!deps.isOwner()) {
+      appliedSnapshot = null;
+      return;
+    }
+    appliedSnapshot = captureSnapshot(deps.readDeviceLinkSettings());
+  }
+
+  function setRemoteDesktopEnabledBaseline(enabled: boolean): void {
+    if (appliedSnapshot) {
+      appliedSnapshot = { ...appliedSnapshot, remoteDesktopEnabled: enabled };
+    }
+  }
+
+  function poll(): void {
+    const client = deps.getClient();
+    if (!client || !deps.isOwner()) return;
+    const prev = appliedSnapshot;
+    const current = captureSnapshot(deps.readDeviceLinkSettings());
+    appliedSnapshot = current;
+
+    // Apply the same permission boundary for an external settings write before
+    // any link teardown below, so a lost close frame cannot leave stale work
+    // running inside a previous permission generation.
+    deps.syncRemoteControlAccessGeneration();
+    if (!prev) return;
+
+    if (prev.remoteControlEnabled !== current.remoteControlEnabled) {
+      deps.broadcastControlEnabledChanged?.(current.remoteControlEnabled);
+      client.sendPresence({
+        remoteControlEnabled: current.remoteControlEnabled,
+        ...(prev.remoteDesktopEnabled !== current.remoteDesktopEnabled
+          ? { remoteDesktopEnabled: current.remoteDesktopEnabled }
+          : {}),
+      });
+      if (!current.remoteControlEnabled) deps.dropAllControllers(client, 'toggle-off');
+      deps.onTaskActivityShareChanged?.();
+      deps.log?.info(
+        `remote control ${current.remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+      );
+    } else if (current.remoteControlRevocationVersion > prev.remoteControlRevocationVersion) {
+      // Another instance toggled remote control off and back on before this poll saw `false`.
+      // Drop ONLY controllers whose admitted link predates the revocation version, preserving
+      // any fresh connections already admitted under the restored authorization.
+      const dropped = deps.dropControllersBeforeRevocation(
+        client,
+        'toggle-off',
+        current.remoteControlRevocationVersion,
+      );
+      for (const deviceId of dropped) {
+        deps.invalidatePluginSync?.(deviceId);
+        deps.handleControllerOffline(deviceId);
+        deps.onControllerGone?.(deviceId);
+      }
+      client.sendPresence({
+        remoteControlEnabled: current.remoteControlEnabled,
+        ...(prev.remoteDesktopEnabled !== current.remoteDesktopEnabled
+          ? { remoteDesktopEnabled: current.remoteDesktopEnabled }
+          : {}),
+      });
+      deps.onTaskActivityShareChanged?.();
+      deps.log?.info(
+        `remote control revoked and re-enabled externally; dropped ${dropped.length} stale controller link(s)`,
+      );
+    } else if (prev.remoteDesktopEnabled !== current.remoteDesktopEnabled) {
+      client.sendPresence({ remoteDesktopEnabled: current.remoteDesktopEnabled });
+      deps.log?.info(
+        `remote desktop ${current.remoteDesktopEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+      );
+    }
+
+    const newlyRevoked = current.revokedControllers.filter(
+      (id) => !prev.revokedControllers.includes(id),
+    );
+    for (const deviceId of newlyRevoked) {
+      deps.invalidatePluginSync?.(deviceId);
+      deps.bumpDeviceAccessGeneration(deviceId);
+      try {
+        client.closeLink(deviceId, 'revoked', 'inbound');
+      } catch (err) {
+        deps.log?.warn(
+          `closeLink failed while applying external revoke for ${ref(deviceId)}: ${String(err)}`,
+        );
+      }
+      deps.forgetControllerInvokeState(deviceId);
+      deps.handleControllerOffline(deviceId);
+      deps.onControllerGone?.(deviceId);
+      deps.purgeRevokedController(deviceId);
+      deps.log?.info(`access revoked for controller ${ref(deviceId)} (external settings change)`);
+    }
+
+    const candidateDeviceIds = new Set<string>([
+      ...Object.keys(current.controllerRevocationVersions),
+      ...deps.getTrackedControllerIds(),
+    ]);
+    let droppedStaleRestoredCount = 0;
+    for (const deviceId of candidateDeviceIds) {
+      if (current.revokedControllers.includes(deviceId)) continue;
+      const currentVersion = effectiveControllerRevocationVersion(current, deviceId);
+      const prevVersion = effectiveControllerRevocationVersion(prev, deviceId);
+      if (currentVersion <= prevVersion) continue;
+
+      // Sync the observed revocation version without double-bumping a fresh post-restore grant.
+      deps.syncDeviceAccessGeneration(deviceId);
+      if (
+        !deps.isControllerLinkBeforeRevocation(
+          deviceId,
+          current.remoteControlRevocationVersion,
+          currentVersion,
+        )
+      ) {
+        // A fresh link was already admitted at or above this revocation version; keep it intact.
+        continue;
+      }
+
+      droppedStaleRestoredCount += 1;
+      deps.invalidatePluginSync?.(deviceId);
+      try {
+        client.closeLink(deviceId, 'revoked', 'inbound');
+      } catch (err) {
+        deps.log?.warn(
+          `closeLink failed while applying external revoke/restore for ${ref(deviceId)}: ${String(err)}`,
+        );
+      }
+      deps.forgetControllerInvokeState(deviceId);
+      deps.handleControllerOffline(deviceId);
+      deps.onControllerGone?.(deviceId);
+      deps.purgeRevokedController(deviceId);
+      deps.noteControllerAccessAllowed(deviceId);
+      deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
+    }
+
+    const restored = prev.revokedControllers.filter(
+      (id) => !current.revokedControllers.includes(id),
+    );
+    if (restored.length > 0 || droppedStaleRestoredCount > 0) {
+      for (const deviceId of restored) deps.noteControllerAccessAllowed(deviceId);
+      client.sendPresence({ remoteControlEnabled: current.remoteControlEnabled });
+      if (restored.length > 0) {
+        deps.log?.info(`access restored for ${restored.length} controller(s) (external settings change)`);
+      }
+    }
+  }
+
+  return {
+    reset,
+    refreshBaseline,
+    setRemoteDesktopEnabledBaseline,
+    poll,
+  };
+}

@@ -29,6 +29,7 @@ import {
   type MacOsHelperProcess,
 } from '../index';
 import { createInboundDispatch } from '../../device-link/dispatch';
+import { createExternalSettingsPoller } from '../../device-link/externalSettingsSync';
 import { createRemoteControlAccess } from '../../device-link/remoteControlAccessCore';
 import { createDeviceLinkSettingsStore } from '../../device-link/settings-store';
 
@@ -2461,6 +2462,456 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const freshPeerADestroy = await handleRemoteHolder('peer-a', { op: 'destroy' });
       expect(freshPeerADestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
       expect(h.destroySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  function createFakePeerLinksClient() {
+    let frameListener: ((env: Record<string, unknown>) => void) | null = null;
+    const linkGenerations = new Map<string, number>();
+    const sendLinkAccept = vi.fn((dst: string) => {
+      linkGenerations.set(dst, (linkGenerations.get(dst) ?? 0) + 1);
+      return false;
+    });
+    const closeLink = vi.fn();
+    const sendPresence = vi.fn();
+    const client = {
+      onFrame: (cb: (env: Record<string, unknown>) => void) => {
+        frameListener = cb;
+        return () => {
+          if (frameListener === cb) frameListener = null;
+        };
+      },
+      onInboundPeerReleased: () => () => undefined,
+      onPeerSendProgress: () => () => undefined,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: (peer: string) => linkGenerations.get(peer) ?? 0,
+      sendLinkAccept,
+      closeLink,
+      sendPresence,
+      sendInvokeResult: vi.fn(),
+      sendPush: vi.fn(),
+      isPeerConnected: () => true,
+      emitFrame: (env: Record<string, unknown>) => {
+        frameListener?.(env);
+      },
+    };
+    return { client, sendLinkAccept, closeLink, sendPresence };
+  }
+
+  function createHolderDispatchAndPoller(
+    storeHolder: ReturnType<typeof createDeviceLinkSettingsStore>,
+    accessHolder: ReturnType<typeof createRemoteControlAccess>,
+    handleRemoteHolder: ReturnType<typeof createAiVirtualDisplayRemoteHandler>,
+  ) {
+    const fake = createFakePeerLinksClient();
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      executeTaskTags: vi.fn(async () => ({ ok: true, tags: [] })) as never,
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestAiVirtualDisplay: handleRemoteHolder,
+      readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      noteControllerAccessAllowed: accessHolder.noteControllerAccessAllowed,
+      noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      syncRemoteControlAccessGeneration: accessHolder.syncRemoteControlAccessGeneration,
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: async (_ch, value) => value,
+      projectRemoteBotPush: async (_ch, p) => p,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => {
+        throw new Error('denied');
+      },
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' },
+      }),
+      MAX_SHARED_TASK_TOPICS: 4,
+      refreshSharedTaskPeer: vi.fn(async () => undefined),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: vi.fn(async () => ({
+        topics: [],
+        verified: new Set<string>(),
+        isFresh: () => true,
+      })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        register: vi.fn(),
+        unregister: vi.fn(),
+        tapBroadcast: vi.fn(),
+        emit: vi.fn(),
+        setListener: vi.fn(),
+        isInstalled: () => false,
+        installBroadcastTap: vi.fn(),
+      } as never,
+      RECOVERY_CHECKPOINT_MARKER: '\n\n[CINDY_RECOVERY_CHECKPOINT v1]',
+      sanitizeBotAuthorizationMetaForRemote: (v) => v,
+      projectInteractionDismissedForRemote: (v) => v,
+      projectInteractionRequestForRemote: (v) => v,
+      remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'denied' }),
+    });
+    const unwire = dispatch.wireInboundDispatch(fake.client as never);
+    const poller = createExternalSettingsPoller({
+      isOwner: () => true,
+      getClient: () => fake.client as never,
+      readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      syncRemoteControlAccessGeneration: accessHolder.syncRemoteControlAccessGeneration,
+      syncDeviceAccessGeneration: accessHolder.deviceAccessGeneration,
+      bumpDeviceAccessGeneration: accessHolder.bumpDeviceAccessGeneration,
+      noteControllerAccessAllowed: accessHolder.noteControllerAccessAllowed,
+      getTrackedControllerIds: dispatch.getTrackedControllerIds,
+      isControllerLinkBeforeRevocation: dispatch.isControllerLinkBeforeRevocation,
+      dropAllControllers: dispatch.dropAllControllers,
+      dropControllersBeforeRevocation: dispatch.dropControllersBeforeRevocation,
+      forgetControllerInvokeState: dispatch.forgetControllerInvokeState,
+      handleControllerOffline: dispatch.handleControllerOffline,
+      purgeRevokedController: dispatch.purgeRevokedController,
+    });
+    return { ...fake, dispatch, poller, unwire };
+  }
+
+  /**
+   * Real link-admission + owner-poll regression (tier: unit).
+   * Verifies that a delayed owner poll after an external global off->on toggle drops only
+   * pre-revocation links and fences pre-revocation queued work, while preserving a newly
+   * admitted link established after restore.
+   */
+  it('preserves a newly restored link on owner poll after global external off->on while dropping stale links and fencing old work', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-link-global-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+      const { client, dispatch, poller, closeLink, sendLinkAccept, unwire } =
+        createHolderDispatchAndPoller(storeHolder, accessHolder, handleRemoteHolder);
+
+      try {
+        poller.refreshBaseline();
+        // Admit peer-old before the external global toggle.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-old', id: 'open-old-1', payload: {} });
+        expect(sendLinkAccept).toHaveBeenCalledWith('peer-old', 'open-old-1', expect.any(Object));
+        expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-old');
+
+        const createHold = h.holdNextCreate();
+        const createPromise = h.service.create({ width: 1280, height: 800 });
+        await createHold.entered;
+
+        const staleOldWorkPromise = dispatch.runInvoke('peer-old', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'route-window', target: 'window', pid: 1001 }],
+        });
+
+        // External instance disables and immediately re-enables remote control.
+        await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
+        await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+        // Before the owner poll runs, peer-new connects under the restored authorization.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-new', id: 'open-new-1', payload: {} });
+        expect(sendLinkAccept).toHaveBeenCalledWith('peer-new', 'open-new-1', expect.any(Object));
+        expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-new');
+
+        // Delayed owner poll runs now: must close peer-old, but MUST NOT close peer-new!
+        poller.poll();
+        expect(closeLink).toHaveBeenCalledWith('peer-old', 'toggle-off', 'inbound');
+        expect(closeLink).not.toHaveBeenCalledWith('peer-new', expect.anything(), expect.anything());
+        const remainingIds = dispatch.getActiveControllers().map((c) => c.deviceId);
+        expect(remainingIds).toContain('peer-new');
+        expect(remainingIds).not.toContain('peer-old');
+
+        createHold.release();
+        const [created, staleOldWork] = await Promise.all([createPromise, staleOldWorkPromise]);
+        expect(created.created).toBe(true);
+        expect(staleOldWork).toMatchObject({
+          ok: true,
+          result: { ok: false, errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED' },
+        });
+        expect(h.routeWindowSpy).not.toHaveBeenCalled();
+
+        // peer-new continues working over its restored connection without needing another reconnect.
+        const freshWork = await dispatch.runInvoke('peer-new', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'route-window', target: 'window', pid: 1002 }],
+        });
+        expect(freshWork).toMatchObject({
+          ok: true,
+          result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
+        });
+        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+          pid: 1002,
+          windowId: undefined,
+          title: undefined,
+        });
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a restored peer link and unaffected neighbors on owner poll after per-device external revoke->restore while dropping stale un-reopened links', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-link-peer-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+      const { client, dispatch, poller, closeLink, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        handleRemoteHolder,
+      );
+
+      try {
+        poller.refreshBaseline();
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-1', payload: {} });
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-b', id: 'open-b-1', payload: {} });
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-c', id: 'open-c-1', payload: {} });
+
+        const createHold = h.holdNextCreate();
+        const createPromise = h.service.create({ width: 1280, height: 800 });
+        await createHold.entered;
+
+        const stalePeerAWorkPromise = dispatch.runInvoke('peer-a', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'route-window', target: 'window', pid: 2001 }],
+        });
+        const neighborPeerBWorkPromise = dispatch.runInvoke('peer-b', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'route-window', target: 'window', pid: 2002 }],
+        });
+
+        // External instance revokes and immediately restores both peer-a and peer-c (peer-b untouched).
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [
+          ...ids,
+          'peer-a',
+          'peer-c',
+        ]);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-a' && id !== 'peer-c'),
+        );
+
+        // Before the owner poll runs, peer-a establishes a fresh restored link; peer-c does NOT.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-2', payload: {} });
+
+        // Owner poll runs: must drop stale peer-c, and MUST keep restored peer-a & neighbor peer-b alive.
+        poller.poll();
+        expect(closeLink).toHaveBeenCalledWith('peer-c', 'revoked', 'inbound');
+        expect(closeLink).not.toHaveBeenCalledWith('peer-a', expect.anything(), expect.anything());
+        expect(closeLink).not.toHaveBeenCalledWith('peer-b', expect.anything(), expect.anything());
+        const remainingIds = dispatch.getActiveControllers().map((c) => c.deviceId);
+        expect(remainingIds).toContain('peer-a');
+        expect(remainingIds).toContain('peer-b');
+        expect(remainingIds).not.toContain('peer-c');
+
+        createHold.release();
+        const [created, stalePeerAWork, neighborPeerBWork] = await Promise.all([
+          createPromise,
+          stalePeerAWorkPromise,
+          neighborPeerBWorkPromise,
+        ]);
+        expect(created.created).toBe(true);
+        expect(stalePeerAWork).toMatchObject({
+          ok: true,
+          result: { ok: false, errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED' },
+        });
+        expect(neighborPeerBWork).toMatchObject({
+          ok: true,
+          result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
+        });
+        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+          pid: 2002,
+          windowId: undefined,
+          title: undefined,
+        });
+
+        // Restored peer-a's fresh request over its newly admitted link succeeds.
+        const freshPeerAWork = await dispatch.runInvoke('peer-a', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'route-window', target: 'window', pid: 2003 }],
+        });
+        expect(freshPeerAWork).toMatchObject({
+          ok: true,
+          result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
+        });
+        expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
+          pid: 2003,
+          windowId: undefined,
+          title: undefined,
+        });
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Small-capacity history compaction regression (tier: unit).
+   * Verifies that evicting per-controller revocation entries advances `controllerRevocationFloor`
+   * (conservatively fencing pre-compaction unverifiable grants) and that subsequent revocations
+   * of an evicted device receive strictly higher versions from `controllerRevocationSeq`.
+   */
+  it('allocates strictly monotonic versions and fences pre-compaction grants after small-capacity eviction', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        maxControllerRevocationVersions: 2,
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        maxControllerRevocationVersions: 2,
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      // Cycle 1: peer-a enqueues work before compaction, then is revoked, restored, and evicted.
+      const createHold1 = h.holdNextCreate();
+      const createPromise1 = h.service.create({ width: 1280, height: 800 });
+      await createHold1.entered;
+
+      const preCompactionPromise = handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 3001,
+      });
+
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-a'),
+      );
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-b']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-c']);
+
+      const afterCompaction = storeHolder.readDeviceLinkSettings();
+      expect(afterCompaction.controllerRevocationVersions).toEqual({ 'peer-b': 2, 'peer-c': 3 });
+      expect(afterCompaction.controllerRevocationFloor).toBe(1);
+      expect(afterCompaction.controllerRevocationSeq).toBe(3);
+
+      createHold1.release();
+      const [, preCompactionResult] = await Promise.all([createPromise1, preCompactionPromise]);
+      expect(preCompactionResult).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(h.routeWindowSpy).not.toHaveBeenCalled();
+
+      // Fresh request after compaction observes the raised floor and succeeds.
+      const postCompactionFresh = await handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 3002,
+      });
+      expect(postCompactionFresh).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+
+      // Cycle 2: peer-a (previously evicted!) is revoked again -> receives monotonic seq=4 (never 1).
+      await h.service.destroy();
+      const createHold2 = h.holdNextCreate();
+      const createPromise2 = h.service.create({ width: 1280, height: 800 });
+      await createHold2.entered;
+
+      const staleAfterEvictPromise = handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 3003,
+      });
+
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-a'),
+      );
+
+      const afterReRevoke = storeHolder.readDeviceLinkSettings();
+      expect(afterReRevoke.controllerRevocationVersions).toEqual({ 'peer-c': 3, 'peer-a': 4 });
+      expect(afterReRevoke.controllerRevocationFloor).toBe(2);
+      expect(afterReRevoke.controllerRevocationSeq).toBe(4);
+
+      createHold2.release();
+      const [, staleAfterEvictResult] = await Promise.all([createPromise2, staleAfterEvictPromise]);
+      expect(staleAfterEvictResult).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(h.routeWindowSpy).toHaveBeenCalledTimes(1); // still only pid 3002
+
+      // Fresh request after second restore succeeds cleanly.
+      const freshAfterSecondRestore = await handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 3004,
+      });
+      expect(freshAfterSecondRestore).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+      expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
+        pid: 3004,
+        windowId: undefined,
+        title: undefined,
+      });
     } finally {
       await fs.rm(sharedDir, { recursive: true, force: true });
     }

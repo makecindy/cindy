@@ -10,6 +10,7 @@
  * fresh restart never inherits stale in-memory state.
  */
 import type { readDeviceLinkSettings } from './settings-store.desktop.js';
+import { effectiveControllerRevocationVersion } from './settings-store.js';
 
 
 export type RemoteControlAccessScope = 'all' | { deviceId: string };
@@ -62,7 +63,7 @@ function observe(): boolean {
  */
 function observeDevice(deviceId: string): number {
   if (!deviceId) return 0;
-  const persisted = readDeviceLinkSettings().controllerRevocationVersions?.[deviceId] ?? 0;
+  const persisted = effectiveControllerRevocationVersion(readDeviceLinkSettings(), deviceId);
   const prev = observedDeviceRevocationVersions.get(deviceId);
   if (prev === undefined) {
     if (observedDeviceRevocationVersions.size >= DEVICE_GENERATION_LIMIT) {
@@ -133,7 +134,7 @@ function isControllerAccessAllowed(deviceId: string): boolean {
  */
 function bumpDeviceAccessGeneration(deviceId: string): number {
   if (!deviceId) return 0;
-  const persisted = readDeviceLinkSettings().controllerRevocationVersions?.[deviceId] ?? 0;
+  const persisted = effectiveControllerRevocationVersion(readDeviceLinkSettings(), deviceId);
   if (
     observedDeviceRevocationVersions.size >= DEVICE_GENERATION_LIMIT &&
     !observedDeviceRevocationVersions.has(deviceId)
@@ -175,6 +176,9 @@ function noteControllerAccessDenied(deviceId: string): void {
 
 function noteControllerAccessAllowed(deviceId: string): void {
   observedRevoked.delete(deviceId);
+  // Absorb any persisted cross-instance revocation version on admission so
+  // pre-revocation work is fenced before the newly restored grant begins.
+  observeDevice(deviceId);
 }
 
 function onRemoteControlAccessChanged(listener: Listener): () => void {
