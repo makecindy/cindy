@@ -15,6 +15,18 @@ export default {
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
     await dialog.waitFor();
+    // DESIGN.md §4: a theme overriding the dialog roles must be reflected
+    // in both titles and descriptions, even when the default colors match.
+    const headerColors = await dialog.getByRole('heading').evaluate((heading) => {
+      const header = heading.parentElement;
+      header.style.setProperty('--confirm-title', 'rgb(12, 34, 56)');
+      header.style.setProperty('--confirm-desc', 'rgb(65, 43, 21)');
+      const colors = [getComputedStyle(heading).color, getComputedStyle(heading.nextElementSibling).color];
+      header.style.removeProperty('--confirm-title');
+      header.style.removeProperty('--confirm-desc');
+      return colors;
+    });
+    assert.deepEqual(headerColors, ['rgb(12, 34, 56)', 'rgb(65, 43, 21)']);
     if (ui.case === 'company') {
       await dialog.getByRole('radio', { name: await ui.t('billing.orders.invoice.selfService.companyTab'), exact: true }).click();
       assert.equal(await dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.sendAction'), exact: true }).count(), 1);

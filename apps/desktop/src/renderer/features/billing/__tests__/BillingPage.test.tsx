@@ -4064,6 +4064,22 @@ describe('BillingPage order history', () => {
     return listPaymentHistory;
   };
 
+  const requestedInvoice = (sourceId: string): BillingTaxInvoice => ({
+    id: 'inv_1',
+    sourceType: 'CREDIT_TOPUP',
+    sourceId,
+    status: 'REQUESTED',
+    titleType: 'personal',
+    title: 'Existing invoice title',
+    deliveryEmail: 'user@example.com',
+    amount: '33',
+    currency: 'cny',
+    invoiceNumber: null,
+    issuedAt: null,
+    createdAt: '2026-08-01T14:00:00.000Z',
+    updatedAt: '2026-08-01T14:00:00.000Z',
+  });
+
   const openBillingRequest = async (kind: 'invoice' | 'refund') => {
     fireEvent.click(await screen.findByRole('button', { name: `billing.orders.${kind}.action` }));
   };
@@ -4257,21 +4273,7 @@ describe('BillingPage order history', () => {
     const history = install([order()]);
     const [first] = (await history()).records;
     history.mockClear();
-    const invoice: BillingTaxInvoice = {
-      id: 'inv_1',
-      sourceType: 'CREDIT_TOPUP',
-      sourceId: first.sourceId,
-      status: 'REQUESTED',
-      titleType: 'personal',
-      title: 'Invoice title',
-      deliveryEmail: 'user@example.com',
-      amount: '33',
-      currency: 'cny',
-      invoiceNumber: null,
-      issuedAt: null,
-      createdAt: '2026-08-01T14:00:00.000Z',
-      updatedAt: '2026-08-01T14:00:00.000Z',
-    };
+    const invoice = requestedInvoice(first.sourceId);
     const withdrawing = action === 'withdraw';
     let finishRefresh!: (value: unknown) => void;
     history.mockResolvedValueOnce({
@@ -4317,6 +4319,58 @@ describe('BillingPage order history', () => {
       name: expectedStatus ? `billing.orders.invoice.selfService.statuses.${expectedStatus}` : 'billing.orders.invoice.action',
     })).toBeTruthy();
     expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit/jsdom: the refresh after NOT_AVAILABLE is distinct from successful
+  // writes. Only the active invoice for the selected order can replace Submit.
+  it.each([true, false])('keeps the draft after a conflict (invoice found for this order: %s)', async (matchesOrder) => {
+    const history = install([order(), order({ orderId: 'another_order' })]);
+    const [first, second] = (await history()).records;
+    history.mockClear();
+    const otherOrder = matchesOrder ? first : second;
+    const invoice = requestedInvoice(otherOrder.sourceId);
+    history.mockResolvedValueOnce({ records: [first, second], nextCursor: null, taxInvoiceSupported: true })
+      .mockResolvedValueOnce({
+        records: [first, second].map((record) =>
+          record.recordId === otherOrder.recordId ? { ...record, taxInvoice: invoice } : record,
+        ),
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    const submitRequest = vi.fn().mockResolvedValue({ ok: false, reason: 'NOT_AVAILABLE' });
+    window.electronAPI.billing.createTaxInvoice = submitRequest;
+
+    render(<BillingPage />);
+    const [firstAction] = await screen.findAllByRole('button', { name: 'billing.orders.invoice.action' });
+    fireEvent.click(firstAction);
+    const dialog = within(screen.getByRole('dialog'));
+    const title = dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.change(title, { target: { value: 'Draft invoice title' } });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+      target: { value: 'draft@example.com' },
+    });
+    const submitLabel = 'billing.orders.invoice.selfService.submitAction';
+    const detailsLabel = 'billing.orders.invoice.selfService.detailTitle';
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: submitLabel }));
+    });
+    expect(title).toHaveProperty('value', 'Draft invoice title');
+    expect(dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toBe(title);
+    expect(history).toHaveBeenCalledTimes(2);
+
+    if (matchesOrder) {
+      const viewInvoice = dialog.getByRole('button', { name: detailsLabel });
+      expect(dialog.queryByRole('button', { name: submitLabel })).toBeNull();
+      fireEvent.submit(title.closest('form')!);
+      expect(submitRequest).toHaveBeenCalledTimes(1);
+      fireEvent.click(viewInvoice);
+      const details = within(screen.getByRole('dialog'));
+      expect(details.getByRole('heading', { name: detailsLabel })).toBeTruthy();
+      expect(details.getByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeTruthy();
+    } else {
+      expect(dialog.queryByRole('button', { name: detailsLabel })).toBeNull();
+      expect(dialog.getByRole('button', { name: submitLabel })).toBeTruthy();
+    }
   });
 
   it('retains the visible page when the next page fails and retries that request', async () => {

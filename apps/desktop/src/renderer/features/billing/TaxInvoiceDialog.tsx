@@ -55,6 +55,7 @@ function formatDate(iso: string, locale: string): string {
 interface TaxInvoiceDialogProps {
   order: BillingPaymentHistoryRecord | null;
   defaultEmail: string;
+  onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
   onRefresh: () => void;
@@ -64,6 +65,7 @@ interface TaxInvoiceDialogProps {
 export function TaxInvoiceDialog({
   order,
   defaultEmail,
+  onViewExistingInvoice,
   onClose,
   onInvoiceChange,
   onRefresh,
@@ -76,6 +78,7 @@ export function TaxInvoiceDialog({
           key={`${order.recordId}:${order.taxInvoice?.id ?? 'new'}:${order.taxInvoice?.status ?? 'none'}`}
           order={order}
           defaultEmail={defaultEmail}
+          onViewExistingInvoice={onViewExistingInvoice}
           onClose={onClose}
           onInvoiceChange={onInvoiceChange}
           onRefresh={onRefresh}
@@ -89,6 +92,7 @@ export function TaxInvoiceDialog({
 function TaxInvoiceDialogContent({
   order,
   defaultEmail,
+  onViewExistingInvoice,
   onClose,
   onInvoiceChange,
   onRefresh,
@@ -96,6 +100,7 @@ function TaxInvoiceDialogContent({
 }: {
   order: BillingPaymentHistoryRecord;
   defaultEmail: string;
+  onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
   onRefresh: () => void;
@@ -117,6 +122,7 @@ function TaxInvoiceDialogContent({
     <TaxInvoiceRequestForm
       order={order}
       defaultEmail={defaultEmail}
+      onViewExistingInvoice={onViewExistingInvoice}
       onClose={onClose}
       onInvoiceChange={onInvoiceChange}
       onRefresh={onRefresh}
@@ -125,9 +131,19 @@ function TaxInvoiceDialogContent({
   );
 }
 
+function TaxInvoiceDialogHeader({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="shrink-0 px-6 pb-1 pt-5">
+      <Dialog.Title className="text-lg font-medium text-[var(--confirm-title)]">{title}</Dialog.Title>
+      <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">{description}</p>
+    </div>
+  );
+}
+
 function TaxInvoiceRequestForm({
   order,
   defaultEmail,
+  onViewExistingInvoice,
   onClose,
   onInvoiceChange,
   onRefresh,
@@ -135,6 +151,7 @@ function TaxInvoiceRequestForm({
 }: {
   order: BillingPaymentHistoryRecord;
   defaultEmail: string;
+  onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
   onRefresh: () => void;
@@ -335,6 +352,7 @@ function TaxInvoiceRequestForm({
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
+            if (onViewExistingInvoice) return;
             if (titleType === 'personal') {
               void submitPersonal();
             } else {
@@ -342,14 +360,10 @@ function TaxInvoiceRequestForm({
             }
           }}
         >
-          <div className="shrink-0 px-6 pb-1 pt-5">
-            <Dialog.Title className="text-lg font-medium">
-              {t('billing.orders.invoice.title')}
-            </Dialog.Title>
-            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
-              {t('billing.orders.invoice.selfService.subtitle')}
-            </p>
-          </div>
+          <TaxInvoiceDialogHeader
+            title={t('billing.orders.invoice.title')}
+            description={t('billing.orders.invoice.selfService.subtitle')}
+          />
 
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
             <section
@@ -522,7 +536,17 @@ function TaxInvoiceRequestForm({
             >
               {t('billing.actions.close')}
             </Button>
-            {titleType === 'personal' ? (
+            {onViewExistingInvoice ? (
+              <Button
+                type="button"
+                variant="primary"
+                palette="confirmation"
+                disabled={busy}
+                onClick={onViewExistingInvoice}
+              >
+                {t('billing.orders.invoice.selfService.detailTitle')}
+              </Button>
+            ) : titleType === 'personal' ? (
               <Button
                 type="submit"
                 variant="primary"
@@ -645,14 +669,10 @@ function TaxInvoiceDetailView({
         )}
         aria-describedby={undefined}
       >
-        <div className="shrink-0 px-6 pb-1 pt-5">
-          <Dialog.Title className="text-lg font-medium">
-            {t('billing.orders.invoice.selfService.detailTitle')}
-          </Dialog.Title>
-          <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
-            {t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
-          </p>
-        </div>
+        <TaxInvoiceDialogHeader
+          title={t('billing.orders.invoice.selfService.detailTitle')}
+          description={t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
+        />
 
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
           <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">

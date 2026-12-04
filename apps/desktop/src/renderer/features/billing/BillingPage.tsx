@@ -2218,11 +2218,15 @@ export function OrderHistoryCard({
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
-  // Drafts belong to the order chosen at open. An existing invoice can show
-  // fresh details while its original order remains on the visible page.
-  const activeTaxInvoiceOrder = selectedInvoiceOrder && isActiveTaxInvoice(selectedInvoiceOrder.taxInvoice)
-    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId) ?? selectedInvoiceOrder
-    : selectedInvoiceOrder;
+  const latestInvoiceOrder = selectedInvoiceOrder
+    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId)
+    : undefined;
+  const viewingInvoice = isActiveTaxInvoice(selectedInvoiceOrder?.taxInvoice);
+  const activeTaxInvoiceOrder = viewingInvoice ? latestInvoiceOrder ?? selectedInvoiceOrder : selectedInvoiceOrder;
+  // Keep the request form mounted when a refresh discovers an existing invoice.
+  const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
+    ? latestInvoiceOrder
+    : undefined;
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
     setRequest({
       kind,
@@ -2390,6 +2394,7 @@ export function OrderHistoryCard({
       <TaxInvoiceDialog
         order={activeTaxInvoiceOrder}
         defaultEmail={defaultInvoiceEmail}
+        onViewExistingInvoice={existingInvoiceOrder ? () => setSelectedInvoiceOrder(existingInvoiceOrder) : undefined}
         onClose={() => setSelectedInvoiceOrder(null)}
         onInvoiceChange={(recordId, invoice) => {
           onTaxInvoiceChange?.(recordId, invoice);
