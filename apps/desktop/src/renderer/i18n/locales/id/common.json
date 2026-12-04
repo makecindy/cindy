@@ -17934,7 +17934,7 @@
         }
       },
       "compact": {
-        "savedTokens": "Hemat {{tokens}} token",
+        "tokensBeforeAfter": "{{before}} → {{after}} token",
         "manual": "Pemadatan manual",
         "auto": "Pemadatan otomatis",
         "aria": "Obrolan dipadatkan"

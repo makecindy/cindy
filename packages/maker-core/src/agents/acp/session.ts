@@ -905,6 +905,13 @@ export class AcpSession {
   private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
   private peakContextTokens = 0;
   private watermarkWindow = 0;
+  /**
+   * The agent's last context reading watched live in this session under the current model and
+   * thinking selection, which an automatic compaction divider counts from (0: none). Readings
+   * replayed while loading, and the first one after a resume, a selection change or the agent's
+   * own manual `/compact`, find it unset, so they never produce a divider.
+   */
+  private autoCompactBaseline = 0;
   private durableBriefingRefreshPending = false;
   private durableBriefingRefreshResolvedEmpty = false;
   private pendingDurableBriefingRefresh: string | null = null;
@@ -1664,6 +1671,8 @@ export class AcpSession {
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
+    // The context after it is the manual compaction's to report; a later drop is not another one.
+    this.autoCompactBaseline = 0;
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
         token: ++this.turnSeq,
@@ -1875,7 +1884,7 @@ export class AcpSession {
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
         return;
       case 'usage_update':
-        this.applyUsage(update);
+        this.applyUsage(update, replay);
         return;
       case 'session_info_update': {
         const title = asNonEmptyString(update.title);
@@ -1894,7 +1903,10 @@ export class AcpSession {
         return;
       }
       case 'context_compacted':
-        if (!this.turn?.compaction) this.markCompacted(0);
+        if (!this.turn?.compaction) {
+          this.markCompacted(0);
+          if (!this.reviewMode && !this.ended) this.trackAgentContext(0, true, replay);
+        }
         return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
@@ -2424,6 +2436,57 @@ export class AcpSession {
     this.publishContextWatermark();
   }
 
+  /**
+   * Shows a compaction the agent did on its own (`compacted`) as an automatic compaction divider,
+   * the same `compact_boundary` the built-in engines report, and keeps the reading the next one
+   * counts from. Only a compaction watched live in this session gets a divider (autoCompactBaseline):
+   * none for replayed history, the first reading after a resume or a model or thinking switch,
+   * the agent's own manual `/compact` (the caller skips that turn), review mode or a closing session.
+   */
+  private trackAgentContext(used: number, compacted: boolean, replay: boolean): void {
+    const reading = Math.floor(used);
+    if (replay) {
+      this.autoCompactBaseline = 0;
+      return;
+    }
+    if (!compacted) {
+      // A momentary zero is not a reading (the drop heuristic ignores it too).
+      if (reading > 0) this.autoCompactBaseline = reading;
+      return;
+    }
+    const before = this.autoCompactBaseline;
+    // Only a reading below the one before is the size after: like agy's manual `/compact`, a
+    // reading that did not go down may be the summarizing request itself.
+    const dropped = reading > 0 && reading < before;
+    if (before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
+      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+    }
+    // Unknown after a compaction with no usable reading, so a later drop is not counted twice.
+    this.autoCompactBaseline = dropped ? reading : 0;
+  }
+
+  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+    this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
+      sessionId: this.id,
+      preTokens: preTokens ?? null,
+      postTokens: postTokens ?? null,
+      inTurn: this.turn !== null,
+    });
+    // The open reply and thinking end here, so the divider sits between what came before and after.
+    this.emit(this.translator.flushPending());
+    this.queue.push({
+      type: 'compact_boundary',
+      // Mid-turn it stays where it happened in the running turn, as Claude Code's does; between
+      // turns it is background work, so the host neither opens nor ends a turn for it. No `done`.
+      ...(this.turn ? {} : { turnScope: 'background' as const }),
+      data: {
+        trigger: 'auto',
+        ...(preTokens !== undefined ? { preTokens } : {}),
+        ...(postTokens !== undefined ? { postTokens } : {}),
+      },
+    });
+  }
+
   private prefetchDurableBriefingRefresh(): Promise<void> {
     if (!this.durableBriefingRefreshPending || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
       return Promise.resolve();
@@ -2455,7 +2518,7 @@ export class AcpSession {
     return promise;
   }
 
-  private applyUsage(update: AcpRecord): void {
+  private applyUsage(update: AcpRecord, replay = false): void {
     const now = this.now();
     const requestUsage = this.turn ? readAcpCindyRequestUsage(update) : null;
     const speedRefresh = requestUsage ? this.generationTiming.observeRequestUsage(requestUsage, now) : false;
@@ -2487,6 +2550,7 @@ export class AcpSession {
         const explicitCompacted = asRecord(asRecord(update._meta).cindy).compacted === true;
         if (explicitCompacted) {
           this.markCompacted(used, window);
+          this.trackAgentContext(used, true, replay);
         } else if (used > 0) {
           const effectiveWindow = window ?? (this.watermarkWindow > 0 ? this.watermarkWindow : 0);
           const minPeak = effectiveWindow > 0
@@ -2505,6 +2569,7 @@ export class AcpSession {
               contextWindow: effectiveWindow,
             });
             this.markCompacted(used, window);
+            this.trackAgentContext(used, true, replay);
           } else {
             let changed = false;
             const flooredUsed = Math.floor(used);
@@ -2517,6 +2582,7 @@ export class AcpSession {
               changed = true;
             }
             if (changed) this.publishContextWatermark();
+            this.trackAgentContext(used, false, replay);
           }
         }
       }
@@ -3311,6 +3377,8 @@ export class AcpSession {
     if (selection !== this.reportedSelection) {
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
+      // Another model or thinking level may count the same context differently: not a compaction.
+      this.autoCompactBaseline = 0;
       this.publishReportedModelDetails();
     }
     this.capabilitiesSnapshot = this.buildCapabilities();

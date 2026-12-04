@@ -439,7 +439,7 @@
       "handoffTitleEnglishSource": "인계 내용——정리 후 이 대화의 다음 부분으로 넘긴 컨텍스트 요약. 원문은 영어(대화 기록에 포함되지 않으며 여기에서만 표시)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} 토큰 절약",
+      "tokensBeforeAfter": "{{before}} → {{after}} 토큰",
       "manual": "수동 압축",
       "auto": "자동 압축",
       "aria": "대화가 압축되었습니다"

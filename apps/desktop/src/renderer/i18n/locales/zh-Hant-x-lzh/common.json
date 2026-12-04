@@ -17852,7 +17852,7 @@
         }
       },
       "compact": {
-        "savedTokens": "省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手壓縮",
         "auto": "自壓縮",
         "aria": "言談已壓縮"

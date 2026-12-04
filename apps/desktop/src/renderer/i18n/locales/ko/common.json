@@ -17861,7 +17861,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} 토큰 절약",
+        "tokensBeforeAfter": "{{before}} → {{after}} 토큰",
         "manual": "수동 압축",
         "auto": "자동 압축",
         "aria": "대화가 압축되었습니다"
