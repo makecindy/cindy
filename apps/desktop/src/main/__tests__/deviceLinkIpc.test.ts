@@ -2283,4 +2283,45 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: { 'dev-1': 'MacBook Pro' },
     });
   });
+
+  // Regression (PR #15380): handleListDevices must separate UI control reachability
+  // (`isPeerControlAvailable === false`) from authoritative explicit online disable
+  // when invoking `onDevicesListed`, so transient transport unavailability never purges
+  // cached WOL profiles while explicit online disable does.
+  it('handleListDevices preserves WOL profile on transient control-path unavailability and marks explicit online disable', async () => {
+    const listedBatches: Array<readonly import('../device-link/wolServiceCore.js').WolAccountDevice[]> = [];
+    const depsTransient = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      isPeerControlAvailable: () => false,
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    const uiTransient = await handleListDevices(depsTransient);
+    expect(uiTransient.devices.find(d => d.deviceId === 'target-pc')?.remoteControlEnabled).toBe(false);
+    expect(listedBatches).toHaveLength(1);
+    expect(listedBatches[0]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    // Explicit online disable from server MUST set remoteControlExplicitlyDisabled: true.
+    __resetDeviceListCoalescingForTests();
+    const depsExplicitOff = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: false, isSelf: false },
+          { deviceId: 'offline-pc', name: 'Offline', platform: 'win32', online: false, remoteControlEnabled: false, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    await handleListDevices(depsExplicitOff);
+    expect(listedBatches).toHaveLength(2);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(true);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'offline-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+  });
 });

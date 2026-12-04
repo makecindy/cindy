@@ -62,6 +62,13 @@ export interface WolAccountDevice {
   online: boolean;
   platform: string | null;
   remoteControlEnabled: boolean;
+  /**
+   * Authoritative signal that the peer is online and explicitly disabled remote control.
+   * Separated from UI-projected `remoteControlEnabled` (which may also be `false` when the
+   * local control path is transiently unreachable) so transient reachability blips never purge
+   * cached WOL profiles. When omitted, falls back to `online && !remoteControlEnabled`.
+   */
+  remoteControlExplicitlyDisabled?: boolean;
   controlEnabled: boolean;
   isSelf: boolean;
 }
@@ -380,6 +387,8 @@ export function createWolService(ports: WolServicePorts) {
 
   const peerSyncedAt = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
+  const activeSyncCountByPeer = new Map<string, number>();
+  let latestAuthoritativeRegisteredIds: ReadonlySet<string> | null = null;
   const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
   let nextPowerActionId = 1;
   let accountGeneration = 0;
@@ -409,6 +418,8 @@ export function createWolService(ports: WolServicePorts) {
       directoryEpoch += 1;
       peerSyncedAt.clear();
       deviceGeneration.clear();
+      activeSyncCountByPeer.clear();
+      latestAuthoritativeRegisteredIds = null;
       rateLimiter.reset();
       syncInFlight = null;
       cancelPendingPowerActions();
@@ -434,6 +445,13 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
+  function isExplicitlyDisabledOnline(device: WolAccountDevice): boolean {
+    if (device.remoteControlExplicitlyDisabled !== undefined) {
+      return device.remoteControlExplicitlyDisabled === true;
+    }
+    return device.online === true && device.remoteControlEnabled === false;
+  }
+
   function applyAuthoritativeDirectoryState(
     accountScope: string,
     selfDeviceId: string,
@@ -441,8 +459,22 @@ export function createWolService(ports: WolServicePorts) {
   ): void {
     if (devices.length === 0) return;
     const registeredIds = new Set(devices.map((d) => d.deviceId));
+    latestAuthoritativeRegisteredIds = registeredIds;
     const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds);
-    for (const removedId of pruned.removedIds) {
+    const removedPeerIds = new Set<string>(pruned.removedIds);
+    // Also invalidate queued / in-flight first-time syncs and cooldown entries for devices
+    // absent from the new authoritative membership set, even when no prior record was on disk.
+    for (const activePeerId of activeSyncCountByPeer.keys()) {
+      if (!registeredIds.has(activePeerId)) {
+        removedPeerIds.add(activePeerId);
+      }
+    }
+    for (const syncedPeerId of peerSyncedAt.keys()) {
+      if (!registeredIds.has(syncedPeerId)) {
+        removedPeerIds.add(syncedPeerId);
+      }
+    }
+    for (const removedId of removedPeerIds) {
       peerSyncedAt.delete(removedId);
       deviceGeneration.set(removedId, getDeviceGeneration(removedId) + 1);
     }
@@ -455,11 +487,10 @@ export function createWolService(ports: WolServicePorts) {
 
     for (const d of devices) {
       if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
-      // An online target explicitly advertising remoteControlEnabled === false has disabled
-      // remote control. Purge its cached profile and bump its generation immediately so any
-      // in-flight sync/wake is invalidated before the device later goes offline. Offline peers
-      // retain their cached profile so normal Wake-on-LAN continues to work.
-      if (d.online && d.remoteControlEnabled === false) {
+      // Only an authoritative, explicit online-disabled signal invalidates the cached profile
+      // and in-flight syncs/wakes. Offline peers and peers with transiently unreachable control
+      // paths retain their cached profile so normal Wake-on-LAN continues to work.
+      if (isExplicitlyDisabledOnline(d)) {
         invalidateTargetProfile(accountScope, d.deviceId);
       }
     }
@@ -557,7 +588,7 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
     }
     if (targetDevice.online) {
-      if (targetDevice.remoteControlEnabled === false) {
+      if (isExplicitlyDisabledOnline(targetDevice)) {
         invalidateTargetProfile(accountScope, normalizedTarget);
       }
       return {
@@ -852,50 +883,65 @@ export function createWolService(ports: WolServicePorts) {
         return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
       });
 
-      // Capture each queued peer's generation at batch-selection time so a device deleted
-      // while waiting for a concurrency slot is skipped before sending AND never written back.
-      const batch = onlinePeers.map((peer) => ({
-        peer,
-        capturedPeerGen: getDeviceGeneration(peer.deviceId),
-      }));
+      // Capture each queued peer's generation at batch-selection time and register it in
+      // `activeSyncCountByPeer` so a peer removed from a newer authoritative directory while
+      // waiting for a slot OR awaiting its first profile reply is skipped and never written back.
+      const batch = onlinePeers.map((peer) => {
+        activeSyncCountByPeer.set(peer.deviceId, (activeSyncCountByPeer.get(peer.deviceId) ?? 0) + 1);
+        return {
+          peer,
+          capturedPeerGen: getDeviceGeneration(peer.deviceId),
+        };
+      });
+
+      const releasePeerSync = (peerId: string) => {
+        const nextCount = (activeSyncCountByPeer.get(peerId) ?? 0) - 1;
+        if (nextCount > 0) {
+          activeSyncCountByPeer.set(peerId, nextCount);
+        } else {
+          activeSyncCountByPeer.delete(peerId);
+        }
+      };
+
+      const isPeerSyncStillValid = (peerId: string, capturedPeerGen: number): boolean => (
+        !disposed
+        && observeAccountScope() === accountScope
+        && accountGeneration === capturedAccountGen
+        && getDeviceGeneration(peerId) === capturedPeerGen
+        && (latestAuthoritativeRegisteredIds === null || latestAuthoritativeRegisteredIds.has(peerId))
+      );
 
       await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
-        if (
-          disposed
-          || observeAccountScope() !== accountScope
-          || accountGeneration !== capturedAccountGen
-          || getDeviceGeneration(peer.deviceId) !== capturedPeerGen
-        ) {
-          return;
-        }
-        peerSyncedAt.set(peer.deviceId, now());
         try {
-          const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
-          if (
-            disposed
-            || observeAccountScope() !== accountScope
-            || accountGeneration !== capturedAccountGen
-            || getDeviceGeneration(peer.deviceId) !== capturedPeerGen
-          ) {
+          if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
             return;
           }
-          const parsed = parseWolProfileReply(raw);
-          if (parsed && parsed.interfaces.length > 0) {
-            registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
+          peerSyncedAt.set(peer.deviceId, now());
+          try {
+            const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
+            if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
+              return;
+            }
+            const parsed = parseWolProfileReply(raw);
+            if (parsed && parsed.interfaces.length > 0) {
+              registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
+            }
+          } catch (error) {
+            // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
+            // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
+            // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
+            // timeout / network failures keep the cached profile so normal offline WOL still works.
+            if (
+              isExplicitWolProfileRevocationError(error)
+              && !disposed
+              && observeAccountScope() === accountScope
+              && accountGeneration === capturedAccountGen
+            ) {
+              invalidateTargetProfile(accountScope, peer.deviceId);
+            }
           }
-        } catch (error) {
-          // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
-          // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
-          // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
-          // timeout / network failures keep the cached profile so normal offline WOL still works.
-          if (
-            isExplicitWolProfileRevocationError(error)
-            && !disposed
-            && observeAccountScope() === accountScope
-            && accountGeneration === capturedAccountGen
-          ) {
-            invalidateTargetProfile(accountScope, peer.deviceId);
-          }
+        } finally {
+          releasePeerSync(peer.deviceId);
         }
       });
     })();
@@ -1190,11 +1236,34 @@ export function createWolService(ports: WolServicePorts) {
     syncInFlight = null;
   }
 
+  /**
+   * Handles an authenticated peer presence event (shared by Desktop & Node Host `onPresenceChanged`).
+   * Only an explicit online-disabled presence (`online === true && remoteControlEnabled === false`)
+   * invalidates the cached WOL profile and in-flight work; normal offline (`online === false`)
+   * preserves the cached profile so Wake-on-LAN remains available.
+   */
+  function handlePeerPresenceChange(presence: {
+    deviceId: string;
+    online: boolean;
+    remoteControlEnabled?: boolean;
+  }): { invalidated: boolean } {
+    if (disposed) return { invalidated: false };
+    const id = presence.deviceId.trim();
+    if (!id) return { invalidated: false };
+    if (presence.online === true && presence.remoteControlEnabled === false) {
+      forgetDevice(id);
+      return { invalidated: true };
+    }
+    return { invalidated: false };
+  }
+
   function resetRuntimeState(): void {
     accountGeneration += 1;
     directoryEpoch += 1;
     peerSyncedAt.clear();
     deviceGeneration.clear();
+    activeSyncCountByPeer.clear();
+    latestAuthoritativeRegisteredIds = null;
     rateLimiter.reset();
     syncInFlight = null;
     cancelPendingPowerActions();
@@ -1214,6 +1283,7 @@ export function createWolService(ports: WolServicePorts) {
     wakeTargetFromController,
     requestRemotePowerFromController,
     forgetDevice,
+    handlePeerPresenceChange,
     cancelPendingPowerActions,
     resetRuntimeState,
     dispose,

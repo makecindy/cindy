@@ -1740,6 +1740,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     } else if (snap.online === true && snap.remoteControlEnabled === true) {
       presenceControlDisabledByDevice.delete(snap.deviceId);
     }
+    if (!isScopedPeer(snap.deviceId)) {
+      desktopWolService.handlePeerPresenceChange(snap);
+    }
     const wasAvailable = presenceAvailableByDevice.get(snap.deviceId);
     const { directOnline, online, available } = resolveControllerPresence(
       snap, hasOfflineDirectPath(snap.deviceId), wasAvailable,

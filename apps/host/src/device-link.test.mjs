@@ -4456,3 +4456,126 @@ test('Host scopes trusted WOL proxy grants by ownerId so switching accounts deni
   assert.equal(ownerBResult.ok, false, 'expected Owner B to deny proxy-pc by default');
   assert.match(String(ownerBResult.error?.message ?? ownerBResult.error?.code ?? ''), /WOL_PROFILE_FORBIDDEN/);
 });
+
+// Regression (PR #15380): Node Host onPresenceChanged must immediately purge a peer's WOL
+// profile on authenticated online-disabled presence (`online: true, remoteControlEnabled: false`)
+// even before the next directory refresh, while preserving cached profiles on normal offline presence.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host onPresenceChanged purges WOL profile on authenticated online-disabled presence and retains normal offline peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-presence-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-presence-owner' });
+  let hostSocket = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-disabled' || frame.dst === 'peer-normal')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        const mac = frame.dst === 'peer-disabled' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:57';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-disabled', name: 'Peer Disabled', platform: 'win32', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-normal', name: 'Peer Normal', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => {
+    if (!fs.existsSync(registryPath)) return false;
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+
+  // Deliver authenticated online-disabled presence for peer-disabled, then normal offline for both.
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: true, remoteControlEnabled: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-normal', online: false, platform: 'win32' },
+  }));
+
+  await waitFor(() => {
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return !raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+  const afterPresence = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!afterPresence.includes('peer-disabled'), 'expected peer-disabled WOL profile to be purged immediately on online-disabled presence');
+  assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
+  await host.stop();
+});

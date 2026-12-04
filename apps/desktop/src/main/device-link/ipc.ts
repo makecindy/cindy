@@ -85,6 +85,7 @@ import {
   getDesktopWolAccountScope,
   readTrustedWolProxyIdsForAccount,
   WOL_WAKE_CHANNEL,
+  type WolAccountDevice,
 } from './wolService.desktop';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
@@ -233,7 +234,7 @@ export interface DeviceLinkIpcDeps {
   setEnabled(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
-  onDevicesListed?(devices: readonly DeviceLinkDeviceView[]): void;
+  onDevicesListed?(devices: readonly WolAccountDevice[]): void;
   onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
@@ -685,6 +686,23 @@ export function __resetDeviceListCoalescingForTests(): void {
   invalidateProviderDirectoryContinuity();
 }
 
+const wolDevicesByListResult = new WeakMap<object, readonly WolAccountDevice[]>();
+
+function mapDeviceViewToWolAccountDevice(
+  projectedDevice: DeviceLinkDeviceView,
+  explicitlyDisabledOnline: boolean,
+): WolAccountDevice {
+  return {
+    deviceId: projectedDevice.deviceId,
+    online: projectedDevice.online,
+    platform: projectedDevice.platform,
+    remoteControlEnabled: projectedDevice.remoteControlEnabled,
+    remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
+    controlEnabled: projectedDevice.controlEnabled,
+    isSelf: projectedDevice.isSelf,
+  };
+}
+
 export function handleListDevices(
   deps: DeviceLinkIpcDeps,
 ): Promise<DeviceListResult> {
@@ -829,6 +847,7 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
+      const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
@@ -838,6 +857,16 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
+          // so transient transport/control-path unavailability never purges cached WOL profiles.
+          const explicitlyDisabledOnline = authoritative && (
+            presenceFresh
+              ? (current?.online === true && current?.disabled === true)
+              : evidence
+                ? (evidence.online === true && evidence.enabled === false)
+                : (current?.disabled === true && (device.online === true || retained))
+                  || (device.online === true && device.remoteControlEnabled === false)
+          );
           const projectDesktopFlag = (
             available: boolean,
             preferCurrent: boolean,
@@ -853,59 +882,59 @@ export function handleListDevices(
             return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
           };
           const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
+          let projectedDevice: DeviceLinkDeviceView;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, true),
             };
-          }
-          if (evidence) {
+          } else if (evidence) {
             if (!evidence.online) {
               const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
-              return retained
+              projectedDevice = retained
                 ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
                 : { ...deviceWithoutDesktop, remoteControlEnabled: false };
+            } else {
+              const available = nonMobile && evidence.enabled === true;
+              projectedDevice = {
+                ...deviceWithoutDesktop,
+                online: true,
+                remoteControlEnabled: available,
+                ...projectDesktopFlag(available, false),
+              };
             }
-            const available = nonMobile && evidence.enabled === true;
-            return {
-              ...deviceWithoutDesktop,
-              online: true,
-              remoteControlEnabled: available,
-              ...projectDesktopFlag(available, false),
-            };
-          }
-          // A bounded cached REST row is not new presence/control evidence.
-          // Keep only the target whose current authenticated data path is verified.
-          // Fresh REST rows still use raw evidence above and retained direct below.
-          if (stale) {
+          } else if (stale) {
+            // A bounded cached REST row is not new presence/control evidence.
+            // Keep only the target whose current authenticated data path is verified.
+            // Fresh REST rows still use raw evidence above and retained direct below.
             const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
-            return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
-          }
-          if (current?.disabled === true) {
-            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
-          }
-          if (device.online === true) {
+            projectedDevice = { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
+          } else if (current?.disabled === true) {
+            projectedDevice = { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
+          } else if (device.online === true) {
             const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
-          }
-          if (retained) {
+          } else if (retained) {
             const available = nonMobile && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online: true,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
+          } else {
+            projectedDevice = stale ? { ...device, online: false } : device;
           }
-          return stale ? { ...device, online: false } : device;
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
         ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
@@ -917,8 +946,9 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      wolDevicesByListResult.set(projected, wolDevices);
       if (authoritative && isLatestDirectorySnapshot) {
-        deps.onDevicesListed?.(projected.devices);
+        deps.onDevicesListed?.(wolDevices);
       }
       return projected;
     },
@@ -2886,7 +2916,12 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
 
   configureDesktopWolTransport({
     getSelfDeviceId: () => getSelfDeviceId(),
-    listAccountDevices: async () => (await handleListDevices(deps)).devices,
+    listAccountDevices: async () => {
+      const listed = await handleListDevices(deps);
+      return wolDevicesByListResult.get(listed) ?? listed.devices.map((device) =>
+        mapDeviceViewToWolAccountDevice(device, false),
+      );
+    },
     invokePeerWol: async (deviceId, request) => {
       const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
       if (result.ok) return result.result;

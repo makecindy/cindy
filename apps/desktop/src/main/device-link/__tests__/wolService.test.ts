@@ -1281,4 +1281,175 @@ describe('WolService & WolRegistryStore', () => {
     expect(freshReader.getDevice('global:user-1', 'target-pc')).toBeNull();
     expect(freshReader.getDevice('global:user-1', 'target-2')).toBeNull();
   });
+
+  it('distinguishes transient registry read failures from missing files on delete and retry without erasing other accounts', async () => {
+    // Seed disk with two distinct accounts using a clean writer first.
+    const seeder = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      seeder.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      seeder.upsertDevice('global:user-2', 'other-account-pc', [
+        { mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+
+    // Path 1: transient read failure during removeDevice MUST report persisted: false,
+    // immediately block target-pc in-process, keep it blocked after read recovery,
+    // and merge the deletion on flush without touching global:user-2.
+    let readError: NodeJS.ErrnoException | null = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    let writeError: NodeJS.ErrnoException | null = null;
+    const h1 = makeHarness({
+      registryFsOps: {
+        readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+          if (readError) throw readError;
+          return fs.readFileSync(...args);
+        }) as typeof fs.readFileSync,
+        writeFileSync: ((...args: Parameters<typeof fs.writeFileSync>) => {
+          if (writeError) throw writeError;
+          return fs.writeFileSync(...args);
+        }) as typeof fs.writeFileSync,
+      },
+    });
+
+    const delDuringReadErr = h1.registryStore.removeDevice('global:user-1', 'target-pc');
+    expect(delDuringReadErr).toEqual({ removed: true, persisted: false, errorCode: 'EACCES' });
+    expect(h1.registryStore.hasPendingPersistenceFailure()).toBe(true);
+    expect(h1.registryStore.getDevice('global:user-1', 'target-pc')).toBeNull();
+
+    // Once read recovers, target-pc MUST NOT reappear in-process, while user-2 remains visible.
+    readError = null;
+    expect(h1.registryStore.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(h1.registryStore.getDevice('global:user-2', 'other-account-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:99');
+
+    // Flushing merges the pending deletion onto the loaded disk state and preserves user-2.
+    expect(h1.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    expect(h1.registryStore.hasPendingPersistenceFailure()).toBe(false);
+    const readerAfterPath1 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerAfterPath1.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(readerAfterPath1.getDevice('global:user-2', 'other-account-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:99');
+
+    // Path 2: write failure leaves pending delete, then retry (flushPendingChanges) encounters a
+    // read failure -> MUST return persisted: false and MUST NOT overwrite disk with an empty file.
+    expect(
+      seeder.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    const h2 = makeHarness({
+      registryFsOps: {
+        readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+          if (readError) throw readError;
+          return fs.readFileSync(...args);
+        }) as typeof fs.readFileSync,
+        writeFileSync: ((...args: Parameters<typeof fs.writeFileSync>) => {
+          if (writeError) throw writeError;
+          return fs.writeFileSync(...args);
+        }) as typeof fs.writeFileSync,
+      },
+    });
+    writeError = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    expect(h2.registryStore.removeDevice('global:user-1', 'target-pc')).toEqual({
+      removed: true,
+      persisted: false,
+      errorCode: 'ENOSPC',
+    });
+
+    // Bump file mtime so flushPendingChanges must re-read disk, and fail that read with EIO.
+    writeError = null;
+    readError = Object.assign(new Error('io error'), { code: 'EIO' });
+    const registryPath = path.join(tempDir, 'device-link-wol-registry.json');
+    const futureTime = new Date(Date.now() + 20_000);
+    fs.utimesSync(registryPath, futureTime, futureTime);
+
+    expect(h2.registryStore.flushPendingChanges()).toEqual({ persisted: false, errorCode: 'EIO' });
+    expect(h2.registryStore.hasPendingPersistenceFailure()).toBe(true);
+    // Unrelated account on disk MUST still be untouched (no empty-fallback clobber).
+    const readerDuringRetryReadFail = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerDuringRetryReadFail.getDevice('global:user-2', 'other-account-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:99');
+
+    // When read recovers, flush merges the delete and keeps global:user-2 intact on disk.
+    readError = null;
+    expect(h2.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    const readerAfterPath2 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerAfterPath2.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(readerAfterPath2.getDevice('global:user-2', 'other-account-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:99');
+  });
+
+  it('invalidates queued and in-flight first-time profile syncs when a peer is removed from an authoritative directory with no prior disk record', async () => {
+    const resolvers = new Map<string, (value: unknown) => void>();
+    const invokedPeers: string[] = [];
+    const h = makeHarness({
+      invokePeerWol: (deviceId) => {
+        invokedPeers.push(deviceId);
+        return new Promise((resolve) => {
+          resolvers.set(deviceId, resolve);
+        });
+      },
+    });
+
+    // Empty registry: neither peer-inflight nor peer-queued has ever been persisted on disk.
+    const initialDirectory: WolAccountDevice[] = [
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'peer-inflight', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'peer-keep-1', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'peer-keep-2', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'peer-keep-3', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      // 5th peer waits behind MAX_CONCURRENT_PEER_OPS = 4
+      { deviceId: 'peer-queued', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    const firstSync = h.service.syncOnlinePeers(initialDirectory);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokedPeers).toEqual(['peer-inflight', 'peer-keep-1', 'peer-keep-2', 'peer-keep-3']);
+
+    // Authoritative directory removes both peer-inflight (in-flight) and peer-queued (waiting for slot).
+    const reducedDirectory = initialDirectory.filter(
+      (d) => d.deviceId !== 'peer-inflight' && d.deviceId !== 'peer-queued',
+    );
+    const secondSync = h.service.syncOnlinePeers(reducedDirectory);
+
+    // Resolve all 4 in-flight requests with valid profiles.
+    for (const [id, resolve] of resolvers.entries()) {
+      resolve({
+        version: 1,
+        interfaces: [{ mac: `A4:83:E7:12:34:0${id.slice(-1).replace(/\D/g, '1')}`, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+    }
+    await Promise.all([firstSync, secondSync]);
+
+    // peer-queued must never have been invoked; neither removed peer may exist in memory or on disk.
+    expect(invokedPeers).not.toContain('peer-queued');
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-inflight')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-queued')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-keep-1')).not.toBeNull();
+  });
+
+  it('invalidates cached profile on authenticated online-disabled presence and preserves cache on offline or transient control unavailability', async () => {
+    const h = makeHarness();
+    h.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    // Transient UI reachability blip (`remoteControlEnabled: false`, `remoteControlExplicitlyDisabled: false`) MUST keep cache.
+    await h.service.syncOnlinePeers([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, remoteControlExplicitlyDisabled: false, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: false, remoteControlExplicitlyDisabled: false, controlEnabled: true, isSelf: false },
+    ]);
+    expect(h.registryStore.getDevice('global:user-1', 'target-pc')).not.toBeNull();
+
+    // Normal offline presence MUST keep cache.
+    expect(h.service.handlePeerPresenceChange({ deviceId: 'target-pc', online: false })).toEqual({ invalidated: false });
+    expect(h.registryStore.getDevice('global:user-1', 'target-pc')).not.toBeNull();
+
+    // Authenticated online-disabled presence MUST purge immediately (even before target goes offline).
+    expect(
+      h.service.handlePeerPresenceChange({ deviceId: 'target-pc', online: true, remoteControlEnabled: false }),
+    ).toEqual({ invalidated: true });
+    expect(h.registryStore.getDevice('global:user-1', 'target-pc')).toBeNull();
+  });
 });

@@ -1325,6 +1325,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let sshAccess: SshAccessTarget | null = null;
   /** Online peers and their self-reported platform, for SSH access announcements. */
   const onlinePeers = new Map<string, string | null>();
+  const presenceDisabledPeers = new Set<string>();
   const remotePlugins = deps.remotePlugins;
   let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
@@ -1483,6 +1484,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         online: device.online === true,
         platform: device.platform ?? null,
         remoteControlEnabled: device.remoteControlEnabled === true,
+        remoteControlExplicitlyDisabled: device.online === true && device.remoteControlEnabled === false,
         controlEnabled: !disabled.has(device.deviceId),
         isSelf: device.deviceId === selfId,
       }));
@@ -1861,6 +1863,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     // but does not defer cleanup of the controller that just went offline.
     if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
     onlinePeers.delete(deviceId);
+    presenceDisabledPeers.delete(deviceId);
     setControllerPlatform(deviceId, null);
     releaseAppsInBackground([deviceId]);
     dispatch.handleControllerOffline(deviceId, change);
@@ -1890,7 +1893,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
       // SSH announcements still target desktop peers carried by another live connection.
       for (const id of onlinePeers.keys()) {
-        if (!keepController?.(id)) onlinePeers.delete(id);
+        if (!keepController?.(id)) {
+          onlinePeers.delete(id);
+          presenceDisabledPeers.delete(id);
+        }
       }
       for (const id of offlineControllers.keys()) {
         if (!keepController?.(id)) offlineControllers.delete(id);
@@ -1927,17 +1933,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   });
   const offPresence = client.onPresenceChanged(value => {
+    if (!isScopedPeer(value.deviceId)) {
+      hostWolService.handlePeerPresenceChange(value);
+    }
     if (value.online) {
       const wasOnline = onlinePeers.has(value.deviceId);
+      const wasPresenceDisabled = presenceDisabledPeers.has(value.deviceId);
       onlinePeers.set(value.deviceId, value.platform ?? null);
       offlineControllers.delete(value.deviceId);
       setControllerPlatform(value.deviceId, value.platform ?? null);
       if (value.deviceName) dispatch.setControllerDisplayName(value.deviceId, value.deviceName);
+      if (value.remoteControlEnabled === false) {
+        presenceDisabledPeers.add(value.deviceId);
+      } else {
+        presenceDisabledPeers.delete(value.deviceId);
+      }
       if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
         sshAccess?.peerOnline(value.deviceId);
+      }
+      if ((!wasOnline || wasPresenceDisabled) && value.remoteControlEnabled !== false && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
         syncHostWolPeers();
       }
     } else {
+      presenceDisabledPeers.delete(value.deviceId);
       noteControllerOffline(value.deviceId);
     }
   });
