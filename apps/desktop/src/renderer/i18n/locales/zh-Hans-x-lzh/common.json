@@ -10084,6 +10084,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删之未成",
         "pickFailed": "所择之处不可用",
+        "noFileIdentity": "此磁盘不供文件身份之识，作品库于此不能稳妥读写；请择本机硬盘上之目录（NTFS / APFS）",
         "installLocationLabel": "作品库存放之处",
         "installLocationDefault": "常例(Cindy 所管之处)",
         "installLocationPickedPrefix": "已择：",

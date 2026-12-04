@@ -10098,6 +10098,7 @@
         "deleteDone": "作品データをごみ箱へ移動しました",
         "deleteFailed": "削除に失敗しました",
         "pickFailed": "選択された場所は使用できません",
+        "noFileIdentity": "このディスクはファイル ID を提供していないため、ここではライブラリを確実に読み書きできません。ローカルドライブ上の場所（NTFS / APFS）を選んでください。",
         "installLocationLabel": "ライブラリの保存場所",
         "installLocationDefault": "既定(Cindy 管理の場所)",
         "installLocationPickedPrefix": "選択済み:",

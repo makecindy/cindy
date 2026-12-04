@@ -10141,6 +10141,7 @@
         "deleteDone": "Data karya sudah dipindah ke keranjang sampah",
         "deleteFailed": "Gagal menghapus",
         "pickFailed": "Lokasi yang dipilih tidak dapat dipakai",
+        "noFileIdentity": "Disk ini tidak menyediakan ID file, jadi pustaka tidak dapat dibaca atau ditulis dengan andal di sini. Pilih lokasi di drive lokal (NTFS / APFS).",
         "installLocationLabel": "Lokasi penyimpanan pustaka karya",
         "installLocationDefault": "Default (lokasi yang dikelola Cindy)",
         "installLocationPickedPrefix": "Dipilih:",

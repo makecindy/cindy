@@ -681,7 +681,7 @@ import { GhostFsSlot } from './fsSlot.js';
 import { HostStorageService } from './storageService.js';
 import { createHostStorageProviders } from './storageProviders.js';
 import { GhostLibrarySlot, registerLibraryQuit } from './librarySlot.js';
-import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, validateLibraryCandidateLocation } from './libraryBinding.js';
+import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, toLibraryValidationMessage, validateLibraryCandidateLocation } from './libraryBinding.js';
 import { LibraryVault, statfsFreeBytes, DEFAULT_LIBRARY_LIMITS, readLibraryUsageSnapshot } from './libraryVault.js';
 import { getGhostHandoffStore, isGhostHandoffBusy } from './handoffStore.desktop.js';
 export { getGhostHandoffStore } from './handoffStore.desktop.js';
@@ -12684,7 +12684,7 @@ export function registerGhostIpc(): void {
       getDiskFreeBytes: (root) => statfsFreeBytes(root),
     });
     if (!validation.ok)
-      return { ok: false as const, cancelled: false as const, message: validation.message };
+      return { ok: false as const, cancelled: false as const, message: toLibraryValidationMessage(validation, t) };
     return { ok: true as const, candidate, warnings: validation.warnings };
   });
   // 装入确认时的「更改位置」:空库(或首次启用),直接记 binding,无需迁移。
@@ -12702,7 +12702,7 @@ export function registerGhostIpc(): void {
         const set = await getGhostLibraryBindingStore().setBinding(id, candidate, (root) =>
           statfsFreeBytes(root),
         );
-        if (!set.ok) return { ok: false as const, message: set.message };
+        if (!set.ok) return { ok: false as const, message: toLibraryValidationMessage(set, t) };
         await slot.disposeGhost(id);
         await refreshMivoLibraryExtraDirGrant();
         return { ok: true as const, warnings: set.warnings };
