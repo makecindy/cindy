@@ -346,7 +346,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice(targetDir)).toEqual(choiceX);
   });
 
-  it('配额写入失败与 LRU 扫描失败分开处理，均不删除已持久化的有效记录', async () => {
+  it('配额写入失败、LRU 扫描读失败均不误删有效记录，且配额失败不留下跨窗口分叉的内存影子', async () => {
     const dir = '/work/quota-repo';
     const choiceX: WorkdirModelChoice = {
       kind: 'builtin',
@@ -368,7 +368,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     const persistedRawX = memStorage.getItem(key);
     expect(persistedRawX).not.toBeNull();
 
-    // 1. 模拟改选更大对象 Y 时 setItem 抛配额异常：不得删除已保存的 X
+    // 1. 改选更大对象 Y 时 setItem 抛配额异常：不得删除已保存的 X，且不写当前窗口内存影子
     const origSetItem = memStorage.setItem.bind(memStorage);
     const removeSpy = vi.spyOn(memStorage, 'removeItem');
     memStorage.setItem = (k: string, v: string) => {
@@ -379,8 +379,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       m.setWorkdirModelChoice(dir, choiceY);
       expect(removeSpy).not.toHaveBeenCalledWith(key);
       expect(memStorage.getItem(key)).toBe(persistedRawX);
-      // 当前窗口内存降级仍可见 Y
-      expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
+      expect(m.getWorkdirModelChoice(dir)).toEqual(choiceX);
     } finally {
       memStorage.setItem = origSetItem;
       removeSpy.mockRestore();
@@ -392,7 +391,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     const reloaded = await import('../state/workdirModelMemory');
     expect(reloaded.getWorkdirModelChoice(dir)).toEqual(choiceX);
 
-    // 2. 模拟 setItem 成功写入 Y 后，LRU 扫描（storage.key）抛异常：刚写入的 Y 必须保留在持久化存储中
+    // 2. setItem 成功写入 Y 后，LRU 扫描（storage.key）抛异常：刚写入的 Y 必须保留在持久化存储中
     const origKey = memStorage.key.bind(memStorage);
     memStorage.key = () => {
       throw new Error('storage scan failed');
@@ -408,6 +407,105 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     vi.resetModules();
     const afterLruFailureReload = await import('../state/workdirModelMemory');
     expect(afterLruFailureReload.getWorkdirModelChoice(dir)).toEqual(choiceY);
+
+    // 3. 写入另一个目录触发 LRU 扫描时，单条旧目录 getItem 抛错必须跳过（不得误删），而确认损坏的 JSON 仍被清理
+    const corruptKey = afterLruFailureReload.workdirModelSlotStorageKey('/work/corrupt-dir')!;
+    memStorage.setItem(corruptKey, '{not-valid-json');
+    const origGetItem = memStorage.getItem.bind(memStorage);
+    const removeSpy2 = vi.spyOn(memStorage, 'removeItem');
+    memStorage.getItem = (k: string) => {
+      if (k === key) throw new Error('transient getItem failure');
+      return origGetItem(k);
+    };
+    try {
+      afterLruFailureReload.setWorkdirModelChoice('/work/other-healthy-dir', choiceX);
+      expect(removeSpy2).not.toHaveBeenCalledWith(key);
+      expect(memStorage.getItem(corruptKey)).toBeNull();
+    } finally {
+      memStorage.getItem = origGetItem;
+      removeSpy2.mockRestore();
+    }
+    // getItem 恢复读取后，原目录仍能完整读回 Y
+    expect(afterLruFailureReload.getWorkdirModelChoice(dir)).toEqual(choiceY);
+  });
+
+  it('有效偏好淘汰同样推进淘汰水位，且配额失败后经另一窗口清除淘汰不会复活过期选择', async () => {
+    const choiceX: WorkdirModelChoice = {
+      kind: 'builtin',
+      vendor: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    };
+    const choiceY: WorkdirModelChoice = {
+      kind: 'builtin',
+      vendor: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    };
+
+    // 场景 A：空目录快照 e:0 → 另一窗口选 Y → 100 条其它有效偏好将 Y 淘汰 → 旧快照回写 X 被拦截且不挤掉 100 条新偏好
+    const dirA = '/work/active-evicted-dir';
+    const snapshotA = m.getWorkdirModelChoiceVersion(dirA);
+    expect(snapshotA).toBe('e:0');
+
+    // reset-modules: 构造独立窗口 B 模块实例，验证跨窗口有效偏好淘汰推进水位
+    vi.resetModules();
+    const windowB = await import('../state/workdirModelMemory');
+    windowB.setWorkdirModelChoice(dirA, choiceY);
+    for (let i = 0; i < 100; i += 1) {
+      windowB.setWorkdirModelChoice(`/work/newer-active-${i}`, {
+        kind: 'builtin',
+        vendor: 'cc',
+        model: `newer-${i}`,
+        providerId: 'anthropic',
+      });
+    }
+    expect(memStorage.getItem(windowB.workdirModelSlotStorageKey(dirA)!)).toBeNull();
+    expect(m.getWorkdirModelChoiceVersion(dirA)).not.toBe(snapshotA);
+
+    m.setWorkdirModelChoice(dirA, choiceX, { expectedVersion: snapshotA });
+    expect(m.getWorkdirModelChoice(dirA)).toBeNull();
+    expect(windowB.getWorkdirModelChoice(dirA)).toBeNull();
+    for (let i = 0; i < 100; i += 1) {
+      expect(windowB.getWorkdirModelChoice(`/work/newer-active-${i}`)).toMatchObject({ model: `newer-${i}` });
+    }
+
+    // 场景 B：窗口 A 在空目录选 X 时遇配额失败（不得留内存影子），同时提交快照；随后配额恢复，
+    // 窗口 B 选 Y 并清除、再淘汰清除墓碑；A 迟到回写被拦截，A / B / 新窗口均读到空
+    memStorage.clear();
+    m.__resetForTest();
+    windowB.__resetForTest();
+    const dirB = '/work/quota-then-evicted-clear';
+    const dirBKey = m.workdirModelSlotStorageKey(dirB)!;
+    const origSetItem = memStorage.setItem.bind(memStorage);
+    memStorage.setItem = (k: string, v: string) => {
+      if (k === dirBKey) throw new Error('QuotaExceededError');
+      origSetItem(k, v);
+    };
+    try {
+      m.setWorkdirModelChoice(dirB, choiceX);
+    } finally {
+      memStorage.setItem = origSetItem;
+    }
+    const snapshotB = m.getWorkdirModelChoiceVersion(dirB);
+    expect(snapshotB).toBe('e:0');
+    expect(m.getWorkdirModelChoice(dirB)).toBeNull();
+
+    windowB.setWorkdirModelChoice(dirB, choiceY);
+    windowB.setWorkdirModelChoice(dirB, null);
+    for (let i = 0; i < 105; i += 1) {
+      windowB.setWorkdirModelChoice(`/work/quota-clear-other-${i}`, null);
+    }
+    expect(memStorage.getItem(dirBKey)).toBeNull();
+
+    m.setWorkdirModelChoice(dirB, choiceX, { expectedVersion: snapshotB });
+    expect(m.getWorkdirModelChoice(dirB)).toBeNull();
+    expect(windowB.getWorkdirModelChoice(dirB)).toBeNull();
+
+    // reset-modules: 验证第三个全新窗口读取同一共享 Storage 同样为空
+    vi.resetModules();
+    const windowC = await import('../state/workdirModelMemory');
+    expect(windowC.getWorkdirModelChoice(dirB)).toBeNull();
   });
 
   it('按 dataOwnerId 分区隔离、拒绝过时 ownerId 回写，且跨窗口 storage 事件通知订阅方', () => {

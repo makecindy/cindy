@@ -3060,6 +3060,65 @@ describe('per-workdir model memory end-to-end linkage', () => {
       expect(workdirModelMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
       expect(windowBMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
       expect(workdirModelMemory.getWorkdirModelChoiceVersion(evictedDir, { ownerId: 'owner-same' })).not.toBe(versionBeforeEvictSubmit);
+
+      // 场景 5：空目录提交 → 窗口 B 选 Y 后被 100 条其它有效偏好淘汰 → 原提交晚到完成，
+      // 有效偏好淘汰已推进水位，晚到提交不得复活 X 也不得挤掉新偏好，全新窗口读到空。
+      const activeEvictDir = '/work/shared-same-dir-active-evicted';
+      const versionBeforeActiveEvict = workdirModelMemory.getWorkdirModelChoiceVersion(activeEvictDir, { ownerId: 'owner-same' });
+      expect(versionBeforeActiveEvict?.startsWith('e:')).toBe(true);
+
+      const rememberCreatedForActiveEvict = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-same',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: activeEvictDir,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace: vi.fn(),
+        isDataOwnerGenerationCurrent: () => true,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+
+      let finishActiveEvictCreate!: (row: Record<string, unknown>) => void;
+      let activeEvictCreateEntered!: () => void;
+      const activeEvictEntered = new Promise<void>((resolve) => { activeEvictCreateEntered = resolve; });
+      const pendingActiveEvictSubmit = submit({
+        storage,
+        dataOwnerId: 'owner-same',
+        workingDir: activeEvictDir,
+        latestLocalWorkdirChoice: choiceX,
+        rememberCreatedWorkspace: rememberCreatedForActiveEvict,
+        createLocal: (body) => new Promise((resolve) => {
+          finishActiveEvictCreate = resolve;
+          activeEvictCreateEntered();
+          void body;
+        }),
+      });
+
+      await activeEvictEntered;
+      windowBMemory.setWorkdirModelChoice(activeEvictDir, choiceY, { ownerId: 'owner-same' });
+      for (let i = 0; i < 100; i += 1) {
+        windowBMemory.setWorkdirModelChoice(
+          `/work/shared-active-keep-${i}`,
+          { kind: 'builtin', vendor: 'cc', model: `keep-${i}`, providerId: 'anthropic' },
+          { ownerId: 'owner-same' },
+        );
+      }
+      expect(storage.getItem(windowBMemory.workdirModelSlotStorageKey(activeEvictDir, 'owner-same')!)).toBeNull();
+
+      finishActiveEvictCreate({ id: 'draft-id', workingDir: activeEvictDir, model: modelId, effort: '', agentKind: 'pi', providerId });
+      const activeEvictResult = await pendingActiveEvictSubmit;
+      expect(activeEvictResult.errors).toEqual([]);
+
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('localStorage', storage);
+      // reset-modules: 验证全新窗口 C 读取共享 Storage 为空，且 100 条新有效偏好均未被挤掉
+      vi.resetModules();
+      const windowCMemory = await import('../../../state/workdirModelMemory');
+      windowCMemory.setWorkdirModelMemoryOwner('owner-same');
+      expect(windowCMemory.getWorkdirModelChoice(activeEvictDir)).toBeNull();
+      expect(windowCMemory.getWorkdirModelChoice('/work/shared-active-keep-0')).toMatchObject({ model: 'keep-0' });
+      expect(windowCMemory.getWorkdirModelChoice('/work/shared-active-keep-99')).toMatchObject({ model: 'keep-99' });
     } finally {
       vi.unstubAllGlobals();
     }
