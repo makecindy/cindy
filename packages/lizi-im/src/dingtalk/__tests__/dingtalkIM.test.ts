@@ -225,6 +225,39 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["*secret*", "_secret_", "`secret`", "ordinary"])("preserves the literal failed-image URL containing %s", async (part) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n![alt](https://example.com/${part})`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      const literal = part !== "ordinary";
+      expect(body.msgKey).toBe(literal ? "sampleText" : "sampleMarkdown");
+      expect(JSON.parse(body.msgParam)[literal ? "content" : "text"]).toBe(literal ? text : text.replace("![alt]", "!\\[alt]"));
+    } finally { await im.dispose(); }
+  });
+
+  // #14742: UTF-16 adjacency must classify the actual Unicode symbol, not a
+  // lone surrogate. Real final routing is observable without a renderer mock.
+  it.each(["😀_note_", "_note_😀", "😀_note_😀", "word_note_word"])("routes Unicode-adjacent emphasis in %s", async (text) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const markdown = !text.startsWith("word");
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe(markdown ? "sampleMarkdown" : "sampleText");
+      expect(JSON.parse(body.msgParam)[markdown ? "text" : "content"]).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
   // #14742: real unit final routing and chunk boundaries must retain an
   // accepted empty list item without requiring a heading or duplicating it.
   it.each(["-", "1."])("routes a standalone empty %s list through Markdown", async (marker) => {
@@ -1164,6 +1197,13 @@ describe("DingTalkIM", () => {
     ["earlier code owns HTML", '`lead <span title="x"> ![alt](https://example.com/image.png) tail`', false],
     ["invalid HTML is literal", 'lead <span title="` ![alt](https://example.com/image.png) tail`', false],
     ["escaped HTML opener", 'lead \\<span title="`"> ![alt](https://example.com/image.png) tail`', false],
+    ["leading space destination", "[docs]( https://example.com/` ) ![alt](https://example.com/image.png) tail`", true],
+    ["leading tab destination", "[docs](\thttps://example.com/` ) ![alt](https://example.com/image.png) tail`", true],
+    ["leading newline destination", "[docs](\nhttps://example.com/` ) ![alt](https://example.com/image.png) tail`", true],
+    ["leading space angle destination", "[docs]( <https://example.com/`> ) ![alt](https://example.com/image.png) tail`", true],
+    ["leading blank line is invalid", "[docs](\n\nhttps://example.com/` ) ![alt](https://example.com/image.png) tail`", false],
+    ["empty destination with quoted title", '[docs]( "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["empty destination with parenthesized title", '[docs]( (tip `)) ![alt](https://example.com/image.png) tail`', true],
     ["HTML comment across a blank block", "lead <!-- `\n\n![alt](https://example.com/image.png)\n--> tail`", true],
     ["HTML comment across a heading", "lead <!-- `\n# cut\n![alt](https://example.com/image.png)\n--> tail`", true],
     ["HTML instruction across a blank block", "lead <?x `\n\n![alt](https://example.com/image.png)\n?> tail`", true],

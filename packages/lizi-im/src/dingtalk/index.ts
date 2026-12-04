@@ -381,7 +381,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
       const escaped = escapeMarkdownImages(text, markdown);
-      const chunks = chunkMarkdownText(escaped.text, escaped.text === text ? markdown :
+      const chunks = escaped.literalFallback ? null : chunkMarkdownText(escaped.text, escaped.text === text ? markdown :
         analyzeMarkdown(escaped.text, undefined, escaped.atoms));
       if (chunks) {
         for (const chunk of chunks) await api.sendMarkdown(target, chunk);
@@ -1310,8 +1310,10 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
     }
     let runEnd = index + 1;
     while (text[runEnd] === marker) runEnd += 1;
-    const before = text[index - 1] ?? "";
-    const after = text[runEnd] ?? "";
+    const beforeIndex = index - (index > 1 && /[\uDC00-\uDFFF]/.test(text[index - 1]) &&
+      /[\uD800-\uDBFF]/.test(text[index - 2]) ? 2 : 1);
+    const before = beforeIndex >= 0 ? String.fromCodePoint(text.codePointAt(beforeIndex)!) : "";
+    const after = runEnd < text.length ? String.fromCodePoint(text.codePointAt(runEnd)!) : "";
     delimiterRuns.push({ start: index, end: runEnd });
 
     const beforeSpace = !before || /\s/.test(before);
@@ -1775,6 +1777,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const labelOpeners: number[] = [];
   let activeLinkStart = 0;
   let htmlBlock: { start: number; end: number; text: string } | undefined;
+  const linkTail = /^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/;
   // Reuse the existing Markdown renderer's inline-tag grammar. This only
   // assigns syntax ownership; it does not enable HTML rendering or support.
   const html = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
@@ -1846,11 +1849,16 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const start = labelOpeners.pop();
     const image = start !== undefined && text[start - 1] === "!" && !markdownEscaped(text, start - 1);
     if (start === undefined || (!image && start < activeLinkStart) || syntax[index + 1] !== "(") continue;
-    const angled = syntax[index + 2] === "<";
-    const destinationStart = index + 2 + (angled ? 1 : 0);
+    const padding = text.slice(index + 2).match(/^[ \t\r\n]*/)?.[0] ?? "";
+    if (/\r?\n[ \t]*\r?\n/.test(padding)) continue;
+    const destinationAt = index + 2 + padding.length;
+    const titleOnly = padding.length > 0 && /^["'(]/.test(text[destinationAt] ?? "") &&
+      linkTail.test(text.slice(index + 2));
+    const angled = syntax[destinationAt] === "<";
+    const destinationStart = titleOnly ? index + 2 : destinationAt + (angled ? 1 : 0);
     const space = spaces[markdownSpanIndex(spaces, destinationStart)]?.start ?? text.length;
-    let end = angled ? angles[markdownSpanIndex(angles, destinationStart)]?.start : undefined;
-    if (!angled) {
+    let end = titleOnly ? destinationStart : angled ? angles[markdownSpanIndex(angles, destinationStart)]?.start : undefined;
+    if (!angled && !titleOnly) {
       let cursor = markdownSpanIndex(parens, destinationStart);
       for (;;) {
         const at = parens[cursor]?.start ?? text.length;
@@ -1865,7 +1873,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const afterDestination = end + Number(angled);
     // Titles are opaque, including parentheses inside quoted titles. Resolve
     // them after the URL so title punctuation cannot change its boundary.
-    const tail = text.slice(afterDestination).match(/^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/);
+    const tail = text.slice(afterDestination).match(linkTail);
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
     opaque.push({ start: index + 1, end: linkEnd, image });
@@ -1892,7 +1900,7 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
-function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; atoms: MarkdownChunkSpan[] } {
+function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; atoms: MarkdownChunkSpan[]; literalFallback: boolean } {
   const { code, opaque } = analysis;
   const insertions: Array<{ start: number }> = [];
   let codeIndex = 0;
@@ -1907,7 +1915,12 @@ function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeM
   });
   // Reparse changed syntax, but retain original atoms at their new offsets.
   // Escaping '[' removes image syntax without making its fallback URL splittable.
-  return { text: escaped, atoms: insertions.length ? analysis.links.map((atom) => ({ ...atom,
+  // After escaping an image opener, its URL is ordinary Markdown text.
+  // Paired formatting punctuation cannot be made opaque to the vendor by a
+  // local analysis range; retain the original URL through the text transport.
+  const literalFallback = insertions.length > 0 && opaque.some((range) => range.image &&
+    /([*_`])[^\r\n]*?\1/.test(text.slice(range.start, range.end)));
+  return { text: escaped, literalFallback, atoms: insertions.length ? analysis.links.map((atom) => ({ ...atom,
     start: atom.start + markdownSpanIndex(insertions, atom.start, true),
     end: atom.end + markdownSpanIndex(insertions, atom.end),
   })) : [] };
