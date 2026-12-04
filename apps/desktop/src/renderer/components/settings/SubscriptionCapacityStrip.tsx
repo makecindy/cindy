@@ -187,7 +187,12 @@ export function computeSettingsAccountsPool(
       id: account.id,
       name: account.label || account.identity || `#${index + 1}`,
       family,
-      plan: account.planDisplayName ?? account.plan ?? null,
+      plan:
+        account.planDisplayName?.trim()
+        || account.planTier?.trim()
+        || account.planType?.trim()
+        || account.plan?.trim()
+        || null,
       capacity: account.capacity,
       usage: account.usage,
     })),
@@ -231,8 +236,8 @@ export function PoolQuotaSummaryBanner({
         : null;
   const hasRecovery =
     pool.recovery.waves.length > 0
-    || pool.recovery.cadence.averageWaveIntervalMs !== null
-    || pool.recovery.cadence.shortIntervalMinutes !== null;
+    || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
+    || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null);
   const showEstimatedNote = pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full';
 
   return (

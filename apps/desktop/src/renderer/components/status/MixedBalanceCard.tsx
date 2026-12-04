@@ -130,7 +130,12 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
         : null;
   const recovery = pool?.recovery ?? null;
   const hasRecovery = Boolean(
-    recovery && (recovery.waves.length > 0 || recovery.cadence.averageWaveIntervalMs !== null || recovery.cadence.shortIntervalMinutes !== null),
+    recovery
+    && (
+      recovery.waves.length > 0
+      || (recovery.cadence.staggeredWavesPerCycle >= 2 && recovery.cadence.averageWaveIntervalMs !== null)
+      || (recovery.cadence.shortIntervalMinutes !== null && recovery.cadence.shortTypicalTokens !== null)
+    ),
   );
   return (
     <>
@@ -199,7 +204,12 @@ export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves
       );
     }
   }
-  if (cadence.shortIntervalMinutes !== null && cadence.shortIntervalMinutes > 0) {
+  const hasUnlockWave = recovery.waves.some((wave) => wave.kind === 'unlock');
+  if (
+    cadence.shortIntervalMinutes !== null
+    && cadence.shortIntervalMinutes > 0
+    && (cadence.shortTypicalTokens !== null || hasUnlockWave)
+  ) {
     const hours = Math.max(1, Math.round(cadence.shortIntervalMinutes / 60));
     cadenceParts.push(
       cadence.shortTypicalTokens !== null

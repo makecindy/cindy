@@ -982,7 +982,7 @@ export function normalizeCapacityPlanTier(
   planRaw: string | null | undefined,
 ): NormalizedCapacityPlanTier | null {
   const family = normalizeFamilyKey(familyRaw);
-  const plan = (planRaw ?? '').trim().toLowerCase();
+  const plan = (planRaw ?? '').trim().toLowerCase().replace(/×/g, 'x');
   if (!plan) return null;
 
   if (family === 'claude') {

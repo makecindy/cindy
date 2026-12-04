@@ -424,4 +424,30 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(both?.poolPercent).toBe(52);
     expect(both?.tokens).toBe(1_442_000_000);
   });
+
+  it('recognizes Unicode multiplication sign in Claude Max 20× / Max 5× plan labels', () => {
+    const pool = computeWeightedQuotaPool(
+      [
+        {
+          id: 'max20',
+          name: 'Max 20×',
+          family: 'anthropic',
+          plan: 'Max 20×',
+          usage: { claude: { sevenDay: { utilization: 92, resetsAt: (NOW + 3 * DAY) / 1000 } } },
+        },
+        {
+          id: 'max5',
+          name: 'Max 5×',
+          family: 'anthropic',
+          plan: 'Max 5×',
+          usage: { claude: { sevenDay: { utilization: 24, resetsAt: (NOW + 5 * DAY) / 1000 } } },
+        },
+      ],
+      NOW,
+    );
+    expect(pool.members[0]?.sharePercent).toBe(80);
+    expect(pool.members[1]?.sharePercent).toBe(20);
+    // 0.8 * 8% + 0.2 * 76% = 21.6% -> 22%
+    expect(pool.usableNowPercent).toBe(22);
+  });
 });

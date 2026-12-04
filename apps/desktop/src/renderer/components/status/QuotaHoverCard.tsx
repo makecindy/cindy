@@ -559,8 +559,8 @@ export function QuotaHoverCard({
     && pool?.recovery
     && (
       pool.recovery.waves.length > 0
-      || pool.recovery.cadence.averageWaveIntervalMs !== null
-      || pool.recovery.cadence.shortIntervalMinutes !== null
+      || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
+      || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null)
     ),
   );
   const poolShowEstimatedWeightNote = Boolean(

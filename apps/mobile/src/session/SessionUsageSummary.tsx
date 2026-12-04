@@ -186,7 +186,12 @@ export function SessionUsageSummary({
         );
       }
     }
-    if (recovery.cadence.shortIntervalMinutes !== null && recovery.cadence.shortIntervalMinutes > 0) {
+    const hasUnlockWave = recovery.waves.some((wave) => wave.kind === "unlock");
+    if (
+      recovery.cadence.shortIntervalMinutes !== null
+      && recovery.cadence.shortIntervalMinutes > 0
+      && (recovery.cadence.shortTypicalTokens !== null || hasUnlockWave)
+    ) {
       const hours = Math.max(1, Math.round(recovery.cadence.shortIntervalMinutes / 60));
       recoveryCadenceParts.push(
         recovery.cadence.shortTypicalTokens !== null
