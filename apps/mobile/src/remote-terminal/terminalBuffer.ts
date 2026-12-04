@@ -604,7 +604,9 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === 'P') {
-      // DCH — Delete Character: remove n display columns at cursorCol and shift remaining cells left.
+      // DCH — Delete Character: remove n display columns at cursorCol, shift remaining cells left,
+      // and on a soft-wrapped row preserve the vacated rightmost display column(s) as blanks so
+      // subsequent resize reflow matches xterm instead of pulling the wrapped continuation left.
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
       const line = this.currentLine();
       if (this.cursorCol < line.cells.length) {
@@ -618,6 +620,12 @@ export class AnsiTerminalBuffer {
         }
         const removed = line.cells.splice(this.cursorCol, deleteCount);
         for (const c of removed) this.totalChars -= c.ch.length;
+        if (line.wrapped && this.cols !== null) {
+          while (line.cells.length < this.cols) {
+            line.cells.push({ ch: ' ', style: { ...DEFAULT_STYLE } });
+            this.totalChars += 1;
+          }
+        }
       }
       return;
     }

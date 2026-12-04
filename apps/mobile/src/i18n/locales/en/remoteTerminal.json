@@ -23,6 +23,7 @@
     "ctrlC": "Ctrl+C interrupt",
     "tab": "Tab",
     "esc": "Escape",
+    "backspace": "Backspace",
     "up": "Arrow up",
     "down": "Arrow down",
     "left": "Arrow left",

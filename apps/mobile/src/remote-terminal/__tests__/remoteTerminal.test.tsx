@@ -138,6 +138,7 @@ vi.mock('lucide-react-native', async () => {
     ArrowUp: icon,
     ClipboardPaste: icon,
     CornerDownLeft: icon,
+    Delete: icon,
     Eraser: icon,
     Lock: icon,
     Power: icon,
@@ -1431,125 +1432,139 @@ describe('RemoteTerminalScreen', () => {
     marginBuf.append('\r\x1b[1@Z');
     // Shifted right by 1: Z A B 中(cols 3..4) and '文' starts at col 5 -> col 6 overflows, so col 5 clears to ' '
     expect(marginBuf.plainText()).toBe('ZAB中 ');
+
+    // 4) Soft-wrap -> DCH -> resize reflow preserves vacated trailing blank cell like xterm
+    const wrappedDchBuf = new AnsiTerminalBuffer({ cols: 8 });
+    wrappedDchBuf.append('ABCDEFGHijk\r\n>');
+    // Move to row 0 col 0, delete 1 char ('A'), move back to row 2 col 1, then widen to 16 cols
+    wrappedDchBuf.append('\x1b[2A\r\x1b[1P\x1b[2B\x1b[2G');
+    wrappedDchBuf.setCols(16);
+    expect(wrappedDchBuf.plainText()).toBe('BCDEFGH ijk\n>');
   });
 
   /** 测试价值
-   * - 生产入口与可观察结果：`RemoteTerminalScreen` 在 Tab 补全 / ↑ 调出历史清空草稿后按退格向 PTY 发送 DEL (`\x7f`)，
-   *   同时在本地草稿或 IME 组字非空时保留本地退格（兼顾 iOS `onKeyPress -> onChangeText` 与 Android `onChangeText -> onKeyPress`
-   *   两种事件顺序），且状态栏 `statusLabel` 使用短状态元数据排版（`caption` 12/18 regular `textTertiary`）。
-   * - Bug 依据：PR #15381 评审（#6185829917 / #discussion_r4797315550 / #discussion_r4797315535）。
-   * - 现有覆盖缺口：此前输入框未绑定 `onKeyPress`，空草稿退格不会发 DEL；也未验证状态栏短元数据排版 token。
-   * - 最小失败输入：按 Tab 清空本地草稿后按 Backspace 未触发 `op: 'write', data: '\x7f'`。
+   * - 生产入口与可观察结果：`RemoteTerminalScreen` 不再基于时间窗猜 `onKeyPress`/`onChangeText` 配对：
+   *   1) 仅删除本地草稿或 IME 组字时，无论 Android（`onChangeText('')` 后延迟 >80ms 才到达 `onKeyPress('Backspace')`）
+   *      还是 iOS（`onKeyPress('Backspace')` 后延迟 >50ms 才到达 `onChangeText('')`），均绝不向 PTY 泄漏 DEL；
+   *   2) 按 Tab 补全或 ↑ 调出历史清空草稿后，通过快捷键条显式 `⌫`（DEL）键可连续可靠发送 `\x7f`；
+   *   3) 状态栏 `statusLabel` 使用短状态元数据排版（`caption` 12/18 regular `textTertiary`）。
+   * - Bug 依据：PR #15381 评审（#6186247735 第 1 项 / #discussion_r4797315550 / #discussion_r4797315535）。
+   * - 现有覆盖缺口：此前用 50/80ms 时间窗推断回调配对，在 81ms Android 延迟或 51ms iOS 延迟下会误删或吞键。
+   * - 最小失败输入：延迟 100ms 触发本地草稿删除回调配对并断言零 DEL 泄漏，随后连按两次显式 `remoteTerminal.key.backspace` 断言发送两次 `\x7f`。
    * - tier：unit，真实 `RemoteTerminalScreen` 组件交互。
    */
-  it('forwards Backspace as DEL when draft is empty after Tab/Up while preserving local draft/IME backspace on iOS and Android, and renders statusLabel with caption metadata typography', async () => {
-    const writes: string[] = [];
-    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
-      const req = (args[0] ?? {}) as { op?: string; data?: string };
-      if (req.op === 'status') {
-        return { version: 1, enabled: true, platform: 'darwin', activeSessions: 0, maxSessions: 4 };
-      }
-      if (req.op === 'open') {
-        return {
-          version: 1,
-          sessionId: 'term_bs_1',
-          generation: 'gen-bs-1',
-          shellId: 'bash',
-          shellDisplayName: 'bash',
-          pid: 1011,
-          cwd: '/Users/dev',
-          cols: 80,
-          rows: 24,
-          cursor: 0,
-          status: 'running',
-          exit: null,
-          reattached: false,
-        };
-      }
-      if (req.op === 'write' && typeof req.data === 'string') {
-        writes.push(req.data);
-      }
-      return { ok: true };
-    });
+  it('never leaks DEL on delayed local draft/IME backspace callbacks, sends consecutive DEL via explicit backspace shortcut key, and renders statusLabel with caption metadata typography', async () => {
+    vi.useFakeTimers();
+    try {
+      const writes: string[] = [];
+      mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+        const req = (args[0] ?? {}) as { op?: string; data?: string };
+        if (req.op === 'status') {
+          return { version: 1, enabled: true, platform: 'darwin', activeSessions: 0, maxSessions: 4 };
+        }
+        if (req.op === 'open') {
+          return {
+            version: 1,
+            sessionId: 'term_bs_1',
+            generation: 'gen-bs-1',
+            shellId: 'bash',
+            shellDisplayName: 'bash',
+            pid: 1011,
+            cwd: '/Users/dev',
+            cols: 80,
+            rows: 24,
+            cursor: 0,
+            status: 'running',
+            exit: null,
+            reattached: false,
+          };
+        }
+        if (req.op === 'write' && typeof req.data === 'string') {
+          writes.push(req.data);
+        }
+        return { ok: true };
+      });
 
-    await act(async () => {
-      root.render(createElement(RemoteTerminalScreen));
-    });
-    await act(async () => {});
+      await act(async () => {
+        root.render(createElement(RemoteTerminalScreen));
+      });
+      await act(async () => {});
 
-    // Verify statusLabel typography matches Mobile design guide §3 short status metadata (caption 12/18 regular textTertiary).
-    const { lightColors, typeScale, lineHeight, fontWeight } = await import('@/theme/tokens');
-    const statusEl = Array.from(container.querySelectorAll('span')).find((el) =>
-      el.textContent?.includes('remoteTerminal.statusRunningWithShell'),
-    );
-    expect(statusEl).toBeTruthy();
-    const statusStyle = JSON.parse(statusEl!.getAttribute('data-style') ?? '{}') as Record<string, unknown>;
-    expect(statusStyle).toMatchObject({
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-      color: lightColors.textTertiary,
-    });
+      // Verify statusLabel typography matches Mobile design guide §3 short status metadata (caption 12/18 regular textTertiary).
+      const { lightColors, typeScale, lineHeight, fontWeight } = await import('@/theme/tokens');
+      const statusEl = Array.from(container.querySelectorAll('span')).find((el) =>
+        el.textContent?.includes('remoteTerminal.statusRunningWithShell'),
+      );
+      expect(statusEl).toBeTruthy();
+      const statusStyle = JSON.parse(statusEl!.getAttribute('data-style') ?? '{}') as Record<string, unknown>;
+      expect(statusStyle).toMatchObject({
+        fontSize: typeScale.caption,
+        lineHeight: lineHeight.caption,
+        fontWeight: fontWeight.regular,
+        color: lightColors.textTertiary,
+      });
 
-    const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
-    const tabBtn = container.querySelector('[data-testid="remoteTerminal.key.tab"]') as HTMLButtonElement;
-    const upBtn = container.querySelector('[data-testid="remoteTerminal.key.up"]') as HTMLButtonElement;
-    const setInputValue = (value: string) => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
-      setter.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
+      const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+      const tabBtn = container.querySelector('[data-testid="remoteTerminal.key.tab"]') as HTMLButtonElement;
+      const upBtn = container.querySelector('[data-testid="remoteTerminal.key.up"]') as HTMLButtonElement;
+      const bsBtn = container.querySelector('[data-testid="remoteTerminal.key.backspace"]') as HTMLButtonElement;
+      expect(bsBtn).not.toBeNull();
+      const setInputValue = (value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
 
-    // 1) Type draft 'git st', press Tab -> flushes 'git st\t' and clears draft; pressing Backspace now forwards DEL (\x7f).
-    await act(async () => {
-      setInputValue('git st');
-    });
-    await act(async () => {
-      tabBtn.click();
-    });
-    expect(input.value).toBe('');
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-    });
-    expect(writes).toEqual(['git st\t', '\x7f']);
+      // 1) Android delayed-callback regression: deleting local draft 'a' fires onChangeText('') first,
+      //    and onKeyPress('Backspace') arrives 100ms (>80ms) later -> ZERO DEL leaked to PTY!
+      await act(async () => {
+        setInputValue('a');
+      });
+      await act(async () => {
+        setInputValue('');
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      });
+      expect(writes).toEqual([]);
 
-    // 2) Press Up arrow for history -> draft stays empty -> Backspace immediately forwards DEL (\x7f).
-    await act(async () => {
-      upBtn.click();
-    });
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-    });
-    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f']);
+      // 2) iOS delayed-callback regression: deleting local draft/IME '中' fires onKeyPress('Backspace') first,
+      //    onChangeText('') arrives 100ms (>50ms) later -> ZERO DEL leaked; tapping explicit DEL twice within 40ms sends both!
+      await act(async () => {
+        setInputValue('中');
+      });
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        setInputValue('');
+      });
+      expect(writes).toEqual([]);
 
-    // 3) iOS order: typing local draft/IME '中' -> Backspace fires keydown BEFORE input('') -> deletes locally, ZERO DEL sent;
-    //    pressing Backspace a second time right after (now empty) DOES forward DEL!
-    await act(async () => {
-      setInputValue('中');
-    });
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-      setInputValue('');
-    });
-    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f']);
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-    });
-    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f']);
-
-    // 4) Android order: typing local draft 'a' -> Backspace fires input('') BEFORE keydown('Backspace') ->
-    //    suppresses the paired keydown so ZERO stray DEL leaks to PTY, while the NEXT Backspace forwards DEL!
-    await act(async () => {
-      setInputValue('a');
-    });
-    await act(async () => {
-      setInputValue('');
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-    });
-    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f']);
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
-    });
-    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f', '\x7f']);
+      // 3) Tab completion + Up history clear draft; explicit DEL shortcut key sends consecutive DEL reliably (even 20ms apart).
+      await act(async () => {
+        setInputValue('git st');
+      });
+      await act(async () => {
+        tabBtn.click();
+      });
+      expect(input.value).toBe('');
+      await act(async () => {
+        bsBtn.click();
+        await vi.advanceTimersByTimeAsync(20);
+        bsBtn.click();
+      });
+      await act(async () => {
+        upBtn.click();
+      });
+      await act(async () => {
+        bsBtn.click();
+      });
+      expect(writes).toEqual(['git st\t', '\x7f', '\x7f', '\x1b[A', '\x7f']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

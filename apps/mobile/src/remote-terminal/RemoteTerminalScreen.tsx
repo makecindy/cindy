@@ -21,6 +21,7 @@ import {
   ArrowUp,
   ClipboardPaste,
   CornerDownLeft,
+  Delete,
   Eraser,
   Lock,
   Power,
@@ -182,10 +183,6 @@ export default function RemoteTerminalScreen() {
   const pendingExitNeedsTailReadRef = useRef<boolean>(false);
   const bufferedEventsRef = useRef<RemoteTerminalPushPayload[]>([]);
   const draftRef = useRef<string>('');
-  /** Timestamp of the most recent Backspace keyPress handled while local draft was non-empty (iOS fires keyPress before changeText). */
-  const lastNonEmptyBackspaceKeyAtRef = useRef<number>(0);
-  /** Timestamp when user editing cleared the local draft without an earlier keyPress (Android may fire changeText before keyPress). */
-  const lastDraftEditedEmptyAtRef = useRef<number>(0);
   const mountedRef = useRef(true);
   const phaseRef = useRef<SessionPhase>('connecting');
   phaseRef.current = phase;
@@ -782,7 +779,6 @@ export default function RemoteTerminalScreen() {
   const sendShortcut = useCallback(
     (seq: string, mode: 'flush-draft' | 'clear-draft' = 'flush-draft') => {
       const pending = draftRef.current;
-      lastDraftEditedEmptyAtRef.current = 0;
       if (pending.length > 0) {
         updateDraft('');
       }
@@ -799,8 +795,8 @@ export default function RemoteTerminalScreen() {
 
   const handleDraftChange = useCallback(
     (nextText: string) => {
-      const prev = draftRef.current;
       if (ctrlArmed) {
+        const prev = draftRef.current;
         const typed =
           nextText.length === 1
             ? nextText
@@ -811,7 +807,6 @@ export default function RemoteTerminalScreen() {
           const encoded = encodeCtrlKey(typed);
           if (encoded) {
             setCtrlArmed(false);
-            lastDraftEditedEmptyAtRef.current = 0;
             updateDraft('');
             const payload =
               encoded === TERMINAL_SHORTCUT_SEQUENCES.ctrlC || prev.length === 0
@@ -822,49 +817,14 @@ export default function RemoteTerminalScreen() {
           }
         }
       }
-      if (prev.length > 0 && nextText.length === 0) {
-        const now = Date.now();
-        if (now - lastNonEmptyBackspaceKeyAtRef.current > 50) {
-          lastDraftEditedEmptyAtRef.current = now;
-        }
-        lastNonEmptyBackspaceKeyAtRef.current = 0;
-      } else if (nextText.length > 0) {
-        lastDraftEditedEmptyAtRef.current = 0;
-        lastNonEmptyBackspaceKeyAtRef.current = 0;
-      }
       updateDraft(nextText);
     },
     [ctrlArmed, sendData, updateDraft],
   );
 
-  const handleInputKeyPress = useCallback(
-    (event: { nativeEvent: { key: string } }) => {
-      if (event.nativeEvent.key !== 'Backspace') return;
-      if (phaseRef.current !== 'running') return;
-      if (draftRef.current.length > 0) {
-        lastNonEmptyBackspaceKeyAtRef.current = Date.now();
-        return;
-      }
-      // On Android, deleting the final draft character can dispatch onChangeText('') immediately
-      // before onKeyPress('Backspace'); suppress that paired event so local draft deletion never
-      // leaks an extra DEL to the PTY.
-      if (
-        lastDraftEditedEmptyAtRef.current > 0 &&
-        Date.now() - lastDraftEditedEmptyAtRef.current < 80
-      ) {
-        lastDraftEditedEmptyAtRef.current = 0;
-        return;
-      }
-      setCtrlArmed(false);
-      void sendData(TERMINAL_SHORTCUT_SEQUENCES.backspace);
-    },
-    [sendData],
-  );
-
   const handleSubmitDraft = useCallback(() => {
     const pending = draftRef.current;
     const payload = pending.length > 0 ? `${pending}\r` : '\r';
-    lastDraftEditedEmptyAtRef.current = 0;
     updateDraft('');
     setCtrlArmed(false);
     setSecureInput(false);
@@ -876,7 +836,6 @@ export default function RemoteTerminalScreen() {
       const text = await Clipboard.getStringAsync();
       if (text) {
         const pending = draftRef.current;
-        lastDraftEditedEmptyAtRef.current = 0;
         if (pending.length > 0) updateDraft('');
         setCtrlArmed(false);
         await sendData(pending.length > 0 ? `${pending}${text}` : text);
@@ -1293,6 +1252,21 @@ export default function RemoteTerminalScreen() {
                 </Pressable>
 
                 <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.backspace')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.backspace, 'flush-draft')}
+                  style={({ pressed }) => [
+                    styles.shortcutIconKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.backspace"
+                >
+                  <Delete color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+
+                <Pressable
                   accessibilityLabel={t('remoteTerminal.keys.up')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
@@ -1403,7 +1377,6 @@ export default function RemoteTerminalScreen() {
                 blurOnSubmit={false}
                 editable={inputEnabled}
                 onChangeText={handleDraftChange}
-                onKeyPress={handleInputKeyPress}
                 onSubmitEditing={handleSubmitDraft}
                 placeholder={
                   secureInput

@@ -107,7 +107,6 @@ export class CoreChannel implements PeerChannel {
   private get peerDataReset(): boolean { return this.peerDataResetState === 'supported'; }
   private pendingGuarded: Array<{ bytes: Uint8Array; guard: import('./types.js').PeerChannelSendGuard; resend?: boolean }> = [];
   private pendingGuardedBytes = 0;
-  private guardedHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private peerControlEnded = false;
   private readonly activeInboundData = new Set<number>();
   private readonly endedInboundData = new Set<number>();
@@ -268,7 +267,6 @@ export class CoreChannel implements PeerChannel {
     connection.on('close', () => {
       clearTimeout(this.closeTimer); this.closeTimer = undefined;
       clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
-      if (this.guardedHoldTimer) { clearTimeout(this.guardedHoldTimer); this.guardedHoldTimer = null; }
       this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
@@ -327,8 +325,7 @@ export class CoreChannel implements PeerChannel {
   }
 
   private flushPendingGuarded(state: 'supported' | 'legacy'): void {
-    if (this.guardedHoldTimer) { clearTimeout(this.guardedHoldTimer); this.guardedHoldTimer = null; }
-    if (state === 'supported' || this.peerDataResetState === 'unknown') this.peerDataResetState = state;
+    if (this.peerDataResetState === 'unknown') this.peerDataResetState = state;
     if (this.events.closed || this.connection.closed || this.pendingGuarded.length === 0) return;
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
@@ -454,23 +451,17 @@ export class CoreChannel implements PeerChannel {
     stream.write(Uint8Array.of(DATA));
     stream.onPartialRevoke((surviving) => {
       const items = surviving as import('./types.js').PeerChannelResetItem[];
-      if (this.peerDataReset && !this.events.closed && !this.connection.closed) {
+      if (guarded && this.peerDataReset && !this.events.closed && !this.connection.closed) {
         try {
-          if (guarded) {
-            this.guardedOutbound = null;
-            for (const entry of items) {
-              if (!entry.guard) {
-                this.outbound.write(entry.bytes, undefined, entry.resend);
-              } else {
-                this.guardedOutbound ??= this.openDataStream(true);
-                this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
-              }
+          this.guardedOutbound = null;
+          for (const entry of items) {
+            if (!entry.guard) {
+              this.outbound.write(entry.bytes, undefined, entry.resend);
+            } else {
+              this.guardedOutbound ??= this.openDataStream(true);
+              this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
             }
-            return;
           }
-          const next = this.openDataStream(false);
-          this.outbound = next;
-          for (const entry of items) next.write(entry.bytes, entry.guard, entry.resend);
           return;
         } catch {
           // Fall through to connection reset if the core cannot open another stream.
@@ -497,15 +488,10 @@ export class CoreChannel implements PeerChannel {
         return;
       }
       if (this.peerDataResetState === 'unknown') {
+        // Capability not yet received from peer CONTROL line: keep guarded frames isolated off `this.outbound`
+        // until the peer's initial CONTROL line arrives.
         this.pendingGuarded.push({ bytes: bytes.slice(), guard, ...(resend ? { resend: true } : {}) });
         this.pendingGuardedBytes += bytes.length;
-        if (!this.guardedHoldTimer) {
-          this.guardedHoldTimer = setTimeout(() => {
-            this.guardedHoldTimer = null;
-            this.flushPendingGuarded('legacy');
-          }, 250);
-          this.guardedHoldTimer.unref?.();
-        }
         return;
       }
     }
@@ -686,7 +672,6 @@ export class CoreChannel implements PeerChannel {
   close(options?: { drain?: boolean }): void {
     if (this.connection.closed) return;
     if (options?.drain === false) {
-      if (this.guardedHoldTimer) { clearTimeout(this.guardedHoldTimer); this.guardedHoldTimer = null; }
       this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
       clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
       this.router.stop(); this.events.close();
@@ -702,9 +687,12 @@ export class CoreChannel implements PeerChannel {
     // so Noise FIN/close frames can finish flushing over WebRTC.
     clearTimeout(this.peerDrainTimer);
     this.peerDrainTimer = undefined;
-    if (this.peerDataReset) {
-      const closeDataStreams = [this.outbound.id, ...(this.guardedOutbound ? [this.guardedOutbound.id] : [])]
-        .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    // Always announce opened DATA streams before CONTROL FIN (older receivers ignore unknown JSON fields),
+    // so an upgraded receiver that received our `dataReset: true` before we received its CONTROL line still
+    // receives the exact close boundary before CONTROL FIN arrives.
+    const closeDataStreams = [this.outbound.id, ...(this.guardedOutbound ? [this.guardedOutbound.id] : [])]
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    if (closeDataStreams.length > 0) {
       this.control.write(Buffer.from(`${JSON.stringify({ closeDataStreams })}\n`));
     }
     this.outbound.finish();
