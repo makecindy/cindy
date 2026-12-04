@@ -2297,11 +2297,12 @@ describe('Bot canonical Session lifecycle', () => {
       if (state === 'empty') readDefault.mockResolvedValue([]);
       const sharp = (await import('sharp')).default;
       const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+      const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
       await expect(botRemoteManagement.invoke(context, {
         collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id,
         client: { protocolVersion: 1, primitives: ['form'], locale: 'en' },
         input: { name: 'Stale default', avatarImageBase64: bytes.toString('base64'), requestId: 'stale-default-intent-001' },
-      })).rejects.toThrow('Model route unavailable');
+      }).catch(transport.rethrowRegistryError)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] Model route unavailable' });
       expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
     } finally { readDefault.mockRestore(); }
   });
@@ -2313,10 +2314,13 @@ describe('Bot canonical Session lifecycle', () => {
     const context = { controllerDeviceId: 'mobile-creation-test' };
     const client = { protocolVersion: 1, primitives: ['form'], locale: 'zh-CN' };
     const input = { name: '手机创建的伙伴', avatarImageBase64: bytes.toString('base64'), requestId: 'mobile-creation-intent-001' };
-    const submit = async () => {
+    const submit = async (intent = input) => {
       const resource = await botRemoteManagement.getEditor(context, 'create', 'zh-CN');
-      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input });
+      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input: intent });
     };
+    // Count durable profile inserts on B, including any accidental write during receipt recovery.
+    h.sqlite!.exec('CREATE TEMP TABLE creation_writes (id TEXT); CREATE TEMP TRIGGER count_creates AFTER INSERT ON bot_profiles BEGIN INSERT INTO creation_writes VALUES (NEW.id); END');
+    const writes = () => h.sqlite!.prepare('SELECT id FROM creation_writes ORDER BY rowid').all();
     const first = await submit();
     const target = first.effects.find(effect => effect.kind === 'navigate');
     if (target?.kind !== 'navigate' || target.target.kind !== 'resource') throw Error('Missing creation receipt');
@@ -2332,6 +2336,17 @@ describe('Bot canonical Session lifecycle', () => {
     h.providers[0]!.connected = false;
     try { expect(await submit()).toEqual(first); }
     finally { h.providers[0]!.connected = true; }
+    expect(writes()).toEqual([{ id: botId }]);
+    // A second intent with the same name is a definite rejection across the registry IPC boundary.
+    const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
+    await expect(submit({ ...input, requestId: 'another-request-001' }).catch(transport.rethrowRegistryError))
+      .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+    expect(writes()).toEqual([{ id: botId }]);
+    const renamed = await submit({ ...input, name: '改名后的伙伴', requestId: 'renamed-request-001' });
+    const opened = renamed.effects.find(effect => effect.kind === 'navigate');
+    if (opened?.kind !== 'navigate' || opened.target.kind !== 'resource') throw Error('Missing renamed buddy');
+    expect(opened.target.ref.id).not.toBe(botId);
+    expect(writes()).toEqual([{ id: botId }, { id: opened.target.ref.id }]);
     // The host invitation worker owns progress; a reconnect cannot advance it.
     expect((await invoke('local-db:bots:get', botId)).invitation.stage).toBe('skills');
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'failed') WHERE bot_id = ?").run(botId);
@@ -6326,7 +6341,7 @@ describe('Teammate model selection shares profile persistence and route reconcil
       const listed = await service.models({ callerSessionId: sessionId });
       if (!listed.ok) throw new Error(listed.message);
       const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
-      expect(choice).toMatchObject({ teammateOnly: true, route: { providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      expect(choice).toMatchObject({ route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
       const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
       // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
       const before = await invoke('local-db:bots:get', 'bot-1');
@@ -6564,4 +6579,78 @@ describe('Bot capability Skill catalog', () => {
     expect(order).toEqual(['prepare', 'list']);
     expect(result.skill.map((entry) => entry.name)).toContain('release-check');
   });
+
+  // 依据：PR #14634 第八轮复审 P2 回归（伙伴 models / setDefaultModel / updateProfile 远程目录读取须绑定原 DB 实例，同账号换 DB 后须在发包前拦截）。
+  // 覆盖缺口：此前 botCapabilityService context().assertOwner 仅检查 activeOwnerScopeKey，不比较 DB 实例。
+  // 最小失败输入（db）：保持 ownerScopeKey 不变、等待远程目录期间替换 h.db 为新实例，断言三类入口返回 ok:false 且模拟传输发送为 0。
+  it.each(['models', 'setDefaultModel', 'updateProfile'] as const)(
+    'blocks %s remote catalog send when the DB instance changes under the same account',
+    async (op) => {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      const sessionId = canonical.session.id as string;
+      const service = createBotCapabilityService(capabilityDeps);
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      const remoteChoiceId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'peer-b']);
+
+      const enteredWait = Promise.withResolvers<void>();
+      const releaseWait = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+      const simulateRemoteSend = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await releaseWait.promise;
+        preSend?.();
+        transportSend();
+      };
+
+      const inspectSpy = vi.spyOn(control, 'inspectTeammateModelChoices').mockImplementation(async (options) => {
+        await simulateRemoteSend(options?.preSend);
+        return { current: null, location: 'peer-b', available: [] };
+      });
+      const changeSpy = vi.spyOn(control, 'changeAppDefaultModel').mockImplementation(
+        async (_id, _effort, _assertCaller, _fastMode, preSend) => {
+          await simulateRemoteSend(preSend);
+          return {
+            current: {
+              harness: 'claude',
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'peer-b',
+            },
+          };
+        },
+      );
+
+      const originalDb = h.db;
+      const replacementSqlite = new Database(':memory:');
+      try {
+        const pending = op === 'models'
+          ? service.models({ callerSessionId: sessionId, agentDeviceId: 'peer-b' })
+          : op === 'setDefaultModel'
+            ? service.setDefaultModel({ callerSessionId: sessionId, id: remoteChoiceId })
+            : service.updateProfile({
+              callerSessionId: sessionId,
+              expectedVersion: 1,
+              modelChain: [{ id: remoteChoiceId }],
+            });
+
+        await enteredWait.promise;
+        // Same account (h.ownerScopeKey unchanged), new DB instance.
+        h.db = drizzle(replacementSqlite);
+        releaseWait.resolve();
+
+        expect(await pending).toMatchObject({ ok: false });
+        expect(transportSend).not.toHaveBeenCalled();
+      } finally {
+        h.db = originalDb;
+        replacementSqlite.close();
+        inspectSpy.mockRestore();
+        changeSpy.mockRestore();
+      }
+    },
+  );
 });

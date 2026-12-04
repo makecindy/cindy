@@ -90,6 +90,8 @@ interface MessageActionBarProps {
   copyLinkText?: string;
   /** Visual alignment + order only; callbacks determine available actions. */
   align: 'left' | 'right';
+  /** Plugin message role for surfaces whose message layout differs from the chat default. */
+  messageRole?: 'user' | 'assistant';
   /** Whether the parent message is currently hovered. Drives the entire
    *  fade lifecycle internally so quick re-enters don't replay from 0. */
   hovered: boolean;
@@ -176,6 +178,7 @@ export function MessageActionBar({
   copyText,
   copyLinkText,
   align,
+  messageRole = align === 'right' ? 'user' : 'assistant',
   hovered,
   simplifiedBotConversation = false,
   readAloudMessage,
@@ -209,7 +212,7 @@ export function MessageActionBar({
   const pointerOpenedReaction = useRef(false);
   const [reactionAnchor, setReactionAnchor] = useState<Element | null>(null);
   const readAloud = useContext(MessageReadAloudContext);
-  const pluginMenuEntries = align === 'right' ? pluginUi.userMenu : pluginUi.assistantMenu;
+  const pluginMenuEntries = messageRole === 'user' ? pluginUi.userMenu : pluginUi.assistantMenu;
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
   // 创建期间保留操作栏；提示在点击后收起，避免遮住确认或恢复选项。
@@ -964,7 +967,7 @@ export function MessageActionBar({
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >
-      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={align === 'right' ? 'user' : 'assistant'} /></> : items}
+      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={messageRole} /></> : items}
     </div>
   );
 }
@@ -974,10 +977,13 @@ export function MessageActionBar({
  * outer `side`, level with its top, inside the message row so moving the pointer across the gap keeps
  * the row hovered. It shows while the message (`group/message`) is hovered, while keyboard focus is
  * inside, and on touch screens. The reaction picker takes its place while open. The bubble must be `relative`.
- * Private ThreadPanel keeps this toolbar in flow below content; group topics retain the outer rail.
+ * Private topics keep the toolbar below content; bare group topics place it on the trailing edge.
  */
-export function BubbleHoverToolbar({ side, open = false, marker, children }: {
-  side: 'left' | 'right'; open?: boolean;
+export function BubbleHoverToolbar({ side, placement = 'side', open = false, marker, children }: {
+  side: 'left' | 'right';
+  /** `side` hangs outside a message bubble; `overlay` floats at top-right of a bare thread row. */
+  placement?: 'side' | 'overlay';
+  open?: boolean;
   /** A data attribute that names this toolbar for its caller's tests and checks. */
   marker?: `data-${string}`;
   children: ReactNode;
@@ -985,8 +991,12 @@ export function BubbleHoverToolbar({ side, open = false, marker, children }: {
   const left = side === 'left';
   return (
     <div data-chat-copy-exclude {...{ [SHARE_EXCLUDE_ATTR]: '' }} {...(marker ? { [marker]: '' } : {})} data-open={open ? '' : undefined}
-      className={cn('chat-bubble-toolbar pointer-events-none absolute top-0 z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
-        left ? 'right-full mr-1.5' : 'left-full ml-1.5')}>
+      className={cn(
+        'chat-bubble-toolbar pointer-events-none absolute z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
+        placement === 'overlay'
+          ? 'chat-thread-hover-toolbar -top-2 right-0'
+          : cn('top-0', left ? 'right-full mr-1.5' : 'left-full ml-1.5'),
+      )}>
       {children}
     </div>
   );

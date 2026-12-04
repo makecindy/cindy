@@ -114,6 +114,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;

@@ -9217,6 +9217,105 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(restored.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
   });
 
+  // #15619, unit. A stale snapshot covers two Claude turns. Read the actual IDs
+  // written through the harness's storage port before restarting a coordinator.
+  // Earlier batch tests never combined both persisted and unsent rows on restore.
+  it('restores only the undelivered Orca rows from a stale four-report snapshot', async () => {
+    const sid = 'four-report-restart';
+    const h = createHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const ids = ['report-A', 'report-B', 'report-C', 'report-D'];
+    for (const [index, id] of ids.entries()) {
+      const sender = index < 2 ? 'worker-one' : 'worker-two';
+      h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id, {
+        origin: { kind: 'orca', senderSessionId: sender, senderLabel: sender, displayText: id },
+      }));
+    }
+    const snapshot = JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]);
+    expect(JSON.parse(snapshot).map((row: AgentInputQueuedMessage) => row.clientId)).toEqual(ids);
+    const restartFromStaleSnapshot = async () => {
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(async () => JSON.parse(snapshot));
+      restarted.setGetPersistedClientIds(async (sessionId, requested) => new Set(
+        mocks.createMessage.mock.calls.filter(([id]) => id === sessionId)
+          .map(([, row]) => (row as { clientId: string }).clientId).filter(id => requested.includes(id)),
+      ));
+      await restarted.coordinator.ensureQueueRestored(sid);
+      return restarted;
+    };
+
+    finishTurn(h, sid);
+    await dispatched.next(ids[1]!);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(ids.slice(0, 2));
+    const halfway = await restartFromStaleSnapshot();
+    expect(halfway.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(ids.slice(2));
+    expect(halfway.sendToAgent).not.toHaveBeenCalled();
+
+    finishTurn(h, sid);
+    await dispatched.next(ids[3]!);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(ids.slice(2));
+    expect(dispatched.keys).toEqual(ids);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
+    const restarted = await restartFromStaleSnapshot();
+    restarted.coordinator.resume(sid);
+    await flush();
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  // #15619, unit: after one member was stored, the old crash snapshot silently
+  // dropped it even though the engine had not received the batch. Hold its
+  // pre-vendor hook and capture the actual persisted snapshots at both fences.
+  it('retains every preparing Orca member and fences the batch until vendor confirmation', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'preparing-orca-restart';
+    const written = deferred<void>();
+    const release = deferred<void>();
+    h.beforeDispatchUserTurn.mockImplementationOnce(async () => {
+      written.resolve();
+      await release.promise;
+    });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['A', 'B']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id));
+    const dispatched = trackDispatches(h);
+    finishTurn(h, sid);
+    try {
+      await written.promise;
+      const rows = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(rows.map(row => [row.clientId, row.orcaBatchDispatch])).toEqual([['A', 'preparing'], ['B', 'preparing']]);
+    } finally { release.resolve(); }
+    await dispatched.next('B');
+    expect(h.persistQueueSnapshot.mock.calls.some(([, rows]) => rows.length === 2
+      && rows.every(row => row.orcaBatchDispatch === 'unconfirmed'))).toBe(true);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
+  });
+
+  // #15619: rebuilding a restored queue row used to lose its host-owned dispatch phase.
+  it.each(['preparing', 'unconfirmed'] as const)('keeps the %s batch fence across edits and another restart', async phase => {
+    const sid = 'edited-restored-batch';
+    const queuedAt = 1_700_000_000_000;
+    const h = createHarness();
+    h.setLoadQueueSnapshot(async () => ['A', 'B'].map(id => ({
+      ...makeOrcaBatchItem(id, id), hostAcceptedAtMs: queuedAt, orcaBatchDispatch: phase,
+    })));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.replaceQueuedMessage(sid, 'A', makeOrcaBatchItem('A', 'edited'))).toBe(true);
+    h.coordinator.updateQueuedWorkingDir(sid, '/new-dir');
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved.map(row => [row.clientId, row.orcaBatchDispatch, row.hostAcceptedAtMs]))
+      .toEqual(['A', 'B'].map(id => [id, phase, queuedAt]));
+    const next = createHarness();
+    next.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(saved)));
+    await next.coordinator.ensureQueueRestored(sid);
+    expect(next.coordinator.getProjection(sid).pendingQueue.map(row => [row.text, row.pendingBatchDispatch]))
+      .toEqual([['edited', true], ['B', true]]);
+    expect(next.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(next.sendToAgent).not.toHaveBeenCalled();
+  });
+
   // 测试价值：经真实 drain / onTurnEvent / runSessionExecutionAction(retry) 与远端启动恢复入口。整批重试
   // （#15296）时，控制重试的重放队首可能持有远端启动占位，到期重试时与后续副本同批。授权撤销后
   // 每个副本都是同一次控制重试的投递，整批都不能再发；撤下队首时须像筛查拦截一样当场释放占位，
@@ -17933,6 +18032,14 @@ describe('Orca report durable recovery', () => {
     const outcome = await h.coordinator.steerControlInput('lead', { item: report() }, {
       session: h.getTurnSessionIdentity(), turnGeneration: 0,
     });
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some(row => row.orcaReportDelivery?.steerUnconfirmed));
+    expect(inFlight).toBeDefined();
+    const crashed = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
+    crashed.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(inFlight![1])));
+    await crashed.coordinator.ensureQueueRestored('lead');
+    expect(crashed.coordinator.resumeRestoredQueueForStartup('lead')).toBe(false);
+    expect(crashed.coordinator.isPausedForUncertainDelivery('lead')).toBe(true);
     expect(outcome).toBe('queued');
     const saved = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]));
     const restarted = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
@@ -17941,6 +18048,14 @@ describe('Orca report durable recovery', () => {
     await flush();
     expect(restarted.sendToAgent).not.toHaveBeenCalled();
     expect(restarted.coordinator.getProjection('lead').pendingQueue).toHaveLength(1);
+    // #15619: if the operator elects to resend an unacknowledged report,
+    // the receiving task must be able to identify the original queue attempt.
+    const originalTime = new Date(saved[0].hostAcceptedAtMs).toISOString();
+    restarted.coordinator.resume('lead');
+    await flush();
+    expect(restarted.sendToAgent.mock.calls[0]?.[1]).toMatchObject({
+      content: expect.stringContaining(`Possible duplicate. Originally queued at ${originalTime}`),
+    });
   });
 
   it('does not acknowledge an uncertain report until its paused snapshot is durable', async () => {

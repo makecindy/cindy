@@ -78,6 +78,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
 
 const INPUTS: Record<string, Record<string, unknown>> = {
   create_project: { name: 'Fixture project' },
+  update_project_info: { project_key: 'local:/repo', field: 'notificationsMuted', value: false },
   snooze_sessions: { until: 'indefinite' },
   import_session: { attachment_ref: `handoff:${UUID}` },
   set_session_runtime: { model: 'fixture', expected_generation: 0 },

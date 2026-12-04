@@ -36,6 +36,7 @@ import {
 } from './deviceRemoteSettings.js';
 import { WOL_WAKE_CHANNEL, WOL_WAKE_TIMEOUT_MS } from './wol.js';
 import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
+import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
@@ -532,6 +533,10 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 仅同账号本人；共享任务访客与供应商分享受邀者由 dispatch 拒绝；老被控端回
   // CHANNEL_NOT_ALLOWED，手机据此提示升级电脑版。
   DL_VOICE_CALL_CHANNEL,
+  // 手机端原生轻量远程终端(被控端 dispatch 拦截执行，不落通用 terminal:* ipcMain)。
+  // 仅同账号本人且被控电脑显式开启「允许远程终端」与「允许远程控制」开关；共享任务访客与
+  // 供应商分享受邀者由 dispatch 拒绝；老被控端回 CHANNEL_NOT_ALLOWED，手机提示升级电脑版。
+  DL_REMOTE_TERMINAL_CHANNEL,
 ];
 
 /**

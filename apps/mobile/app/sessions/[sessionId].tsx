@@ -5,7 +5,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
-import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { projectAliasComparisonKey, projectDirectoryName, resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -89,6 +89,7 @@ import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice
 import {
   ArrowDown,
   AudioLines,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
@@ -114,6 +115,7 @@ import {
   Settings,
   Square,
   Target,
+  Terminal,
   UsersRound,
   Zap,
   X,
@@ -215,7 +217,15 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { readPendingSideChats, runSideChatCreation, sideChatErrorKey, startSideChatCreation } from '@/session/sideChatCreation';
+import {
+  consumePendingSideChatMenuAction,
+  readPendingSideChatIds,
+  readPendingSideChats,
+  runSideChatCreation,
+  sideChatErrorKey,
+  startSideChatCreation,
+  type PendingSideChatMenuState,
+} from '@/session/sideChatCreation';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
@@ -358,6 +368,7 @@ import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { clearSessionMirror, makeSessionMirrorAccessors } from '@/session/sessionModelMirror';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
   isSelectedSourceDisconnected,
@@ -378,10 +389,22 @@ import {
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
 import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
-import { OrcaTeamPanelView, OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
+import {
+  OrcaTeamPanelView,
+  OrcaWorkerDispatchView,
+  OrcaWorkerEditView,
+  OrcaWorkerFormView,
+  OrcaWorkerManageView,
+} from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
-import { useSessionOrcaCollab } from '@/session/useSessionOrcaCollab';
-import { orcaWorkerProvidersForLead, subscribeOrcaStartFailure, takeOrcaStartFailure } from '@/session/orcaTeam';
+import { useSessionOrcaCollab, type CollabSheetView } from '@/session/useSessionOrcaCollab';
+import {
+  orcaWorkerDisplayName,
+  orcaWorkerProvidersForLead,
+  subscribeOrcaStartFailure,
+  summarizeOrcaTeamBar,
+  takeOrcaStartFailure,
+} from '@/session/orcaTeam';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
@@ -576,6 +599,7 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { SessionPrStrip } from '@/session/SessionPrStrip';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
@@ -1480,7 +1504,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [mode, shareCharacterSrc, shareLogoSrc, shareSelectionActive]);
   // Context 面板(+ 号弹出的可拖动 sheet):open + 面板内子视图(主视图 / 截图列表 / 目标模式)。
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
-  const [contextSheetView, setContextSheetView] = useState<'main' | 'goal' | 'collab' | 'collab-create'>('main');
+  const [contextSheetView, setContextSheetView] = useState<'main' | 'goal' | CollabSheetView>('main');
   const contextSheetMediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
   // 模型 + 权限浮窗(ContextSheet 同款 Modal,含二级「模型选项 / 权限」叠层)。
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
@@ -1673,11 +1697,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
-  const [sideChatsPendingOpen, setSideChatsPendingOpen] = useState(false);
+  const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
   useEffect(() => {
     setSideChatsOpen(false);
-    setSideChatsPendingOpen(false);
+    sideChatMenuPendingRef.current.pending = false;
   }, [deviceId, sessionId]);
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   // inline 排队区:展开操作行的条目(同时只展开一条;null=全收起)。
@@ -2374,7 +2398,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 插件引擎任务同样可以作为协同 Lead（对齐 Desktop PR #13001；旧被控端报错由 describeOrcaError 兜底）。
     enabled: collabAvailable && !sessionManagedByHost,
     browseCompanionTeam: collabAvailable && sessionManagedByHost,
-    sheetView: contextSheetView === 'collab' || contextSheetView === 'collab-create' ? contextSheetView : null,
+    sheetView: contextSheetView === 'collab'
+      || contextSheetView === 'collab-create'
+      || contextSheetView === 'collab-worker'
+      || contextSheetView === 'collab-dispatch'
+      || contextSheetView === 'collab-edit'
+      ? contextSheetView
+      : null,
     sheetOpen: contextSheetOpen,
     setSheetView: setContextSheetView,
     setSheetOpen: setContextSheetOpen,
@@ -2383,6 +2413,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     workerAgentLocationSelectable: capabilities?.supportsOrcaWorkerAgentDevice === true,
     workerModelGroupSelectable: capabilities?.supportsOrcaWorkerModelGroup === true,
     screenFocused: pluginPushRefreshActive,
+    canUpdateWorker: capabilities?.supportsOrcaWorkerUpdate === true,
+    hasOlderMessages: hasOlderMessages || historyView.snapshot.hasMore,
   });
   const { running: runningModel, pending: pendingModel } = taskModelCatalogRoutes(currentSession, deviceId);
   const composerDeviceProviders = useDeviceProviders(
@@ -2518,6 +2550,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
+  const canonicalShareRedirect = useRef<string | null>(null);
+  const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
+    canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
+  }, [deviceId, sessionId]);
   const companionEntry = useRemoteResourceSession(deviceId, deviceName, sessionId,
     currentSession?.id === sessionId && hasRenderedMessages
       && readAckSyncedKey === `${sessionId}:${connectionEpoch}` &&
@@ -2525,7 +2561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       contentRecoveryKey !== null && contentSyncedKey === contentRecoveryKey
       && !outboxRecoverySyncHeld && !loading,
     sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`
-      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'));
+      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'),
+    preserveShareForCanonicalRedirect);
   const companionResource = companionEntry.resource;
 
   // 对齐 Desktop：输入与发送仍可排队，但模型、权限、Plan、停止等需要即时访问
@@ -3246,7 +3283,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerCatalogModel = composerDisplaySession && composerPillSourceProvider
     ? getModel(composerPillSourceProvider, composerDisplaySession.model, composerDisplayAgentKind)
     : undefined;
-  const catalogModelName = composerCatalogModel?.name;
+  // 目录还没返回时借用上次查到的可读名(按账号 + 执行电脑 + 来源隔离),不露模型 ID 尾段。
+  const catalogModelName = useModelDisplayName(
+    composerDisplaySession?.model && (!pluginEngineTask || !!agentSwitchIntent)
+      ? {
+          deviceId: nextAgentDeviceId ?? deviceId ?? null,
+          providerId: composerDisplaySession.providerId ?? null,
+          agentKind: composerDisplayAgentKind,
+          modelId: composerDisplaySession.model,
+        }
+      : null,
+    composerCatalogModel?.name,
+    isModelCatalogPending(composerAgentCatalog),
+    composerPillSourceProvider?.id,
+  );
   const composerRuntimeSummary = useMemo(
     () => composerDisplaySession && composerDisplayRuntimeOptions
       ? buildComposerRuntimeSummary(composerDisplaySession, composerDisplayRuntimeOptions, catalogModelName)
@@ -3526,19 +3576,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
+    sideChatMenuPendingRef.current.pending = false;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
-  const handleSessionMenuClosed = useCallback(() => {
-    if (sideChatsPendingOpen) {
-      setSideChatsPendingOpen(false);
-      setSideChatsOpen(true);
-    }
-    if (sessionSearchPendingOpen) {
-      setSessionSearchPendingOpen(false);
-      setSearchOpen(true);
-    }
-  }, [sessionSearchPendingOpen, sideChatsPendingOpen]);
   const measureSendButtonTarget = useCallback(() => {
     sendButtonRef.current?.measureInWindow((x, y, width, height) => {
       sendButtonFrameRef.current = { x, y, width, height };
@@ -3624,18 +3665,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  const incomingShareDestinations = useMemo(() => [
-    incomingShareDestination(deviceId, sessionId),
-    incomingShareDestination(deviceId, sessionId, {
+  const isCompanionSubpage = companionEntry.readOnly
+    || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
+  const incomingShareDestinations = useMemo(() => {
+    const task = incomingShareDestination(deviceId, sessionId);
+    // A topic can receive a task-specific share, but not the companion's main-chat share.
+    if (isCompanionSubpage) return [task];
+    const resource = incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
       kind: readRouteParam(params.resourceKind) ?? '',
       id: readRouteParam(params.resourceId) ?? '',
-    }),
-  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+    });
+    return resource === task ? [task] : [task, resource];
+  }, [deviceId, sessionId, isCompanionSubpage, params.resourceCollectionId, params.resourceKind, params.resourceId]);
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,
-    ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
+    canonicalRedirect: canonicalShareRedirect,
+    ready: composerDraftHydrated && canUseComposer && companionEntry.ready
+      && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
     attachmentCount: attachments.length,
@@ -5927,15 +5975,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const canUseSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
     && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '')
     && !currentSession.pendingLocalCreation;
+  const readSideChatDraftIds = useCallback(
+    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sessionId, hostIds),
+    [deviceId, sessionId],
+  );
   const sideChatCount = useSideChatCount({ deviceId, sessionId, maker, owner: outboxOwner,
-    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat' && remoteHistoryAvailable,
+    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat',
+    remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
+    readPendingIds: readSideChatDraftIds,
   });
+  const sideChatSummaryAvailable = !companionChat && !shareSelectionActive
+    && sessionOperationLayout.composerSlot === 'editable';
+  const useSideChatPickerFallback = !remoteHistoryAvailable || (!sideChatSummaryAvailable && sideChatCount > 0);
   const openSideChat = useCallback((row: RemoteSession) => {
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
     // back over the acknowledged child or its retry state.
-    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id && s.deviceLinkDeviceId === deviceId);
+    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id
+      && (s.deviceLinkDeviceId === deviceId || s.canonicalDeviceId === deviceId));
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
     openCollabSession(row.id, undefined, row.pendingLocalCreation);
@@ -5974,6 +6032,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (child && messageScreenFocusedRef.current) openSideChat(child);
     });
   }, [createSideChat, openSideChat]);
+  const sideChatMenuTargetRef = useRef({
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  });
+  sideChatMenuTargetRef.current = {
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  };
+  const handleSessionMenuClosed = useCallback(() => {
+    const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
+    if (action === 'create') {
+      sideChatMenuTargetRef.current.askInSideChat();
+    } else if (action === 'picker') {
+      setSideChatsOpen(true);
+    }
+    if (sessionSearchPendingOpen) {
+      setSessionSearchPendingOpen(false);
+      setSearchOpen(true);
+    }
+  }, [sessionSearchPendingOpen]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -12046,6 +12128,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
                 },
               },
+              ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{
+                id: 'remoteTerminal',
+                label: t('remoteTerminal.title'),
+                icon: Terminal,
+                onPress: () => {
+                  setSettingsOpen(false);
+                  guardedPush({
+                    pathname: '/devices/terminal/[deviceId]',
+                    params: {
+                      deviceId,
+                      deviceName,
+                      ...(currentSession.workingDir ? { cwd: currentSession.workingDir } : {}),
+                    },
+                  });
+                },
+              }] : []),
               ...taskLiveScreens.map((screen) => ({
                 id: `screen-${screen.plugin}-${screen.id}`,
                 label: screen.name,
@@ -12067,7 +12165,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               },
             ] : undefined}
             onOpenSideChats={canUseSideChats ? () => {
-              setSideChatsPendingOpen(true);
+              sideChatMenuPendingRef.current.pending = true;
               setSettingsOpen(false);
             } : undefined}
             tagDeviceId={deviceId}
@@ -12131,6 +12229,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               });
             }}
             worker={collab.isWorker ? {
+              onIdle: collab.workerSelf && collab.workerSelf.status !== 'idle'
+                ? (onConfirmed) => collab.confirmIdleSelf(onConfirmed)
+                : undefined,
               onArchive: collab.workerSelf ? (onConfirmed) => collab.confirmArchiveSelf(onConfirmed) : undefined,
             } : undefined}
             onRegenerateTitle={() => maker.regenerateSessionTitle(sessionId)}
@@ -12152,7 +12253,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }</MountOnFirstOpen>
         {currentSession ? (
             <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen}
-          session={currentSession} maker={maker} onClose={() => setSideChatsOpen(false)}
+          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable} onClose={() => setSideChatsOpen(false)}
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat} />
           ) : null}
         <SessionSearchSheet
@@ -12191,9 +12292,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ) : null}
         error={contextSheetView === 'main' ? attachmentError : null}
           keyboardAvoidingBehavior={nativeShellLayout.keyboardAvoidingBehavior}
-          onBack={contextSheetView === 'collab-create'
-            ? () => setContextSheetView('collab')
-            : contextSheetView !== 'main' ? () => setContextSheetView('main') : undefined}
+          onBack={contextSheetView === 'collab-dispatch' || contextSheetView === 'collab-edit'
+            ? () => setContextSheetView('collab-worker')
+            : contextSheetView === 'collab-create' || contextSheetView === 'collab-worker'
+              ? () => setContextSheetView('collab')
+              : contextSheetView !== 'main' ? () => setContextSheetView('main') : undefined}
           onClose={() => setContextSheetOpen(false)}
           footer={contextSheetView === 'collab' && !collab.isLead ? (
             <ContextSheetFooterButton
@@ -12211,6 +12314,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onPress={() => void collab.submitCreate()}
               testID="session.collabCreateWorkerButton"
             />
+          ) : contextSheetView === 'collab-dispatch' ? (
+            <ContextSheetFooterButton
+              busy={collab.busy}
+              disabled={!collab.canSubmitDispatch}
+              label={t('session.collab.dispatchSubmit')}
+              onPress={() => void collab.submitDispatchWorker()}
+              testID="session.collabDispatchWorkerButton"
+            />
+          ) : contextSheetView === 'collab-edit' ? (
+            <ContextSheetFooterButton
+              busy={collab.busy}
+              disabled={!collab.canSubmitEdit}
+              label={t('session.collab.editSubmit')}
+              onPress={() => void collab.submitEditWorker()}
+              testID="session.collabEditWorkerButton"
+            />
           ) : contextSheetView === 'main' && contextSheetMediaLibraryEnabled && mediaSelection.assets.length > 0 ? (
             <ContextSheetMediaAddButton
               disabled={!canUseComposer}
@@ -12226,7 +12345,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ? collab.isLead ? t('session.collab.title') : t('session.collab.enableTitle')
               : contextSheetView === 'collab-create'
                 ? t('session.collab.createWorkerTitle')
-                : t('session.common.context')}
+                : contextSheetView === 'collab-worker'
+                  ? (collab.selectedWorker ? orcaWorkerDisplayName(collab.selectedWorker) : t('session.collab.title'))
+                  : contextSheetView === 'collab-dispatch'
+                    ? t('session.collab.dispatchTitle')
+                    : contextSheetView === 'collab-edit'
+                      ? t('session.collab.editTitle')
+                      : t('session.common.context')}
           visible={contextSheetOpen}
         >
           {contextSheetView === 'main' ? (
@@ -12324,6 +12449,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onWorkerPress={collab.openWorker}
               settings={collab.team.settings}
               workers={collab.team.workers}
+            />
+          ) : contextSheetView === 'collab-worker' && collab.isLead && collab.selectedWorker ? (
+            <OrcaWorkerManageView
+              busy={collab.busy}
+              canUpdateWorker={collab.canUpdateWorker}
+              deviceId={deviceId}
+              error={collab.error}
+              onArchive={() => collab.confirmArchive(collab.selectedWorker!)}
+              onDispatch={() => collab.openDispatchWorker(collab.selectedWorker!)}
+              onEdit={() => collab.openEditWorker(collab.selectedWorker!)}
+              onIdle={() => collab.confirmIdleWorker(collab.selectedWorker!)}
+              onOpen={() => collab.openWorker(collab.selectedWorker!)}
+              worker={collab.selectedWorker}
+            />
+          ) : contextSheetView === 'collab-dispatch' && collab.isLead && collab.selectedWorker ? (
+            <OrcaWorkerDispatchView
+              busy={collab.busy}
+              error={collab.error}
+              onChangeTask={collab.setDispatchTask}
+              task={collab.dispatchTask}
+              worker={collab.selectedWorker}
+            />
+          ) : contextSheetView === 'collab-edit' && collab.isLead && collab.selectedWorker && collab.editDraft ? (
+            <OrcaWorkerEditView
+              busy={collab.busy}
+              draft={collab.editDraft}
+              error={collab.error}
+              labelError={collab.editValidation.labelError}
+              onChange={collab.updateEditDraft}
+              roleError={collab.editValidation.roleError}
+              roles={collab.workerForm.roles}
             />
           ) : contextSheetView === 'collab' || contextSheetView === 'collab-create' ? (
             <OrcaWorkerFormView
@@ -13183,12 +13339,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
               ) : null}
-              {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;Worker 回到所属 Lead。 */}
+              {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;本机/跨机 Worker 回到所属 Lead。 */}
               {!shareSelectionActive
-                && (collab.isLead || (collab.isWorker && collab.workerLeadSessionId)) ? (
+                && (collab.isLead
+                  || (collab.isWorker && collab.workerLeadSessionId)
+                  || (collab.isRemoteWorker && collab.remoteLead)) ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
+                    if (collab.isRemoteWorker && collab.remoteLead) {
+                      collab.openRemoteLead();
+                      return;
+                    }
                     if (!collab.isLead) {
                       collab.openLead();
                       return;
@@ -13204,17 +13366,54 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ]}
                   testID="session.collabBar"
                 >
-                  <UsersRound color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                  <UsersRound
+                    color={collab.isLead && summarizeOrcaTeamBar(collab.team.workers).errorCount > 0
+                      ? colors.statusError
+                      : colors.textTertiary}
+                    size={iconSize.sm}
+                    strokeWidth={iconStroke.regular}
+                  />
                   <Text numberOfLines={1} style={styles.queueEditBarText}>
                     {collab.isLead
-                      ? t('session.collab.barLead', {
-                        count: collab.team.workers.length,
-                        running: collab.team.workers.filter((worker) => worker.status === 'running').length,
-                      })
-                      : t('session.collab.barWorker')}
+                      ? (() => {
+                          const summary = summarizeOrcaTeamBar(collab.team.workers);
+                          const base = t('session.collab.barLead', {
+                            count: summary.total,
+                            running: summary.running,
+                          });
+                          if (summary.errorCount > 0) {
+                            return `${base} · ${t('session.collab.barErrorSuffix', { count: summary.errorCount })}`;
+                          }
+                          if (summary.remoteCount > 0) {
+                            return `${base} · ${t('session.collab.remoteCountSuffix', { count: summary.remoteCount })}`;
+                          }
+                          return base;
+                        })()
+                      : collab.isRemoteWorker && collab.remoteLead
+                        ? (() => {
+                            const leadDevice = collab.remoteLead.leadDeviceName?.trim() || t('session.collab.otherComputer');
+                            return collab.remoteLead.releasedAt != null
+                              ? t('session.collab.barRemoteWorkerEnded', { device: leadDevice })
+                              : t('session.collab.barRemoteWorker', { device: leadDevice });
+                          })()
+                        : t('session.collab.barWorker')}
                   </Text>
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
+              ) : null}
+              {/* 本任务关联的 PR:单行横向卡片条,与协同条同一停靠层,紧贴输入框上方;运行状态行在它上方,
+                  出现与消失都不推动卡片条。没有 PR 时不占高度;与菜单里的 PR 入口同一可见范围。
+                  键盘弹起或输入区不可用时只收起界面,不打断数据;待处理请求占用输入区或分享选择时整段停靠层不渲染。 */}
+              {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+                <SessionPrStrip
+                  deviceId={deviceId}
+                  enabled={creationScreenFocused && currentSession?.id === sessionId}
+                  hidden={keyboardState.visible
+                    || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
+                  horizontalInset={composerTouchLayout.composerPaddingHorizontal}
+                  refreshKey={currentSession?.updatedAt}
+                  sessionId={sessionId}
+                />
               ) : null}
               {messageEditing && !queueEditing ? (
                 <View
@@ -13291,8 +13490,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && !companionChat && !shareSelectionActive
-                && sessionOperationLayout.composerSlot === 'editable' ? (
+              {sideChatCount > 0 && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
                   onPress={() => { Keyboard.dismiss(); setModelSheetOpen(false); setSideChatsOpen(true); }}
                   style={({ pressed }) => [styles.queueEditBar,
@@ -13589,6 +13787,7 @@ function SessionHeaderBar({
   const projectComparison = projectInfo && hostProjectKey && projectAliasComparisonKey(hostProjectKey, projectInfo.platform);
   const projectName = projectInfo?.aliases.find(row => projectAliasComparisonKey(row.projectKey, projectInfo.platform) === projectComparison)?.alias
     || (projectDirectory ? projectDirectoryName(projectDirectory) : '');
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(projectInfo, hostProjectKey);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   useEffect(() => setProjectSettingsOpen(false), [deviceId, hostProjectKey]);
   const canShowProject = !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded
@@ -13604,14 +13803,22 @@ function SessionHeaderBar({
           <MessagesSquare size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textSecondary} />
         </View>
       : canShowProject && projectDirectory
-        ? <Pressable accessibilityRole="button" accessibilityLabel={t('settings.projectInfo.title')}
+        ? <Pressable accessibilityRole="button"
+            accessibilityLabel={projectNotificationsMuted
+              ? `${t('settings.projectInfo.title')} · ${t('settings.projectInfo.mutedBadge')}`
+              : t('settings.projectInfo.title')}
             onPress={() => setProjectSettingsOpen(true)} hitSlop={12}
-            style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
-            <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
-              remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+            <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+              <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
+                remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            </View>
+            {projectNotificationsMuted ? (
+              <BellOff size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+            ) : null}
           </Pressable>
         : null
-    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, colors.textSecondary, deviceId, t]);
+    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, projectNotificationsMuted, colors.textSecondary, colors.textTertiary, deviceId, t]);
   const overview = currentSession
     ? summarizeSessionOverview({
         diffCount,

@@ -64,6 +64,8 @@ export interface SessionEntryListProps {
    * 仅时间排序视图会注入;项目分组下不传(项目名已由 ProjectNode 表头承载)。
    */
   sourceLabelMap?: ReadonlyMap<string, string>;
+  /** 按设备分组时，组头已标明所属设备，子行不重复画远程设备图标。 */
+  hideRemoteIcon?: boolean;
   /** 启用「最多显示 N 条 + 显示全部」折叠(保留需关注 / 当前会话)。不传则全量渲染。 */
   collapsible?: boolean;
   /** collapsible 时的显示上限(由调用方按场景给:对话段 / 项目内会话各自不同)。 */
@@ -119,6 +121,7 @@ export function SessionEntryRows({
   onScheduleAction,
   matchMap,
   sourceLabelMap,
+  hideRemoteIcon = false,
   sessionVariant = 'text',
   showFirstDivider = true,
   automationGroupCollapsed,
@@ -152,6 +155,7 @@ export function SessionEntryRows({
             onMoveSession,
             projectOptions,
             matchIndices: matchMap?.get(entry.session.id),
+            hideRemoteIcon,
           };
 
           return sessionVariant === 'list' ? (
@@ -200,6 +204,7 @@ export function SessionEntryRows({
             }
             matchMap={matchMap}
             sourceLabelMap={sourceLabelMap}
+            hideRemoteIcon={hideRemoteIcon}
             sessionVariant={sessionVariant}
           />
         );

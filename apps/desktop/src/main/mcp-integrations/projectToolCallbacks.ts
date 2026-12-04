@@ -1,10 +1,12 @@
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import type { InvokeResultPayload } from '@cindy/device-link';
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
   parseHostProjectAliasesSnapshot,
   resolveProjectDirectories,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   projectAliasComparisonKey,
   parseProjectSymbol,
   parseProjectLetters,
@@ -204,6 +206,9 @@ export function createProjectToolCallbacks(
               icon: resolveProjectIcon(snapshot, projectKey),
               directories: resolveProjectDirectories(snapshot, projectKey) ?? [],
               directories_supported: (snapshot.settingsVersion ?? 0) >= 6,
+              ...((snapshot.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED && {
+                notifications_muted: resolveProjectNotificationsMuted(snapshot, projectKey),
+              }),
             },
           };
         });
@@ -297,6 +302,15 @@ export function createProjectToolCallbacks(
                 ok: false as const,
                 errorCode: 'UNSUPPORTED_CAPABILITY',
                 message: 'Update the target computer to configure project directories.',
+              };
+            if (
+              request.field === 'notificationsMuted' &&
+              (snapshot.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED
+            )
+              return {
+                ok: false as const,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Update the target computer to configure project notification muting.',
               };
             const requestedIcon =
               request.field === 'icon'
