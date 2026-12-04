@@ -1293,13 +1293,14 @@ export class LibraryVault {
   private async prepareUsageMutationUnlocked(
     assertCurrent?: LibraryAssertCurrent,
     boundaries: readonly LibraryTargetBoundary[] = [],
+    anchorTargets: readonly string[] = [],
   ): Promise<LibraryFailure | null> {
     this.usageChanged = true;
     if (!this.usageDirtyOnDisk) {
       // 脏标记在 win32 上可能退避等待：等待期间业务目标的某级目录被移走、同路径重建普通目录时
       // 路径字符串与 realpath 都不变，boundaries 复验识别不了；先记下目录链物理身份，等待后再比。
       const isTargetChainCurrent = await captureWin32DirChainSnapshot(
-        toRetryAnchorChain(this.root, ...boundaries.map((boundary) => boundary.target)),
+        toRetryAnchorChain(this.root, ...boundaries.map((boundary) => boundary.target), ...anchorTargets),
       );
       const persisted = await this.persistUsageUnlocked('dirty', true, { assertCurrent });
       if (persisted === 'aborted') {
@@ -2670,7 +2671,9 @@ export class LibraryVault {
         return this.tmpFailure(err, '无法读取 SQLite 用量基线');
       }
       const wasDirtyOnDisk = this.usageDirtyOnDisk;
-      const checkpoint = await this.prepareUsageMutationUnlocked(assertCurrent);
+      // SQLite 实际目标及其库内别名的目录链一并锚定：等待期间同路径重建普通目录时，路径字符串复验识别不了。
+      const anchorTargets = relPath === undefined ? [databasePath] : [databasePath, path.join(this.root, relPath)];
+      const checkpoint = await this.prepareUsageMutationUnlocked(assertCurrent, [], anchorTargets);
       if (checkpoint) return checkpoint;
       if (!wasDirtyOnDisk && relPath !== undefined && (await this.resolveDbTarget(relPath)) !== databasePath) {
         return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');

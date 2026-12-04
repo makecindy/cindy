@@ -2746,6 +2746,42 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(path.join(docsDir, 'item.txt'), 'utf8')).toBe('user-new');
     });
 
+    it('win32 clean 重开后首次 SQLite 外部变更的用量检查点退避期间库父目录被同路径重建时，拒绝打开新目录里的库', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      await seed.write({ path: 'dbs/keep.txt', content: 'old' });
+      await seed.invalidate();
+      // 从 clean 账本重开:首次 SQLite 变更必先把脏标记写进 usage.json。
+      const vault = makeVault();
+      await vault.open();
+      const database = await vault.resolveDbTarget('dbs/app.sqlite');
+      if (!database) throw new Error('resolveDbTarget returned null');
+
+      const dbsDir = path.join(libraryRoot, 'dbs');
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile) {
+          usageAttempts += 1;
+          if (usageAttempts === 1) {
+            // 检查点落盘遇锁；退避期间库父目录被移走，同路径重建普通目录并放入用户的新库。
+            await realRename(dbsDir, `${dbsDir}-old`);
+            await fs.promises.mkdir(dbsDir);
+            await fs.promises.writeFile(path.join(dbsDir, 'app.sqlite'), 'user-db');
+            throw errno('EPERM', 'usage ledger lock');
+          }
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.prepareExternalMutation(database, undefined, 'dbs/app.sqlite'));
+      expect(usageAttempts).toBe(2);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+    });
+
     it('win32 clean 重开后首次经库内目录别名 write，用量检查点退避期间别名指向的目录被重建时，不覆盖新目录里的用户文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
