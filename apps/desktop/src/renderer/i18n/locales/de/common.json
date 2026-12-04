@@ -1627,24 +1627,11 @@
       "unreadable": "Nicht lesbar",
       "a11y": "{{name}}, noch {{n}} %, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "Alles ist aufgebraucht",
-      "unread": "Kontingent noch nicht abgerufen",
-      "empty": "Noch nichts mit Kontingent vorhanden",
-      "low": "{{n}} Konten gehen zur Neige",
-      "usedOne": "{{name}} ist aufgebraucht",
-      "usedMany": "{{n}} Konten sind aufgebraucht",
-      "fineOne": "{{name}} hat genug übrig",
-      "fineBoth": "Beide Konten haben genug übrig",
-      "fineAll": "Alle {{n}} Konten haben genug übrig",
-      "count": "{{n}} Konten"
-    },
-    "pool": {
-      "lowAll": "Alle gehen zur Neige",
       "low": "{{n}} gehen zur Neige",
-      "usedAll": "Alle aufgebraucht",
       "used": "{{n}} aufgebraucht",
-      "nextReset": "erste Zurücksetzung"
+      "usedOne": "{{name}} ist aufgebraucht"
     },
     "cell": {
       "payg": "API",

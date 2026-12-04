@@ -1659,24 +1659,11 @@
       "unreadable": "Sem dados",
       "a11y": "{{name}}, {{n}}% restantes, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "Tudo esgotado",
-      "unread": "Cota ainda não consultada",
-      "empty": "Ainda não há fontes com cota",
-      "low": "{{n}} contas estão acabando",
-      "usedOne": "{{name}} se esgotou",
-      "usedMany": "{{n}} contas se esgotaram",
-      "fineOne": "{{name}} tem folga",
-      "fineBoth": "As duas contas têm folga",
-      "fineAll": "As {{n}} contas têm folga",
-      "count": "{{n}} contas"
-    },
-    "pool": {
-      "lowAll": "Todas estão acabando",
       "low": "{{n}} estão acabando",
-      "usedAll": "Todas esgotadas",
       "used": "{{n}} esgotadas",
-      "nextReset": "primeira renovação"
+      "usedOne": "{{name}} se esgotou"
     },
     "cell": {
       "payg": "API",

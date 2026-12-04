@@ -1659,24 +1659,11 @@
       "unreadable": "Illisible",
       "a11y": "{{name}}, {{n}} % restants, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "Tout est épuisé",
-      "unread": "Quota pas encore lu",
-      "empty": "Aucune source avec quota pour l'instant",
-      "low": "{{n}} comptes sont presque épuisés",
-      "usedOne": "{{name}} est épuisé",
-      "usedMany": "{{n}} comptes sont épuisés",
-      "fineOne": "{{name}} a de la marge",
-      "fineBoth": "Les deux comptes ont de la marge",
-      "fineAll": "Les {{n}} comptes ont de la marge",
-      "count": "{{n}} comptes"
-    },
-    "pool": {
-      "lowAll": "Tous presque épuisés",
       "low": "{{n}} presque épuisés",
-      "usedAll": "Tous épuisés",
       "used": "{{n}} épuisés",
-      "nextReset": "première réinitialisation"
+      "usedOne": "{{name}} est épuisé"
     },
     "cell": {
       "payg": "API",

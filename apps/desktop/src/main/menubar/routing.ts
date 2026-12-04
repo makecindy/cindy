@@ -20,6 +20,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   type MenubarExpiringItem,
   type MenubarLevel,
+  type MenubarQuotaAlert,
   type MenubarRouteNode,
   type MenubarRouting,
   type MenubarRoutingScope,
@@ -180,8 +181,19 @@ export interface MenubarRoutingHost {
   };
   /** Headline of the flat view; scopes fall back to it when no subscription has headroom left. */
   flat: { primary: string; secondary: string | null; alert: boolean };
+  /** What needs the user among one layer of tubes, judged the same way as the flat row. */
+  quotaAlert?(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined;
   /** Mark for a custom route, which belongs to no single provider. */
   routeLogo: string;
+}
+
+/** A tube on screen, as the quota alert reads it. */
+export interface MenubarAlertTube {
+  cell: MenubarSourceCell;
+  /** Name the alert sentence uses ("Codex · own", "Anthropic"). */
+  title: string;
+  /** The account behind a leaf; a merged provider or a route has none. */
+  source?: MenubarSourceInput;
 }
 
 interface ExpiringLeaf {
@@ -207,6 +219,12 @@ interface Built {
   nextResetAtMs: number | null;
   /** Position among the visible sources, for ordering against stand-alone accounts. */
   order: number;
+  /** The account a leaf reads. */
+  source?: MenubarSourceInput;
+}
+
+function optionalAlert(alert: MenubarQuotaAlert | undefined): { quotaAlert?: MenubarQuotaAlert } {
+  return alert ? { quotaAlert: alert } : {};
 }
 
 /** Shared computer name when every source of a connection lives on the same remote machine. */
@@ -263,6 +281,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const orderOf = new Map(host.visible.map((source, index) => [source.id, index]));
 
   const expiringLine = (count: number): string => t('headline.sentence', { text: t('routing.expiring', { count, n: count }) });
+  const alertFor = (built: readonly Built[]): MenubarQuotaAlert | undefined =>
+    host.quotaAlert?.(built.map((item) => ({ cell: item.node.cell, title: item.node.title, ...(item.source ? { source: item.source } : {}) })));
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   /** A single account, optionally read for particular models. */
@@ -311,7 +331,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    return keep({ node, value, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER });
+    return keep({ node, value, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -385,6 +405,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           id, kind: 'subscription', logoSvg, name, value: String(value), valueUnit: '%', valueLabel: null,
           // The mixed number carries the color; one empty member behind a healthy average does not.
           level: levelOf(value), fill: value / 100, reserve: false, emphasized: false,
+          // Running low as a whole: a smart route falls back across its accounts on its own.
+          ...(levelOf(value) !== 'normal' ? { low: true } : {}),
           active: children.some((child) => child.node.cell.active === true),
           // Show the earliest expiring countdown in yellow with the model-picker pie when quota
           // will go unused; otherwise show the earliest upcoming reset/replenish countdown.
@@ -410,6 +432,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
         expiringItems,
       } : {}),
+      ...optionalAlert(alertFor(children)),
       childIds: children.map((child) => child.node.id),
     };
     return keep({ node, value, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
@@ -599,6 +622,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
         expiringItems,
       } : {}),
+      ...optionalAlert(alertFor(built)),
       nodeIds: built.map((item) => item.node.id),
     };
   };

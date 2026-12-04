@@ -1627,24 +1627,11 @@
       "unreadable": "No reading",
       "a11y": "{{name}}, {{n}}% left, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "Everything is used up",
-      "unread": "Quota not read yet",
-      "empty": "Nothing with a quota yet",
-      "low": "{{n}} accounts are running low",
-      "usedOne": "{{name}} is used up",
-      "usedMany": "{{n}} accounts are used up",
-      "fineOne": "{{name}} has room",
-      "fineBoth": "Both accounts have room",
-      "fineAll": "All {{n}} accounts have room",
-      "count": "{{n}} accounts"
-    },
-    "pool": {
-      "lowAll": "All running low",
       "low": "{{n}} running low",
-      "usedAll": "All used up",
       "used": "{{n}} used up",
-      "nextReset": "first reset"
+      "usedOne": "{{name}} is used up"
     },
     "cell": {
       "payg": "API",

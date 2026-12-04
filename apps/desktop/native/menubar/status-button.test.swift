@@ -122,33 +122,6 @@ enum StatusButtonTests {
     precondition(plugin.acpMissingPrice == true)
     print("PASS: legacy and plugin usage chart amounts")
 
-    // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
-    // marks which accounts share a provider row; the helper decides which lines that makes.
-    // Entry: the JSON main sends, decoded as in production, then `QuotaRow.build`. Nothing else
-    // checks the arrangement: the snapshot tests stop at `groupId`. Minimal failures: a low
-    // account hidden while its pool is closed, a member split from its pool by the user's
-    // order listed twice, and a cell from an older main (no `low`, no `groupId`) or naming a
-    // group that was not sent dropped instead of staying a plain row.
-    let cells = try quotaCells([("cindy", nil, false), ("a", "g", false), ("x", nil, false), ("b", "g", true), ("c", "g", false)])
-    let plain = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
-      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
-    ]))
-    let summed = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
-      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
-      "summary": ["text": "3 running low", "when": "45m", "level": "error"],
-    ]))
-    func lines(_ groups: [MBGroup], open: Set<String> = []) -> [String] {
-      QuotaRow.build(cells: cells, groups: groups, open: open).map { row in
-        if case .account(_, let child) = row, child { return "  " + row.id }
-        return row.id
-      }
-    }
-    check(lines([plain]) == ["cindy", "g", "  b", "x"], "closed pool lists only its low account")
-    check(lines([plain], open: ["g"]) == ["cindy", "g", "  a", "  b", "  c", "x"], "open pool lists every account once")
-    check(lines([summed]) == ["cindy", "g", "g:summary", "x"], "summary line replaces the low accounts")
-    check(lines([]) == ["cindy", "a", "x", "b", "c"], "accounts of an unknown group stay plain rows")
-    print("PASS: pooled provider rows")
-
     // Task list (same document, main page order): the menu bar count is the island's attention
     // candidates, so the list must show every one of them. Entry: activities decoded as main
     // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
@@ -169,21 +142,6 @@ enum StatusButtonTests {
     try checkExpiringRefreshStaysInRoute()
   }
 
-  static func quotaCells(_ specs: [(id: String, group: String?, low: Bool)]) throws -> [MBCell] {
-    let json: [[String: Any]] = specs.map { spec in
-      var cell: [String: Any] = [
-        "id": spec.id, "kind": "subscription", "logoSvg": "", "name": spec.id, "value": "50", "valueUnit": "%",
-        "level": spec.low ? "warn" : "normal", "fill": 0.5, "reserve": false, "emphasized": false,
-        "when": "3d", "whenLevel": "normal", "accessibilityLabel": spec.id,
-      ]
-      // Left out entirely otherwise, as an older main sends it.
-      if let group = spec.group { cell["groupId"] = group }
-      if spec.low { cell["low"] = true }
-      return cell
-    }
-    return try JSONDecoder().decode([MBCell].self, from: JSONSerialization.data(withJSONObject: json))
-  }
-
   static func checkExpiringRefreshStaysInRoute() throws {
     let cell: [String: Any] = ["id": "account", "kind": "subscription", "logoSvg": "", "name": "Account",
                               "level": "normal", "reserve": false, "emphasized": false, "when": "", "whenLevel": "normal",
@@ -201,8 +159,10 @@ enum StatusButtonTests {
       var sibling = leaf
       sibling["id"] = "sibling"
       sibling["expiringItems"] = [item("sibling")]
+      // The quota alert is judged per layer like the expiring items: the scope's alert is about its own tubes.
       let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
                                   "nodeIds": ["provider", "sibling"],
+                                  "quotaAlert": ["level": "warn", "badge": "1 running low", "detail": "Sibling is running low."],
                                   "expiringItems": parentExpiring ? [item("account"), item("sibling")] : [item("sibling")]]
       return try view(extra: ["routing": ["defaultScope": "merged", "scopes": [scope],
                                           "nodes": ["provider": parent, "account": leaf, "sibling": sibling]],
@@ -215,6 +175,9 @@ enum StatusButtonTests {
     store.openRoute(before.routing!.nodes["provider"]!)
     store.openExpiring()
     check(store.routeLayer(before.routing!)?.expiringItems.map { $0.id } == ["account"], "drilled-in layer shows its own expiring accounts")
+    // Minimal failure: reading `parent?.quotaAlert ?? scope.quotaAlert` put the scope's
+    // "1 running low" (about a sibling tube) over a provider whose own accounts all have room.
+    check(store.routeLayer(before.routing!)?.quotaAlert == nil, "drilled-in layer never borrows the scope's quota alert")
 
     let after = try snapshot(parentExpiring: false)
     store.apply(after)
@@ -222,7 +185,8 @@ enum StatusButtonTests {
     check(store.routeLayer(after.routing!)?.expiringItems.isEmpty == true, "drilled-in layer never borrows sibling expiring accounts")
     store.popRoute(to: 0)
     check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
-    print("PASS: expiring refresh stays in the selected route layer")
+    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "1 running low", "scope root shows its own quota alert")
+    print("PASS: expiring refresh and quota alert stay in the selected route layer")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

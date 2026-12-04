@@ -1603,24 +1603,11 @@
       "unreadable": "讀不到",
       "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "餘量都用完了",
-      "unread": "還沒讀到餘量",
-      "empty": "還沒有帶餘量的帳號",
-      "low": "{{n}} 個帳號快見底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 個帳號用完了",
-      "fineOne": "{{name}} 餘量充足",
-      "fineBoth": "兩個帳號餘量都充足",
-      "fineAll": "{{n}} 個帳號餘量都充足",
-      "count": "{{n}} 個帳號"
-    },
-    "pool": {
-      "lowAll": "都快見底",
       "low": "{{n}} 個快見底",
-      "usedAll": "都用完了",
       "used": "{{n}} 個已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",

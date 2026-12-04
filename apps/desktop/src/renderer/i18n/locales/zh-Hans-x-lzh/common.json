@@ -1603,24 +1603,11 @@
       "unreadable": "未读",
       "a11y": "{{name}}，余 {{n}}%，{{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "余量尽矣",
-      "unread": "余量未得读",
-      "empty": "尚无带余量之名籍",
-      "low": "{{n}} 名籍将见底",
-      "usedOne": "{{name}} 已尽",
-      "usedMany": "{{n}} 名籍已尽",
-      "fineOne": "{{name}} 余量尚裕",
-      "fineBoth": "两名籍余量皆裕",
-      "fineAll": "{{n}} 名籍余量皆裕",
-      "count": "名籍凡 {{n}}"
-    },
-    "pool": {
-      "lowAll": "皆将见底",
       "low": "{{n}} 将见底",
-      "usedAll": "皆已尽",
       "used": "{{n}} 已尽",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 已尽"
     },
     "cell": {
       "payg": "计量",

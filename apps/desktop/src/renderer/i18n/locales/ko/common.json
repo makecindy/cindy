@@ -1603,24 +1603,11 @@
       "unreadable": "읽지 못함",
       "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "모두 다 썼어요",
-      "unread": "남은 양을 아직 읽지 못했어요",
-      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
-      "low": "계정 {{n}}개 곧 소진",
-      "usedOne": "{{name}} 다 썼어요",
-      "usedMany": "계정 {{n}}개 다 썼어요",
-      "fineOne": "{{name}} 여유 있어요",
-      "fineBoth": "두 계정 모두 여유 있어요",
-      "fineAll": "계정 {{n}}개 모두 여유 있어요",
-      "count": "계정 {{n}}개"
-    },
-    "pool": {
-      "lowAll": "모두 곧 소진",
       "low": "{{n}}개 곧 소진",
-      "usedAll": "모두 다 씀",
       "used": "{{n}}개 다 씀",
-      "nextReset": "가장 빠른 초기화"
+      "usedOne": "{{name}} 다 썼어요"
     },
     "cell": {
       "payg": "종량",

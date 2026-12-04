@@ -94,10 +94,8 @@ export interface MenubarSourceCell {
   stale?: boolean;
   /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
   unusedAtReset?: boolean;
-  /** Counted by the quota verdict as running low; a pooled provider always lists it. */
+  /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
   low?: boolean;
-  /** `MenubarSourceGroup.id` when the macOS panel pools this account into its provider's row. */
-  groupId?: string;
   /**
    * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
    * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
@@ -111,29 +109,18 @@ export interface MenubarSourceCell {
   accessibilityLabel: string;
 }
 
-/** The one line above the macOS panel's account rows: is anything wrong, before any numbers. */
-export interface MenubarQuotaVerdict {
-  text: string;
-  /** `normal` reads as a quiet all-clear; `warn` and `error` get the colored dot. */
-  level: MenubarLevel;
-  /** What still works or when quota is back, when subscriptions are used up. */
-  detail: string | null;
-  /** "11 accounts", beside a verdict that does not already say how many there are. */
-  count: string | null;
-}
-
-/** A provider whose accounts share one row in the macOS panel once the list gets long. */
-export interface MenubarSourceGroup {
-  id: string;
-  logoSvg: string;
-  /** Brand: Claude, Codex. */
-  name: string;
-  /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
-  fill: number;
-  level: MenubarLevel;
-  /** Replaces the list of low accounts when too many are low to list each. */
-  summary: { text: string; when: string; level: MenubarLevel } | null;
-  accessibilityLabel: string;
+/**
+ * What needs the user among the tubes on screen, shown as a pill at the right of the quota header
+ * beside the expiring pill (owner decision 2026-12-04, folding in the 2026-12-02 verdict line). Only
+ * states that ask for action exist; when every tube has room there is no alert.
+ */
+export interface MenubarQuotaAlert {
+  /** `error` when something is used up or nothing is left, `warn` when tubes are only running low. */
+  level: Exclude<MenubarLevel, 'normal'>;
+  /** Compact pill text ("2 个快见底", "余量都用完了", "订阅都用完了"). */
+  badge: string;
+  /** Full sentence for the tooltip and VoiceOver: which tubes, or when quota is back. */
+  detail: string;
 }
 
 export interface MenubarRing {
@@ -317,6 +304,8 @@ export interface MenubarRouteNode {
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
+  /** Judged on this node's children, the tubes on screen once it is opened. */
+  quotaAlert?: MenubarQuotaAlert;
   /** Next layer, in display order; empty for a leaf. */
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
@@ -335,6 +324,8 @@ export interface MenubarRoutingScope {
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
+  /** Judged on the scope's top tubes: a merged provider or a route as a whole, not one of its accounts. */
+  quotaAlert?: MenubarQuotaAlert;
   /** Top layer, in display order. */
   nodeIds: string[];
 }
@@ -386,11 +377,9 @@ export interface MenubarView {
   headlineExpiringDetail?: string;
   /** Deduplicated expiring accounts for the flat view, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
+  /** Alert for the flat row of `sources` (macOS panel); the Windows tray and the status item keep reading the headline. */
+  quotaAlert?: MenubarQuotaAlert;
   sources: MenubarSourceCell[];
-  /** macOS panel only; the Windows tray and the status item keep reading the headline. */
-  quotaVerdict?: MenubarQuotaVerdict;
-  /** Providers pooled into one row; a cell joins through `groupId`. */
-  sourceGroups?: MenubarSourceGroup[];
   /**
    * Present when the user has a merged provider or a custom route. `sources` and the headline
    * above stay the flat account view, which older helpers and the widgets keep reading.

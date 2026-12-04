@@ -1627,24 +1627,11 @@
       "unreadable": "Belum terbaca",
       "a11y": "{{name}}, sisa {{n}}%, {{detail}}"
     },
-    "verdict": {
+    "alert": {
       "none": "Semuanya sudah habis",
-      "unread": "Sisa belum terbaca",
-      "empty": "Belum ada akun dengan sisa kuota",
-      "low": "{{n}} akun hampir habis",
-      "usedOne": "{{name}} sudah habis",
-      "usedMany": "{{n}} akun sudah habis",
-      "fineOne": "{{name}} masih banyak tersisa",
-      "fineBoth": "Kedua akun masih banyak tersisa",
-      "fineAll": "Semua {{n}} akun masih banyak tersisa",
-      "count": "{{n}} akun"
-    },
-    "pool": {
-      "lowAll": "Semua hampir habis",
       "low": "{{n}} hampir habis",
-      "usedAll": "Semua sudah habis",
       "used": "{{n}} sudah habis",
-      "nextReset": "reset paling awal"
+      "usedOne": "{{name}} sudah habis"
     },
     "cell": {
       "payg": "Per pemakaian",
