@@ -7826,7 +7826,8 @@
         "deleteFailed": "Error al eliminar",
         "disconnected": "Se desconectaron todas las conexiones remotas",
         "disconnectFailed": "No se pudo desconectar la conexión remota",
-        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión"
+        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión",
+        "remotePowerControlToggleFailed": "No se pudo actualizar la configuración de suspensión y reinicio remotos"
       },
       "control": "Control",
       "standbyHint": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -7926,7 +7927,10 @@
         "sleepConfirmAction": "Suspender",
         "sleepSent": "Comando de suspensión enviado a “{{name}}”.",
         "sleepDisabled": "La suspensión remota está desactivada en “{{name}}”.",
-        "sleepFailed": "No se pudo suspender “{{name}}”."
+        "sleepFailed": "No se pudo suspender “{{name}}”.",
+        "trustedProxy": "Proxy de activación",
+        "trustedProxyAria": "Permitir que {{name}} guarde el perfil de red Wake-on-LAN de este equipo",
+        "trustedProxyFailed": "No se pudo actualizar la autorización del proxy de activación."
       }
     },
     "imBot": {

@@ -180,8 +180,8 @@ export async function listMachines(deps: MachineDirectoryDeps): Promise<MachineD
     hasOfflineComputers && deps.getWolStatus
       ? (() => {
           const outerTimeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-          const perProxyTimeoutMs = Math.min(3_000, Math.max(500, outerTimeoutMs - 500));
-          return withTimeout(deps.getWolStatus(devices, perProxyTimeoutMs), outerTimeoutMs).catch(() => null);
+          const totalWolBudgetMs = Math.max(500, outerTimeoutMs - 400);
+          return withTimeout(deps.getWolStatus(devices, totalWolBudgetMs), outerTimeoutMs).catch(() => null);
         })()
       : Promise.resolve(null),
   ]);

@@ -7716,7 +7716,8 @@
         "deleteFailed": "删除失败",
         "disconnected": "已断开所有远程连接",
         "disconnectFailed": "断开远程连接失败",
-        "remoteSessionEnded": "远程设备已结束本次远程连接"
+        "remoteSessionEnded": "远程设备已结束本次远程连接",
+        "remotePowerControlToggleFailed": "更新远程休眠与重启设置失败"
       },
       "control": "控制",
       "standbyHint": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
@@ -7814,7 +7815,10 @@
         "sleepConfirmAction": "确认休眠",
         "sleepSent": "已向“{{name}}”发送休眠指令。",
         "sleepDisabled": "“{{name}}”未开启允许远程休眠与重启。",
-        "sleepFailed": "未能让“{{name}}”进入休眠。"
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "trustedProxy": "代发唤醒",
+        "trustedProxyAria": "允许 {{name}} 缓存本机网卡信息以代发局域网唤醒",
+        "trustedProxyFailed": "更新代发唤醒授权失败。"
       }
     },
     "imBot": {

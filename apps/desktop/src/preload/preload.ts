@@ -5716,6 +5716,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
     ): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, { targetDeviceId, action }),
+    setWolTrustedProxy: (
+      deviceId: string,
+      trusted: boolean,
+    ): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, { deviceId, trusted }),
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,

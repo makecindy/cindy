@@ -7826,7 +7826,8 @@
         "deleteFailed": "Échec de la suppression",
         "disconnected": "Toutes les connexions à distance ont été coupées",
         "disconnectFailed": "Échec de la déconnexion à distance",
-        "remoteSessionEnded": "L'appareil distant a mis fin à cette session"
+        "remoteSessionEnded": "L'appareil distant a mis fin à cette session",
+        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage de mise en veille et redémarrage à distance"
       },
       "control": "Contrôler",
       "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
@@ -7926,7 +7927,10 @@
         "sleepConfirmAction": "Mettre en veille",
         "sleepSent": "Commande de mise en veille envoyée à « {{name}} ».",
         "sleepDisabled": "La mise en veille à distance est désactivée sur « {{name}} ».",
-        "sleepFailed": "Impossible de mettre « {{name}} » en veille."
+        "sleepFailed": "Impossible de mettre « {{name}} » en veille.",
+        "trustedProxy": "Relais de réveil",
+        "trustedProxyAria": "Autoriser {{name}} à conserver le profil réseau Wake-on-LAN de cet ordinateur",
+        "trustedProxyFailed": "Impossible de mettre à jour l’autorisation du relais de réveil."
       }
     },
     "imBot": {

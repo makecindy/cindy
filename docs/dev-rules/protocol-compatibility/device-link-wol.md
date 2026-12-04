@@ -11,10 +11,12 @@
 
 - `{ op: "profile" }`：返回本机过滤后的物理私有 IPv4 局域网网卡列表（`mac`、`broadcastAddress`、
   `subnetCidr`，已排除回环、链路本地、公网、隧道、VPN、容器与虚拟网卡）及 `remotePowerEnabled`。
-  **仅允许同账号已登记且获准的非手机桌面/Host 代理拉取**（`dispatch.ts` 与 `wolServiceCore.ts` 双层校
-  验来源设备类型与账号目录归属，手机或未登记设备返回 `[WOL_PROFILE_FORBIDDEN]`），落盘于账号隔离的
-  `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；删除设备或切换账号时递增代次使在途
-  同步失效；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、渲染层或 Agent。
+  **必须具备绑定到已认证设备身份（`src` `deviceId`）的独立代理授权**（本机 `device-link-settings.json`
+  中的 `wolTrustedProxyDeviceIds`，默认空 fail-closed，不信任客户端自报的 `platform` 字段；未获授权的
+  同账号设备一律返回 `[WOL_PROFILE_FORBIDDEN]`，仅允许调用脱敏 `op: "probe"` 摘要）。落盘于账号隔离的
+  `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；批次选定时捕获设备代次，删除设备或
+  切换账号时立即使等待槽位及在途同步失效；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、
+  渲染层或 Agent。
 - `{ op: "probe" }`：只返回代理端本机私有子网 `selfSubnets`、当前账号内已登记且处于同一私有子网的可唤醒
   `wakeableTargets: [{ deviceId, subnetCidrs, updatedAt }]` 及 `remotePowerEnabled`，不含任何原始 MAC。
 - `{ op: "wake", targetDeviceId, port?: 7 | 9 }`：只接受已登记设备 ID，协议层显式拒绝携带任意 `mac`、

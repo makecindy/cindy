@@ -2699,6 +2699,23 @@ export async function setRemotePowerControlEnabled(enabled: boolean): Promise<vo
   log.info(`remote-power-control ${enabled ? 'enabled' : 'disabled'}`);
 }
 
+/**
+ * 显式授权/撤销某台已认证同账号设备作为本机的局域网 WOL 档案代理（绑定到 deviceId）。
+ * 仅获此授权的设备才能通过 `op: 'profile'` 读取本机原始网卡资料；未授权设备仅可读取脱敏 `probe` 摘要。
+ */
+export async function setWolTrustedProxyDevice(deviceId: string, trusted: boolean): Promise<string[]> {
+  const normalized = deviceId.trim();
+  if (!normalized) return readDeviceLinkSettings().wolTrustedProxyDeviceIds ?? [];
+  const next = await updateDeviceLinkSetting('wolTrustedProxyDeviceIds', (latest) => {
+    const current = Array.isArray(latest) ? latest : [];
+    const updated = trusted
+      ? (current.includes(normalized) ? current : [...current, normalized])
+      : current.filter((id) => id !== normalized);
+    return updated.length > 0 ? updated : undefined;
+  });
+  return next ?? [];
+}
+
 /** 被控端:控制端展示名(链路/presence 优先,其次本机缓存);都没有时返回 undefined。 */
 export function getControllerName(deviceId: string): string | undefined {
   return getControllerDisplayName(deviceId) ?? readLastKnownDeviceNames()[deviceId];

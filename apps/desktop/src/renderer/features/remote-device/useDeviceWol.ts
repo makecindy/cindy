@@ -223,6 +223,36 @@ export function useDeviceWol(
     [snapshot],
   );
 
+  const trustedProxyIds = useMemo(
+    () => new Set(snapshot?.trustedProxyDeviceIds ?? []),
+    [snapshot],
+  );
+
+  const setTrustedProxy = useCallback(
+    async (deviceId: string, trusted: boolean) => {
+      const api = window.electronAPI?.deviceLink?.setWolTrustedProxy;
+      if (!api) return;
+      try {
+        const res = await api(deviceId, trusted);
+        if (!mountedRef.current) return;
+        setSnapshot((prev) =>
+          prev
+            ? { ...prev, trustedProxyDeviceIds: res.trustedProxyDeviceIds }
+            : {
+                offlineTargets: {},
+                remotePowerEnabledDeviceIds: [],
+                outdatedProxyDeviceIds: [],
+                trustedProxyDeviceIds: res.trustedProxyDeviceIds,
+              },
+        );
+      } catch {
+        if (!mountedRef.current) return;
+        toast.error(t('settings.devices.wol.trustedProxyFailed'));
+      }
+    },
+    [t],
+  );
+
   const offlineTargetOf = useCallback(
     (deviceId: string): DeviceLinkWolOfflineTargetView | null =>
       snapshot?.offlineTargets[deviceId] ?? null,
@@ -232,9 +262,11 @@ export function useDeviceWol(
   return {
     offlineTargetOf,
     remotePowerEnabledIds,
+    trustedProxyIds,
     wakePhaseById,
     powerBusyById,
     refresh,
+    setTrustedProxy,
     wake,
     remoteSleep,
   };

@@ -84,6 +84,7 @@ export const DEVICE_LINK_INVOKE = {
   WOL_WAKE_DEVICE: 'device-link:wol:wake-device',
   WOL_SET_REMOTE_POWER_ENABLED: 'device-link:wol:set-remote-power-enabled',
   WOL_REMOTE_POWER_DEVICE: 'device-link:wol:remote-power-device',
+  WOL_SET_TRUSTED_PROXY: 'device-link:wol:set-trusted-proxy',
 } as const;
 
 /** main → renderer push */
@@ -365,6 +366,8 @@ export interface DeviceLinkWolStatusSnapshot {
   offlineTargets: Record<string, DeviceLinkWolOfflineTargetView>;
   remotePowerEnabledDeviceIds: string[];
   outdatedProxyDeviceIds: string[];
+  /** Device IDs explicitly authorized on THIS computer to pull its raw WOL NIC profile. */
+  trustedProxyDeviceIds?: string[];
 }
 
 export interface DeviceLinkWolWakeResult {

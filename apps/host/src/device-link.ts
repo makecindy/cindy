@@ -1490,6 +1490,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       && current()
       && settings.readDeviceLinkSettings().remoteControlEnabled
       && access.isControllerAccessAllowed(controllerDeviceId),
+    isProfileProxyAuthorized: (controllerDeviceId) => {
+      if (closed || !current()) return false;
+      const currentSettings = settings.readDeviceLinkSettings();
+      return (
+        currentSettings.remoteControlEnabled
+        && access.isControllerAccessAllowed(controllerDeviceId)
+        && (currentSettings.wolTrustedProxyDeviceIds?.includes(controllerDeviceId) === true)
+      );
+    },
     invokePeerWol: async (peer, request) => {
       const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);
       if (res.ok) return res.result;

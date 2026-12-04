@@ -41,6 +41,14 @@ export const desktopWolService = createWolService({
   isRemotePowerControlEnabled: () => readDeviceLinkSettings().remotePowerControlEnabled === true,
   isControllerAuthorized: (controllerDeviceId) =>
     readDeviceLinkSettings().remoteControlEnabled && isControllerAccessAllowed(controllerDeviceId),
+  isProfileProxyAuthorized: (controllerDeviceId) => {
+    const settings = readDeviceLinkSettings();
+    return (
+      settings.remoteControlEnabled
+      && isControllerAccessAllowed(controllerDeviceId)
+      && (settings.wolTrustedProxyDeviceIds?.includes(controllerDeviceId) === true)
+    );
+  },
   invokePeerWol: async (deviceId, request) => {
     if (!transportPorts) {
       throw new Error('[WOL_UNAVAILABLE] Device Link transport is not ready');

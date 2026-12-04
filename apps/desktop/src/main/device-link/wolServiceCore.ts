@@ -45,6 +45,7 @@ const MAX_CONCURRENT_PEER_OPS = 4;
 const PEER_PROFILE_SYNC_COOLDOWN_MS = 60_000;
 const REMOTE_POWER_EXECUTION_DELAY_MS = 250;
 const DEFAULT_PEER_PROBE_TIMEOUT_MS = 3_000;
+const DEFAULT_SNAPSHOT_TOTAL_TIMEOUT_MS = 4_000;
 
 export interface WolRemoteRequestContext {
   controllerPlatform?: string | null;
@@ -91,6 +92,12 @@ export interface WolServicePorts {
   isRemotePowerControlEnabled: () => boolean;
   /** Optional live check verifying remote control is still enabled and controller is not revoked. */
   isControllerAuthorized?: (controllerDeviceId: string) => boolean;
+  /**
+   * Independent proxy authorization bound to the authenticated controller device identity
+   * (e.g. local `wolTrustedProxyDeviceIds` grant). Required before returning raw NIC/MAC profiles
+   * (`op: 'profile'`); defaults to fail-closed (`false`) so self-reported `platform` alone never grants access.
+   */
+  isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
   sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
@@ -99,6 +106,8 @@ export interface WolServicePorts {
   schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
   /** Per-peer timeout for `op: 'probe'` calls inside `getControllerStatusSnapshot`. */
   probeTimeoutMs?: number;
+  /** Overall deadline across all probe batches inside `getControllerStatusSnapshot`. */
+  snapshotTotalTimeoutMs?: number;
   now?: () => number;
   registryStore?: WolRegistryStore;
   rateLimiter?: WolRateLimiter;
@@ -241,6 +250,8 @@ export function createWolService(ports: WolServicePorts) {
       return () => clearTimeout(timer);
     });
   const defaultProbeTimeoutMs = ports.probeTimeoutMs ?? DEFAULT_PEER_PROBE_TIMEOUT_MS;
+  const defaultSnapshotTotalTimeoutMs =
+    ports.snapshotTotalTimeoutMs ?? DEFAULT_SNAPSHOT_TOTAL_TIMEOUT_MS;
   const registry =
     ports.registryStore ?? createWolRegistryStore({ getUserDataDir: ports.getUserDataDir, now });
   const rateLimiter = ports.rateLimiter ?? new WolRateLimiter({ now });
@@ -336,17 +347,34 @@ export function createWolService(ports: WolServicePorts) {
     targetDeviceId: string,
     controllerDeviceId: string,
     port: WolPort = WOL_DEFAULT_PORT,
+    context?: WolRemoteRequestContext,
+    options: { isLocalController?: boolean } = {},
   ): Promise<WolWakeReply> {
     const normalizedTarget = targetDeviceId.trim();
     if (!normalizedTarget || normalizedTarget.length > 256) {
       throw new Error('[WOL_INVALID_TARGET] A valid target device ID is required');
     }
     const { accountScope, selfDeviceId } = requireAccountContext();
+    const capturedAccountGen = accountGeneration;
     if (normalizedTarget === selfDeviceId) {
       throw new Error('[WOL_INVALID_TARGET] Cannot wake the current device');
     }
+    const assertWakeStillValid = () => {
+      if (disposed) {
+        throw new Error('[WOL_UNAVAILABLE] Wake-on-LAN service has stopped');
+      }
+      if (observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+        throw new Error('[WOL_UNAVAILABLE] Account context changed while executing Wake-on-LAN');
+      }
+      if (!options.isLocalController) {
+        assertRemoteControllerAuthorized(controllerDeviceId, context);
+      }
+    };
 
+    assertWakeStillValid();
     const devices = await ports.listAccountDevices();
+    assertWakeStillValid();
+
     const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
     if (!targetDevice) {
       throw new Error('[WOL_TARGET_NOT_REGISTERED] Target device does not belong to this account');
@@ -378,6 +406,7 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_LAN_MISMATCH] Target device is not on the same local subnet as this proxy');
     }
 
+    assertWakeStillValid();
     const limit = rateLimiter.checkWake(controllerDeviceId, normalizedTarget);
     if (!limit.allowed) {
       throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
@@ -389,6 +418,7 @@ export function createWolService(ports: WolServicePorts) {
     let packetsSent = 0;
     const sentCidrs: string[] = [];
     for (const iface of matched) {
+      assertWakeStillValid();
       const packet = buildWolMagicPacket(iface.mac);
       try {
         await sendUdpPacket(packet, iface.broadcastAddress, port);
@@ -454,13 +484,16 @@ export function createWolService(ports: WolServicePorts) {
     assertRemoteControllerAuthorized(controllerDeviceId, context);
 
     if (request.op === 'profile') {
-      // Raw NIC / MAC profiles are strictly restricted to registered, authorized,
-      // same-account non-mobile desktop/host peers. Mobile clients must use `op: 'probe'`.
+      // Raw NIC / MAC profiles require an explicit, identity-bound proxy authorization
+      // (`isProfileProxyAuthorized(controllerDeviceId)`). Self-reported `platform` values
+      // alone are never trusted; unauthorized same-account peers only receive redacted `probe` summaries.
       if (
-        context?.isMobileController === true
+        !ports.isProfileProxyAuthorized
+        || !ports.isProfileProxyAuthorized(controllerDeviceId)
+        || context?.isMobileController === true
         || (context?.controllerPlatform && isMobilePlatform(context.controllerPlatform))
       ) {
-        throw new Error('[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies');
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
       }
       const { accountScope, selfDeviceId } = requireAccountContext();
       const capturedAccountGen = accountGeneration;
@@ -469,9 +502,12 @@ export function createWolService(ports: WolServicePorts) {
         throw new Error('[WOL_UNAVAILABLE] Account context changed while validating WOL profile request');
       }
       assertRemoteControllerAuthorized(controllerDeviceId, context);
+      if (!ports.isProfileProxyAuthorized(controllerDeviceId)) {
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
+      }
       const caller = devices.find((d) => d.deviceId === controllerDeviceId);
       if (!caller || caller.isSelf || caller.deviceId === selfDeviceId || !isTrustedDesktopProxyPlatform(caller.platform)) {
-        throw new Error('[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies');
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
       }
       return {
         version: WOL_PROTOCOL_VERSION,
@@ -509,6 +545,7 @@ export function createWolService(ports: WolServicePorts) {
         request.targetDeviceId,
         controllerDeviceId,
         request.port ?? WOL_DEFAULT_PORT,
+        context,
       );
     }
 
@@ -610,12 +647,19 @@ export function createWolService(ports: WolServicePorts) {
         return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
       });
 
-      await mapBounded(onlinePeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
-        const peerGen = getDeviceGeneration(peer.deviceId);
+      // Capture each queued peer's generation at batch-selection time so a device deleted
+      // while waiting for a concurrency slot is skipped before sending AND never written back.
+      const batch = onlinePeers.map((peer) => ({
+        peer,
+        capturedPeerGen: getDeviceGeneration(peer.deviceId),
+      }));
+
+      await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
         if (
           disposed
           || observeAccountScope() !== accountScope
           || accountGeneration !== capturedAccountGen
+          || getDeviceGeneration(peer.deviceId) !== capturedPeerGen
         ) {
           return;
         }
@@ -626,7 +670,7 @@ export function createWolService(ports: WolServicePorts) {
             disposed
             || observeAccountScope() !== accountScope
             || accountGeneration !== capturedAccountGen
-            || getDeviceGeneration(peer.deviceId) !== peerGen
+            || getDeviceGeneration(peer.deviceId) !== capturedPeerGen
           ) {
             return;
           }
@@ -649,7 +693,7 @@ export function createWolService(ports: WolServicePorts) {
 
   async function getControllerStatusSnapshot(
     providedDevices?: readonly WolAccountDevice[],
-    options: { probeTimeoutMs?: number } = {},
+    options: { probeTimeoutMs?: number; totalTimeoutMs?: number } = {},
   ): Promise<WolControllerStatusSnapshot> {
     if (disposed) {
       return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
@@ -661,6 +705,7 @@ export function createWolService(ports: WolServicePorts) {
     }
     const capturedAccountGen = accountGeneration;
     const probeTimeoutMs = options.probeTimeoutMs ?? defaultProbeTimeoutMs;
+    const totalTimeoutMs = options.totalTimeoutMs ?? Math.max(probeTimeoutMs, defaultSnapshotTotalTimeoutMs);
 
     const devices = providedDevices ?? (await ports.listAccountDevices());
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
@@ -697,36 +742,67 @@ export function createWolService(ports: WolServicePorts) {
       proxyMap.set(item.deviceId, list);
     }
 
-    // 2. Probe online controllable same-account desktop peers with a per-peer timeout so one
-    //    slow/unresponsive computer never blocks or drops results from local or fast proxies.
-    await mapBounded(onlineDesktopPeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
+    // 2. Probe online controllable same-account desktop peers under a single overall round
+    //    deadline so multi-batch slow/unresponsive peers never exceed caller timeouts or drop
+    //    local + already-completed proxy results.
+    if (onlineDesktopPeers.length > 0) {
+      const deadlineAt = now() + Math.max(1, totalTimeoutMs);
+      let deadlineReached = false;
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      const overallDeadline = new Promise<void>((resolve) => {
+        deadlineTimer = setTimeout(() => {
+          deadlineReached = true;
+          resolve();
+        }, Math.max(1, totalTimeoutMs));
+        deadlineTimer.unref?.();
+      });
+      const probeAll = mapBounded(onlineDesktopPeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
+        const remainingMs = deadlineAt - now();
+        if (deadlineReached || remainingMs <= 0) return;
+        try {
+          const raw = await withProbeTimeout(
+            ports.invokePeerWol(peer.deviceId, { op: 'probe' }),
+            Math.min(probeTimeoutMs, remainingMs),
+          );
+          if (
+            deadlineReached
+            || disposed
+            || observeAccountScope() !== accountScope
+            || accountGeneration !== capturedAccountGen
+          ) {
+            return;
+          }
+          const parsed = parseWolProbeReply(raw);
+          if (!parsed) return;
+          if (parsed.remotePowerEnabled && !remotePowerEnabledDeviceIds.includes(peer.deviceId)) {
+            remotePowerEnabledDeviceIds.push(peer.deviceId);
+          }
+          for (const item of parsed.wakeableTargets) {
+            const list = proxyMap.get(item.deviceId) ?? [];
+            if (!list.includes(peer.deviceId)) list.push(peer.deviceId);
+            proxyMap.set(item.deviceId, list);
+          }
+        } catch (error) {
+          if (
+            deadlineReached
+            || disposed
+            || observeAccountScope() !== accountScope
+            || accountGeneration !== capturedAccountGen
+          ) {
+            return;
+          }
+          if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
+            outdatedProxies.push(peer.deviceId);
+          }
+        }
+      });
       try {
-        const raw = await withProbeTimeout(
-          ports.invokePeerWol(peer.deviceId, { op: 'probe' }),
-          probeTimeoutMs,
-        );
-        if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
-          return;
-        }
-        const parsed = parseWolProbeReply(raw);
-        if (!parsed) return;
-        if (parsed.remotePowerEnabled) {
-          remotePowerEnabledDeviceIds.push(peer.deviceId);
-        }
-        for (const item of parsed.wakeableTargets) {
-          const list = proxyMap.get(item.deviceId) ?? [];
-          if (!list.includes(peer.deviceId)) list.push(peer.deviceId);
-          proxyMap.set(item.deviceId, list);
-        }
-      } catch (error) {
-        if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
-          return;
-        }
-        if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-          outdatedProxies.push(peer.deviceId);
-        }
+        await Promise.race([probeAll, overallDeadline]);
+      } finally {
+        deadlineReached = true;
+        if (deadlineTimer) clearTimeout(deadlineTimer);
       }
-    });
+    }
 
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
       return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
@@ -823,7 +899,13 @@ export function createWolService(ports: WolServicePorts) {
     for (const proxyId of candidateProxies) {
       if (proxyId === selfDeviceId) {
         try {
-          const reply = await executeLocalWake(normalizedTarget, selfDeviceId, WOL_DEFAULT_PORT);
+          const reply = await executeLocalWake(
+            normalizedTarget,
+            selfDeviceId,
+            WOL_DEFAULT_PORT,
+            undefined,
+            { isLocalController: true },
+          );
           return { ok: true, reply };
         } catch (error) {
           lastErrorCode = extractWolErrorCode(error) ?? 'WOL_SEND_FAILED';

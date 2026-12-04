@@ -4635,6 +4635,10 @@ interface ElectronAPI {
       targetDeviceId: string,
       action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
     ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult>;
+    setWolTrustedProxy?: (
+      deviceId: string,
+      trusted: boolean,
+    ) => Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }>;
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,

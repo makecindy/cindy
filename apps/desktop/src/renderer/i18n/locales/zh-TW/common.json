@@ -7716,7 +7716,8 @@
         "deleteFailed": "刪除失敗",
         "disconnected": "已斷開所有遠端連線",
         "disconnectFailed": "斷開遠端連線失敗",
-        "remoteSessionEnded": "遠端裝置已結束該遠端任務"
+        "remoteSessionEnded": "遠端裝置已結束該遠端任務",
+        "remotePowerControlToggleFailed": "更新遠端休眠與重新啟動設定失敗"
       },
       "control": "控制",
       "standbyHint": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
@@ -7814,7 +7815,10 @@
         "sleepConfirmAction": "確認休眠",
         "sleepSent": "已向「{{name}}」傳送休眠指令。",
         "sleepDisabled": "「{{name}}」未開啟允許遠端休眠與重新啟動。",
-        "sleepFailed": "無法讓「{{name}}」進入休眠。"
+        "sleepFailed": "無法讓「{{name}}」進入休眠。",
+        "trustedProxy": "代發喚醒",
+        "trustedProxyAria": "允許 {{name}} 快取本機網卡資訊以代發區域網路喚醒",
+        "trustedProxyFailed": "更新代發喚醒授權失敗。"
       }
     },
     "imBot": {

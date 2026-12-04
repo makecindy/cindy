@@ -1219,13 +1219,24 @@ export function DeviceManagementCards({
               label={t('settings.remoteControl.myDevices.itCan')}
               reason={inbound.disabled ? t('settings.remoteControl.myDevices.masterOffHint') : null}
             >
-              <AccessPill
-                label={t('settings.remoteControl.myDevices.controlThisDevice')}
-                ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: title })}
-                pressed={inbound.checked}
-                disabled={inbound.disabled}
-                onToggle={(v) => void onInboundChange(d.deviceId, v)}
-              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <AccessPill
+                  label={t('settings.remoteControl.myDevices.controlThisDevice')}
+                  ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: title })}
+                  pressed={inbound.checked}
+                  disabled={inbound.disabled}
+                  onToggle={(v) => void onInboundChange(d.deviceId, v)}
+                />
+                {!isMobile && !isManagedCloud && (
+                  <AccessPill
+                    label={t('settings.devices.wol.trustedProxy')}
+                    ariaLabel={t('settings.devices.wol.trustedProxyAria', { name: title })}
+                    pressed={wol.trustedProxyIds.has(d.deviceId)}
+                    disabled={inbound.disabled || !inbound.checked}
+                    onToggle={(v) => void wol.setTrustedProxy(d.deviceId, v)}
+                  />
+                )}
+              </div>
             </AccessRow>
             {sshView && sshHosts && (
               <AccessRow label={t('settings.remoteControl.sshAccess.device.rowName')}>

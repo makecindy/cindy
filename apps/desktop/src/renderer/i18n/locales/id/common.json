@@ -7758,7 +7758,8 @@
         "deleteFailed": "Gagal menghapus",
         "disconnected": "Semua koneksi jarak jauh diputus",
         "disconnectFailed": "Gagal memutus koneksi jarak jauh",
-        "remoteSessionEnded": "Perangkat jarak jauh mengakhiri sesi ini"
+        "remoteSessionEnded": "Perangkat jarak jauh mengakhiri sesi ini",
+        "remotePowerControlToggleFailed": "Gagal memperbarui pengaturan tidur dan mulai ulang jarak jauh"
       },
       "control": "Kontrol",
       "standbyHint": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, dan instans ini akan mengambil alih otomatis.",
@@ -7856,7 +7857,10 @@
         "sleepConfirmAction": "Tidurkan",
         "sleepSent": "Perintah tidur dikirim ke “{{name}}”.",
         "sleepDisabled": "Mode tidur jarak jauh dinonaktifkan di “{{name}}”.",
-        "sleepFailed": "Tidak dapat menidurkan “{{name}}”."
+        "sleepFailed": "Tidak dapat menidurkan “{{name}}”.",
+        "trustedProxy": "Bantu bangun",
+        "trustedProxyAria": "Izinkan {{name}} menyimpan info jaringan Wake-on-LAN komputer ini",
+        "trustedProxyFailed": "Gagal memperbarui otorisasi bantuan Wake-on-LAN."
       }
     },
     "imBot": {

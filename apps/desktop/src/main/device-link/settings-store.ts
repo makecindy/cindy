@@ -59,6 +59,11 @@ export interface DeviceLinkSettings {
    * 仅由本机用户在设置中显式开启；唤醒（WOL）始终无需此开关。
    */
   remotePowerControlEnabled?: boolean;
+  /**
+   * 获本机显式授权接收原始 WOL 网卡档案（MAC/私网子网）的同账号代理设备 ID 列表。
+   * 绑定到已认证的设备身份（而非客户端自报 platform），默认空（fail-closed）；为空时省略。
+   */
+  wolTrustedProxyDeviceIds?: string[];
   /** 被撤销访问权限的控制端 deviceId 列表(逐设备黑名单)。 */
   revokedControllers: string[];
   /** 本机主动关闭控制的目标设备 deviceId 列表(控制端本地偏好)。 */
@@ -89,6 +94,7 @@ function inspectDeviceLinkSettings() {
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
       remotePowerControlEnabled: isSettingBoolean,
+      wolTrustedProxyDeviceIds: isSettingStringList,
       sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
@@ -125,6 +131,10 @@ function normalize(raw: unknown): DeviceLinkSettings {
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
     ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
+    ...(() => {
+      const trusted = normalizeStringList(r.wolTrustedProxyDeviceIds);
+      return trusted.length > 0 ? { wolTrustedProxyDeviceIds: trusted } : {};
+    })(),
     revokedControllers: Array.isArray(r.revokedControllers)
       ? r.revokedControllers.filter((x): x is string => typeof x === 'string')
       : [],
@@ -418,7 +428,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     return written;
   };
-  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers'].includes(key)
+  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIds'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined); // 队列不因单次失败断链
   return task;

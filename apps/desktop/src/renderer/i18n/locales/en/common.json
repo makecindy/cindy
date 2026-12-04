@@ -7758,7 +7758,8 @@
         "deleteFailed": "Delete failed",
         "disconnected": "Disconnected all remote connections",
         "disconnectFailed": "Failed to disconnect remote connection",
-        "remoteSessionEnded": "The remote device ended this session"
+        "remoteSessionEnded": "The remote device ended this session",
+        "remotePowerControlToggleFailed": "Failed to update remote sleep and restart setting"
       },
       "control": "Control",
       "standbyHint": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
@@ -7852,11 +7853,14 @@
         "sleepButton": "Sleep",
         "sleepAria": "Put {{name}} to sleep",
         "sleepConfirmTitle": "Put “{{name}}” to sleep?",
-        "sleepConfirmDescription": "“{{name}}” will enter sleep mode and pause active remote connections. Running tasks may be interrupted.",
+        "sleepConfirmDescription": "“{{name}}” will enter sleep mode and pause current remote connections. Running tasks may be interrupted.",
         "sleepConfirmAction": "Put to sleep",
         "sleepSent": "Sent sleep command to “{{name}}”.",
         "sleepDisabled": "Remote sleep is disabled on “{{name}}”.",
-        "sleepFailed": "Could not put “{{name}}” to sleep."
+        "sleepFailed": "Could not put “{{name}}” to sleep.",
+        "trustedProxy": "LAN wake helper",
+        "trustedProxyAria": "Allow {{name}} to store this computer’s Wake-on-LAN network info",
+        "trustedProxyFailed": "Failed to update Wake-on-LAN helper authorization."
       }
     },
     "imBot": {

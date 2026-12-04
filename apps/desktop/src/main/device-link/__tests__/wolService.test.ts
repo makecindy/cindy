@@ -48,10 +48,12 @@ describe('WolService & WolRegistryStore', () => {
     localNetworks?: Record<string, Array<{ address: string; netmask: string; family: 'IPv4'; mac: string; internal: boolean }>>;
     remotePowerEnabled?: boolean;
     isControllerAuthorized?: (controllerDeviceId: string) => boolean;
+    isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
     invokePeerWol?: (deviceId: string, request: WolRequest) => Promise<unknown>;
     sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
     schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
     probeTimeoutMs?: number;
+    snapshotTotalTimeoutMs?: number;
   } = {}) {
     let clock = 1_700_000_000_000;
     let accountScope = overrides.accountScope !== undefined ? overrides.accountScope : 'global:user-1';
@@ -86,6 +88,7 @@ describe('WolService & WolRegistryStore', () => {
       listAccountDevices: overrides.listAccountDevices ?? (async () => devices),
       isRemotePowerControlEnabled: () => remotePowerEnabled,
       isControllerAuthorized: overrides.isControllerAuthorized,
+      isProfileProxyAuthorized: overrides.isProfileProxyAuthorized,
       invokePeerWol,
       readNetworkInterfaces: () => localNetworks,
       sendUdpPacket:
@@ -98,6 +101,7 @@ describe('WolService & WolRegistryStore', () => {
       },
       schedulePowerAction: overrides.schedulePowerAction ?? ((fn) => { fn(); }),
       probeTimeoutMs: overrides.probeTimeoutMs,
+      snapshotTotalTimeoutMs: overrides.snapshotTotalTimeoutMs,
       now: () => clock,
       registryStore,
     });
@@ -328,14 +332,18 @@ describe('WolService & WolRegistryStore', () => {
     expect(wolHandle).toHaveBeenCalledOnce();
   });
 
-  it('restricts raw NIC profile responses to registered trusted desktop/host proxies and denies mobile/unknown peers', async () => {
+  it('requires independent identity-bound proxy authorization for raw NIC profiles and serves only probe summaries otherwise', async () => {
+    const trustedProxies = new Set<string>(['trusted-host']);
     const h = makeHarness({
       devices: [
         { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
         { deviceId: 'trusted-host', online: true, platform: 'linux', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        // Registered peer self-reporting desktop platform (e.g. via self-hosted relay hello) WITHOUT explicit proxy grant
+        { deviceId: 'spoofed-desktop', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
         { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
         { deviceId: 'phone-1', online: true, platform: 'ios', remoteControlEnabled: false, controlEnabled: true, isSelf: false },
       ],
+      isProfileProxyAuthorized: (id) => trustedProxies.has(id),
     });
     h.registryStore.upsertDevice('global:user-1', 'target-pc', [
       { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
@@ -360,7 +368,7 @@ describe('WolService & WolRegistryStore', () => {
         h.service.handleRemoteRequest(raw, controllerDeviceId, context),
     });
 
-    // 1. Registered same-account desktop/host proxy is allowed to fetch raw profile
+    // 1. Explicitly authorized same-account desktop/host proxy is allowed to fetch raw profile
     setControllerPlatform('trusted-host', 'linux');
     const hostProfile = await dispatch.runInvoke('trusted-host', {
       channel: WOL_WAKE_CHANNEL,
@@ -373,7 +381,30 @@ describe('WolService & WolRegistryStore', () => {
       });
     }
 
-    // 2. Same-account mobile device is denied raw profile (both dispatch & service guard)
+    // 2. Registered same-account device self-reporting desktop platform WITHOUT explicit proxy grant is DENIED raw profile
+    setControllerPlatform('spoofed-desktop', 'darwin');
+    const spoofedProfile = await dispatch.runInvoke('spoofed-desktop', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'profile' }],
+    });
+    expect(spoofedProfile.ok).toBe(false);
+    if (!spoofedProfile.ok) {
+      expect(spoofedProfile.error.message).toContain('[WOL_PROFILE_FORBIDDEN]');
+      expect(spoofedProfile.error.message).not.toContain('DC:A6:32:10:20:30');
+    }
+
+    // 3. Unauthorized peer can still call `probe` and receives ONLY redacted summary without raw MACs
+    const spoofedProbe = await dispatch.runInvoke('spoofed-desktop', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'probe' }],
+    });
+    expect(spoofedProbe.ok).toBe(true);
+    if (spoofedProbe.ok) {
+      expect(JSON.stringify(spoofedProbe.result)).not.toContain('A4:83:E7:12:34:56');
+      expect(JSON.stringify(spoofedProbe.result)).not.toContain('DC:A6:32:10:20:30');
+    }
+
+    // 4. Same-account mobile device is denied raw profile and only receives redacted `probe` summary
     setControllerPlatform('phone-1', 'ios');
     const mobileProfile = await dispatch.runInvoke('phone-1', {
       channel: WOL_WAKE_CHANNEL,
@@ -385,7 +416,6 @@ describe('WolService & WolRegistryStore', () => {
       expect(mobileProfile.error.message).not.toContain('DC:A6:32:10:20:30');
     }
 
-    // 3. Same-account mobile device can still call `probe` and receives only summary without raw MACs
     const mobileProbe = await dispatch.runInvoke('phone-1', {
       channel: WOL_WAKE_CHANNEL,
       args: [{ op: 'probe' }],
@@ -396,15 +426,15 @@ describe('WolService & WolRegistryStore', () => {
       expect(JSON.stringify(mobileProbe.result)).not.toContain('DC:A6:32:10:20:30');
     }
 
-    // 4. Unregistered device spoofing desktop platform is denied raw profile
-    setControllerPlatform('unknown-peer', 'darwin');
-    const unknownProfile = await dispatch.runInvoke('unknown-peer', {
+    // 5. Revoking proxy grant immediately blocks previously trusted proxy
+    trustedProxies.delete('trusted-host');
+    const revokedProfile = await dispatch.runInvoke('trusted-host', {
       channel: WOL_WAKE_CHANNEL,
       args: [{ op: 'profile' }],
     });
-    expect(unknownProfile.ok).toBe(false);
-    if (!unknownProfile.ok) {
-      expect(unknownProfile.error.message).toContain('[WOL_PROFILE_FORBIDDEN]');
+    expect(revokedProfile.ok).toBe(false);
+    if (!revokedProfile.ok) {
+      expect(revokedProfile.error.message).toContain('[WOL_PROFILE_FORBIDDEN]');
     }
   });
 
@@ -595,5 +625,168 @@ describe('WolService & WolRegistryStore', () => {
       proxyUpdateRequired: false,
     });
     expect(snapshot.remotePowerEnabledDeviceIds).toEqual(['fast-mac']);
+  });
+
+  it('skips a queued peer deleted while all concurrency slots are full (never writes back on slot release)', async () => {
+    const slotResolvers: Array<() => void> = [];
+    const invokedPeers: string[] = [];
+    const h = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'peer-1', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-2', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-3', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-4', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-5', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, req) => {
+        expect(req.op).toBe('profile');
+        invokedPeers.push(deviceId);
+        await new Promise<void>((resolve) => {
+          slotResolvers.push(resolve);
+        });
+        return {
+          version: 1,
+          interfaces: [
+            { mac: 'A4:83:E7:12:34:59', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+          ],
+          remotePowerEnabled: false,
+        };
+      },
+    });
+
+    const syncPromise = h.service.syncOnlinePeers();
+    await Promise.resolve();
+    await Promise.resolve();
+    // All 4 concurrency slots are occupied by peer-1..4; peer-5 has not started yet.
+    expect(invokedPeers).toEqual(['peer-1', 'peer-2', 'peer-3', 'peer-4']);
+
+    // Delete peer-5 BEFORE releasing any concurrency slot.
+    h.service.forgetDevice('peer-5');
+
+    // Release slots 1..4 so the workers advance to peer-5.
+    while (slotResolvers.length > 0) slotResolvers.shift()!();
+    await syncPromise;
+
+    expect(invokedPeers).not.toContain('peer-5');
+    const diskReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(diskReader.getDevice('global:user-1', 'peer-5')).toBeNull();
+  });
+
+  it('aborts wake without sending UDP packets if revoked, account switched, or disposed while directory read is pending', async () => {
+    const runPendingWakeCase = async (invalidate: (h: ReturnType<typeof makeHarness>, setAuth: (v: boolean) => void) => void) => {
+      let authorized = true;
+      let releaseDir!: () => void;
+      const dirPending = new Promise<void>((resolve) => {
+        releaseDir = resolve;
+      });
+      const h = makeHarness({
+        isControllerAuthorized: () => authorized,
+        listAccountDevices: async () => {
+          await dirPending;
+          return [
+            { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+            { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+          ];
+        },
+      });
+      h.registryStore.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]);
+
+      const wakePromise = h.service.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'target-pc' },
+        'ctrl-1',
+        {
+          assertAccessCurrent: () => {
+            if (!authorized) throw new Error('[WOL_ACCESS_REVOKED] revoked');
+          },
+        },
+      );
+      await Promise.resolve();
+      invalidate(h, (v) => { authorized = v; });
+      releaseDir();
+      await expect(wakePromise).rejects.toThrow(/\[WOL_(?:ACCESS_REVOKED|UNAVAILABLE)\]/);
+      expect(h.sentPackets).toHaveLength(0);
+    };
+
+    await runPendingWakeCase((_h, setAuth) => setAuth(false));
+    await runPendingWakeCase((h) => h.setAccountScope('global:user-2'));
+    await runPendingWakeCase((h) => h.service.dispose());
+
+    // Multi-NIC async continuation must also stop before sending to the 2nd NIC if disposed mid-loop.
+    let sentCount = 0;
+    let releaseFirstUdp!: () => void;
+    const firstUdpGate = new Promise<void>((resolve) => {
+      releaseFirstUdp = resolve;
+    });
+    const hMulti = makeHarness({
+      localNetworks: {
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        en1: [{ address: '10.0.0.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:31', internal: false }],
+      },
+      sendUdpPacket: async () => {
+        sentCount += 1;
+        if (sentCount === 1) await firstUdpGate;
+      },
+    });
+    hMulti.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      { mac: 'A4:83:E7:12:34:57', broadcastAddress: '10.0.0.255', subnetCidr: '10.0.0.0/24' },
+    ]);
+    const multiWake = hMulti.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    hMulti.service.dispose();
+    releaseFirstUdp();
+    await expect(multiWake).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+    expect(sentCount).toBe(1);
+  });
+
+  it('bounds multi-batch slow proxies by a single overall deadline and preserves completed fast-proxy results', async () => {
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'fast-1', online: true, platform: 'linux', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'slow-1', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'slow-2', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'slow-3', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        // Batch 2 peers (concurrency cap = 4)
+        { deviceId: 'slow-4', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'slow-5', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, req) => {
+        if (deviceId === 'fast-1' && req.op === 'probe') {
+          return {
+            version: 1,
+            selfSubnets: ['192.168.1.0/24'],
+            wakeableTargets: [{ deviceId: 'target-pc', subnetCidrs: ['192.168.1.0/24'], updatedAt: 100 }],
+            remotePowerEnabled: true,
+          };
+        }
+        return new Promise(() => undefined); // never resolves across both batches
+      },
+      probeTimeoutMs: 70,
+      snapshotTotalTimeoutMs: 90,
+    });
+
+    const startedAt = Date.now();
+    const snapshot = await h.service.getControllerStatusSnapshot(undefined, {
+      probeTimeoutMs: 70,
+      totalTimeoutMs: 90,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    // Without overall deadline, 2 batches x 70ms would take >= 140ms and exceed a 120ms caller budget.
+    expect(elapsedMs).toBeLessThan(135);
+    expect(snapshot.offlineTargets['target-pc']).toEqual({
+      deviceId: 'target-pc',
+      canWake: true,
+      proxyDeviceIds: ['fast-1'],
+      proxyUpdateRequired: false,
+    });
+    expect(snapshot.remotePowerEnabledDeviceIds).toEqual(['fast-1']);
   });
 });

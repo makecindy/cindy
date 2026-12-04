@@ -103,6 +103,7 @@ import {
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
   setRemotePowerControlEnabled,
+  setWolTrustedProxyDevice,
   getSelfDeviceId,
   rejoinThisDevice,
   openRemoteLink,
@@ -320,6 +321,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     },
     onDeviceDeleted: (deviceId) => {
       desktopWolService.forgetDevice(deviceId);
+      void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
     },
     rejoin: rejoinThisDevice,
     // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
@@ -480,7 +482,27 @@ export async function handleSetRemotePowerControlEnabled(
 }
 
 export async function handleGetWolStatus(): Promise<DeviceLinkWolStatusSnapshot> {
-  return desktopWolService.getControllerStatusSnapshot();
+  const snapshot = await desktopWolService.getControllerStatusSnapshot();
+  const trustedProxyDeviceIds = readDeviceLinkSettings().wolTrustedProxyDeviceIds ?? [];
+  return {
+    ...snapshot,
+    trustedProxyDeviceIds,
+  };
+}
+
+export async function handleSetWolTrustedProxy(
+  deviceId: unknown,
+  trusted: unknown,
+): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'deviceId is required');
+  }
+  if (typeof trusted !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'trusted must be a boolean');
+  }
+  const normalized = deviceId.trim();
+  const trustedProxyDeviceIds = await setWolTrustedProxyDevice(normalized, trusted);
+  return { deviceId: normalized, trusted, trustedProxyDeviceIds };
 }
 
 export async function handleWakeDevice(
@@ -2889,5 +2911,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { targetDeviceId?: unknown; action?: unknown };
     return handleRemotePowerDevice(p.targetDeviceId, p.action);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { deviceId?: unknown; trusted?: unknown };
+    return handleSetWolTrustedProxy(p.deviceId, p.trusted);
   });
 }

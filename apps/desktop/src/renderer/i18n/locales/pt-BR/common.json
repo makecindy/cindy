@@ -7826,7 +7826,8 @@
         "deleteFailed": "Falha ao excluir",
         "disconnected": "Todas as conexões remotas foram desconectadas",
         "disconnectFailed": "Falha ao desconectar conexão remota",
-        "remoteSessionEnded": "O dispositivo remoto encerrou esta sessão"
+        "remoteSessionEnded": "O dispositivo remoto encerrou esta sessão",
+        "remotePowerControlToggleFailed": "Não foi possível atualizar a configuração de suspensão e reinício remotos"
       },
       "control": "Controle",
       "standbyHint": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
@@ -7922,11 +7923,14 @@
         "sleepButton": "Suspender",
         "sleepAria": "Colocar {{name}} em suspensão",
         "sleepConfirmTitle": "Colocar “{{name}}” em suspensão?",
-        "sleepConfirmDescription": "“{{name}}” entrará em suspensão e pausará as conexões remotas ativas. Tarefas em execução podem ser interrompidas.",
+        "sleepConfirmDescription": "“{{name}}” entrará em suspensão e pausará conexões remotas atuais. Tarefas em execução podem ser interrompidas.",
         "sleepConfirmAction": "Suspender",
         "sleepSent": "Comando de suspensão enviado para “{{name}}”.",
         "sleepDisabled": "A suspensão remota está desativada em “{{name}}”.",
-        "sleepFailed": "Não foi possível colocar “{{name}}” em suspensão."
+        "sleepFailed": "Não foi possível colocar “{{name}}” em suspensão.",
+        "trustedProxy": "Proxy de despertar",
+        "trustedProxyAria": "Permitir que {{name}} armazene o perfil de rede Wake-on-LAN deste computador",
+        "trustedProxyFailed": "Não foi possível atualizar a autorização do proxy de despertar."
       }
     },
     "imBot": {

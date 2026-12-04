@@ -7759,7 +7759,8 @@
         "deleteFailed": "Löschen fehlgeschlagen",
         "disconnected": "Alle Remote-Verbindungen getrennt",
         "disconnectFailed": "Remote-Verbindung konnte nicht getrennt werden",
-        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet"
+        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet",
+        "remotePowerControlToggleFailed": "Einstellung für Ruhezustand und Neustart aus der Ferne konnte nicht aktualisiert werden"
       },
       "control": "Steuern",
       "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
@@ -7857,7 +7858,10 @@
         "sleepConfirmAction": "In Ruhezustand",
         "sleepSent": "Ruhezustand-Befehl an „{{name}}“ gesendet.",
         "sleepDisabled": "Fern-Ruhezustand ist auf „{{name}}“ deaktiviert.",
-        "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden."
+        "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden.",
+        "trustedProxy": "Weck-Proxy",
+        "trustedProxyAria": "{{name}} erlauben, das Wake-on-LAN-Netzwerkprofil dieses Computers zu speichern",
+        "trustedProxyFailed": "Autorisierung des Weck-Proxys konnte nicht aktualisiert werden."
       }
     },
     "imBot": {

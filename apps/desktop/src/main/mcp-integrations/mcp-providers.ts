@@ -1891,11 +1891,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           let sshConfigProblem: string | null = null;
           const machines = await listMachines({
             ...deps.machineDirectory!,
-            getWolStatus: (devices, probeTimeoutMs) =>
+            getWolStatus: (devices, totalBudgetMs) =>
               desktopWolService
                 .getControllerStatusSnapshot(
                   devices,
-                  typeof probeTimeoutMs === 'number' ? { probeTimeoutMs } : undefined,
+                  typeof totalBudgetMs === 'number'
+                    ? { probeTimeoutMs: Math.min(3_000, totalBudgetMs), totalTimeoutMs: totalBudgetMs }
+                    : undefined,
                 )
                 .catch(() => null),
             readLocal: readLocalMachineStatus,
