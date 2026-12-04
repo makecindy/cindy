@@ -17076,6 +17076,7 @@
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",
     "askUserQuestion": {
+      "recommended": "推荐",
       "unanswered": "未回答",
       "withdrawn": "无需再回答",
       "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",

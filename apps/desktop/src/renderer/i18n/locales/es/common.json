@@ -17256,6 +17256,7 @@
     "prevMessageJump": "Ir al prompt anterior: {{preview}}",
     "sessionLoading": "Cargando tarea",
     "askUserQuestion": {
+      "recommended": "Recomendado",
       "unanswered": "Sin respuesta",
       "withdrawn": "Ya no necesita respuesta",
       "withdrawnDraft": "Esta pregunta ya no necesita respuesta.\n{{reason}}\nTu borrador se conserva y puedes enviarlo como información adicional.",

@@ -38,6 +38,7 @@ import {
   pendingInteractionsBlockRemoteComposer,
   isFreeTextAskOptionLabel,
   normalizeAskQuestions,
+  parseRecommendedOptionLabel,
   normalizeIssueConfirm,
   permissionRiskSummary,
   permissionTitle,
@@ -59,6 +60,58 @@ it('restores the composer for collapsed questions while another approval still b
 });
 
 describe('interaction shared model', () => {
+  // P3-3: labels used to be rendered verbatim. Exercise the public display parser,
+  // including literal code and prose that must never turn into a recommendation. Tier: unit.
+  it.each<[string, string, boolean]>([
+    ['Recommended: Use SQLite', 'Use SQLite', true],
+    ['推薦：採用甲案', '採用甲案', true],
+    ['(Recommended) Phase 1 完整对齐（推荐）：域名迁移', 'Phase 1 完整对齐：域名迁移', true],
+    ['[推荐] 使用补丁', '使用补丁', true],
+    ['保留现状(推荐)', '保留现状', true],
+    ['保留現狀（推薦）', '保留現狀', true],
+    ['Keep — Recommended', 'Keep', true],
+    ['Use (Recommended: custom (local) mode)', 'Use (custom (local) mode)', true],
+    ['Missing (Recommended, close with `)`', 'Missing (Recommended, close with `)`', false],
+    ['Small[recommended]diff', 'Small diff', true],
+    ['Alt + 1..9（推荐，改动最小）', 'Alt + 1..9（改动最小）', true],
+    ['Patch (Recommended — minimal diff)', 'Patch (minimal diff)', true],
+    ['Use (Recommended, keep `a  (Recommended).ts`)', 'Use (keep `a  (Recommended).ts`)', true],
+    ['Keep `draft (Recommended).md` and `（推荐）`', 'Keep `draft (Recommended).md` and `（推荐）`', false],
+    ['``keep ` (Recommended)   intact`` [Recommended]', '``keep ` (Recommended)   intact``', true],
+    ['Recommended practices', 'Recommended practices', false],
+    ['recommended-config.json', 'recommended-config.json', false],
+    ['不推荐自动重启', '不推荐自动重启', false],
+    ['  [Recommended]  ', '  [Recommended]  ', true],
+    ['(not recommended)', '(not recommended)', false],
+  ])('projects %s to its display label', (raw, displayLabel, recommended) => {
+    expect(parseRecommendedOptionLabel(raw)).toEqual({ displayLabel, recommended });
+  });
+
+  it('honors an explicit recommendation on an otherwise literal option', () => {
+    const raw = ' Keep `(Recommended)` ';
+    const questions = normalizeAskQuestions([{ question: 'Keep?', options: [{ label: raw, recommended: true }] }]);
+    const [option] = questions[0].options!;
+    expect(parseRecommendedOptionLabel(option.label, option.recommended)).toEqual({
+      displayLabel: raw, recommended: true,
+    });
+    expect(formatAsyncQuestionSupplement(questions, { 'Keep?': raw })).toBe(`> Keep?\n\n${raw}`);
+  });
+
+  // P3-3: a literal JSON answer in single-select history must not be decoded and
+  // mistaken for a selected recommendation. Keep support for choice + note. Tier: unit.
+  it('distinguishes a JSON label and typed JSON from an encoded choice with a note', () => {
+    const label = '["1"] (Recommended)';
+    const jsonLabel = '["2"]';
+    const question = { question: 'Choose?', options: [{ label }, { label: jsonLabel }] };
+    const items = (answer: string) => classifyAskUserCard({
+      questions: [question], answers: { 'Choose?': answer },
+    }).items[0].answerItems;
+    expect(items(jsonLabel)).toEqual([jsonLabel]);
+    const custom = JSON.stringify([label]);
+    expect(items(custom)).toEqual([custom]);
+    expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.

@@ -17256,6 +17256,7 @@
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",
     "askUserQuestion": {
+      "recommended": "Recommandé",
       "unanswered": "Sans réponse",
       "withdrawn": "Réponse désormais inutile",
       "withdrawnDraft": "Cette question ne nécessite plus de réponse.\n{{reason}}\nVotre brouillon est conservé et peut être envoyé en complément.",
