@@ -6762,6 +6762,8 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
+  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -6802,6 +6804,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6881,6 +6884,7 @@ function CCAgentSessionContent({
             {/* 只隐藏已有同一错误活动行的过载重试；认证、额度等操作入口照常保留。 */}
             {showLiveErrorBanner && (
               <ErrorBanner
+                onReselectFailedModel={reselectFailedModel}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
