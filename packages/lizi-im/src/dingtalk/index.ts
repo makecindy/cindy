@@ -10,9 +10,14 @@ import {
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
+import {
+  audioVideoMimeOf,
+  classifyInboundAttachment,
+} from "../inboundKind.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
 import type {
   IMCardActionEvent,
+  IMAttachment,
   IMHost,
   IMMessageEvent,
   IMStatus,
@@ -32,6 +37,7 @@ import {
   parseInboundContent,
   parseInboundEnvelope,
   type DingTalkInboundEnvelope,
+  type DingTalkInboundMediaRef,
 } from "./inbound.js";
 import {
   collectRemoteMarkdownImages,
@@ -714,6 +720,23 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       if (attachment) attachments.push(attachment);
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
     }
+    for (const ref of content.media ?? []) {
+      const resolved = await this.resolveMediaFile(
+        ref,
+        connectionVersion,
+      ).catch((error) => {
+        this.log.warn(
+          `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return null;
+      });
+      if (!resolved) {
+        unsupported.push({ type: ref.kind, label: ref.kind === "video" ? "视频（下载失败）" : `文件下载失败：${ref.fileName}` });
+      } else {
+        if (resolved.attachment) attachments.push(resolved.attachment);
+        if (resolved.unsupported) unsupported.push(resolved.unsupported);
+      }
+    }
     if (connectionVersion !== this.connectionVersion) return;
 
     const event: IMMessageEvent = {
@@ -772,6 +795,114 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       mimeType: downloaded.mimeType,
     });
     return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
+  }
+
+  /**
+   * 文件/视频消息入站。去处与 feishu 同一不变量 —— 只由 classifyInboundAttachment 判一次:
+   *   - image: 进 host 媒体总仓(cacheImage, staging 可回收);
+   *   - av:    进 host 媒体总仓(cacheMedia), 拒收即标不支持, 不回落文件暂存;
+   *   - file:  交 host 文件暂存(files.stage), 缺宿主能力时降级为不支持。
+   */
+  private async resolveMediaFile(
+    ref: DingTalkInboundMediaRef,
+    connectionVersion: number,
+  ): Promise<{ attachment?: IMAttachment; unsupported?: { type: string; label: string } }> {
+    if (connectionVersion !== this.connectionVersion) return {};
+    const label = ref.kind === "video" ? "视频" : `文件：${ref.fileName}`;
+    // 视频消息恒为音视频(与 feishu 一致); 文件消息按 MIME/扩展名任一命中归类。
+    const classified =
+      ref.kind === "video"
+        ? { kind: "av" as const, mimeType: audioVideoMimeOf(undefined, ref.fileName) ?? "video/mp4" }
+        : classifyInboundAttachment(undefined, ref.fileName);
+
+    if (classified.kind === "av" && !this.host.media?.cacheMedia) {
+      return { unsupported: { type: "media", label } };
+    }
+    if (classified.kind === "image" && !this.host.media) {
+      return { unsupported: { type: "image", label } };
+    }
+    if (classified.kind === "file" && !this.host.files) {
+      return { unsupported: { type: "file:unsupported", label: `文件暂不支持：${ref.fileName}` } };
+    }
+
+    const downloaded = await this.requireApi().downloadFile(ref.downloadCode);
+    if (connectionVersion !== this.connectionVersion) return {};
+
+    if (classified.kind === "image") {
+      const media = this.host.media!;
+      let stored;
+      try {
+        stored = await media.cacheImage({
+          integration: "dingtalk",
+          token: `file:${ref.downloadCode}`,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+          staging: true,
+        });
+      } catch {
+        return { unsupported: { type: "image", label: `不支持的图片格式（${label}）` } };
+      }
+      if (connectionVersion !== this.connectionVersion) {
+        await stored.discard?.().catch(() => undefined);
+        return {};
+      }
+      return {
+        attachment: {
+          kind: "image",
+          absPath: stored.absPath,
+          originalName: ref.fileName,
+          mimeType: stored.mimeType ?? classified.mimeType,
+          url: stored.url,
+        },
+      };
+    }
+
+    if (classified.kind === "av") {
+      const cacheMedia = this.host.media!.cacheMedia!;
+      let stored;
+      try {
+        stored = await cacheMedia({
+          integration: "dingtalk",
+          token: `file:${ref.downloadCode}`,
+          buffer: downloaded.buffer,
+          mimeType: classified.mimeType,
+        });
+      } catch {
+        // 总仓拒收该音视频格式(mkv / flac 等) —— 标不支持, 不回落文件暂存。
+        return { unsupported: { type: "media", label } };
+      }
+      if (connectionVersion !== this.connectionVersion) {
+        await stored.discard?.().catch(() => undefined);
+        return {};
+      }
+      return {
+        attachment: {
+          kind: "file",
+          absPath: stored.absPath,
+          originalName: ref.fileName,
+          mimeType: stored.mimeType ?? classified.mimeType,
+          url: stored.url,
+        },
+      };
+    }
+
+    const staged = await this.host.files!.stage({
+      integration: "dingtalk",
+      buffer: downloaded.buffer,
+      fileName: ref.fileName,
+    });
+    if (connectionVersion !== this.connectionVersion) {
+      await staged.discard().catch(() => undefined);
+      return {};
+    }
+    return {
+      attachment: {
+        kind: "file",
+        absPath: staged.absPath,
+        originalName: ref.fileName,
+        mimeType: classified.mimeType,
+      },
+    };
   }
 
   private tryResolvePendingReply(
