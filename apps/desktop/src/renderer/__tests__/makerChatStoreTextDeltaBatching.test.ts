@@ -6153,6 +6153,23 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]?.isPendingPersist).toBeUndefined();
   });
 
+  // #15619: a staged transcript row can arrive on either side of the recovery projection.
+  it.each(['history-first', 'queue-first'])('keeps a paused batch actionable until host removal (%s)', order => {
+    const item = { ...activeTurnRecoveryItem(), pendingBatchDispatch: true as const };
+    const publishQueue = () => onInputProjection?.(projection(SESSION_ID, { pendingQueue: [item], queuePaused: true }));
+    const publishHistory = () => emitDbMessageCreated({
+      clientId: item.clientId, role: 'user', content: item.text, createdAt: '2026-08-02T00:00:00.000Z',
+    });
+    if (order === 'history-first') { publishHistory(); publishQueue(); }
+    else { publishQueue(); publishHistory(); }
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(state.pendingQueue.map(row => row.clientId)).toEqual([item.clientId]);
+    expect(state.queuePaused).toBe(true);
+    expect(state.messages.filter(row => row.clientId === item.clientId)).toHaveLength(1);
+    onInputProjection?.(projection(SESSION_ID));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
+  });
+
   it('ignores a stale device-link queue projection after the DB message persists', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
