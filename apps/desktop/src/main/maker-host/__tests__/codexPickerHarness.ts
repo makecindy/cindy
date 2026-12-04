@@ -75,7 +75,7 @@ export function createCodexPickerHarness(input: {
     // Active local fixture: no scheduled model override or pending window budget.
     parseScheduledModelBaseline,
     applyScheduledBaselineSelection,
-    scheduledModelScope: { restore: asyncNoop },
+    scheduledModelScope: { restoreBeforeSend: asyncNoop },
     updateScheduledPreference: asyncNoop,
     isUserPendingAgentSwitchIntent, restoreArchivedSessionForSend: asyncNoop,
     replayPendingSessionContextWindowBudgetUnderLock: asyncNoop,

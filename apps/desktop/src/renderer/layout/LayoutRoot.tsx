@@ -601,6 +601,10 @@ function RootDivider({
 }: RootDividerProps): ReactNode {
   const [hover, setHover] = useState(false);
   const draggingRef = useRef(false);
+  const activeDragCancelRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    activeDragCancelRef.current?.();
+  }, []);
 
   /** amountToLeft:**在场份额**增量(> 0 = 左侧变宽);写树前乘 shareScale 换成树份额。 */
   const commit = (amountToLeft: number, relay: RelayPlan | null, baseLayout?: Layout) => {
@@ -765,10 +769,28 @@ function RootDivider({
     document.body.style.userSelect = 'none';
     document.documentElement.style.cursor = 'col-resize';
 
+    let liveRafId: number | null = null;
+    let queuedLive: Record<string, number> | null = null;
+    const scheduleLive = (next: Record<string, number>) => {
+      if (liveRafId === null) {
+        onLive(next);
+        liveRafId = window.requestAnimationFrame(() => {
+          liveRafId = null;
+          if (queuedLive !== null) {
+            const latest = queuedLive;
+            queuedLive = null;
+            onLive(latest);
+          }
+        });
+      } else {
+        queuedLive = next;
+      }
+    };
+
     const onMove = (me: PointerEvent) => {
       const d = Math.min(dMax, Math.max(dMin, (me.clientX - startX) / available));
       lastD = d;
-      onLive({
+      scheduleLive({
         ...(preserveChatWidth && alignedLedger ? Object.fromEntries(
           alignedLedger.entries.map((entry) => [entry.node.id, entry.share]),
         ) : {}),
@@ -776,6 +798,12 @@ function RootDivider({
       });
     };
     const finish = (commitIt: boolean) => {
+      activeDragCancelRef.current = null;
+      if (liveRafId !== null) {
+        window.cancelAnimationFrame(liveRafId);
+        liveRafId = null;
+      }
+      queuedLive = null;
       draggingRef.current = false;
       document.body.classList.remove('resizing-pane');
       document.body.style.userSelect = prevUserSelect;
@@ -788,6 +816,7 @@ function RootDivider({
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
@@ -868,6 +897,10 @@ function ColumnDivider({
 }: ColumnDividerProps): ReactNode {
   const [hover, setHover] = useState(false);
   const draggingRef = useRef(false);
+  const activeDragCancelRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    activeDragCancelRef.current?.();
+  }, []);
 
   const commit = (amountToTop: number) => {
     const treeAmount = amountToTop * shareScale;
@@ -917,15 +950,39 @@ function ColumnDivider({
     document.body.style.userSelect = 'none';
     document.documentElement.style.cursor = 'row-resize';
 
+    let liveRafId: number | null = null;
+    let queuedLive: Record<string, number> | null = null;
+    const scheduleLive = (next: Record<string, number>) => {
+      if (liveRafId === null) {
+        onLive(next);
+        liveRafId = window.requestAnimationFrame(() => {
+          liveRafId = null;
+          if (queuedLive !== null) {
+            const latest = queuedLive;
+            queuedLive = null;
+            onLive(latest);
+          }
+        });
+      } else {
+        queuedLive = next;
+      }
+    };
+
     const onMove = (moveEvent: PointerEvent) => {
       const delta = Math.min(
         bottomRoom,
         Math.max(-topRoom, (moveEvent.clientY - startY) / available),
       );
       lastDelta = delta;
-      onLive({ [top.node.id]: startTop + delta, [bottom.node.id]: startBottom - delta });
+      scheduleLive({ [top.node.id]: startTop + delta, [bottom.node.id]: startBottom - delta });
     };
     const finish = (commitChange: boolean) => {
+      activeDragCancelRef.current = null;
+      if (liveRafId !== null) {
+        window.cancelAnimationFrame(liveRafId);
+        liveRafId = null;
+      }
+      queuedLive = null;
       draggingRef.current = false;
       document.body.classList.remove('resizing-pane');
       document.body.style.userSelect = previousUserSelect;
@@ -938,6 +995,7 @@ function ColumnDivider({
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
