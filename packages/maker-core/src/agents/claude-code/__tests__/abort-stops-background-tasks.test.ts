@@ -2156,6 +2156,82 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it('keeps a running background command controllable across a same-UUID retry', async () => {
+    const { handle, stream, events, fakeQuery } = await startSessionWithStream();
+    try {
+      const send = () => handle.send({ type: 'user', content: 'request' }, { messageUuid: 'shared' });
+      await send();
+      stream.emit(taskStarted('dev-server', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 1, 'background command started');
+      await handle.abort();
+      await send();
+      expect(handle.listBackgroundTasks?.()).toEqual([expect.objectContaining({ taskId: 'dev-server' })]);
+      expect(fakeQuery.close).not.toHaveBeenCalled();
+      expect(fakeQuery.stopTask).not.toHaveBeenCalled();
+      await handle.stopBackgroundTask!('dev-server');
+      expect(fakeQuery.stopTask).toHaveBeenCalledWith('dev-server');
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
+  it('settles a successful same-UUID retry once and accepts the next send', async () => {
+    const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+    try {
+      const send = (messageUuid: string) => handle.send({ type: 'user', content: 'request' }, { messageUuid });
+      await send('shared');
+      await handle.abort();
+      await send('shared');
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'shared' });
+      stream.emit(taskProgress('after-error', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 1, 'interrupted result drained');
+      expect(events.filter(isProductTerminal)).toHaveLength(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+
+      const success = { ...turnResult('retried successfully'), user_message_uuid: 'shared', is_error: false };
+      stream.emit(success);
+      stream.emit(taskProgress('after-success', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 2, 'retry success drained');
+      expect(events.filter(event => event.type === 'done')).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await send('next');
+      stream.emit(success);
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'shared' });
+      stream.emit(taskProgress('after-replay', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 3, 'stale replay drained');
+      expect(fakeQueries).toHaveLength(1);
+      expect(events.filter(isProductTerminal)).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
+  it('keeps the normal success boundary even when three attempts share a UUID', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+    try {
+      const send = () => handle.send({ type: 'user', content: 'request' }, { messageUuid: 'shared' });
+      await send();
+      await handle.abort();
+      await send();
+      await handle.abort();
+      await send();
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'shared' });
+      stream.emit({ ...turnResult('second attempt completed before Stop'), user_message_uuid: 'shared', is_error: false });
+      stream.emit(taskProgress('after-old-results', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 1, 'both earlier terminals drained');
+      expect(events.filter(event => event.type === 'error')).toHaveLength(0);
+      expect(events.filter(event => event.type === 'done')).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
   it('does not publish a delayed interruption as the current failure when the retry result arrives first', async () => {
     const { handle, stream, events } = await startSessionWithStream();
     try {

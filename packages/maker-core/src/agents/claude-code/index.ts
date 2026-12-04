@@ -6233,7 +6233,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               if (rawMsg.user_message_uuid) receipts.add(rawMsg.user_message_uuid);
               if (!turnState.inputMessageUuid || !receipts.has(turnState.inputMessageUuid)) {
                 const stale = [...receipts].filter(uuid => unsettledInterruptedUuids.has(uuid));
-                if (stale.length > 0) {
+                const activeRetrySucceeded = rawMsg.is_error === false && turnInFlight &&
+                  rawInputMessageUuid !== undefined && receipts.has(rawInputMessageUuid) &&
+                  unsettledInterruptedUuids.get(rawInputMessageUuid) === 'reused';
+                if (stale.length > 0 && !activeRetrySucceeded) {
                   if (stale.length === 1 && unsettledInterruptedUuids.get(stale[0]) === 'interrupted') {
                     unsettledInterruptedUuids.delete(stale[0]);
                   }
