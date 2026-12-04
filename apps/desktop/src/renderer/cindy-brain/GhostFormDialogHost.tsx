@@ -435,6 +435,7 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   const missing = new Set(showErrors ? ghostFormMissingRequired(spec.fields, values) : []);
   const leafId = (key: string) => `${baseId}-${key}`;
   const itemId = (listKey: string, rowKey: number, key: string) => `${baseId}-${listKey}-${rowKey}-${key}`;
+  const rowButtonId = (listKey: string, rowKey: number) => `${baseId}-${listKey}-row-${rowKey}`;
   const focusLater = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.focus());
 
   const cancelSlotResolve = (slotId: string) => {
@@ -680,6 +681,7 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
             <div key={rowKey} className="rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--surface)]">
               <div className="flex min-w-0 items-center gap-2 py-1.5 pl-3 pr-1.5">
                 <button
+                  id={rowButtonId(field.key, rowKey)}
                   type="button"
                   className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg outline-none"
                   aria-expanded={open}
@@ -725,7 +727,10 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
     );
   };
 
-  /** 打开时聚焦主要输入:先找顶层文字/下拉,再找展开条目里的第一项,最后才落到开关、分段或「添加」。 */
+  /**
+   * 打开时聚焦主要输入:先找顶层文字/下拉,再找展开条目里的第一项,最后才落到开关、分段或「添加」;
+   * 列表已加满(没有「添加」按钮)时落到第一条的摘要行,免得焦点留在弹窗外。
+   */
   const firstFocusable = () => {
     const isInput = (f: { type: string }) => f.type === 'text' || f.type === 'textarea' || f.type === 'select' || f.type === 'model';
     const topInput = spec.fields.find(isInput);
@@ -736,7 +741,10 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
       if (open !== null && open !== undefined) return itemId(field.key, open, (field.fields.find(isInput) ?? field.fields[0]).key);
     }
     const first = spec.fields[0];
-    return first.type === 'list' ? `${baseId}-${first.key}-add` : leafId(first.key);
+    if (first.type !== 'list') return leafId(first.key);
+    const firstRow = rowKeys[first.key]?.[0];
+    const full = (rowKeys[first.key]?.length ?? 0) >= first.maxItems;
+    return full && firstRow !== undefined ? rowButtonId(first.key, firstRow) : `${baseId}-${first.key}-add`;
   };
 
   return (
