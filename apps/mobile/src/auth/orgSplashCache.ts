@@ -345,7 +345,7 @@ export function resolveMobileOrgSplashPresentation(
     if (!uri) return null;
     return {
       uri,
-      bg: themedBg ?? (dark ? slot.bgLight : slot.bgDark),
+      bg: themedBg ?? (!themedUri ? (dark ? slot.bgLight : slot.bgDark) : null),
       inheritsMobileStyle: slot === splash.mobile && !themedUri && !themedBg,
     };
   };
@@ -575,10 +575,10 @@ export async function syncMobileOrgSplashCache(
   const mobileDarkUrl = isAllowedHttpsUrl(splash.mobile.darkUrl) ? splash.mobile.darkUrl : null;
   const tabletLightUrl = wantTabletAssets && isAllowedHttpsUrl(splash.tablet.lightUrl) ? splash.tablet.lightUrl : null;
   const tabletDarkUrl = wantTabletAssets && isAllowedHttpsUrl(splash.tablet.darkUrl) ? splash.tablet.darkUrl : null;
-  const desktopFallbackLightUrl = wantTabletAssets && !tabletLightUrl && isAllowedHttpsUrl(splash.desktop.lightUrl)
+  const desktopFallbackLightUrl = wantTabletAssets && isAllowedHttpsUrl(splash.desktop.lightUrl)
     ? splash.desktop.lightUrl
     : null;
-  const desktopFallbackDarkUrl = wantTabletAssets && !tabletDarkUrl && isAllowedHttpsUrl(splash.desktop.darkUrl)
+  const desktopFallbackDarkUrl = wantTabletAssets && isAllowedHttpsUrl(splash.desktop.darkUrl)
     ? splash.desktop.darkUrl
     : null;
 
@@ -646,8 +646,8 @@ export async function syncMobileOrgSplashCache(
     && slotMatchesExisting(existing.tablet, tabletLightUrl, tabletDarkUrl, tabletBgLight, tabletBgDark, fsAdapter)
     && slotMatchesExisting(
       existing.desktopFallback,
-      desktopFallbackLightUrl,
-      desktopFallbackDarkUrl,
+      existing.tablet.lightFile || existing.tablet.darkFile ? null : desktopFallbackLightUrl,
+      existing.tablet.lightFile || existing.tablet.darkFile ? null : desktopFallbackDarkUrl,
       desktopBgLight,
       desktopBgDark,
       fsAdapter,
@@ -689,17 +689,20 @@ export async function syncMobileOrgSplashCache(
         mobileDarkFile,
         tabletLightFile,
         tabletDarkFile,
-        desktopLightFile,
-        desktopDarkFile,
       ] = await Promise.all([
         resolveSlotFile(mobileLightUrl),
         resolveSlotFile(mobileDarkUrl),
         resolveSlotFile(tabletLightUrl),
         resolveSlotFile(tabletDarkUrl),
-        resolveSlotFile(desktopFallbackLightUrl),
-        resolveSlotFile(desktopFallbackDarkUrl),
       ]);
 
+      if (!isCurrent()) return;
+      // Either tablet image covers both themes and orientations. Only request
+      // desktop art when neither tablet image is available.
+      const useDesktopFallback = !tabletLightFile && !tabletDarkFile;
+      const [desktopLightFile, desktopDarkFile] = useDesktopFallback
+        ? await Promise.all([resolveSlotFile(desktopFallbackLightUrl), resolveSlotFile(desktopFallbackDarkUrl)])
+        : [null, null];
       if (!isCurrent()) return;
 
       const keep = new Set<string>([MOBILE_ORG_SPLASH_MANIFEST_NAME]);
@@ -745,8 +748,8 @@ export async function syncMobileOrgSplashCache(
           bgDark: tabletBgDark,
         },
         desktopFallback: {
-          lightUrl: desktopFallbackLightUrl,
-          darkUrl: desktopFallbackDarkUrl,
+          lightUrl: useDesktopFallback ? desktopFallbackLightUrl : null,
+          darkUrl: useDesktopFallback ? desktopFallbackDarkUrl : null,
           lightFile: desktopLightFile,
           darkFile: desktopDarkFile,
           bgLight: desktopBgLight,
