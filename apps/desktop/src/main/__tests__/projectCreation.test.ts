@@ -6,6 +6,7 @@ import { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { GitRunError } from '../git-review/gitRunner';
 import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
 import {
   isExplicitProjectRepositoryAddress,
@@ -104,22 +105,36 @@ it('clones with argument boundaries and keeps SSH ports', async () => {
     () => {},
     d,
   );
+  expect(d.git.mock.calls[0]?.[1]).toMatchObject({ cloneIdleTimeoutMs: 300_000, timeoutMs: 3_600_000, killProcessGroup: true });
   expect(d.git.mock.calls[0]?.[0]).toEqual([
     '-c',
     'core.hooksPath=',
     'clone',
+    '--progress',
     '--',
     'ssh://git@gitlab.example.com:2222/group/repo.git',
     prepared.directory,
   ]);
 });
-it('removes only the allocated folder after clone failure, leaving other projects intact', async () => {
+// #15173 (unit): a partial clone can fail at Cindy's deadline or exit with a
+// Git diagnostic mentioning a timeout. Only the former reports the deadline.
+it.each([
+  [300_000, true, 'Git reported no clone progress for 5 minutes. The clone timed out.'],
+  [3_600_000, false, 'Repository clone timed out after 60 minutes.'],
+  [undefined, false, 'Could not clone repository. Check its address and Git access on this computer.'],
+] as const)('reports clone failure with deadline %s and cleans its partial directory', async (timeoutMs, cloneStalled, message) => {
   await mkdir(path.join(root, 'keep'));
   const d = deps();
-  d.git.mockRejectedValueOnce(new Error('credential detail must not escape'));
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({
+      args, timeoutMs, cloneStalled, exitCode: timeoutMs ? null : 128, stdout: '',
+      stderr: 'connection timed out: private diagnostic',
+    });
+  });
   await expect(
     prepareNewProject({ repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
-  ).rejects.toThrow('Could not clone');
+  ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
 });
 it('never clones over a non-empty selected directory', async () => {

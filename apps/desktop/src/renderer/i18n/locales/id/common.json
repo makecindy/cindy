@@ -973,6 +973,11 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
+    "title": "Otomatisasi berikut memerlukan Node.js",
+    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",
@@ -982,6 +987,7 @@
     "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · C: salin warna · Esc: keluar",
     "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · R: area terakhir · C: salin warna · Esc: keluar",
     "copy": "Salin",
+    "composerEntry": "Ambil tangkapan layar…",
     "cancel": "Keluar dari tangkapan layar",
     "captureFailed": "Gagal menangkap layar",
     "permission": {
@@ -1020,6 +1026,7 @@
     },
     "ai": {
       "ask": "Tanya {{appName}}",
+      "attach": "Tambahkan ke penyusun pesan",
       "translate": "Terjemahkan",
       "explain": "Jelaskan",
       "extract": "Ekstrak teks"
@@ -1763,7 +1770,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mesin plugin"
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
@@ -1840,7 +1848,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mesin plugin"
       },
       "dailyAverage": "Rata-rata harian",
       "paid": "Dibayar",
@@ -4524,6 +4533,7 @@
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",
           "engineUnsupported": "Tidak didukung",
+          "searchModelUnavailable": "Model ini memerlukan web_search_options dalam permintaan Chat Completions. Mesin obrolan Cindy tidak mengirim parameter ini.",
           "engineNotConfigured": "Belum dikonfigurasi",
           "engineNoFast": "Tanpa Fast",
           "vision": {
@@ -7874,7 +7884,9 @@
         "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
         "offlineReason": "Perangkat sedang offline",
         "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
-        "notReadyReason": "Tidak tersedia pada status saat ini"
+        "notReadyReason": "Tidak tersedia pada status saat ini",
+        "menuAria": "Tindakan lainnya untuk {{name}}",
+        "deleteOnlineReason": "Tersedia setelah perangkat offline"
       },
       "updateDialog": {
         "title": "Pembaruan · {{name}}",
@@ -10141,6 +10153,7 @@
         "deleteDone": "Data karya sudah dipindah ke keranjang sampah",
         "deleteFailed": "Gagal menghapus",
         "pickFailed": "Lokasi yang dipilih tidak dapat dipakai",
+        "noFileIdentity": "Disk ini tidak menyediakan ID file, jadi pustaka tidak dapat dibaca atau ditulis dengan andal di sini. Pilih lokasi di drive lokal (NTFS / APFS).",
         "installLocationLabel": "Lokasi penyimpanan pustaka karya",
         "installLocationDefault": "Default (lokasi yang dikelola Cindy)",
         "installLocationPickedPrefix": "Dipilih:",
@@ -10336,7 +10349,27 @@
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
         "usesValue": "{{value}} penggunaan",
-        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini."
+        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini.",
+        "author": {
+          "title": "Perangkat aktif",
+          "average": "Rata-rata harian 7 hari terakhir",
+          "caption": "Tanggal mengikuti UTC. Satu perangkat dapat muncul di beberapa kategori. Total menghitung setiap perangkat sekali per hari.",
+          "kind": "Kategori",
+          "below_minimum": "Kurang dari 5",
+          "suppressed": "Disembunyikan",
+          "unavailable": "Tidak ada data",
+          "kinds": {
+            "total": "Total",
+            "tool": "Panggilan alat",
+            "execution": "Eksekusi",
+            "main-view": "Halaman plugin",
+            "panel": "Panel samping",
+            "task-view": "Halaman tugas",
+            "card-action": "Tindakan kartu",
+            "control-point": "Titik kendali",
+            "engine-turn": "Giliran mesin"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Ada hasil baru",
@@ -17294,11 +17327,15 @@
       "label_other": "{{count}} pesan baru"
     },
     "messageNavRail": {
+      "onlyMine": "Tampilkan hanya pertanyaan saya",
+      "showAll": "Tampilkan semua pertanyaan",
       "you": "Kamu",
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
       "attachmentOnly_other": "{{count}} lampiran",
+      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
+      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
       "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
       "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
     },
@@ -17934,7 +17971,7 @@
         }
       },
       "compact": {
-        "savedTokens": "Hemat {{tokens}} token",
+        "tokensBeforeAfter": "{{before}} → {{after}} token",
         "manual": "Pemadatan manual",
         "auto": "Pemadatan otomatis",
         "aria": "Obrolan dipadatkan"
@@ -24241,6 +24278,12 @@
     "presetReference": "Referensi"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Izinkan unggahan berkas ke Slack",
+    "slackAccess": "Izinkan unggahan berkas di {{team}}.",
+    "slackDm": "pesan langsung yang dipilih",
+    "slackChannel": "kanal yang dipilih",
+    "slackSendThread": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim sebagai balasan di utas dalam {{target}}.",
+    "slackSend": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim ke {{target}}.",
     "title": "Otorisasi Masuk Plugin",
     "description": "Buka {{host}} di perangkat ini untuk memberi otorisasi pada Plugin yang menjalankan tugas ini. Kredensialnya disimpan di perangkat asalnya."
   },
@@ -25391,6 +25434,10 @@
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
+      "invalidKey": "Kunci API tidak valid",
+      "temporarilyUnavailable": "Sementara tidak tersedia",
+      "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
+      "quotaResetTime": "Kuota habis, direset pukul {{time}}",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",

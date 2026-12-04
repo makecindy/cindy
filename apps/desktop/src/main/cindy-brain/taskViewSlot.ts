@@ -16,9 +16,11 @@
  */
 
 import type { BrowserWindow } from 'electron';
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 
 import type { GhostPipeTaskViewResult, InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import type { PluginViewUsageActivation } from '../../shared/pluginUsage.js';
 import { isMainShellWindowUrl } from './scheduleSlot.js';
 
 /** 推给 renderer 的开页载荷(实例 id 由主机按已装清单填,不信自报)。 */
@@ -26,6 +28,7 @@ export interface GhostTaskViewOpenPush {
   instanceId: string;
   sessionId: string;
   focus?: true;
+  usageActivation?: PluginViewUsageActivation;
 }
 
 /** Electron 投递适配器；保留在槽旁边以便免启动 Electron 验证窗口生命周期。 */
@@ -59,6 +62,7 @@ export interface TaskViewSlotDeps {
   focusedSessionId(): string | null;
   /** 消费 Host 观察到的该实例真实点击，不信任插件自报 focus。 */
   consumeUserGesture(ghostId: string): boolean;
+  usageActivation?(ghost: InstalledGhost, instanceId: string, source: PluginUsageSource): PluginViewUsageActivation | undefined;
   log?: { info: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
@@ -108,10 +112,13 @@ export class GhostTaskViewSlot {
       return fail('HOST_NOT_READY', '任务导航尚未就绪');
     if (request.focus === true && !this.deps.consumeUserGesture(ghostId))
       return fail('PERMISSION_DENIED', '切换任务需要用户当次点击');
+    const instanceId = installedGhostStoragePart(ghost);
+    const usageActivation = this.deps.usageActivation?.(ghost, instanceId, request.focus === true ? 'user' : 'unspecified');
     const delivered = this.deps.broadcast({
-      instanceId: installedGhostStoragePart(ghost),
+      instanceId,
       sessionId,
       ...(request.focus === true ? { focus: true as const } : {}),
+      ...(usageActivation ? { usageActivation } : {}),
     });
     if (!delivered) return fail('HOST_NOT_READY', '当前没有可用的宿主窗口');
     if (request.focus === true) this.revealSession!(sessionId);

@@ -33,10 +33,10 @@ import type {
 } from '@cindy/file-browser-core';
 
 /** 协议兼容版本:client 与 daemon 严格相等才可用。改动任何请求/响应形状时 +1。 */
-export const FILE_SERVICE_SCHEMA_VERSION = 4;
+export const FILE_SERVICE_SCHEMA_VERSION = 5;
 
 /** 实现版本;含共享扫描器在内的行为变化需 bump,使已安装的远端自动更新。 */
-export const FILE_SERVICE_BUNDLE_VERSION = '0.2.9';
+export const FILE_SERVICE_BUNDLE_VERSION = '0.2.10';
 
 /* ============================== 帧 ============================== */
 
@@ -151,6 +151,14 @@ export interface FsRpcMethods {
       showIgnoredDirs?: boolean;
     };
     result: { entries: DirEntry[] };
+  };
+  inspectSlackFile: {
+    params: { workdir: string; file: string };
+    result: import('./slackUpload.js').SlackFileSnapshot;
+  };
+  postSlackFile: {
+    params: { workdir: string; file: string; snapshot: import('./slackUpload.js').SlackFileSnapshot; url: string };
+    result: { uploaded: true };
   };
   readFile: {
     params: { workdir: string; relPath: string };

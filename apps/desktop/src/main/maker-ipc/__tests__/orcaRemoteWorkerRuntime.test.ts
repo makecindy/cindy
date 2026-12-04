@@ -163,13 +163,13 @@ function setup(device: Partial<FakeDevice> = {}) {
 describe('orca remote worker runtime', () => {
   // #13817, unit: a durable pending receipt used to hide a failed lazy create indefinitely.
   // Exercise dispatch and polling across an unrelated recovery, a blocked head and its eventual reply.
-  it('notifies the Lead once about its blocked head and still bridges the recovered input', async () => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('notifies the Lead once about its %s head and still bridges the recovered input', async code => {
     const { runtime, deps, state } = setup();
-    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original' });
+    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original', initialTask: code === 'LAZY_CREATE_FAILED' });
     const head = state.enqueued[0] as AgentInputProjection['pendingQueue'][number];
     state.inputProjection = {
       pendingQueue: [head],
-      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details',
+      error: `${code}: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details`,
       recovery: { kind: 'queue-head', clientId: 'unrelated' },
     };
     await runtime.pollNow();
@@ -186,6 +186,26 @@ describe('orca remote worker runtime', () => {
     await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'Finished' });
     expect(state.enqueued).toHaveLength(1);
+  });
+
+  // #14549, unit: A is withdrawn while the proxy still awaits A+B; only B executes.
+  it('settles a withdrawn head with the following assignment after its reply', async () => {
+    const { runtime, deps, state } = setup();
+    for (const clientId of ['a', 'b']) {
+      await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: clientId, clientId, initialTask: clientId === 'a' });
+    }
+    state.receipts.a = 'removed';
+    await runtime.pollNow();
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+    expect(deps.onTurnEnded).not.toHaveBeenCalled();
+    state.receipts.b = 'accepted';
+    state.assistant = { id: 'reply-b', content: 'B finished' };
+    await runtime.pollNow();
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'B finished' });
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+    expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, 'reply-b');
+    expect(state.enqueued).toHaveLength(2);
   });
 
   // #9346 P1, unit: the Lead queue survives but remote retirement fails/crashes.
