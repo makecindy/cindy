@@ -13,7 +13,11 @@ import { playHaptic } from '@/platform/haptics';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
-import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
+import {
+  mobileVoiceCallStore,
+  useMobileVoiceCallState,
+  useMobileVoiceFloatingTopInset,
+} from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
@@ -106,7 +110,6 @@ import {
   Pin,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Settings,
   Square,
@@ -337,7 +340,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
+import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -706,10 +709,6 @@ import {
 import { createMobileSpeakerGate, warmMobileSpeakerFilter } from '@/session/mobileSpeakerFilter';
 import { useMobileFailedVoiceRetry } from '@/session/useMobileFailedVoiceRetry';
 import { useSpeakerFilterNotice } from '@/session/useSpeakerFilterNotice';
-import {
-  applyMobileVoiceRefinementUndoToDraft,
-  useMobileVoiceRefinementUndo,
-} from '@/session/useMobileVoiceRefinementUndo';
 import {
   createMobileVoiceDictionaryLearningTracker,
   type MobileVoiceDictionaryLearningTracker,
@@ -1643,12 +1642,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     show: showVoiceSpeakerFiltered,
     clear: clearVoiceSpeakerFiltered,
   } = useSpeakerFilterNotice();
-  const {
-    candidate: voiceRefinementUndoCandidate,
-    offer: offerVoiceRefinementUndo,
-    dismiss: dismissVoiceRefinementUndo,
-    inspectDraft: inspectVoiceRefinementUndoDraft,
-  } = useMobileVoiceRefinementUndo();
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
   // 听写期间原生光标停在插入前的位置;停止后要等最终识别与润色完成才定位到插入末尾。
   // 这段时间继续隐藏光标,避免先在文字中间闪现再跳到末尾。
@@ -3596,14 +3589,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     composerDraftSource.setDocument(value);
     voiceDictionaryLearningTrackerRef.current?.inspectDraft(projected);
-    inspectVoiceRefinementUndoDraft(projected);
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       // Keep the legacy string mirror during the one-way migration window so
       // older builds do not turn a rich draft into an empty composer.
       saveComposerDraft(sessionId, projected);
     }
-  }, [composerDraftSource, inspectVoiceRefinementUndoDraft, sessionId]);
+  }, [composerDraftSource, sessionId]);
 
   const applyComposerDraft = useCallback((value: string, options?: { persist?: boolean }) => {
     const document = reconcileComposerProjectedText(composerDocumentRef.current, value);
@@ -3688,34 +3680,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
   });
-
-  const undoVoiceRefinement = useCallback(() => {
-    if (!voiceRefinementUndoCandidate) return;
-    const result = applyMobileVoiceRefinementUndoToDraft(draftRef.current, voiceRefinementUndoCandidate);
-    dismissVoiceRefinementUndo();
-    if (!result) return;
-    voiceDictionaryLearningTrackerRef.current?.noteRefinementUndone({
-      draft: result.nextDraft,
-      start: result.nextStart,
-      end: result.nextEnd,
-      rawTranscriptText: voiceRefinementUndoCandidate.rawTranscriptText,
-    });
-    composerInputRef.current?.rememberSelection(result.nextDraft, {
-      start: result.nextEnd,
-      end: result.nextEnd,
-    });
-    writeVoiceDraft({
-      draft: result.nextDraft,
-      initialDocument: composerDocumentRef.current,
-      initialSelection: {
-        start: voiceRefinementUndoCandidate.start,
-        end: voiceRefinementUndoCandidate.end,
-      },
-      insertionEnd: result.nextEnd,
-      replacement: result.replacement,
-    });
-    voiceRefinementUndoCandidate.revertHistoryToRaw?.();
-  }, [dismissVoiceRefinementUndo, voiceRefinementUndoCandidate, writeVoiceDraft]);
 
   useEffect(() => {
     const tracker = createMobileVoiceDictionaryLearningTracker({
@@ -6023,6 +5987,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     // 开始语音输入和打字一样，是要发消息的信号。
     prewarmAgentOnTyping();
@@ -6031,7 +5996,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     voiceStopAfterStartRef.current = false;
     setVoiceError(null);
     clearVoiceSpeakerFiltered();
-    dismissVoiceRefinementUndo();
     setVoiceReleaseToSendActive(false);
     let claimedPrewarm: PrewarmedMobileVoiceAsr | null = null;
     let permissionRequestSeq: number | null = null;
@@ -6208,14 +6172,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 uiLanguage,
               ),
             });
-            offerVoiceRefinementUndo({
-              draft: input.draft,
-              rawTranscriptText: input.rawTranscriptText,
-              refinedText: input.refinedText,
-              start: input.start,
-              end: input.end,
-              revertHistoryToRaw: input.revertHistoryToRaw,
-            });
           },
         });
         createdController = controller;
@@ -6279,7 +6235,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
     }
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, deviceId, dismissVoiceRefinementUndo, offerVoiceRefinementUndo, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const cancelVoiceForAppBackground = useCallback(() => {
     voiceRetryRunSeqRef.current += 1;
@@ -6360,7 +6316,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceSuppressNextPressRef.current = false;
       voiceStopAfterStartRef.current = false;
       voiceDictionaryLearningTrackerRef.current?.dispose();
-      dismissVoiceRefinementUndo();
       // 语音结束 hold 属于上一个会话的输入现场;切会话时连同迁移基点一并复位,
       // 被 cancel 的 run 迟到的状态回调不会在新会话上误布防。
       // 不依赖旧 controller 的迟到 done 回调来复位新页面。
@@ -6436,6 +6391,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     if (!deviceId) return;
     const retained = failedVoiceRetry.peek();
@@ -6903,6 +6859,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
   const voiceCallState = useMobileVoiceCallState();
+  const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const isVoiceCallForThisSession = Boolean(
     sessionId
     && voiceCallState.target
@@ -6910,16 +6867,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && voiceCallState.target.sessionId === sessionId
     && voiceCallState.snapshot.phase !== 'idle',
   );
+  const messageListTopOverlayHeight =
+    topOverlayHeight + (isVoiceCallForThisSession ? 0 : floatingVoiceTopInset);
   const isVoiceCallActiveElsewhere = Boolean(
     voiceCallState.target
     && voiceCallState.snapshot.phase !== 'idle'
     && !isVoiceCallForThisSession,
   );
-  const canShowVoiceCallButton = Boolean(
+  const isCompanionVoiceTarget = Boolean(
     companionChat
     && companionDisplay?.ref.id
     && !companionEntry.readOnly
-    && !companionEntry.threadRootSessionId
+    && !companionEntry.threadRootSessionId,
+  );
+  const isOrdinarySessionVoiceTarget = Boolean(
+    !companionChat
+    && sessionId
+    && !isScheduleDetail
+    && !currentSession?.remoteHostId,
+  );
+  const canShowVoiceCallButton = Boolean(
+    (isCompanionVoiceTarget || isOrdinarySessionVoiceTarget)
     && !isScopedPeer(deviceId)
     && canUseComposer
     && !shareSelectionActive
@@ -6930,17 +6898,43 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && !isVoiceCallForThisSession,
   );
   const handleStartCompanionVoiceCall = useCallback(() => {
-    const botId = companionDisplay?.ref.id;
-    if (!botId || !sessionId || isVoiceCallActiveElsewhere) return;
+    if (!sessionId || isVoiceCallActiveElsewhere) return;
+    if (companionChat) {
+      const botId = companionDisplay?.ref.id;
+      if (!botId) return;
+      playHaptic('commit');
+      mobileVoiceCallStore.startCall({
+        deviceId,
+        deviceName,
+        kind: 'companion',
+        botId,
+        botName: companionName || t('message.voiceCall.companion'),
+        sessionId,
+      });
+      return;
+    }
+    const taskTitle =
+      projectDraftSessionTitle(currentSession?.title, '')
+      || 'Cindy';
     playHaptic('commit');
     mobileVoiceCallStore.startCall({
       deviceId,
       deviceName,
-      botId,
-      botName: companionName || t('message.voiceCall.companion'),
+      kind: 'session',
+      botName: taskTitle,
       sessionId,
     });
-  }, [companionDisplay?.ref.id, companionName, deviceId, deviceName, isVoiceCallActiveElsewhere, sessionId, t]);
+  }, [
+    companionChat,
+    companionDisplay?.ref.id,
+    companionName,
+    currentSession?.title,
+    deviceId,
+    deviceName,
+    isVoiceCallActiveElsewhere,
+    sessionId,
+    t,
+  ]);
   useLayoutEffect(() => {
     if (!liveScreensFocused || !sessionId || !isVoiceCallForThisSession) return;
     return mobileVoiceCallStore.registerInlineOwner(deviceId, sessionId);
@@ -8358,11 +8352,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null;
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
-                ? (customManagedRoute.deferredEffort
-                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
-                        defaultValue: customManagedRoute.deferredEffort,
-                      })
-                    : '')
+                ? (() => {
+                    const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+                    const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
+                    const pendingUniform = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
+                      ? matched.effort
+                      : null;
+                    const pendingEffort = customManagedRoute.deferredEffort
+                      && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
+                      ? customManagedRoute.deferredEffort
+                      : pendingUniform;
+                    return pendingEffort
+                      ? t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort })
+                      : t('models.modelGroups.picker.customEffort');
+                  })()
                 : composerPluginEngine
                   ? (() => {
                       const pluginEffort = resolvePluginEngineEffort(
@@ -10402,7 +10405,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10501,16 +10504,75 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return null;
     }
     const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
-    const routeDefaultEffort = matchedGroup?.effort;
+    const customEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const uniformEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
+      ? matchedGroup.effort
+      : null;
+    const customLabel = t('models.modelGroups.picker.customEffort');
+    const resolveSettledCandidateDefault = (running: {
+      agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+      providerId: string | null | undefined;
+      model: string | null | undefined;
+      agentDeviceId: string | null | undefined;
+    }): string | undefined => {
+      const overrides = matchedGroup?.candidateEfforts ?? [];
+      const expandedRoutes = sessionHostModelGroupsPayload?.expandedRoutes ?? [];
+      const matchesCandidate = (
+        entry: NonNullable<typeof matchedGroup>['candidateEfforts'] extends Array<infer T> | undefined ? T : never,
+        matchDevice: boolean,
+      ): boolean => {
+        if (entry.mergedId && entry.mergedModel) {
+          const child = expandedRoutes.find((route) => route.parent.id === entry.mergedId && (route.parent.model ?? route.id) === entry.mergedModel);
+          if (child?.candidates.some((member) =>
+            !member.off
+            && member.agentKind === running.agentKind
+            && member.providerId === running.providerId
+            && member.model === running.model
+            && (!matchDevice || (member.agentDeviceId ?? null) === (running.agentDeviceId ?? null))
+          )) {
+            return true;
+          }
+        }
+        return entry.agentKind === running.agentKind
+          && entry.providerId === running.providerId
+          && entry.model === running.model
+          && (!matchDevice || (entry.agentDeviceId ?? null) === (running.agentDeviceId ?? null));
+      };
+      const matchedOverride = (running.providerId && running.model)
+        ? (overrides.find((entry) => matchesCandidate(entry, true)) ?? overrides.find((entry) => matchesCandidate(entry, false)))
+        : undefined;
+      const target = matchedOverride?.effort ?? matchedGroup?.routeEffort ?? uniformEffort ?? undefined;
+      return target && (customEfforts as readonly string[]).includes(target) ? target : undefined;
+    };
+    const clampRouteDefault = (target: string | undefined, supported: readonly string[]): string | undefined => {
+      if (!target || supported.length === 0) return undefined;
+      if (supported.includes(target)) return target;
+      return nearestSupportedEffort(target, supported)
+        ?? clampEffortToSupported(target, supported)
+        ?? undefined;
+    };
     if (activeSessionModelGroupBinding.pendingSwitch) {
-      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      const deferredEffort = activeSessionModelGroupBinding.deferredEffort
+        && (customEfforts as readonly string[]).includes(activeSessionModelGroupBinding.deferredEffort)
+        ? activeSessionModelGroupBinding.deferredEffort
+        : null;
+      const effort = deferredEffort ?? uniformEffort ?? '';
       return {
-        efforts,
+        efforts: customEfforts,
         effort,
-        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
+        effortLabel: effort
+          ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
+          : customLabel,
+        ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
+        ...(uniformEffort === null
+          ? {
+              customOption: {
+                label: customLabel,
+                onSelect: () => {
+                  if (deferredEffort) void switchSessionByModelGroup(activeSessionModelGroupBinding.selection.id);
+                },
+              },
+            }
           : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
@@ -10523,13 +10585,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const efforts = pluginModel?.efforts ?? [];
       if (efforts.length < 2) return null;
       const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      const clampedDefault = clampRouteDefault(
+        resolveSettledCandidateDefault({
+          agentKind: 'acp',
+          providerId: currentSession.providerId,
+          model: currentSession.model,
+          agentDeviceId: currentSession.agentDeviceId,
+        }),
+        efforts,
+      );
       return {
         efforts,
         effort,
         effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
@@ -10546,13 +10615,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
     if (efforts.length < 2) return null;
     const effort = composerDisplaySession.effort || efforts[0] || '';
+    const clampedDefault = clampRouteDefault(
+      resolveSettledCandidateDefault({
+        agentKind: composerDisplaySession.agentKind,
+        providerId: composerDisplaySession.providerId,
+        model: composerDisplaySession.model,
+        agentDeviceId: composerDisplaySession.agentDeviceId,
+      }),
+      efforts,
+    );
     return {
       efforts,
       effort,
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
-        ? { recommendedEffort: routeDefaultEffort }
-        : {}),
+      ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
       onChange: (next: string) => {
         void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
@@ -10571,7 +10647,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pluginEngineTask,
     runControlAction,
     sessionHostModelGroups,
+    sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
+    switchSessionByModelGroup,
     t,
   ]);
   const composerModelGroupExtra = useMemo(() => ({
@@ -12429,7 +12507,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
           {isSharedTaskAccessRevoked ? (
-            <ScrollView contentContainerStyle={{ paddingTop: topOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
+            <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
             </ScrollView>
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
@@ -12448,7 +12526,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onConfirm={() => void confirmRewind()}
                 state={rewindState}
                 bottomOverlayHeight={bottomOverlayHeight}
-                topOverlayHeight={topOverlayHeight}
+                topOverlayHeight={messageListTopOverlayHeight}
               />
 
               {!companionInlineInteraction && sessionOperationLayout.messageHistoryMode === 'collapsed' ? (
@@ -12466,7 +12544,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   // Android 的常驻消息层画在页面之上;顶栏经 SessionChromeLayer 盖在它上面,
                   // 所以消息层从顶部开始绘制,滚动时能透过半透明顶栏看到。
-                  topInset={Platform.OS === 'android' ? 0 : topOverlayHeight}
+                  topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
                   interactive={!sessionListDrawerOverlayMounted}>
 
@@ -12490,7 +12568,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}
-                    topOverlayHeight={topOverlayHeight}
+                    topOverlayHeight={messageListTopOverlayHeight}
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
                     canLoadEarlier={canLoadEarlierHistory}
@@ -13176,18 +13254,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
               {!sessionResourceCards.blocked ? (
-                isVoiceCallForThisSession ? (
-                  <View
-                    style={{
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      paddingBottom: Math.max(insets.bottom, spacing.sm),
-                    }}
-                  >
-                    <MobileVoiceCallBar mode="inline" />
-                  </View>
-                ) : (
-                          <SessionComposerInput
-                canShowVoiceCallButton={canShowVoiceCallButton}
+                <>
+                  {isVoiceCallForThisSession ? (
+                    <View
+                      style={{
+                        paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                        paddingBottom: spacing.xs,
+                      }}
+                    >
+                      <MobileVoiceCallBar mode="inline" />
+                    </View>
+                  ) : null}
+                  <SessionComposerInput
+                    canShowVoiceCallButton={canShowVoiceCallButton}
+                    dictationBlockedByVoiceCall={isVoiceCallForThisSession || isVoiceCallActiveElsewhere}
                 promptRecommendation={promptRecommendation}
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
@@ -13205,8 +13285,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
                 canRetryVoice={failedVoiceRetry.canRetry}
                 retryVoiceRecording={retryFailedVoiceRecording}
-                canUndoVoiceRefinement={Boolean(voiceRefinementUndoCandidate)}
-                onUndoVoiceRefinement={undoVoiceRefinement}
                 composerVoiceHoldArmed={composerVoiceHoldArmed}
                 setComposerVoiceHoldArmed={setComposerVoiceHoldArmed}
                 modelSheetOpen={modelSheetOpen}
@@ -13236,8 +13314,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
-              />
-                )
+                  />
+                </>
                         ) : null}
             </>
         )}
@@ -14121,6 +14199,8 @@ interface SessionComposerControls {
 }
 interface SessionComposerInputProps {
   canShowVoiceCallButton?: boolean;
+  /** Hide dictation mic while a mobile voice call holds the native phone audio session. */
+  dictationBlockedByVoiceCall?: boolean;
   promptRecommendation?: string | null;
   onDismissPromptRecommendation: () => void;
   source: ComposerDraftSource;
@@ -14139,9 +14219,6 @@ interface SessionComposerInputProps {
   voiceSpeakerFiltered: boolean;
   canRetryVoice: boolean;
   retryVoiceRecording: () => void;
-  /** Lightweight post-refinement "restore original" action is currently available. */
-  canUndoVoiceRefinement: boolean;
-  onUndoVoiceRefinement: () => void;
   composerVoiceHoldArmed: boolean;
   setComposerVoiceHoldArmed: (value: boolean) => void;
   modelSheetOpen: boolean;
@@ -14174,9 +14251,10 @@ interface SessionComposerInputProps {
 /** High-frequency editor, dictation, timer and resize state stops at this boundary. */
 function SessionComposerInput({
   canShowVoiceCallButton = false,
+  dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, canUndoVoiceRefinement, onUndoVoiceRefinement, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls,
 }: SessionComposerInputProps) {
@@ -14199,7 +14277,7 @@ function SessionComposerInput({
   const composerScrollEnabledRef = useRef(false);
   const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
+  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
@@ -14293,8 +14371,7 @@ function SessionComposerInput({
   // 状态行只承载错误信息与声纹过滤提示(错误优先);「正在听 / 转写中」不再占一行,对齐桌面版——
   // 录音状态由输入框内的语音按钮形态(Mic / 红点计时胶囊 / spinner)表达。
   const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceRefinementUndoVisible = voiceUiAvailable && !voiceStatusText && canUndoVoiceRefinement;
-  const voiceStatusVisible = voiceUiAvailable && (Boolean(voiceStatusText) || voiceRefinementUndoVisible);
+  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
 
   // 聚焦 / 面板打开 / 语音中呈现卡片形态（输入区全宽 + 底部工具排），其余保持单行简洁态。
   // 注意不看 composerLayout.density：有草稿 / 会话运行中未聚焦时也应收回简洁态，
@@ -14542,22 +14619,20 @@ function SessionComposerInput({
               >
                 {voiceStatusVisible ? (
                   <View style={styles.voiceStatusRow}>
-                    {voiceStatusText ? (
-                      <>
-                        <Text style={styles.voiceStatusText} testID="session.voiceStatus">
-                          {voiceStatusText}
-                        </Text>
-                        {canOpenVoiceSettings ? (
-                          <RouteActionButton
-                            accessibilityLabel={t('session.common.openMicPermission')}
-                            hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-                            onPress={openVoiceSettings}
-                            style={styles.voiceCancelButton}
-                            testID="session.voiceSettingsButton"
-                          >
-                            <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-                          </RouteActionButton>
-                        ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                    <Text style={styles.voiceStatusText} testID="session.voiceStatus">
+                      {voiceStatusText}
+                    </Text>
+                    {canOpenVoiceSettings ? (
+                      <RouteActionButton
+                        accessibilityLabel={t('session.common.openMicPermission')}
+                        hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+                        onPress={openVoiceSettings}
+                        style={styles.voiceCancelButton}
+                        testID="session.voiceSettingsButton"
+                      >
+                        <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                      </RouteActionButton>
+                    ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
@@ -14569,23 +14644,6 @@ function SessionComposerInput({
                         <Text numberOfLines={1} style={styles.voiceRetryButtonText}>
                           {t('composer.voice.retryRecognition')}
                         </Text>
-                      </Pressable>
-                        ) : null}
-                      </>
-                    ) : voiceRefinementUndoVisible ? (
-                      <Pressable
-                        accessibilityLabel={t('composer.voice.undoRefinement')}
-                        accessibilityRole="button"
-                        hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-                        onPress={onUndoVoiceRefinement}
-                        style={({ pressed }) => [
-                          styles.voiceUndoRefinementPill,
-                          pressed && styles.voiceUndoRefinementPillPressed,
-                        ]}
-                        testID="session.voiceUndoRefinementButton"
-                      >
-                        <RotateCcw color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-                        <Text style={styles.voiceUndoRefinementText}>{t('composer.voice.undoRefinement')}</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -15895,27 +15953,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   voiceRetryButtonText: {
     color: colors.textPrimary,
     fontSize: typeScale.caption,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.caption,
-  },
-  voiceUndoRefinementPill: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceChip,
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    gap: spacing.xs,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-  },
-  voiceUndoRefinementPillPressed: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.borderStrong,
-  },
-  voiceUndoRefinementText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.caption,
   },

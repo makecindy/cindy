@@ -6,7 +6,7 @@
  * instead of a borrowed brand.
  */
 
-import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_PATH, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
@@ -62,6 +62,7 @@ export function logoForKind(kind: ProviderLogoKind | null, fallbackName: string)
 }
 
 export function providerLogo(providerId: string, name: string, routing?: ProviderLogoRouting): string {
+  if (isAntigravityProviderId(providerId)) return logoForKind('google', name);
   return logoForKind(resolveProviderLogoKind(providerId, routing), name);
 }
 

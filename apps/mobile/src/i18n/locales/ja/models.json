@@ -188,8 +188,9 @@
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "customEffort": "カスタム"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

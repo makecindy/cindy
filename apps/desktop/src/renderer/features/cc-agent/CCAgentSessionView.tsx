@@ -360,7 +360,11 @@ import {
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
-import { requestChatTaskFocus, subscribeChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import {
+  hasChatTaskFocusTarget,
+  requestChatTaskFocus,
+  subscribeChatTaskFocus,
+} from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
@@ -531,6 +535,8 @@ import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   SessionNavigationModeProvider,
+  useSessionNavigationIntent,
+  useSessionNavigationMode,
   type SessionNavigationIntentReporter,
   type SessionNavigationMode,
 } from './embeddedSessionNavigation';
@@ -958,17 +964,24 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
+  const inheritedNavigationMode = useSessionNavigationMode();
+  const effectiveNavigationMode = props.navigationMode ?? inheritedNavigationMode;
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const hasLocalCreationPreview = useSyncExternalStore(
+    sessionsStore.subscribe,
+    () => Boolean(sessionsStore.getCreationPreview(sessionId)),
+  );
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
-  // 工作区、协同等草稿选项只在新建页上有。
-  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
+  // 工作区、协同等草稿选项只在新建页上有。已进入乐观发送交接(存在本地 creationPreview)时
+  // 不得再重定向回新建页。
+  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
     return <Navigate to="/cc-agent/new" replace />;
   }
   return (
     <SessionRouteOriginGate sessionId={props.sessionIdProp ?? sessionId}
-      ownsWindowRoute={!props.navigationMode || props.navigationMode === 'route-owner'}>
+      ownsWindowRoute={effectiveNavigationMode === 'route-owner'}>
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
@@ -996,8 +1009,8 @@ function CCAgentSessionContent({
   chatRealtime = true,
   searchJumpProp,
   onSearchJumpConsumed,
-  navigationMode = 'route-owner',
-  onSessionNavigate,
+  navigationMode: navigationModeProp,
+  onSessionNavigate: onSessionNavigateProp,
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
@@ -1013,6 +1026,10 @@ function CCAgentSessionContent({
   onPendingSendStateChange,
   onPendingDraftSettled,
 }: CCAgentSessionViewProps = {}) {
+  const inheritedNavigationMode = useSessionNavigationMode();
+  const inheritedSessionNavigate = useSessionNavigationIntent();
+  const navigationMode = navigationModeProp ?? inheritedNavigationMode;
+  const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t } = useTranslation();
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
@@ -1025,6 +1042,25 @@ function CCAgentSessionContent({
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     remoteProjectsStore.getCreationPreview(sessionId));
   const creationPreview = localCreationPreview ?? remoteCreationPreview;
+  // 普通本机任务乐观秒切通常在 <200ms 内完成：延迟 280ms 再显示左下角「正在启动…」，
+  // 避免正常创建闪一下 spinner；本机 worktree 检出与远程创建仍立即提示。
+  const localTaskStartingPreview =
+    !!localCreationPreview &&
+    !localCreationPreview.editAfterFailure &&
+    localCreationPreview.kind !== 'worktree';
+  const [showDelayedLocalCreationStatus, setShowDelayedLocalCreationStatus] = useState(false);
+  useEffect(() => {
+    if (!localTaskStartingPreview) {
+      setShowDelayedLocalCreationStatus(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowDelayedLocalCreationStatus(true), 280);
+    return () => clearTimeout(timer);
+  }, [localTaskStartingPreview, sessionId]);
+  const showCreationStatusFooter =
+    !!creationPreview &&
+    !creationPreview.editAfterFailure &&
+    (!localTaskStartingPreview || showDelayedLocalCreationStatus);
   const awaitingCreation = (!!creationPreview && !creationPreview.handedOff)
     || awaitingSessionCreation
     || creationFailed;
@@ -1242,11 +1278,15 @@ function CCAgentSessionContent({
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
   const companionSettingsOpen = new URLSearchParams(location.search).get('settings') === '1';
   const openVoiceSettings = useCallback(() => {
+    if (!botChatIdentity) {
+      navigate('/settings?tab=voice-input');
+      return;
+    }
     const search = new URLSearchParams(location.search);
     search.set('settings', '1');
     search.set('settingsPage', 'voice');
     navigate(`${location.pathname}?${search.toString()}`);
-  }, [location.pathname, location.search, navigate]);
+  }, [botChatIdentity, location.pathname, location.search, navigate]);
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
   // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
   const botAssistantAvatar = useMemo(
@@ -1712,10 +1752,7 @@ function CCAgentSessionContent({
     let cancelled = false;
     const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId) => {
       if (cancelled || focusSessionId !== sessionId) return;
-      const existing = makerChatStore
-        .getSnapshot(sessionId)
-        .messages.some((message) => message.clientId === clientId);
-      if (existing) {
+      if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
         return;
       }
@@ -1723,11 +1760,18 @@ function CCAgentSessionContent({
         .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
         .then((message) => {
           if (cancelled) return;
-          requestFocusMessage(message?.clientId ?? clientId);
-          if (!message) toast.error(t('ccAgent.search.jumpFailed'));
+          if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            requestFocusMessage(message?.clientId ?? clientId);
+            return;
+          }
+          toast.error(t('ccAgent.search.jumpFailed'));
         })
         .catch((err) => {
           if (cancelled) return;
+          if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            requestFocusMessage(clientId);
+            return;
+          }
           log.warn('Failed to load chat task focus context:', err);
           toast.error(t('ccAgent.search.jumpFailed'));
         });
@@ -3292,6 +3336,18 @@ function CCAgentSessionContent({
       finishSwitch();
     }
   }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
+  const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
+    if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
+    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+    const finishSwitch = beginAgentSwitchOperation(sessionId);
+    try {
+      return modelGroupsTaskDeviceId
+        ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, effectiveManagedBinding.selection, {})
+        : await stageSessionModelGroup(sessionId, effectiveManagedBinding.selection, {});
+    } finally {
+      finishSwitch();
+    }
+  }, [sessionId, effectiveManagedBinding, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -3300,15 +3356,22 @@ function CCAgentSessionContent({
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
         detachDisabled: taskModelGroupSwitchBusy,
         onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
+        ...(effectiveManagedBinding?.pendingSwitch && !effectiveManagedBinding.isSourceRoute
+          ? { onResetDeferredEffort: resetDeferredModelGroupEffort }
+          : {}),
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
           onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
             switchTaskByModelGroup(selection, context),
         }),
         // 管理入口只在本机：另一台电脑的模式在那台上改。
-        ...(modelGroupsTaskDeviceId ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
+        ...(modelGroupsTaskDeviceId ? {} : {
+          onManage: (routeId?: string) => navigate(
+            routeId ? `/settings?tab=model-groups&route=${encodeURIComponent(routeId)}` : '/settings?tab=model-groups',
+          ),
+        }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
   // 本地隐藏态:点主按钮后立即隐藏,不等新消息入流(视觉连续性,规则 7)。
   // 「忽略/关闭」走 store 的乐观 errorDismissed 更新,无需本地态。
   // 按错误行 clientId 归属(不是 sessionId,review P2):续跑后同一会话再次以
@@ -5656,8 +5719,15 @@ function CCAgentSessionContent({
     if (queued && !deferredCreationSendDispatchingRef.current) queued.restoreDraft();
   }, []);
 
-  const voiceSurfaceAvailable = Boolean(botChatIdentity && !botChatIdentity.deviceId && sessionId
-    && !remoteDeviceId && !session?.remoteHostId && !readOnly && ownsRoute && viewVisible);
+  const voiceSurfaceAvailable = Boolean(
+    sessionId &&
+    (!botChatIdentity || !botChatIdentity.deviceId) &&
+    !remoteDeviceId &&
+    !session?.remoteHostId &&
+    !readOnly &&
+    ownsRoute &&
+    viewVisible,
+  );
   const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
@@ -5673,19 +5743,36 @@ function CCAgentSessionContent({
     enabled: voiceModeAvailable,
     voiceModeOpen: voiceCall.open,
   });
-  const voiceEntryRef = useRef({ sessionId, available: voiceModeAvailable, bot: botChatIdentity });
-  voiceEntryRef.current = { sessionId, available: voiceModeAvailable, bot: botChatIdentity };
+  const sessionVoiceTargetName = session?.title?.trim() || 'Cindy';
+  const sessionVoiceProjectName =
+    !botChatIdentity && session?.workspaceKind !== 'dialogue'
+      ? (session?.projectDir || session?.workingDir || '').split(/[\\/]/).filter(Boolean).pop()
+      : undefined;
+  const voiceEntryRef = useRef({
+    sessionId,
+    available: voiceModeAvailable,
+    bot: botChatIdentity,
+    taskName: sessionVoiceTargetName,
+    projectName: sessionVoiceProjectName,
+  });
+  voiceEntryRef.current = {
+    sessionId,
+    available: voiceModeAvailable,
+    bot: botChatIdentity,
+    taskName: sessionVoiceTargetName,
+    projectName: sessionVoiceProjectName,
+  };
   const startVoiceMode = useCallback(() => {
     const target = sessionId;
     const entry = () => voiceEntryRef.current;
     const isCurrent = () => entry().sessionId === target && entry().available;
     // Release message playback before the host starts its exclusive voice lease.
     void messageReadAloud.stopForVoiceMode().then(async (current) => {
-      const bot = entry().bot;
-      if (!current || !isCurrent() || !bot || !target) return;
+      const { bot, taskName, projectName } = entry();
+      if (!current || !isCurrent() || !target) return;
       const voice = window.electronAPI.voiceConversation;
       // Missing configuration opens settings here, not in a possibly hidden main window.
-      const configured = await readVoiceCallConfiguration(voice, bot.id).then(
+      const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
         ({ selection }) => Boolean(selection),
         // The host re-reads these and reports a failed read on the toolbar.
         () => true,
@@ -5695,11 +5782,24 @@ function CCAgentSessionContent({
         openVoiceSettings();
         return;
       }
-      const { id, name, templateId, avatar, avatarColor } = bot;
+      const callTarget = bot
+        ? {
+            id: bot.id,
+            name: bot.name,
+            templateId: bot.templateId,
+            avatar: bot.avatar,
+            avatarColor: bot.avatarColor,
+          }
+        : {
+            id: '',
+            kind: 'session' as const,
+            name: taskName,
+            ...(projectName && projectName !== taskName ? { projectName } : {}),
+          };
       const started = await sendVoiceCallCommand({
         type: 'start',
         sessionId: target,
-        bot: { id, name, templateId, avatar, avatarColor },
+        bot: callTarget,
       }).catch(() => false);
       if (!started) toast.warning(t('bots.voiceMode.errors.busy'));
     });
@@ -5875,10 +5975,10 @@ function CCAgentSessionContent({
   ]);
 
   const handleBeforeVoiceInputStart = useCallback(async () => {
-    if (cindyMakeInputLocked || voiceModeOpen) return false;
+    if (cindyMakeInputLocked) return false;
     const { proceed } = await vendorAuthGate.checkAndConfirm('codex', { purpose: 'voice-input' });
     return proceed;
-  }, [vendorAuthGate, cindyMakeInputLocked, voiceModeOpen]);
+  }, [vendorAuthGate, cindyMakeInputLocked]);
 
   // M32: Retry — ErrorBanner 的 retryText 现在只是兼容展示值。真正的
   // recovery target 由 main coordinator 持有，避免把已发出的文本重新走普通
@@ -7609,11 +7709,7 @@ function CCAgentSessionContent({
                   getContentWidth={getMessageWidth}
                 />
               ) : (
-                <div
-                  className={voiceModeOpen && voiceSurfaceAvailable ? 'w-full opacity-60' : 'contents'}
-                  inert={voiceModeOpen && voiceSurfaceAvailable}
-                  aria-hidden={voiceModeOpen && voiceSurfaceAvailable ? true : undefined}
-                >
+                <>
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -7650,7 +7746,7 @@ function CCAgentSessionContent({
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
                   composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
-                  ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}
+                  ownsHardwareComposerActions={ownsHardwareTaskActions}
                   // session=null 是冷启动 / 直链 GET 尚未回流的合法首帧；显式传 null，
                   // 让 ChatInput 暂不显示 Agent 身份，不能跟随 displayAgentKind 的 cc 回退。
                   // 插件引擎任务没有内置 Harness 身份：同样传 null，身份由 pluginEngineSession 给出。
@@ -7709,9 +7805,7 @@ function CCAgentSessionContent({
                   steeringQueueClientIds={steeringQueueClientIds}
                   messages={sideChatMessages}
                   placeholder={
-                    voiceModeOpen && voiceSurfaceAvailable
-                      ? t('bots.voiceMode.composerPaused')
-                      : botChatIdentity
+                    botChatIdentity
                       ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
                           name: botChatIdentity.name,
                           device: deviceDisplayName(botChatIdentity.deviceId ?? '', botChatIdentity.deviceName),
@@ -7810,7 +7904,7 @@ function CCAgentSessionContent({
                   botMentions={composerBotMentions}
                   hideRuntimeControls={false}
                 />
-                </div>
+                </>
               )}
 
               {/* F-FP-5: workingDir — always rendered to prevent layout shift
@@ -7822,14 +7916,17 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
-                    !creationPreview && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
+                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
                   )}
                 >
                   {/* Left: workingDir — 点击在系统文件管理器中打开;
                   click 区域宽度与文本一致(不拉伸到整行) */}
-                  {creationPreview && !creationPreview.editAfterFailure ? (
+                  {showCreationStatusFooter ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
-                      <Spinner size={12} />{localCreationPreview ? t('ccAgent.layout.worktreeCreating') : t('goal.newGoalDialog.starting')}
+                      <Spinner size={12} />
+                      {localCreationPreview?.kind === 'worktree'
+                        ? t('ccAgent.layout.worktreeCreating')
+                        : t('goal.newGoalDialog.starting')}
                     </span>
                   ) : worktreeCreation?.status === 'creating' ? (
                     <div className="flex min-w-0 items-center gap-1.5">
@@ -8092,10 +8189,11 @@ function CCAgentSessionContent({
         // Worker 的 Agent 默认跟 Lead 的 Agent 所在电脑(远程供应商)，模型目录也先按那台读；
         // 面板里列出与输入框同一份其他电脑 / 分享的供应商，可以换到本机或别处。
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
+        actualLeadAgentDeviceId={session ? (session.remoteHostId ? null : (session.agentDeviceId ?? null)) : 'unknown'}
         remoteAgentDevices={remoteAgentDevices}
         catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
-        // 本机 Lead 的第一个 Worker 也可以放在插件引擎上(docs/plans/acp-plugin-bridge.md)。
-        pluginEnginesEnabled={!remoteDeviceId && !session?.remoteHostId}
+        // 本机与 Device Link 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH 与共享访客关闭。
+        pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}
       />
 
       {/* 来自 Automations 的入口浮动返回按钮：固定在聊天区左上角，
