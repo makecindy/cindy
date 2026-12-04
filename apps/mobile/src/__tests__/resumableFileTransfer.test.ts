@@ -799,10 +799,12 @@ describe('Mobile resumableFileTransfer adapter', () => {
         storage: mem.storage,
         // Intentionally frozen screen-like ref that NEVER updates after unmount!
         getCleanupAuthKey: () => 'acct-a',
-        captureConnectionGuard: () => {
-          const startEpoch = liveConnectionEpoch;
-          return () => liveConnectionEpoch === startEpoch;
-        },
+        capturePeerGuards: () => ({
+          snapshotConnectionCurrent: () => {
+            const startEpoch = liveConnectionEpoch;
+            return () => liveConnectionEpoch === startEpoch;
+          },
+        }),
         invokePeer: async (_peer, _channel, args, opts) => {
           opts?.preSend?.();
           const req = args[0] as ResumableFileTransferRequest;
@@ -945,6 +947,274 @@ describe('Mobile resumableFileTransfer adapter', () => {
       await expect(p2).rejects.toThrow();
       await Promise.resolve();
       expect(wireSentAfterSwitch).toBe(false);
+    } finally {
+      authOwnerTesting.reset();
+    }
+  });
+
+  it('preserves progress and resumes bidirectional transfers from persisted offsets across same-account connectionEpoch reconnects, while aborting on explicit user close', async () => {
+    const UPLOAD_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const DOWNLOAD_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const CHUNK = 16 * 1024;
+    const uploadBytes = new Uint8Array(CHUNK * 2);
+    const downloadBytes = new Uint8Array(CHUNK * 2);
+    for (let i = 0; i < uploadBytes.length; i++) {
+      uploadBytes[i] = (i * 23 + 7) & 0xff;
+      downloadBytes[i] = (i * 29 + 13) & 0xff;
+    }
+    const uploadHash = bytesToHex(sha256(uploadBytes));
+    const downloadHash = bytesToHex(sha256(downloadBytes));
+
+    authOwnerTesting.reset();
+    try {
+      setMobileAuthOwner('acct-reconnect', 'global');
+      let liveConnectionEpoch = 1;
+      let liveUserCloseEpoch = 0;
+      const viewerScope = 'acct-reconnect:desktop-mac-1:1';
+
+      let remoteUploadBuf = new Uint8Array(0);
+      let failUploadSecondChunkOnce = true;
+      let failDownloadSecondChunkOnce = true;
+      const uploadChunkOffsets: number[] = [];
+      const downloadChunkOffsets: number[] = [];
+      let fakeNow = 500_000;
+      let nextSeq = 0;
+
+      const mem = createMemoryStorage({ 'file:///mobile/reconnect-up.bin': uploadBytes });
+      const manager = createMobileResumableFileTransferManager({
+        storage: mem.storage,
+        now: () => (fakeNow += 100),
+        nextId: () => `reconn-${++nextSeq}`,
+        getScopeKey: () => viewerScope,
+        capturePeerGuards: () => {
+          const startCloseEpoch = liveUserCloseEpoch;
+          return {
+            isPeerNotUserClosed: () => liveUserCloseEpoch === startCloseEpoch,
+            snapshotConnectionCurrent: () => {
+              const snapped = liveConnectionEpoch;
+              return () => liveConnectionEpoch === snapped;
+            },
+          };
+        },
+        invokePeer: async (_peer, _channel, args, opts) => {
+          opts?.preSend?.();
+          const req = args[0] as ResumableFileTransferRequest;
+          if (req.action === 'init' && req.direction === 'upload') {
+            return {
+              transferId: UPLOAD_ID,
+              direction: 'upload',
+              fileName: req.fileName,
+              size: req.size,
+              sha256: req.sha256,
+              chunkSize: CHUNK,
+              receivedBytes: remoteUploadBuf.length,
+              state: 'active',
+              createdAt: fakeNow,
+              updatedAt: fakeNow,
+              expiresAt: fakeNow + 60_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          if (req.action === 'resume' && req.transferId === UPLOAD_ID) {
+            return {
+              transferId: UPLOAD_ID,
+              direction: 'upload',
+              fileName: 'reconnect-up.bin',
+              size: uploadBytes.length,
+              sha256: uploadHash,
+              chunkSize: CHUNK,
+              receivedBytes: remoteUploadBuf.length,
+              state: 'active',
+              createdAt: fakeNow,
+              updatedAt: fakeNow,
+              expiresAt: fakeNow + 60_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          if (req.action === 'chunk' && req.transferId === UPLOAD_ID && req.data) {
+            if (failUploadSecondChunkOnce && req.offset === CHUNK) {
+              failUploadSecondChunkOnce = false;
+              // Simulate normal disconnect & reconnect advancing DeviceLink connectionEpoch!
+              liveConnectionEpoch = 2;
+              throw new Error('FILE_TRANSFER_STORAGE');
+            }
+            uploadChunkOffsets.push(req.offset);
+            const chunk = base64ToUint8Array(req.data);
+            expect(bytesToHex(sha256(chunk))).toBe(req.chunkSha256);
+            const merged = new Uint8Array(remoteUploadBuf.length + chunk.length);
+            merged.set(remoteUploadBuf, 0);
+            merged.set(chunk, remoteUploadBuf.length);
+            remoteUploadBuf = merged;
+            return { transferId: UPLOAD_ID, receivedBytes: remoteUploadBuf.length, state: 'active' };
+          }
+          if (req.action === 'finalize' && req.transferId === UPLOAD_ID) {
+            expect(bytesToHex(sha256(remoteUploadBuf))).toBe(uploadHash);
+            return {
+              transferId: UPLOAD_ID,
+              state: 'completed',
+              fileName: 'reconnect-up.bin',
+              size: remoteUploadBuf.length,
+              sha256: uploadHash,
+            };
+          }
+          if (req.action === 'init' && req.direction === 'download') {
+            return {
+              transferId: DOWNLOAD_ID,
+              direction: 'download',
+              fileName: 'reconnect-dl.bin',
+              size: downloadBytes.length,
+              sha256: downloadHash,
+              chunkSize: CHUNK,
+              receivedBytes: 0,
+              state: 'active',
+              createdAt: fakeNow,
+              updatedAt: fakeNow,
+              expiresAt: fakeNow + 60_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          if (req.action === 'resume' && req.transferId === DOWNLOAD_ID) {
+            return {
+              transferId: DOWNLOAD_ID,
+              direction: 'download',
+              fileName: 'reconnect-dl.bin',
+              size: downloadBytes.length,
+              sha256: downloadHash,
+              chunkSize: CHUNK,
+              receivedBytes: 0,
+              state: 'active',
+              createdAt: fakeNow,
+              updatedAt: fakeNow,
+              expiresAt: fakeNow + 60_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          if (req.action === 'chunk' && req.transferId === DOWNLOAD_ID && req.length) {
+            if (failDownloadSecondChunkOnce && req.offset === CHUNK) {
+              failDownloadSecondChunkOnce = false;
+              // Simulate another same-account reconnect advancing connectionEpoch 2 -> 3!
+              liveConnectionEpoch = 3;
+              throw new Error('FILE_TRANSFER_STORAGE');
+            }
+            downloadChunkOffsets.push(req.offset);
+            const slice = downloadBytes.subarray(req.offset, req.offset + req.length);
+            return {
+              transferId: DOWNLOAD_ID,
+              offset: req.offset,
+              data: uint8ArrayToBase64(slice),
+              chunkSha256: bytesToHex(sha256(slice)),
+              eof: req.offset + slice.length >= downloadBytes.length,
+              totalSize: downloadBytes.length,
+            };
+          }
+          if (req.action === 'finalize' && req.transferId === DOWNLOAD_ID) {
+            return {
+              transferId: DOWNLOAD_ID,
+              state: 'completed',
+              fileName: 'reconnect-dl.bin',
+              size: downloadBytes.length,
+              sha256: downloadHash,
+            };
+          }
+          return {};
+        },
+      });
+
+      // 1) Upload fails after chunk 1 while connectionEpoch bumps 1 -> 2, preserves remoteTransferId & resumes from CHUNK.
+      await expect(
+        manager.sendFile({
+          peerDeviceId: 'desktop-mac-1',
+          uri: 'file:///mobile/reconnect-up.bin',
+          fileName: 'reconnect-up.bin',
+          chunkSize: CHUNK,
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_STORAGE');
+
+      expect(liveConnectionEpoch).toBe(2);
+      const failedUp = manager.list().find((r) => r.direction === 'upload');
+      expect(failedUp?.state).toBe('failed');
+      expect(failedUp?.remoteTransferId).toBe(UPLOAD_ID);
+      expect(remoteUploadBuf.length).toBe(CHUNK);
+
+      expect(manager.resume(failedUp!.id)).toBe(true);
+      await vi.waitFor(() => {
+        expect(manager.list().find((r) => r.id === failedUp!.id)?.state).toBe('completed');
+      });
+      expect(uploadChunkOffsets).toEqual([0, CHUNK]);
+      expect(bytesToHex(sha256(remoteUploadBuf))).toBe(uploadHash);
+
+      // 2) Download fails after chunk 1 while connectionEpoch bumps 2 -> 3, preserves staging file & resumes from CHUNK.
+      await expect(
+        manager.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'clipboard', token: VALID_UUID },
+          chunkSize: CHUNK,
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_STORAGE');
+
+      expect(liveConnectionEpoch).toBe(3);
+      const failedDl = manager.list().find((r) => r.direction === 'download');
+      expect(failedDl?.state).toBe('failed');
+      expect(failedDl?.remoteTransferId).toBe(DOWNLOAD_ID);
+      const stagedPath = `mem://staging/${failedDl!.id}.part`;
+      expect(mem.files.get(stagedPath)?.length).toBe(CHUNK);
+
+      expect(manager.resume(failedDl!.id)).toBe(true);
+      await vi.waitFor(() => {
+        expect(manager.list().find((r) => r.id === failedDl!.id)?.state).toBe('completed');
+      });
+      expect(downloadChunkOffsets).toEqual([0, CHUNK]);
+      expect(bytesToHex(sha256(mem.committed.get('reconnect-dl.bin')!))).toBe(downloadHash);
+
+      // 3) Explicit user closeLink (userCloseEpoch advances) DOES abort transfers and blocks resume.
+      let releaseCloseChunk!: () => void;
+      const closeHold = new Promise<void>((r) => {
+        releaseCloseChunk = r;
+      });
+      let closeInitSeen!: () => void;
+      const closeInitDone = new Promise<void>((r) => {
+        closeInitSeen = r;
+      });
+      const closeMgr = createMobileResumableFileTransferManager({
+        storage: mem.storage,
+        getScopeKey: () => viewerScope,
+        capturePeerGuards: () => {
+          const startCloseEpoch = liveUserCloseEpoch;
+          return {
+            isPeerNotUserClosed: () => liveUserCloseEpoch === startCloseEpoch,
+            snapshotConnectionCurrent: () => () => true,
+          };
+        },
+        invokePeer: async (_peer, _channel, args, opts) => {
+          opts?.preSend?.();
+          const req = args[0] as ResumableFileTransferRequest;
+          if (req.action === 'init' && req.direction === 'upload') {
+            closeInitSeen();
+            return {
+              transferId: UPLOAD_ID,
+              direction: 'upload',
+              fileName: req.fileName,
+              size: req.size,
+              sha256: req.sha256,
+              chunkSize: CHUNK,
+              receivedBytes: 0,
+              state: 'active',
+              createdAt: 1,
+              updatedAt: 1,
+              expiresAt: 100_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          await closeHold;
+          return { transferId: UPLOAD_ID, receivedBytes: CHUNK, state: 'active' };
+        },
+      });
+      const closePromise = closeMgr.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/reconnect-up.bin',
+        fileName: 'reconnect-up.bin',
+        chunkSize: CHUNK,
+      });
+      await closeInitDone;
+      liveUserCloseEpoch += 1;
+      releaseCloseChunk();
+      await expect(closePromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      expect(closeMgr.list()).toEqual([]);
     } finally {
       authOwnerTesting.reset();
     }

@@ -328,24 +328,21 @@ export function RemoteDesktopSession({
         viewerLifecycleRef.current.active
           ? `${fileTransferScopeKeyRef.current}:${viewerLifecycleRef.current.epoch}`
           : `unmounted:${viewerLifecycleRef.current.epoch}`,
-      captureConnectionGuard: (peer) => {
+      capturePeerGuards: (peer) => {
         // DeviceLinkContext's getConnectionEpoch / getUserCloseEpoch read provider-owned refs
-        // directly, so this guard stays live even after RemoteDesktopScreen unmounts.
+        // directly, so both guards stay live even after RemoteDesktopScreen unmounts.
         const linkAtStart = fileTransferLinkRef.current;
-        const startEpoch = linkAtStart.getConnectionEpoch?.(peer);
         const startCloseEpoch = linkAtStart.getUserCloseEpoch?.(peer);
-        return () => {
-          const liveLink = fileTransferLinkRef.current;
-          if (startEpoch !== undefined && liveLink.getConnectionEpoch?.(peer) !== startEpoch) {
-            return false;
-          }
-          if (
-            startCloseEpoch !== undefined &&
-            liveLink.getUserCloseEpoch?.(peer) !== startCloseEpoch
-          ) {
-            return false;
-          }
-          return true;
+        return {
+          isPeerNotUserClosed: () =>
+            startCloseEpoch === undefined ||
+            fileTransferLinkRef.current.getUserCloseEpoch?.(peer) === startCloseEpoch,
+          snapshotConnectionCurrent: () => {
+            const snappedEpoch = fileTransferLinkRef.current.getConnectionEpoch?.(peer);
+            return () =>
+              snappedEpoch === undefined ||
+              fileTransferLinkRef.current.getConnectionEpoch?.(peer) === snappedEpoch;
+          },
         };
       },
     });

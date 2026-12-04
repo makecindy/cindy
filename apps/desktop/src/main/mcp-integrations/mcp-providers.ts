@@ -1883,7 +1883,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                   .limit(1);
                 executionDeviceId = workerRow?.executionDeviceId ?? null;
               } catch {
-                executionDeviceId = null;
+                // Fail closed: if execution-device lookup fails, never assume the session is local.
+                return null;
               }
               return { ...row, executionDeviceId };
             },

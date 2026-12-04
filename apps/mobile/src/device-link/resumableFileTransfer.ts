@@ -218,6 +218,20 @@ export interface MobileFileTransferRecord {
   updatedAt: number;
 }
 
+export interface MobilePeerLifecycleGuards {
+  /**
+   * False once the user explicitly closed the peer link (`closeLink` / `getUserCloseEpoch` advanced).
+   * Enforced on BOTH business/resume requests AND cleanup cancels.
+   */
+  isPeerNotUserClosed?: () => boolean;
+  /**
+   * Captures a predicate bound to the current live connection instance/epoch (`getConnectionEpoch`).
+   * Used ONLY to bind remote `cancel` cleanup (not business chunks/resume), so normal same-account
+   * reconnects keep resuming from persisted offsets while post-exit late cancels never ride a new connection.
+   */
+  snapshotConnectionCurrent?: () => () => boolean;
+}
+
 export interface MobileResumableFileTransferDeps {
   /**
    * Matches `DeviceLinkContext.invoke`: resolves to the unwrapped business payload
@@ -238,15 +252,14 @@ export interface MobileResumableFileTransferDeps {
    */
   getScopeKey?: () => string;
   /**
-   * Captures a live connection-identity guard at transfer start (for example `DeviceLinkContext`'s
-   * ref-backed `getConnectionEpoch(peer)` and `getUserCloseEpoch(peer)`). Remains live even
-   * after the screen unmounts so a late cancel can NEVER ride a replaced connection.
+   * Captures live ref-backed peer lifecycle guards from `DeviceLinkContext` (`getUserCloseEpoch`
+   * and `getConnectionEpoch`) that stay accurate even after the viewer screen unmounts.
    */
-  captureConnectionGuard?: (peerDeviceId: string) => () => boolean;
+  capturePeerGuards?: (peerDeviceId: string) => MobilePeerLifecycleGuards;
   /**
    * Optional cleanup-authorization key override (for unit tests without auth owner setup).
    * In production, module-level `getMobileAuthOwner()` / `isMobileAuthOwnerCurrent()` +
-   * `captureConnectionGuard` enforce account and connection binding even after unmount.
+   * `capturePeerGuards` enforce account and connection binding even after unmount.
    */
   getCleanupAuthKey?: () => string | null;
   storage?: MobileFileStoragePort;
@@ -259,7 +272,9 @@ interface TransferEpoch {
   scopeKey: string | undefined;
   cleanupAuthKey: string | null | undefined;
   isAuthOwnerCurrent: () => boolean;
-  isConnectionCurrent: () => boolean;
+  isPeerNotUserClosed: () => boolean;
+  isCleanupConnectionCurrent: () => boolean;
+  refreshCleanupConnection: () => void;
 }
 
 interface InternalMobileTransfer {
@@ -286,21 +301,34 @@ export function createMobileResumableFileTransferManager(
 
   const captureEpoch = (peerDeviceId: string): TransferEpoch => {
     const authOwner = getMobileAuthOwner();
-    const isConnectionCurrent = deps.captureConnectionGuard?.(peerDeviceId) ?? (() => true);
+    const peerGuards = deps.capturePeerGuards?.(peerDeviceId);
+    const isPeerNotUserClosed = peerGuards?.isPeerNotUserClosed ?? (() => true);
+    let checkCleanupConn = peerGuards?.snapshotConnectionCurrent?.() ?? (() => true);
     return {
       generation,
       scopeKey: deps.getScopeKey?.(),
       cleanupAuthKey: deps.getCleanupAuthKey?.(),
       isAuthOwnerCurrent: () =>
         !getMobileAuthOwner().switching && isMobileAuthOwnerCurrent(authOwner),
-      isConnectionCurrent,
+      isPeerNotUserClosed,
+      isCleanupConnectionCurrent: () => checkCleanupConn(),
+      refreshCleanupConnection: () => {
+        if (peerGuards?.snapshotConnectionCurrent) {
+          checkCleanupConn = peerGuards.snapshotConnectionCurrent();
+        }
+      },
     };
   };
 
+  /**
+   * Business-request & resume liveness: binds to viewer generation, module-level account owner,
+   * viewer/device scope, and absence of explicit user close — while allowing same-account
+   * transient disconnects/reconnects (connectionEpoch bumps) to resume from persisted offsets.
+   */
   const isEpochCurrent = (epoch: TransferEpoch): boolean => {
     if (epoch.generation !== generation) return false;
     if (!epoch.isAuthOwnerCurrent()) return false;
-    if (!epoch.isConnectionCurrent()) return false;
+    if (!epoch.isPeerNotUserClosed()) return false;
     if (deps.getScopeKey && deps.getScopeKey() !== epoch.scopeKey) return false;
     return true;
   };
@@ -316,10 +344,11 @@ export function createMobileResumableFileTransferManager(
     allowRemoteCancel: boolean,
   ): boolean => {
     if (!allowRemoteCancel) return false;
-    // Authoritative module-level account generation + live connection guard remain accurate
+    // Authoritative module-level account generation + live peer guards remain accurate
     // even after the viewer screen has unmounted and its React refs stopped updating.
     if (!epoch.isAuthOwnerCurrent()) return false;
-    if (!epoch.isConnectionCurrent()) return false;
+    if (!epoch.isPeerNotUserClosed()) return false;
+    if (!epoch.isCleanupConnectionCurrent()) return false;
     if (deps.getCleanupAuthKey) {
       const currentAuth = deps.getCleanupAuthKey();
       return (
@@ -406,6 +435,10 @@ export function createMobileResumableFileTransferManager(
     return async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
       assertEpochCurrent(epoch);
       assertSameAccountPeer(peerDeviceId);
+      // While the viewer is live under the same account, track the active connection epoch
+      // used by this business invoke so a later normal exit cancels on this same connection,
+      // while post-exit connection replacement or account switch blocks any late cancel.
+      epoch.refreshCleanupConnection();
       const isChunk = req.action === 'chunk';
       const preSend = () => {
         assertEpochCurrent(epoch);
