@@ -3877,6 +3877,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 個執行中",
+          "awaiting_other": "{{count}} 個等你處理",
+          "error_other": "{{count}} 個出錯",
+          "idle_other": "{{count}} 個任務在用",
+          "awaitingAtLeast": "{{amount}}+ 個等你處理",
+          "errorAtLeast": "{{amount}}+ 個出錯",
+          "idleAtLeast": "{{amount}}+ 個任務在用"
+        },
+        "status": {
+          "running": "執行中",
+          "awaiting": "等你處理",
+          "error": "出錯了",
+          "idle": "閒置"
+        },
+        "close": "關閉",
+        "title": "正在使用 {{provider}} 的任務",
+        "total_other": "共 {{count}} 個",
+        "menu": "正在使用的任務",
+        "activeGroup_other": "活躍中 <qty>{{count}}</qty>",
+        "idleGroup_other": "閒置 <qty>{{count}}</qty>",
+        "tip_other": "共 {{count}} 個任務在用這個供應商。點擊查看",
+        "tipRunning_other": "共 {{count}} 個任務在用這個供應商，{{running}} 個正在執行。點擊查看",
+        "allShown_other": "已顯示全部 {{count}} 個",
+        "smartRouting": "智慧路由",
+        "hint": "想少用這個供應商：打開任務換一個模型。帶「智慧路由」的任務由路由分配，去智慧路由裡調整更有效。",
+        "totalAtLeast": "共 {{amount}}+ 個",
+        "activeGroupAtLeast": "活躍中 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "閒置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "共 {{amount}}+ 個任務在用這個供應商。點擊查看",
+        "tipRunningAtLeast": "共 {{amount}}+ 個任務在用這個供應商，{{running}} 個正在執行。點擊查看",
+        "recentShown_other": "已顯示最近活躍的 {{count}} 個"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服務正在另一個 Cindy 執行個體中執行。請在那裡下載模型或修改上下文，或先停止該執行個體的服務。",
         "primaryPick": "主推 · 先試這個",

@@ -15,7 +15,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
  */
 
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { actualSourceIdForModel, type ProviderView } from '@cindy/model-providers';
+import { type ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
@@ -27,7 +27,7 @@ import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/m
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
@@ -823,29 +823,14 @@ export function consumingSourceIds(
   const ids = new Set<string>();
   for (const task of tasks) {
     if (!task.running) continue;
-    const explicit = task.providerId?.trim() || null;
+    const sourceId = sessionProviderSource({
+      providerId: task.providerId, model: task.routeModel, agentKind: task.routeAgentKind,
+    }, providers, pluginEngines);
+    if (!sourceId) continue;
     if (isPluginEngineKind(task.routeAgentKind)) {
-      if (explicit && pluginEngines.some((engine) => engine.providerId === explicit)) ids.add(explicit);
+      ids.add(sourceId);
       continue;
     }
-    let resolved: string | null = null;
-    if (task.routeModel) {
-      try {
-        resolved = actualSourceIdForModel(
-          providers as ProviderView[],
-          explicit,
-          task.routeModel,
-          dbToMakerAgentKind(task.routeAgentKind),
-        );
-      } catch {
-        // A provider view missing its runtime map only costs the ripple, never the whole read.
-        resolved = null;
-      }
-    }
-    // An explicit provider the catalog no longer offers this model on is still what the
-    // session sends to; keep marking it.
-    const sourceId = resolved ?? explicit;
-    if (!sourceId) continue;
     const provider = providers.find((candidate) => candidate.id === sourceId);
     if (!provider) {
       if (pluginEngines.some((engine) => engine.providerId === sourceId)) ids.add(sourceId);

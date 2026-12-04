@@ -3877,6 +3877,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件実行中",
+          "awaiting_other": "{{count}} 件対応待ち",
+          "error_other": "{{count}} 件エラー",
+          "idle_other": "{{count}} 件が使用中",
+          "awaitingAtLeast": "{{amount}}+ 件対応待ち",
+          "errorAtLeast": "{{amount}}+ 件エラー",
+          "idleAtLeast": "{{amount}}+ 件が使用中"
+        },
+        "status": {
+          "running": "実行中",
+          "awaiting": "対応待ち",
+          "error": "エラー",
+          "idle": "待機中"
+        },
+        "close": "閉じる",
+        "title": "{{provider}} を使用中のタスク",
+        "total_other": "計 {{count}} 件",
+        "menu": "使用中のタスク",
+        "activeGroup_other": "アクティブ <qty>{{count}}</qty> 件",
+        "idleGroup_other": "待機中 <qty>{{count}}</qty> 件",
+        "tip_other": "このプロバイダーを使用中のタスクは {{count}} 件です。クリックして表示",
+        "tipRunning_other": "このプロバイダーを使用中のタスクは {{count}} 件、うち実行中は {{running}} 件です。クリックして表示",
+        "allShown_other": "全 {{count}} 件を表示済み",
+        "smartRouting": "スマートルーティング",
+        "hint": "このプロバイダーの利用を減らすには、タスクを開いてモデルを変更します。「スマートルーティング」のタスクはルーティング設定で調整すると効果的です。",
+        "totalAtLeast": "計 {{amount}}+ 件",
+        "activeGroupAtLeast": "アクティブ <qty>{{amount}}+</qty> 件",
+        "idleGroupAtLeast": "待機中 <qty>{{amount}}+</qty> 件",
+        "tipAtLeast": "このプロバイダーを使用中のタスクは {{amount}}+ 件です。クリックして表示",
+        "tipRunningAtLeast": "このプロバイダーを使用中のタスクは {{amount}}+ 件、うち実行中は {{running}} 件です。クリックして表示",
+        "recentShown_other": "最近アクティブだった {{count}} 件を表示済み"
+      },
       "llamacpp": {
         "ownedElsewhere": "モデルサービスは別の Cindy インスタンスで実行中です。モデルのダウンロードやコンテキストの変更はそちらで行うか、先にそのサービスを停止してください。",
         "primaryPick": "第一候補 · まず試す",
