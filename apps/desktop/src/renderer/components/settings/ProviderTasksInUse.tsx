@@ -46,7 +46,7 @@ export function ProviderTaskPill({ summary, onClick }: { summary: Summary; onCli
     ? t(`${key}.${tipKey}AtLeast`, { amount: summary.total, running: summary.counts.running })
     : t(`${key}.${tipKey}`, { count: summary.total, running: summary.counts.running });
   return <Tip text={label} delay={350}>
-    <Button size="xxs" variant="primary" className="relative pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] after:absolute after:inset-x-0 after:-inset-y-[3px] after:content-['']" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
+    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="xxs" variant="primary" className="relative pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] after:absolute after:inset-x-0 after:-inset-y-[3px] after:content-['']" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
       <TaskStatusLabel summary={summary} />
       <ChevronRight size={10} className="text-[var(--text-tertiary)]" />
     </Button>
@@ -118,7 +118,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     return <div key={session.id} className="provider-task-row relative flex min-h-14 items-center gap-2 rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
-      <button type="button" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
+      <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
         <span className="flex size-4 shrink-0 items-center justify-center">
           {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
         </span>
@@ -132,7 +132,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
           <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
           {selection && (selection.deviceId
             ? <span className={routingLabelClass}>{t(`${key}.smartRouting`)}</span>
-            : <button type="button" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
+            : <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
         </div>
         <span className="text-[var(--text-tertiary)]">{formatSidebarTime(activityAt, t)}</span>
       </div>
@@ -166,7 +166,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
             </Dialog.Description>
           </div>
-          <Dialog.Close asChild><Button size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
+          <Dialog.Close asChild><Button data-settings-search-action="Closes the provider task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
         </div>
         <div ref={attachScrollNode} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
           {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
