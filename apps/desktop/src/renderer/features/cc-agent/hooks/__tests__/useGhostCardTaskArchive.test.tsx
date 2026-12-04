@@ -83,16 +83,16 @@ describe('useGhostCardTaskArchive', () => {
       (await options.prepareArchive(() => true)) ? true : undefined);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       localDb: { sessions: { get: async () => session } },
-      ghosts: { taskArchiveStatus: async () => ({ status: mocks.eligible ? 'ready' : 'waiting', humanRevision: mocks.humanRevision }) },
+      ghosts: { taskArchiveStatus: async () => ({ status: mocks.eligible ? 'ready' : 'waiting', hasUnmergedPr: !mocks.eligible, humanRevision: mocks.humanRevision }) },
       binding: { resolveSession: async () => ({ attached: mocks.attached }) },
     };
   });
 
-  /** Open the task page, let the card arm, run `during`, then leave. */
-  const visit = async ({ autoArchive = true, during = () => {} }: { autoArchive?: boolean; during?: () => void } = {}) => {
+  /** Open the task page, optionally let the card arm, run `during`, then leave. */
+  const visit = async ({ autoArchive = true, card = true, during = () => {} }: { autoArchive?: boolean; card?: boolean; during?: () => void } = {}) => {
     const archive = vi.fn(async () => {});
     const hook = renderHook(() => useGhostCardTaskArchive({ session, archive, remoteWritesBlocked: false, autoArchive }));
-    setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', true);
+    if (card) setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', true);
     during();
     await act(async () => { hook.unmount(); });
     return archive;
@@ -113,20 +113,31 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
-  // #14888, unit: a PR follow-up schedule may still be active at the first merged result.
-  it.each([false, true])('checks human input when the follow-up ends without another visit (human=%s)', async (human) => {
+  // #14888, unit: a human reply on the host after leaving blocks the current attempt.
+  // Reopening without a card must keep that cancellation only for a known merged cycle.
+  it.each([
+    [false, true],
+    [true, true],
+    [true, false],
+  ])('checks human input when the follow-up ends (human=%s, merged at departure=%s)', async (human, merged) => {
     vi.useFakeTimers();
     try {
       mocks.schedules = ['PR follow-up'];
-      await visit();
+      mocks.eligible = merged;
+      await visit({ card: false });
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
       session = { ...session, userSendAt: '2026-12-04T09:00:00Z' };
       mocks.chat.messages.push({ role: 'user', clientId: 'scheduler', automationOrigin: { kind: 'scheduler' } });
       if (human) mocks.humanRevision = 'after-human';
       mocks.chat.messages = []; // The departed transcript can be evicted before the retry.
       mocks.schedules = [];
+      mocks.eligible = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(mocks.toastSuccess).toHaveBeenCalledTimes(human ? 0 : 1);
+      if (human) {
+        await visit({ card: false });
+        expect(mocks.toastSuccess).toHaveBeenCalledTimes(merged ? 0 : 1);
+      }
     } finally {
       vi.useRealTimers();
     }

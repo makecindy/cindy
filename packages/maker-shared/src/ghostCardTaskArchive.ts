@@ -179,11 +179,13 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       const ownsVisit = () => left.get(sessionId) === visit;
       const current = () => ownsVisit() && isOwnerCurrent();
       let baseline: string | undefined;
+      let confirmedMerged = false;
       const readStatus: ReadTaskArchiveStatus = async () => {
         if (!current()) return 'disabled';
         const { status, hasUnmergedPr, humanRevision } = await read();
         if (!current() || status === 'disabled') return 'disabled';
         if (status === 'waiting' && hasUnmergedPr) {
+          confirmedMerged = false;
           continuedWithoutCard = false;
           if (cancelled.delete(sessionId)) {
             armed.delete(sessionId);
@@ -191,12 +193,15 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
           }
         }
         if (cancelled.has(sessionId)) return 'disabled';
-        if (continuedWithoutCard && status === 'ready') {
+        baseline ??= humanRevision;
+        const continuedAfterLeave = baseline !== humanRevision;
+        // Once the host has confirmed the merge, a reply outlives this particular visit.
+        if ((continuedWithoutCard && status === 'ready') || (confirmedMerged && continuedAfterLeave)) {
           cancel(sessionId);
           return 'disabled';
         }
-        baseline ??= humanRevision;
-        return baseline === humanRevision ? status : 'disabled';
+        if (status === 'ready') confirmedMerged = true;
+        return continuedAfterLeave ? 'disabled' : status;
       };
       const run = async () => {
         try {
