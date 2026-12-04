@@ -48,6 +48,8 @@ export interface DesktopHostCommand {
     | 'frame';
   /** Local-only: retain the system-selected Wayland stream for this lease. */
   portalCapture?: boolean;
+  /** Local-only: minimum host privacy/lock/handoff epoch required for plugin live-screen frame export. */
+  privacyEpoch?: number;
   attemptId?: string;
   retire?: true;
   candidates?: RemoteDesktopIceCandidate[];

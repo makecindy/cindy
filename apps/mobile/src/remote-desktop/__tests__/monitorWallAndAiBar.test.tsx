@@ -430,4 +430,64 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     // Wrong account must not receive the signal.
     expect(drainRemoteDesktopHandBack('sess-1', 'user-a:1')).toBeNull();
   });
+
+  it('keeps MobileMonitorWall live in-flight concurrency <=4 across unmount and immediate remount', async () => {
+    let active = 0;
+    let peak = 0;
+    const resolvers: Array<() => void> = [];
+    fixture.link.invoke.mockImplementation(() => {
+      active += 1;
+      peak = Math.max(peak, active);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          active -= 1;
+          resolve({
+            version: 1,
+            status: 'ok',
+            format: 'jpeg',
+            dataBase64: SMALL_JPEG_B64,
+            width: 640,
+            height: 360,
+            capturedAt: '2026-12-03T10:00:00.000Z',
+          });
+        });
+      });
+    });
+
+    const rows = [
+      { device: { deviceId: 'm1', name: 'Mac 1', online: true, isSelf: false, platform: 'darwin' }, canOpen: true },
+      { device: { deviceId: 'm2', name: 'Mac 2', online: true, isSelf: false, platform: 'darwin' }, canOpen: true },
+      { device: { deviceId: 'm3', name: 'Mac 3', online: true, isSelf: false, platform: 'darwin' }, canOpen: true },
+      { device: { deviceId: 'm4', name: 'Mac 4', online: true, isSelf: false, platform: 'darwin' }, canOpen: true },
+    ] as any[];
+
+    await act(async () => {
+      root.render(createElement(MobileMonitorWall, { active: true, rows, onOpenDesktop: vi.fn() }));
+    });
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+
+    // Switching back to device list unmounts MobileMonitorWall; immediately toggling back mounts a new instance.
+    await act(async () => {
+      root.render(null);
+    });
+    await act(async () => {
+      root.render(createElement(MobileMonitorWall, { active: true, rows, onOpenDesktop: vi.fn() }));
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    });
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+    expect(fixture.link.invoke).toHaveBeenCalledTimes(4);
+
+    while (resolvers.length > 0) {
+      await act(async () => {
+        resolvers.shift()!();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect(active).toBeLessThanOrEqual(4);
+    }
+    expect(peak).toBe(4);
+    expect(fixture.link.invoke).toHaveBeenCalledTimes(8);
+    expect(host.querySelector('[data-testid="monitorWall.image.m1"]')).not.toBeNull();
+  });
 });

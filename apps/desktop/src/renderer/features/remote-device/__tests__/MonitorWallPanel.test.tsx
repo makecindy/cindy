@@ -142,4 +142,70 @@ describe('MonitorWallPanel', () => {
     });
     expect(invoke.mock.calls.length).toBe(callsBeforeHide);
   });
+
+  it('keeps live in-flight concurrency <=4 across tab unmount and immediate remount', async () => {
+    let active = 0;
+    let peak = 0;
+    const resolvers: Array<() => void> = [];
+    const invoke = vi.fn(() => {
+      active += 1;
+      peak = Math.max(peak, active);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          active -= 1;
+          resolve({
+            ok: true,
+            result: {
+              version: 1,
+              status: 'ok',
+              format: 'jpeg',
+              dataBase64: SMALL_JPEG_B64,
+              width: 640,
+              height: 360,
+              capturedAt: '2026-12-03T10:00:00.000Z',
+            },
+          });
+        });
+      });
+    });
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: { invoke },
+        openRemoteDesktop: vi.fn(async () => {}),
+      },
+    });
+    const devices = [
+      device({ deviceId: 'mac-1', name: 'Mac 1' }),
+      device({ deviceId: 'mac-2', name: 'Mac 2' }),
+      device({ deviceId: 'mac-3', name: 'Mac 3' }),
+      device({ deviceId: 'mac-4', name: 'Mac 4' }),
+    ];
+
+    const first = render(<MonitorWallPanel active accountKey="acct-1" devices={devices} />);
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+
+    // Switching tabs unmounts MonitorWallPanel; immediately switching back mounts a fresh instance.
+    first.unmount();
+    const second = render(<MonitorWallPanel active accountKey="acct-1" devices={devices} />);
+    await act(async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    });
+    // Must wait for unsettled slots from the previous mounted instance (peak strictly <= 4, never 8).
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(4);
+
+    while (resolvers.length > 0) {
+      await act(async () => {
+        resolvers.shift()!();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect(active).toBeLessThanOrEqual(4);
+    }
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(8);
+    expect(screen.getByTestId('monitor-wall-card-mac-1').querySelector('img')).not.toBeNull();
+    second.unmount();
+  });
 });

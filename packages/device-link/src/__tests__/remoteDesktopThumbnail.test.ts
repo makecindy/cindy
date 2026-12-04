@@ -210,6 +210,9 @@ describe("RemoteDesktopThumbnailWallController", () => {
 
     controller.dispose();
     expect(controller.getSnapshot()).toEqual({});
+    // Settle remaining test invokes so the shared concurrency pool slots are released cleanly.
+    while (resolvers.length > 0) resolvers.shift()!();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
   });
 
   it("downgrades an old host returning CHANNEL_NOT_ALLOWED without affecting other cards or spamming retries", async () => {

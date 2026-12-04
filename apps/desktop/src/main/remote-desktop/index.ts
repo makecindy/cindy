@@ -1136,23 +1136,79 @@ export async function requestRemoteDesktop(
 }
 
 let pendingInteractionCountReader: (() => number) | null = null;
+/**
+ * Monotonic privacy/lock/sensitive-handoff transition epoch.
+ * Incremented on any entry into or exit from lock screen, privacy cover, or active password
+ * input-handoff, so static plugin live-screen canvases painted before a privacy boundary are
+ * invalidated until a genuine new frame paints after recovery.
+ */
+let privacyInvalidationEpoch = 1;
+let lastPrivacyGuardSignature = '';
 
-const thumbnailHandler = createRemoteDesktopThumbnailHandler({
-  readSettings: () => readDeviceLinkSettings(),
-  isPrivacyCovered: () =>
+function readActiveHandoffPasswordNow(): boolean {
+  const snapshots = getInputHandoffService()?.pendingSnapshots() ?? [];
+  return snapshots.some(({ request }) =>
+    request.controls.some(
+      (control) =>
+        control.kind === 'text' &&
+        (control.contentType === 'password' || control.contentType === 'one-time-code'),
+    ),
+  );
+}
+
+function readPrivacyGuardSignature(): string {
+  let idleLocked = false;
+  try {
+    idleLocked = powerMonitor.getSystemIdleState(1) === 'locked';
+  } catch {
+    idleLocked = false;
+  }
+  const covered =
     privacyScreen.active ||
     isAwayCoverUp() ||
     linuxPrivacy.active ||
     linuxPrivacy.inputShielded ||
     privacyExcluded.length > 0 ||
-    awayExcluded.length > 0,
+    awayExcluded.length > 0;
+  const sensitive = readActiveHandoffPasswordNow();
+  const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
+  return `${sessionTransition}:${covered ? 1 : 0}:${idleLocked ? 1 : 0}:${sensitive ? 1 : 0}:${handoffEpoch}`;
+}
+
+function currentPrivacyInvalidationEpoch(): number {
+  const sig = readPrivacyGuardSignature();
+  if (lastPrivacyGuardSignature && sig !== lastPrivacyGuardSignature) {
+    privacyInvalidationEpoch += 1;
+  }
+  lastPrivacyGuardSignature = sig;
+  return privacyInvalidationEpoch;
+}
+
+const thumbnailHandler = createRemoteDesktopThumbnailHandler({
+  readSettings: () => readDeviceLinkSettings(),
+  isPrivacyCovered: () => {
+    currentPrivacyInvalidationEpoch();
+    return (
+      privacyScreen.active ||
+      isAwayCoverUp() ||
+      linuxPrivacy.active ||
+      linuxPrivacy.inputShielded ||
+      privacyExcluded.length > 0 ||
+      awayExcluded.length > 0
+    );
+  },
   readLockState: async () => {
     try {
-      if (powerMonitor.getSystemIdleState(1) === 'locked') return 'locked';
+      if (powerMonitor.getSystemIdleState(1) === 'locked') {
+        currentPrivacyInvalidationEpoch();
+        return 'locked';
+      }
     } catch {
       /* fall through to platform probe */
     }
-    return readDesktopLockState();
+    const state = await readDesktopLockState();
+    currentPrivacyInvalidationEpoch();
+    return state;
   },
   readScreenPermission: async () => {
     const status = await permissions.read();
@@ -1167,6 +1223,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
           (control.contentType === 'password' || control.contentType === 'one-time-code'),
       ),
     );
+    currentPrivacyInvalidationEpoch();
     const rawPendingInteractionCount = pendingInteractionCountReader?.() ?? 0;
     const pendingInteractionCount =
       Number.isInteger(rawPendingInteractionCount) && rawPendingInteractionCount > 0
@@ -1179,6 +1236,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
     };
   },
   readCaptureEpoch: (requestedScreen) => {
+    const privacyEpoch = currentPrivacyInvalidationEpoch();
     if (requestedScreen) {
       const session = liveSession;
       if (
@@ -1192,11 +1250,12 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       ) {
         return null;
       }
-      return `screen:${liveSessionGeneration}:${videoLease}:${offerGeneration}`;
+      return `screen:${liveSessionGeneration}:${videoLease}:${offerGeneration}:${privacyEpoch}`;
     }
-    return `desktop:${sessionTransition}`;
+    return `desktop:${sessionTransition}:${privacyEpoch}`;
   },
   captureDisplay: async (requestedDisplayId, maxWidth, requestedScreen) => {
+    const originPrivacyEpoch = currentPrivacyInvalidationEpoch();
     if (requestedScreen) {
       const originSession = liveSession;
       const originLease = videoLease;
@@ -1214,15 +1273,16 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
         return null;
       }
       const result = await requestHost(
-        { id: randomUUID(), op: 'frame', lease: originLease },
+        { id: randomUUID(), op: 'frame', lease: originLease, privacyEpoch: originPrivacyEpoch },
         2000,
       ).catch(() => null);
-      // Discard frame if the live screen lease or offer generation changed mid-capture.
+      // Discard frame if the live screen lease, offer generation, or privacy epoch changed mid-capture.
       if (
         liveSession !== originSession ||
         videoLease !== originLease ||
         liveSessionGeneration !== originLiveGen ||
         offerGeneration !== originOfferGen ||
+        currentPrivacyInvalidationEpoch() !== originPrivacyEpoch ||
         !remoteDesktop.hasLease(originLease)
       ) {
         return null;
@@ -1232,7 +1292,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       if (image.isEmpty()) return null;
       return {
         image,
-        captureEpoch: `screen:${originLiveGen}:${originLease}:${originOfferGen}`,
+        captureEpoch: `screen:${originLiveGen}:${originLease}:${originOfferGen}:${originPrivacyEpoch}`,
       };
     }
     const originTransition = sessionTransition;
@@ -1253,7 +1313,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
         image: nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64')),
         displayId: targetId,
         displayCount: displays.length,
-        captureEpoch: `desktop:${originTransition}`,
+        captureEpoch: `desktop:${originTransition}:${originPrivacyEpoch}`,
       };
     }
     const available = await desktopCapturer
@@ -1269,7 +1329,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       image: source.thumbnail,
       displayId: targetId,
       displayCount: displays.length,
-      captureEpoch: `desktop:${originTransition}`,
+      captureEpoch: `desktop:${originTransition}:${originPrivacyEpoch}`,
     };
   },
 });
@@ -1314,6 +1374,7 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
+  privacyInvalidationEpoch += 1;
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&

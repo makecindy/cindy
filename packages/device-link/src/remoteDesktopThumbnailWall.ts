@@ -61,7 +61,63 @@ export interface MonitorWallControllerOptions {
   maxWidth?: number;
   format?: RemoteDesktopThumbnailFormat;
   now?: () => number;
+  /**
+   * Optional shared live concurrency slot pool. Defaults to the module-scoped shared pool
+   * so unmounting and remounting monitor wall views (tab/page switches) never exceed the
+   * global concurrency cap while prior requests are still unsettled on the wire.
+   */
+  concurrencyPool?: MonitorWallConcurrencyPool;
 }
+
+/**
+ * Process-scoped live in-flight concurrency slot pool for monitor wall thumbnail requests.
+ * Survives individual UI view unmounts (Desktop tab switches, Mobile list/wall toggles)
+ * so remounting before previous network requests settle never breaks the <=4 concurrency cap.
+ */
+export class MonitorWallConcurrencyPool {
+  private inFlight = 0;
+  private waiters: Array<() => void> = [];
+
+  constructor(private readonly maxConcurrency = REMOTE_DESKTOP_THUMBNAIL_MAX_CONCURRENCY) {}
+
+  get activeCount(): number {
+    return this.inFlight;
+  }
+
+  tryAcquire(limit: number): boolean {
+    const cap = Math.min(this.maxConcurrency, limit);
+    if (this.inFlight >= cap) return false;
+    this.inFlight += 1;
+    return true;
+  }
+
+  async acquire(limit: number, isStillValid: () => boolean): Promise<boolean> {
+    const cap = Math.min(this.maxConcurrency, limit);
+    while (this.inFlight >= cap) {
+      if (!isStillValid()) return false;
+      await new Promise<void>((resolve) => {
+        this.waiters.push(resolve);
+      });
+    }
+    if (!isStillValid()) return false;
+    this.inFlight += 1;
+    return true;
+  }
+
+  release(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1);
+    this.wakeAll();
+  }
+
+  wakeAll(): void {
+    const list = this.waiters.splice(0, this.waiters.length);
+    for (const wake of list) wake();
+  }
+}
+
+const sharedMonitorWallConcurrencyPool = new MonitorWallConcurrencyPool(
+  REMOTE_DESKTOP_THUMBNAIL_MAX_CONCURRENCY,
+);
 
 function isChannelNotAllowedError(error: unknown): boolean {
   if (!error || typeof error !== "object") {
@@ -95,6 +151,7 @@ export class RemoteDesktopThumbnailWallController {
   private readonly maxWidth: number;
   private readonly format: RemoteDesktopThumbnailFormat;
   private readonly now: () => number;
+  private readonly pool: MonitorWallConcurrencyPool;
 
   private visible = false;
   private accountKey: string | null = null;
@@ -104,9 +161,6 @@ export class RemoteDesktopThumbnailWallController {
   private waveRunning = false;
   private currentWave: Promise<void> | null = null;
   private queuedManualRefresh = false;
-  /** Live in-flight invoke count across ALL generations (never reset until requests settle). */
-  private inFlightCount = 0;
-  private slotWaiters: Array<() => void> = [];
   private disposed = false;
 
   private entries = new Map<string, MonitorWallCardEntry>();
@@ -138,6 +192,7 @@ export class RemoteDesktopThumbnailWallController {
     );
     this.format = options.format ?? "jpeg";
     this.now = options.now ?? Date.now;
+    this.pool = options.concurrencyPool ?? sharedMonitorWallConcurrencyPool;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -230,31 +285,23 @@ export class RemoteDesktopThumbnailWallController {
     this.queuedManualRefresh = false;
     this.unsupportedDevices.clear();
     // Wake any workers waiting for a slot so superseded generations exit immediately,
-    // while keeping inFlightCount accurate for requests still settled on the wire.
-    const waiters = this.slotWaiters.splice(0, this.slotWaiters.length);
-    for (const wake of waiters) wake();
+    // while keeping shared pool active count accurate for requests still on the wire.
+    this.pool.wakeAll();
     if (this.entries.size > 0) {
       this.entries.clear();
       this.emit();
     }
   }
 
-  private async acquireSlot(generation: number): Promise<boolean> {
-    while (this.inFlightCount >= this.maxConcurrency) {
-      if (this.disposed || !this.visible || generation !== this.generation) return false;
-      await new Promise<void>((resolve) => {
-        this.slotWaiters.push(resolve);
-      });
-    }
-    if (this.disposed || !this.visible || generation !== this.generation) return false;
-    this.inFlightCount += 1;
-    return true;
+  private acquireSlot(generation: number): Promise<boolean> {
+    return this.pool.acquire(
+      this.maxConcurrency,
+      () => !this.disposed && this.visible && generation === this.generation,
+    );
   }
 
   private releaseSlot(): void {
-    this.inFlightCount = Math.max(0, this.inFlightCount - 1);
-    const next = this.slotWaiters.shift();
-    if (next) next();
+    this.pool.release();
   }
 
   private clearTimer(): void {
@@ -353,11 +400,9 @@ export class RemoteDesktopThumbnailWallController {
     request: RemoteDesktopThumbnailRequest,
     generation: number,
   ): Promise<void> {
-    if (this.inFlightCount >= this.maxConcurrency) {
+    if (this.disposed || !this.visible || generation !== this.generation) return;
+    if (!this.pool.tryAcquire(this.maxConcurrency)) {
       if (!(await this.acquireSlot(generation))) return;
-    } else {
-      if (this.disposed || !this.visible || generation !== this.generation) return;
-      this.inFlightCount += 1;
     }
     try {
       const raw = await this.invoke(deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [

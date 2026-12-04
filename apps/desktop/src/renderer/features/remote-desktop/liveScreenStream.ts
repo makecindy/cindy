@@ -47,7 +47,12 @@ export async function liveScreenStream(
   read: (keyframe: boolean) => Promise<Uint8Array[] | null>,
   alive: () => boolean,
   failed: () => void,
-): Promise<{ stream: MediaStream; frame(): string | null; stop(): void }> {
+): Promise<{
+  stream: MediaStream;
+  invalidate(nextPrivacyEpoch: number): void;
+  frame(requiredPrivacyEpoch?: number): string | null;
+  stop(): void;
+}> {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -65,6 +70,10 @@ export async function liveScreenStream(
   let timestamp = 0;
   let painted = false;
   let frameEpoch = 0;
+  /** Minimum host privacy epoch required for exporting pixels; bumped on lock/privacy/handoff transitions. */
+  let currentPrivacyEpoch = 0;
+  /** Privacy epoch active at the moment a real decoded plugin frame was last painted onto the canvas. */
+  let paintedAtPrivacyEpoch = -1;
   /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
   let imageBusy = false;
   let imageNext: { type: number; payload: Uint8Array<ArrayBuffer> } | null = null;
@@ -88,10 +97,20 @@ export async function liveScreenStream(
     context.drawImage(picture, -width / 2, -height / 2, width, height);
     track.requestFrame();
     frameEpoch += 1;
+    paintedAtPrivacyEpoch = currentPrivacyEpoch;
     if (!painted) {
       painted = true;
       resolveFirst?.();
     }
+  };
+  const invalidate = (nextPrivacyEpoch: number) => {
+    if (!Number.isFinite(nextPrivacyEpoch) || nextPrivacyEpoch <= currentPrivacyEpoch) return;
+    currentPrivacyEpoch = nextPrivacyEpoch;
+    painted = false;
+    paintedAtPrivacyEpoch = -1;
+    wantKey = true;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
   };
   const resetDecoder = () => {
     try {
@@ -215,7 +234,7 @@ export async function liveScreenStream(
     canvas.width = canvas.height = 1;
   };
   const refresh = setInterval(() => {
-    if (!painted || stopped) return;
+    if (!painted || stopped || paintedAtPrivacyEpoch < currentPrivacyEpoch) return;
     // A canvas that has not been drawn on since its last capture gives no frame,
     // whatever is requested: draw the picture onto itself so there is one to take.
     context.save();
@@ -256,8 +275,21 @@ export async function liveScreenStream(
     clearTimeout(timer);
   }
   if (stopped) throw new Error('DESKTOP_VIDEO_STOPPED');
-  const frame = (): string | null => {
-    if (!painted || stopped || frameEpoch <= 0 || canvas.width <= 0 || canvas.height <= 0) return null;
+  const frame = (requiredPrivacyEpoch?: number): string | null => {
+    if (requiredPrivacyEpoch !== undefined && requiredPrivacyEpoch > currentPrivacyEpoch) {
+      invalidate(requiredPrivacyEpoch);
+      return null;
+    }
+    if (
+      !painted ||
+      stopped ||
+      frameEpoch <= 0 ||
+      paintedAtPrivacyEpoch < currentPrivacyEpoch ||
+      canvas.width <= 0 ||
+      canvas.height <= 0
+    ) {
+      return null;
+    }
     try {
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
       const comma = dataUrl.indexOf(',');
@@ -266,5 +298,5 @@ export async function liveScreenStream(
       return null;
     }
   };
-  return { stream, frame, stop };
+  return { stream, invalidate, frame, stop };
 }

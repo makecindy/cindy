@@ -190,7 +190,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const captured = !command.lease
           ? null
           : live && command.lease === activeLease
-            ? live.frame()
+            ? live.frame(command.privacyEpoch)
             : portal.frame(command.lease);
         void api.reply(command.id, captured).catch(() => {});
       } catch {
