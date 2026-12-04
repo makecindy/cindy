@@ -244,12 +244,15 @@ describe('side chat picker', () => {
 // children), disappear after the last deletion, and never leak a late count to
 // a different task. Picker-only coverage above does not exercise this query.
 describe('side chat summary count', () => {
-  function mount(maker: Parameters<typeof useSideChatCount>[0]['maker']) {
+  function mount(
+    maker: Parameters<typeof useSideChatCount>[0]['maker'],
+    readPendingIds?: Parameters<typeof useSideChatCount>[0]['readPendingIds'],
+  ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     summaryStore.rows = [];
     const host = document.createElement('div'), root = createRoot(host);
     const Probe = (props: { sessionId: string; enabled: boolean; refreshKey: string }) =>
-      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner() })}</output>;
+      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds })}</output>;
     return {
       count: () => Number(host.textContent),
       render: async ({ sessionId = 'main', enabled = true, focused = true, refreshKey = '' } = {}) => act(async () => {
@@ -340,5 +343,27 @@ describe('side chat summary count', () => {
   it('leaves the optional entry absent on an older host without list support', async () => {
     const ui = mount({ listSideChats: async () => { throw new Error('CHANNEL_NOT_ALLOWED'); } });
     try { await ui.render(); expect(ui.count()).toBe(0); } finally { ui.close(); }
+  });
+
+  // Regression: skipping the picker from active main-task menus relies on the
+  // summary bar to surface persisted unfinished drafts after an app restart.
+  it('counts persisted pending drafts, deduplicates host IDs, and skips stale draft reads', async () => {
+    const pending: Array<(rows: { id: string }[]) => void> = [];
+    const readPendingIds = vi.fn(async (hostIds: ReadonlySet<string>) =>
+      ['draft-only', child.id].filter(id => !hostIds.has(id)));
+    const ui = mount({ listSideChats: () => new Promise(resolve => pending.push(resolve)) }, readPendingIds);
+    try {
+      await ui.render();
+      await act(async () => pending[0]!([]));
+      expect(ui.count()).toBe(2);
+      await ui.render({ refreshKey: 'confirmed' });
+      await act(async () => pending[1]!([child]));
+      expect(ui.count()).toBe(2);
+      readPendingIds.mockClear();
+      await ui.render({ sessionId: 'other' });
+      await ui.render({ sessionId: 'other', refreshKey: 'newer' });
+      await act(async () => pending[2]!([]));
+      expect(readPendingIds).not.toHaveBeenCalled();
+    } finally { ui.close(); }
   });
 });

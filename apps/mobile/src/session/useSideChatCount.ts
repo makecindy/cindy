@@ -5,13 +5,14 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
 
 /** Read the host's complete list, including children never opened on this phone. */
-export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, refreshKey }: {
+export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, refreshKey, readPendingIds }: {
   deviceId: string;
   sessionId: string;
   maker: Pick<MobileMakerTransport, 'listSideChats'>;
   owner: MobileAuthOwnerGeneration;
   enabled: boolean;
   refreshKey: string;
+  readPendingIds?: (hostIds: ReadonlySet<string>) => Promise<readonly string[]>;
 }): number {
   const [snapshot, setSnapshot] = useState<{ deviceId: string; sessionId: string; owner: MobileAuthOwnerGeneration; count: number } | null>(null);
   useFocusEffect(useCallback(() => {
@@ -20,9 +21,14 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
-      void maker.listSideChats(sessionId).then(rows => {
+      void maker.listSideChats(sessionId).then(async rows => {
+        if (!active || request !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
+        const ids = new Set(rows.map(row => row.id));
+        const savedIds = readPendingIds
+          ? await readPendingIds(ids).catch((): readonly string[] => [])
+          : [];
         if (active && request === epoch && isMobileAuthOwnerCurrent(owner)) {
-          const ids = new Set(rows.map(row => row.id));
+          for (const id of savedIds) ids.add(id);
           for (const row of remoteSessionStore.getSessions()) {
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
               && row.deviceLinkDeviceId === deviceId) ids.add(row.id);
@@ -56,7 +62,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     const unsubscribeReseed = remoteSessionStore.registerReseedHandler(deviceId, refresh);
     refresh();
     return () => { active = false; unsubscribe(); unsubscribeReseed(); };
-  }, [deviceId, sessionId, maker, owner, enabled, refreshKey]));
+  }, [deviceId, sessionId, maker, owner, enabled, refreshKey, readPendingIds]));
   return enabled && snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId
     && snapshot.owner === owner ? snapshot.count : 0;
 }
