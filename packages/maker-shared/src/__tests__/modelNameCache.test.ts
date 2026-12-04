@@ -87,6 +87,18 @@ describe('model name cache', () => {
     expect(cache.get(opus)).toBeUndefined();
   });
 
+  it('checks a cached default name against explicit sources for the same model', () => {
+    const cache = createModelNameCache({ keyPrefix: PREFIX });
+    cache.setScope('owner-1');
+    const defaultRoute = { ...opus, providerId: null };
+    cache.record(defaultRoute, 'Default name');
+    cache.record(opus, 'Default name');
+    expect(cache.get(defaultRoute)).toBe('Default name');
+
+    cache.record({ ...opus, providerId: 'other' }, 'Other name');
+    expect(cache.get(defaultRoute)).toBeUndefined();
+  });
+
   it('treats prototype-like ids as ordinary keys', async () => {
     const storage = new MemoryStorage();
     const cache = createModelNameCache({ storage, keyPrefix: PREFIX });

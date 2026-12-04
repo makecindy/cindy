@@ -46,8 +46,16 @@ const loading: ModelDisplayCatalogState = { loading: false, error: null, ready: 
 let root: Root;
 let host: HTMLDivElement;
 
-function Pill(props: { target: ModelDisplayNameTarget | null; catalogName?: string; catalog: ModelDisplayCatalogState }) {
-  const name = useModelDisplayName(props.target, props.catalogName, isModelCatalogPending(props.catalog));
+function Pill(props: {
+  target: ModelDisplayNameTarget | null;
+  catalogName?: string;
+  catalogProviderId?: string;
+  catalog: ModelDisplayCatalogState;
+}) {
+  const name = useModelDisplayName(
+    props.target, props.catalogName, isModelCatalogPending(props.catalog),
+    props.catalogProviderId ?? props.target?.providerId ?? undefined,
+  );
   return createElement('output', null, composerModelLabel(target.modelId, name));
 }
 
@@ -129,6 +137,18 @@ describe('输入框模型药丸的展示名缓存', () => {
       await flushModelDisplayNameCache();
     });
     expect(store.has(firstKey)).toBe(false);
+    expect(await show({ target, catalog: loading })).toBe('claude-opus-5-5');
+  });
+
+  it('目录重新定位到另一来源时保留实时名称，但不写入原显式来源的缓存', async () => {
+    await act(async () => {
+      setMobileAuthOwner('user-1');
+      await flushModelDisplayNameCache();
+    });
+    expect(await show({
+      target, catalogName: 'Relocated model', catalogProviderId: 'other',
+      catalog: { loading: false, error: null, ready: true },
+    })).toBe('Relocated model');
     expect(await show({ target, catalog: loading })).toBe('claude-opus-5-5');
   });
 });

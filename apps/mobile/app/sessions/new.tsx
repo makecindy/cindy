@@ -1660,6 +1660,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : null,
     catalogModel?.name,
     isModelCatalogPending(deviceProviders),
+    activeSourceProvider?.id,
   );
   const runtimeSummary = useMemo(
     () => buildDraftRuntimeSummary(draft, runtimeOptions, catalogModelName),
@@ -1680,6 +1681,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? getModel(remoteAgentPillProvider, remoteAgentPick.model, remoteAgentPick.agentKind)?.name
       : undefined,
     !remoteAgentCatalog || remoteAgentCatalog.status === 'loading',
+    remoteAgentPillProvider?.id,
   ) ?? null;
   // 选了插件引擎：药丸写引擎的模型(+ 思考深度)，读屏带上引擎名。
   const pluginEnginePillSummary = activePluginEngine

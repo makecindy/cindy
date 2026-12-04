@@ -266,8 +266,7 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
   }
 
   function lookup(scope: Scope, parts: string[]): string | undefined {
-    const exact = scope.entries.get(JSON.stringify(parts));
-    if (exact !== undefined || parts[1] !== '') return exact;
+    if (parts[1] !== '') return scope.entries.get(JSON.stringify(parts));
     // 跟随默认路由时,同设备、同 Agent、同模型的所有来源名字一致才采用;
     // 有分歧就不猜(显式来源从不走这里)。
     let agreed: string | undefined;

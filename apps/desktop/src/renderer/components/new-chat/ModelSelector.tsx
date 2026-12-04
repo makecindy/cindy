@@ -5164,8 +5164,9 @@ export function ModelSelector({
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
     : undefined;
-  const catalogName = (agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined)
-    ?? currentModel?.displayName;
+  const providerCatalogName = agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined;
+  const catalogName = providerCatalogName ?? currentModel?.displayName;
+  const nameToCache = currentProviderId == null ? catalogName : providerCatalogName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
   // 跨重启的展示名缓存:外部注入目录与 SSH 混合目录归属不明,不读不写。
@@ -5204,11 +5205,13 @@ export function ModelSelector({
       lastModelName.current = { key: labelKey, name: catalogName };
       // 代次只取目录名/目标变化那次渲染的值:换账号后的重渲染带着新代次,目录名却仍是
       // 旧账号读到的,不能因代次变化重新写入。
-      if (nameCacheKey) recordModelDisplayName(nameCacheKey, catalogName, nameCacheGeneration);
+      if (nameCacheKey && nameToCache !== undefined) {
+        recordModelDisplayName(nameCacheKey, nameToCache, nameCacheGeneration);
+      }
     } else if (lastModelName.current?.key !== labelKey) {
       lastModelName.current = { key: labelKey, name: undefined };
     }
-  }, [labelKey, catalogName, nameCacheKey]);
+  }, [labelKey, catalogName, nameCacheKey, nameToCache]);
   const triggerModelName = resolvedTriggerSource?.modelName ?? modelName;
   const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
   // Explicit diagnostic fields can supply unknownModelLabel; ordinary triggers

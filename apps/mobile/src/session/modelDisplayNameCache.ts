@@ -60,6 +60,7 @@ export function useModelDisplayName(
   target: ModelDisplayNameTarget | null,
   catalogName: string | undefined,
   catalogPending: boolean,
+  catalogProviderId: string | undefined,
 ): string | undefined {
   useSyncExternalStore(cache.subscribe, cache.getVersion, cache.getVersion);
   const generation = cache.getGeneration();
@@ -68,13 +69,14 @@ export function useModelDisplayName(
   const agentKind = target?.agentKind ?? '';
   const modelId = target?.modelId ?? '';
   const enabled = !!target;
+  const nameToCache = providerId === null || providerId === catalogProviderId ? catalogName : undefined;
   useEffect(() => {
-    if (!enabled || !catalogName) return;
-    cache.record({ deviceId, providerId, agentKind, modelId }, catalogName, generation);
+    if (!enabled || !nameToCache) return;
+    cache.record({ deviceId, providerId, agentKind, modelId }, nameToCache, generation);
     // 代次只取目录名/目标变化那次渲染的值:换账号后的重渲染带着新代次,但目录名仍是旧账号
     // 读到的,不能因代次变化重新写入(否则旧账号的名字会落进新账号)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, deviceId, providerId, agentKind, modelId, catalogName]);
+  }, [enabled, deviceId, providerId, agentKind, modelId, nameToCache]);
   if (catalogName) return catalogName;
   return enabled && catalogPending ? cache.get({ deviceId, providerId, agentKind, modelId }) : undefined;
 }

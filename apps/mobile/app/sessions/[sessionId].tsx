@@ -3293,6 +3293,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     composerCatalogModel?.name,
     isModelCatalogPending(composerAgentCatalog),
+    composerPillSourceProvider?.id,
   );
   const composerRuntimeSummary = useMemo(
     () => composerDisplaySession && composerDisplayRuntimeOptions

@@ -99,6 +99,7 @@ import { MODEL_FAVORITES_GET } from '@cindy/device-link';
 import {
   MODEL_DISPLAY_NAME_STORAGE_PREFIX,
   flushModelDisplayNameCache,
+  readCachedModelDisplayName,
   setModelDisplayNameCacheOwner,
 } from '@/state/modelDisplayNameCache';
 
@@ -138,14 +139,14 @@ function renderRemoteAgentPicker(onRelocate: (selection: RemoteAgentRelocation) 
   );
 }
 
-function renderRemoteDevicePicker(deviceId = 'cloud-device') {
+function renderRemoteDevicePicker(deviceId = 'cloud-device', providerId = 'cloud-provider') {
   return render(
     <ModelSelector purpose="chat" remoteAgent={undefined}
       modelId="cloud-model"
       effort="medium"
       vendorKey="cc"
       deviceId={deviceId}
-      currentProviderId="cloud-provider"
+      currentProviderId={providerId}
       onModelChange={vi.fn()}
       onEffortChange={vi.fn()}
       onProviderChange={vi.fn()}
@@ -209,6 +210,24 @@ afterEach(() => {
 });
 
 describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通任务同一套)', () => {
+  it('不把远端能力目录的回退名写到未提供该模型的显式来源', async () => {
+    setModelDisplayNameCacheOwner('owner-1');
+    fixtures.cloudOnline = true;
+    const defaultInvoke = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) =>
+      deviceId === 'cloud-device' && channel === 'maker:provider:list'
+        ? { providers: [...fixtures.localProviders, ...fixtures.cloudProviders] }
+        : defaultInvoke(deviceId, channel),
+    );
+
+    renderRemoteDevicePicker('cloud-device', 'task-provider');
+    await waitFor(() => expect(screen.getByRole('button').textContent).toContain('Cloud model'));
+    await flushModelDisplayNameCache();
+    expect(readCachedModelDisplayName({
+      deviceId: 'cloud-device', providerId: 'task-provider', agentKind: 'claude-code', modelId: 'cloud-model',
+    })).toBeUndefined();
+  });
+
   it('云端目录超时后显示错误与重试；点本机供应商格选本机模型，切换 IPC 带 agentDeviceId=null', async () => {
     const relocate = vi.fn(async (selection) => {
       await makerApiForDevice('task-device').switchSessionAgent(
