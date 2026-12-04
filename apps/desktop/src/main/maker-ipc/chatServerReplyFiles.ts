@@ -158,9 +158,13 @@ function isMissingPath(error: unknown): boolean {
 }
 
 // For missing descendants, the nearest existing ancestor must still resolve in scope.
-async function verifyUnavailablePath(source: string, root: string) {
+function withinCanonicalRoot(root: string, target: string): boolean {
+  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+async function verifyUnavailablePath(source: string, root: string, within = isPathWithin) {
   let entry = source;
-  while (isPathWithin(root, entry)) {
+  while (within(root, entry)) {
     try {
       const stat = await fs.lstat(entry);
       if (entry === source && stat.isSymbolicLink()) throw unavailable();
@@ -169,18 +173,19 @@ async function verifyUnavailablePath(source: string, root: string) {
       entry = path.dirname(entry);
       continue;
     }
-    if (!isPathWithin(root, await fs.realpath(entry))) throw unavailable();
+    if (!within(root, await fs.realpath(entry))) throw unavailable();
     return;
   }
   throw unavailable();
 }
 
 /** One descriptor, bounded reads and inode checks keep a symlink swap from exporting another file. */
-export async function readReplyFile(source: string, root: string, assertCurrent: () => void, maxBytes = MAX_BYTES): Promise<Buffer> {
+export async function readReplyFile(source: string, root: string, assertCurrent: () => void, relativeImage = false): Promise<Buffer> {
+  const within = relativeImage ? withinCanonicalRoot : isPathWithin;
   assertCurrent();
-  if (!isPathWithin(root, source)) throw unavailable();
+  if (!within(root, source)) throw unavailable();
   const real = await fs.realpath(source);
-  if (!isPathWithin(root, real)) throw unavailable();
+  if (!within(root, real)) throw unavailable();
   const expected = await fs.stat(real, { bigint: true });
   // A hard link can point to an inode also named outside this task directory.
   // realpath cannot prove that all of its other names are in scope.
@@ -190,7 +195,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   try {
     const before = await handle.stat({ bigint: true });
     const checked = await fs.realpath(source);
-    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(maxBytes)) throw unavailable();
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(relativeImage ? TASK_IMAGE_MAX_BYTES : MAX_BYTES)) throw unavailable();
     if (before.ino === 0n || expected.ino !== before.ino || expected.dev !== before.dev || checked !== real) throw unavailable();
     assertCurrent();
     if (before.size === 0n) throw new ReplyFileUnavailable();
@@ -222,7 +227,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
 
 /** Files stay outside the media store; the existing group uploader receives authorized bytes. */
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string) {
+  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string | null) {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId) {
@@ -236,14 +241,16 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
   const parsed = replyFileLinks(markdown);
-  const relativeImages = originalWorkingDir ? taskImageReferences(parsed.text).flatMap(ref => {
+  const references = originalWorkingDir !== undefined ? taskImageReferences(parsed.text).flatMap(ref => {
     const name = safeDecodeHrefForLookup(ref.url);
     if (!name || /[:?#\0]/.test(name) || /^[\\/]/.test(name) || !/\.(?:jpe?g|png)$/i.test(name)) return [];
-    if (process.platform === 'win32' && name.split(/[\\/]/).some(part =>
+    if (originalWorkingDir && process.platform === 'win32' && name.split(/[\\/]/).some(part =>
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:[ .]|$)/i.test(part))) throw unavailable();
     return [{ url: ref.url, outputStart: ref.start, mime: /\.png$/i.test(name) ? 'image/png' : 'image/jpeg' }];
   }) : [];
-  if (!parsed.links.length && !relativeImages.length) return { text, attachments: [] as ChatUploadAttachment[] };
+  const handledImages = references.length ? { relativeImageUrls: [...new Set(references.map(ref => ref.url))] } : {};
+  const relativeImages = originalWorkingDir ? references : [];
+  if (!parsed.links.length && !relativeImages.length) return { text, attachments: [] as ChatUploadAttachment[], ...handledImages };
   if (!snapshot) throw unavailable();
   const assertCurrent = () => {
     assertExecution();
@@ -282,11 +289,20 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   const imagesByUrl = new Map(relativeImages.map(image => [image.url, image.mime]));
   // Classify image previews first even when an earlier download link names the same inode.
   for (const link of [...relativeImages, ...parsed.links]) {
-    const source = localPath(link.url, scope.workingDir!);
+    const imageMime = imagesByUrl.get(link.url);
+    const within = imageMime ? withinCanonicalRoot : isPathWithin;
+    const source = localPath(link.url, imageMime ? root : scope.workingDir!);
     // /tmp can alias /private/tmp; normalize the trusted workdir prefix without following the file.
     const lexicalRoot = path.resolve(scope.workingDir!);
     let canonicalSource: string;
-    if (!isPathWithin(lexicalRoot, source) && !isPathWithin(root, source)) {
+    if (imageMime) {
+      if (!within(root, source)) {
+        if (!omitOutsideWorkingDir) throw unavailable();
+        omittedFiles++;
+        continue;
+      }
+      canonicalSource = source;
+    } else if (!isPathWithin(lexicalRoot, source) && !isPathWithin(root, source)) {
       // Case aliases depend on the actual volume. Only an existing canonical
       // target within this task can override the lexical precheck.
       if (!isPathWithin(lexicalRoot.toLowerCase(), source.toLowerCase())
@@ -322,7 +338,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     }
     assertCurrent();
     if (omitOutsideWorkingDir && unusable) {
-      await verifyUnavailablePath(canonicalSource, root);
+      await verifyUnavailablePath(canonicalSource, root, within);
       assertCurrent();
       unavailableFiles++;
       continue;
@@ -333,7 +349,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       try { candidate = await fs.realpath(canonicalSource); }
       catch (error) {
         if (omitOutsideWorkingDir && singleFile && isMissingPath(error)) {
-          await verifyUnavailablePath(canonicalSource, root);
+          await verifyUnavailablePath(canonicalSource, root, within);
           assertCurrent();
           unavailableFiles++;
           continue;
@@ -341,7 +357,8 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       }
     }
     assertCurrent();
-    if (symbolic && candidate && isPathWithin(root, candidate)) {
+    if (imageMime && candidate && !within(root, candidate)) throw unavailable();
+    if (symbolic && candidate && within(root, candidate)) {
       // Both existing readers accept in-root symlinks. Reconcile only a real,
       // ordinary single-link target; an escape or hard link must retain its reader.
       const target = await fs.lstat(candidate, { bigint: true }).catch(() => undefined);
@@ -354,14 +371,13 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       previous.sourceOffset = Math.min(previous.sourceOffset!, link.outputStart);
       continue;
     }
-    const realSource = singleFile && candidate && isPathWithin(root, candidate) ? candidate : undefined;
+    const realSource = singleFile && candidate && within(root, candidate) ? candidate : undefined;
     // Only potential rendered-image aliases defer counting to the validated
     // image merger. Independent files still fail at the existing limit here.
     if (!realSource || !imageSources.has(realSource)) {
       if (fileCount >= BOT_GROUP_ATTACHMENTS_MAX) throw unavailable();
       fileCount++;
     }
-    const imageMime = imagesByUrl.get(link.url);
     let digest: string | undefined;
     const attachment: ChatUploadAttachment = { id: canonicalSource, sourceOffset: link.outputStart, name: path.basename(source), category: imageMime ? 'image' : 'file',
       sourceUrl: link.url, omitIfUnavailable: omitOutsideWorkingDir && !symbolic && !!realSource,
@@ -372,10 +388,10 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
         const current = await readSession();
         if (current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt
           || await fs.realpath(current.workingDir!) !== root) throw unavailable();
-        const bytes = await readReplyFile(canonicalSource, root, assertCurrent, imageMime ? TASK_IMAGE_MAX_BYTES : MAX_BYTES).catch(async error => {
+        const bytes = await readReplyFile(canonicalSource, root, assertCurrent, !!imageMime).catch(async error => {
           if (!omitOutsideWorkingDir || symbolic || !realSource) throw error;
           if (!(error instanceof ReplyFileUnavailable) && !isMissingPath(error)) throw error;
-          await verifyUnavailablePath(canonicalSource, root);
+          await verifyUnavailablePath(canonicalSource, root, within);
           assertCurrent();
           throw new ReplyFileUnavailable();
         });
@@ -388,6 +404,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     attachments.push(attachment);
     seen.set(identity, attachment);
   }
-  return { text: parsed.text, attachments, ...(relativeImages.length && { relativeImageUrls: [...imagesByUrl.keys()] }),
+  return { text: parsed.text, attachments, ...handledImages,
     ...(omittedFiles ? { omittedFiles } : {}), ...(unavailableFiles ? { unavailableFiles } : {}) };
 }
