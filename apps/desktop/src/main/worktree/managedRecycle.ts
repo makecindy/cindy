@@ -15,7 +15,7 @@ import {
 } from './contentSnapshot';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
-import { buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
+import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
 import {
@@ -451,7 +451,11 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         await writeRecycleRecord(record);
       }
       try {
-        await gitExec(removeArgs, meta.baseRepo);
+        if (useMultiboxForRemove) {
+          await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
+        } else {
+          await gitExec(removeArgs, meta.baseRepo);
+        }
       } catch {
         if (await directoryIdentity(meta.path) !== identity) return defer('remove-unconfirmed');
         if (!(await canRemove())) return defer('referenced-before-fallback');

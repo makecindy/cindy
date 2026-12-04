@@ -447,6 +447,21 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(inherited.CINDY_GHOST_ID).toBe('parent');
   });
 
+  // Regression (#15390): Desktop snapshots process.env into a plain object before calling this
+  // helper, so Windows' original `Path` spelling must still satisfy the canonical `PATH` entry.
+  // POSIX keeps exact matching: a stray `Path` is not `PATH`.
+  it('keeps Windows environment entries whose inherited key casing differs', () => {
+    const inherited = { Path: 'C:\\Windows\\System32;C:\\Windows', SystemRoot: 'C:\\Windows',
+      Windir: 'C:\\Windows', userprofile: 'C:\\Users\\probe' };
+    expect(pluginNodeEnvironment('demo', inherited, false, 'win32')).toEqual({
+      PATH: inherited.Path, SystemRoot: inherited.SystemRoot, WINDIR: inherited.Windir,
+      USERPROFILE: inherited.userprofile, CINDY_GHOST_ID: 'demo' });
+    // POSIX keeps exact matching: `Path`/`Windir`/`userprofile` must not satisfy the
+    // uppercase entries, and only the exact `SystemRoot` spelling survives.
+    expect(pluginNodeEnvironment('demo', inherited, false, 'linux')).toEqual({
+      SystemRoot: inherited.SystemRoot, CINDY_GHOST_ID: 'demo' });
+  });
+
   it.each([{ childArgs: undefined }, { childArgs: ['probe-child'] }])('passes the complete environment to the utility process: %j', ({ childArgs }) => {
     vi.stubEnv('NODE_OPTIONS', '--require synthetic-preload.cjs');
     vi.stubEnv('HTTPS_PROXY', 'http://probe:synthetic-pass@127.0.0.1:8080');
