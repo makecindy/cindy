@@ -8,7 +8,7 @@ import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
-import type { ViewInstance, TextInputInstance, ScrollViewInstance } from 'react-native';
+import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
 import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
@@ -139,6 +139,7 @@ import {
   MessageCircle,
   Mic,
   Plus,
+  RotateCcw,
   Settings,
   Sparkles,
   Target,
@@ -489,6 +490,14 @@ import {
   type NewSessionWorktreeSettledBranchSnapshot,
   type NewSessionWorktreeSettledSnapshot,
 } from '@/session/newSessionWorktree';
+import { useMobileBranchSync } from '@/session/useMobileBranchSync';
+import { useMobileCheckout } from '@/session/useMobileCheckout';
+import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
+import { WorktreeCheckoutConflictSheet } from '@/session/WorktreeCheckoutConflictSheet';
+import {
+  mergeRecentWorkspaceOptions,
+  removeRemoteRecentWorkdir,
+} from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
@@ -533,6 +542,7 @@ function flatModelsForUnsupportedHost(
 interface WorktreeBranchListSnapshot {
   target: { deviceId: string; workingDir: string };
   branches: string[];
+  remoteDefaultBranch?: string;
   loading: boolean;
   failed: boolean;
 }
@@ -673,7 +683,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const maker = useMobileMakerTransport(selectedDeviceId);
   const sessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
-  const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
+  const projectInfoSnapshots = useProjectInfoSnapshots();
+  const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
   // 项目候选 = 会话推导的最近项 + 被控端登记的项目目录(按项目目录去重)。
@@ -706,9 +717,59 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }),
     [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
+  // 复用同一份登记目录结果补齐 removable / exists:false 缺失目录清理与移除过滤，
+  // 避免重复发第二份 local-db:recent-workdirs:list。
+  const recentWorkspaces = useMemo(
+    () => mergeRecentWorkspaceOptions({
+      sessionWorkspaces: projectOptions,
+      hostRecentWorkdirs: registeredProjects.allRows,
+      hostAuthoritative: registeredProjects.authoritative,
+      deviceId: selectedDeviceId,
+      projectAliases: projectInfoSnapshots,
+      limit: Number.POSITIVE_INFINITY,
+    }),
+    [
+      projectInfoSnapshots,
+      projectOptions,
+      registeredProjects.allRows,
+      registeredProjects.authoritative,
+      selectedDeviceId,
+    ],
+  );
+  // 初始工作区与快捷项只取目录仍存在的候选，不把缺失目录（exists === false）自动选成 cwd。
+  const initialWorkspaceCandidates = useMemo(
+    () => recentWorkspaces.filter((item) => item.exists !== false),
+    [recentWorkspaces],
+  );
   // 完整项目清单不被快捷项的 6 条上限截断;快捷选择另取前 6 条。
-  const recentWorkspaces = projectOptions;
-  const workspaceQuickPicks = recentWorkspaces.slice(0, 6);
+  const workspaceQuickPicks = useMemo(
+    () => initialWorkspaceCandidates.slice(0, 6),
+    [initialWorkspaceCandidates],
+  );
+  const handleRemoveRecentWorkspace = useCallback((path: string) => {
+    if (!selectedDeviceId) return;
+    const name = recentWorkspaces.find((item) => item.workingDir === path)?.title ?? path;
+    Alert.alert(
+      t('session.new.removeRecentDirTitle'),
+      t('session.new.removeRecentDirConfirm', { name }),
+      [
+        { text: t('shared.cancel'), style: 'cancel' },
+        {
+          text: t('session.new.removeRecentDirAction'),
+          style: 'destructive',
+          onPress: () => {
+            void removeRemoteRecentWorkdir(invoke, selectedDeviceId, path).then((res) => {
+              if (res.ok) {
+                registeredProjects.removeLocalRow(path);
+              } else {
+                Alert.alert(t('session.new.removeRecentDirFailed'));
+              }
+            });
+          },
+        },
+      ],
+    );
+  }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -987,6 +1048,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [worktreeBranchList, setWorktreeBranchList] =
     useState<WorktreeBranchListSnapshot | null>(null);
   const [worktreeBranchSheetOpen, setWorktreeBranchSheetOpen] = useState(false);
+  const [pendingCheckoutHandoff, setPendingCheckoutHandoff] = useState(false);
+  const pendingCheckoutBranchRef = useRef<{ branch: string; deviceId: string; baseRepo: string } | null>(null);
+  const mainCheckoutBusyRef = useRef(false);
   const [worktreeBranchSheetSnap, setWorktreeBranchSheetSnap] =
     useState<ContextSheetSnap>('half');
   const [worktreeBranchPreferenceSavingKey, setWorktreeBranchPreferenceSavingKey] =
@@ -1727,6 +1791,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && worktreeProbe.target.workingDir.trim() === worktreeTarget.workingDir.trim()
     ? worktreeProbe.supportsRecoveryKeyDiscard
     : undefined;
+  const worktreeHostSupportsCheckout = Boolean(
+    worktreeProbe
+    && worktreeProbe.target.deviceId === worktreeTarget.deviceId
+    && worktreeProbe.target.workingDir.trim() === worktreeTarget.workingDir.trim()
+    && worktreeProbe.supportsCheckout === true,
+  );
   const worktreeBranchBaseRepo = worktreeEligibility.status === 'eligible'
     ? worktreeEligibility.baseRepo
     : '';
@@ -1846,18 +1916,78 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     settled: worktreeSettled?.eligibility ?? null,
     enabled: worktreeEnabled,
   });
-  // 分支区与 checkbox 是两条独立轴：OFF 时也可先选源分支；保存 checkbox 偏好在途
-  // 同样不影响只读的分支枚举。只有目标尚不具备 worktree 资格或创建在途时禁用。
-  const worktreeBranchDisabled = creating
-    || worktreeBranchPreferenceSaving
-    || worktreeEligibility.status !== 'eligible'
-    || (!worktreeBranchPreferenceReady && !worktreeBranchPreferenceError);
-  const worktreeBranchSheetVisible = worktreeBranchSheetOpen
-    && worktreeEligibility.status === 'eligible'
-    && worktreeBranchListMatchesTarget;
   // 2026-09-11: show this draft's explicit choice, otherwise the last host mirror.
   // Eligibility failures still cannot silently downgrade an enabled worktree.
   const worktreeChecked = worktreeEnabled;
+  const worktreeBranchSheetOpenRef = useRef(worktreeBranchSheetOpen);
+  worktreeBranchSheetOpenRef.current = worktreeBranchSheetOpen;
+  const loadWorktreeBranchesRef = useRef<(force?: boolean) => void>(() => {});
+  // Update the probed branch in-place without re-entering `probing`: resetting
+  // `worktreeEligibility` would clear `baseRepo`, wipe checkout notice/undo state,
+  // and trigger redundant `detect-cwd` + `checkout:status` round-trips.
+  const handleCheckoutBranchSwitched = useCallback((branch: string) => {
+    const nextBranch = branch.trim();
+    if (!nextBranch) return;
+    if (worktreeBranchSheetOpenRef.current) {
+      loadWorktreeBranchesRef.current(true);
+    } else {
+      setWorktreeBranchList(null);
+    }
+    setWorktreeProbe((prev) => {
+      if (!prev || prev.eligibility.status !== 'eligible' || prev.eligibility.sourceBranch === nextBranch) {
+        return prev;
+      }
+      const nextEligibility: NewSessionWorktreeEligibility = {
+        ...prev.eligibility,
+        sourceBranch: nextBranch,
+      };
+      worktreeEligibilityRef.current = nextEligibility;
+      return { ...prev, eligibility: nextEligibility };
+    });
+  }, []);
+  const worktreeCheckout = useMobileCheckout({
+    invoke,
+    deviceId: selectedDeviceId,
+    baseRepo: worktreeBranchBaseRepo || null,
+    supported: worktreeHostSupportsCheckout && worktreeEligibility.status === 'eligible',
+    autoRefresh: false,
+    onBranchSwitched: handleCheckoutBranchSwitched,
+  });
+  const branchSelectsWorktreeSource = worktreeChecked || !worktreeHostSupportsCheckout;
+  const mainCheckoutBusy = !worktreeChecked && (worktreeCheckout.busy || pendingCheckoutHandoff);
+  mainCheckoutBusyRef.current = mainCheckoutBusy;
+  const worktreeToggleEffectiveDisabled = worktreeToggleDisabled || mainCheckoutBusy;
+  const actualRepoBranch = worktreeCheckout.status
+    ? worktreeCheckout.status.current === worktreeCheckout.status.head
+      ? 'HEAD'
+      : worktreeCheckout.status.current
+    : worktreeEligibility.status === 'eligible'
+      ? worktreeEligibility.sourceBranch
+      : worktreeSourceBranch;
+  const displayedWorktreeBranch = branchSelectsWorktreeSource
+    ? displayWorktreeSourceBranch
+    : actualRepoBranch;
+  // 分支区与 checkbox 是两条独立轴：OFF 且宿主支持 checkout 时可切主仓分支；ON 或旧宿主选 worktree 源分支。
+  const worktreeBranchDisabled = creating
+    || worktreeCheckout.busy
+    || pendingCheckoutHandoff
+    || worktreeBranchPreferenceSaving
+    || worktreeEligibility.status !== 'eligible'
+    || (branchSelectsWorktreeSource && !worktreeBranchPreferenceReady && !worktreeBranchPreferenceError);
+  const worktreeBranchSheetVisible = worktreeBranchSheetOpen
+    && worktreeEligibility.status === 'eligible'
+    && worktreeBranchListMatchesTarget;
+  const syncableWorktreeBranch = displayedWorktreeBranch && displayedWorktreeBranch !== 'HEAD'
+    ? displayedWorktreeBranch
+    : '';
+  const worktreeBranchSync = useMobileBranchSync({
+    invoke,
+    deviceId: selectedDeviceId,
+    baseRepo: worktreeBranchBaseRepo || null,
+    branch: syncableWorktreeBranch,
+    enabled: worktreeBranchSheetVisible && Boolean(worktreeBranchBaseRepo) && Boolean(syncableWorktreeBranch),
+    connectionEpoch: worktreeTarget.probeGeneration,
+  });
 
   const settleRenderedWorktreeBranchTransaction = useCallback((
     key: string,
@@ -1944,7 +2074,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && !creationPending
     && !creating
     && !voiceIsProcessing
-    && !worktreeCreateBlocked;
+    && !worktreeCreateBlocked
+    && !mainCheckoutBusy;
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   // 停止后 150ms 内保持录音胶囊(仍禁止操作),超过才换处理转圈:快速收尾不闪转圈。
   const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState);
@@ -2075,7 +2206,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [atResources, composerTrigger],
   );
   const visibleBrowseEntries = useMemo(
-    () => filterRemoteDirectoryEntries(browseEntries, showHiddenDirectories),
+    () => filterRemoteDirectoryEntries(
+      browseEntries.filter((entry) => entry.kind !== 'file'),
+      showHiddenDirectories,
+    ),
     [browseEntries, showHiddenDirectories],
   );
 
@@ -3104,6 +3238,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           target,
           eligibility,
           supportsRecoveryKeyDiscard: result.supportsRecoveryKeyDiscard === true,
+          supportsCheckout: result.supportsCheckout === true,
         });
       })
       .catch((err: unknown) => {
@@ -3155,6 +3290,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorktreeBranchPreferenceSavingKey(null);
     setWorktreeBranchPreferenceErrorKey(null);
     setWorktreeBranchCompatibilitySelection(null);
+    pendingCheckoutBranchRef.current = null;
+    setPendingCheckoutHandoff(false);
     setWorktreeBranchSheetOpen(false);
     setWorktreeBranchList(null);
   }, [selectedDeviceId, draft.workspaceKind, draft.workingDir]);
@@ -3394,7 +3531,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             .map((branch) => branch.trim())
             .filter(Boolean),
         ));
-        setWorktreeBranchList({ target, branches, loading: false, failed: false });
+        const remoteDefaultBranch =
+          typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
+            ? result.remoteDefaultBranch.trim()
+            : undefined;
+        setWorktreeBranchList({
+          target,
+          branches,
+          remoteDefaultBranch,
+          loading: false,
+          failed: false,
+        });
       })
       .catch(() => {
         const latestTarget = worktreeBranchTargetRef.current;
@@ -3414,9 +3561,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchList,
     worktreeEligibility,
   ]);
+  loadWorktreeBranchesRef.current = loadWorktreeBranches;
 
   const openWorktreeBranchPicker = useCallback(() => {
     if (creatingRef.current || worktreeBranchDisabled) return;
+    pendingCheckoutBranchRef.current = null;
+    setPendingCheckoutHandoff(false);
     setDevicePickerOpen(false);
     setWorkspacePickerOpen(false);
     setAgentPickerOpen(false);
@@ -3427,7 +3577,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorktreeBranchSheetSnap('half');
     setWorktreeBranchSheetOpen(true);
     loadWorktreeBranches(false);
-  }, [loadWorktreeBranches, worktreeBranchDisabled]);
+    void worktreeBranchSync.refresh();
+    if (!worktreeChecked && worktreeHostSupportsCheckout) {
+      void worktreeCheckout.refresh();
+    }
+  }, [
+    loadWorktreeBranches,
+    worktreeBranchDisabled,
+    worktreeBranchSync,
+    worktreeChecked,
+    worktreeCheckout,
+    worktreeHostSupportsCheckout,
+  ]);
 
   const selectWorktreeSourceBranch = useCallback((sourceBranch: string) => {
     if (
@@ -4456,7 +4617,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     preferredDefaultDevice,
     initialWorkingDir,
     initialWorkspaceKeyRef,
-    recentWorkspaces,
+    recentWorkspaces: initialWorkspaceCandidates,
     registeredProjectsSettled: registeredProjects.settled,
     explicitSelectionOpen,
     newSessionPreferences,
@@ -4709,6 +4870,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (leaveForeignOutboxRecovery()) return;
     if (
       creatingRef.current
+      || mainCheckoutBusyRef.current
       || voicePermissionRequestInFlightRef.current
       || voiceStartupInFlightRef.current
       || voiceStopInFlightRef.current
@@ -5463,7 +5625,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 不重放写入、不重复创建；成功交接后保留创建锁直到页面卸载。
   const createGoalSession = useCallback(async (input: { objective: string; limits?: MobileGoalLimitsInput }) => {
     if (leaveForeignOutboxRecovery()) return;
-    if (creatingRef.current || goalBusy) return;
+    if (creatingRef.current || goalBusy || mainCheckoutBusyRef.current) return;
     // 与 create() 同一道门:模型仍在等这台电脑的数据时不创建(目标表单此时也是禁用的)。
     if (runtimePendingRef.current) return;
     if (!selectedDeviceId) {
@@ -6292,7 +6454,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       await createMessageSession();
       return;
     }
-    if (creatingRef.current || voiceIsBusy) return;
+    if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
     if (attachmentsRef.current.length > 0 || pendingUploads.length > 0) {
       setError(t('session.screen.goalCommandAttachments'));
       return;
@@ -6504,12 +6666,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         ]}
                       />
                       <Pressable
-                        accessibilityLabel={t('session.new.selectWorktreeBranchA11y', {
-                          branch: displayWorktreeSourceBranch,
-                        })}
+                        accessibilityLabel={
+                          branchSelectsWorktreeSource
+                            ? t('session.new.selectWorktreeBranchA11y', {
+                                branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
+                              })
+                            : `${t('session.checkout.switchBranchTitle')}, ${displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}`
+                        }
                         accessibilityRole="button"
                         accessibilityState={{
-                          busy: worktreeBranchPreferenceSaving || undefined,
+                          busy: Boolean(worktreeBranchPreferenceSaving || mainCheckoutBusy),
                           disabled: worktreeBranchDisabled || undefined,
                           expanded: worktreeBranchSheetVisible || undefined,
                         }}
@@ -6528,9 +6694,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                           strokeWidth={iconStroke.regular}
                         />
                         <Text style={styles.worktreeBranchLabel} numberOfLines={1}>
-                          {displayWorktreeSourceBranch}
+                          {displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}
                         </Text>
-                        {!worktreeBranchDisabled ? (
+                        {worktreeCheckout.busy || pendingCheckoutHandoff ? (
+                          <ActivityIndicator color={colors.textTertiary} size="small" />
+                        ) : !worktreeBranchDisabled ? (
                           <ChevronDown
                             color={colors.textTertiary}
                             size={iconSize.xs}
@@ -6544,14 +6712,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                         accessibilityRole="checkbox"
                         accessibilityState={{
                           checked: worktreeChecked,
-                          disabled: worktreeToggleDisabled || undefined,
+                          disabled: worktreeToggleEffectiveDisabled || undefined,
                         }}
-                        disabled={worktreeToggleDisabled}
+                        disabled={worktreeToggleEffectiveDisabled}
                         onPress={toggleWorktree}
                         style={({ pressed }) => [
                           styles.worktreeToggleRow,
                           pressed && styles.pressed,
-                          worktreeToggleDisabled && styles.disabled,
+                          worktreeToggleEffectiveDisabled && styles.disabled,
                         ]}
                         testID="newSession.worktreeToggle"
                       >
@@ -6573,6 +6741,64 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     <Text style={styles.worktreeCaption} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
                     </Text>
+                  ) : null}
+                  {!worktreeChecked && worktreeCheckout.errorMessage ? (
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      style={styles.worktreeCheckoutErrorCaption}
+                      testID="newSession.checkoutErrorCaption"
+                    >
+                      {worktreeCheckout.errorMessage}
+                    </Text>
+                  ) : !worktreeChecked && worktreeCheckout.notice ? (
+                    <View style={styles.worktreeCheckoutNoticeCard} testID="newSession.checkoutNoticeRow">
+                      <View style={styles.worktreeCheckoutNoticeTop}>
+                        <Text
+                          accessibilityLiveRegion="polite"
+                          style={styles.worktreeCheckoutNoticeText}
+                        >
+                          {worktreeCheckout.notice.message}
+                        </Text>
+                        <Pressable
+                          accessibilityLabel={t('session.tail.dismissNotice')}
+                          accessibilityRole="button"
+                          hitSlop={10}
+                          onPress={worktreeCheckout.dismissNotice}
+                          style={({ pressed }) => [styles.worktreeCheckoutDismissBtn, pressed && styles.pressed]}
+                          testID="newSession.checkoutNoticeDismiss"
+                        >
+                          <X color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                        </Pressable>
+                      </View>
+                      {worktreeCheckout.notice.undoReceiptId ? (
+                        <View style={styles.worktreeCheckoutNoticeActions}>
+                          <Pressable
+                            accessibilityLabel={t('session.checkout.undo')}
+                            accessibilityRole="button"
+                            accessibilityState={{
+                              disabled: worktreeCheckout.busy || undefined,
+                              busy: Boolean(worktreeCheckout.busy),
+                            }}
+                            disabled={worktreeCheckout.busy}
+                            hitSlop={8}
+                            onPress={() => void worktreeCheckout.undo(worktreeCheckout.notice!.undoReceiptId!)}
+                            style={({ pressed }) => [
+                              styles.worktreeCheckoutUndoBtn,
+                              worktreeCheckout.busy && styles.disabled,
+                              pressed && styles.pressed,
+                            ]}
+                            testID="newSession.checkoutNoticeUndo"
+                          >
+                            {worktreeCheckout.busy ? (
+                              <ActivityIndicator color={colors.textPrimary} size="small" />
+                            ) : (
+                              <RotateCcw color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                            )}
+                            <Text style={styles.worktreeCheckoutUndoText}>{t('session.checkout.undo')}</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                    </View>
                   ) : null}
                 </View>
               ) : (
@@ -7138,7 +7364,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ) : (
           <ContextSheetGoalCreateForm
             busy={goalBusy}
-            disabled={worktreeCreateBlocked || creationPending}
+            disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
               ? goalPendingHint
               : worktreeCreateBlocked && worktreeControlCaptionKey
@@ -7185,6 +7411,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               (device) => device.deviceId === id); if (option && !deviceSelectorDisabled) selectDevice(option); }}
         onDialogue={selectDialogueWorkspace}
         onProject={selectRecentProject}
+        onRemoveWorkspace={handleRemoveRecentWorkspace}
         browseLabel={t('settings.projectInfo.createTitle')}
         onBrowse={() => { if ((projectInfo?.settingsVersion ?? 0) >= 6) { createProjectPending.current = true; setWorkspacePickerOpen(false); } else openProjectBrowse(); }}
         onClosed={() => {
@@ -7198,55 +7425,79 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onShowHidden={setShowHiddenDirectories}
       />
       ) : null}
-      <SheetModal
-        backdropTestID="newSession.worktreeBranchSheet.backdrop"
-        nativePresentation
-        onBackdropPress={() => setWorktreeBranchSheetOpen(false)}
-        onRequestClose={() => setWorktreeBranchSheetOpen(false)}
+      <WorktreeBranchSheet
         visible={worktreeBranchSheetVisible}
-      >
-        <SheetSurface
-          bottomInset={safeAreaInsets.bottom}
-          heights={permissionSheetHeights}
-          onClose={() => setWorktreeBranchSheetOpen(false)}
-          onSnapChange={setWorktreeBranchSheetSnap}
-          snap={worktreeBranchSheetSnap}
-          testID="newSession.worktreeBranchSheet"
-          title={t('session.new.worktreeSourceBranch')}
-        >
-          {worktreeBranchList?.loading ? (
-            <View style={styles.worktreeBranchStatusRow}>
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-              <Text style={styles.worktreeBranchStatusText}>
-                {t('session.new.worktreeBranchesLoading')}
-              </Text>
-            </View>
-          ) : worktreeBranchList?.failed || worktreeBranchOptions.length === 0 ? (
-            <Pressable
-              accessibilityLabel={t('session.new.worktreeBranchesRetry')}
-              accessibilityRole="button"
-              onPress={() => loadWorktreeBranches(true)}
-              style={({ pressed }) => [
-                styles.worktreeBranchStatusRow,
-                pressed && styles.pressed,
-              ]}
-              testID="newSession.worktreeBranchSheet.retry"
-            >
-              <Text style={styles.worktreeBranchStatusText}>
-                {t('session.new.worktreeBranchesRetry')}
-              </Text>
-            </Pressable>
-          ) : (
-            <MobileChoicePickerList
-              activeId={displayWorktreeSourceBranch}
-              disabled={creating}
-              onSelect={selectWorktreeSourceBranch}
-              options={worktreeBranchOptions}
-              testID="newSession.worktreeBranchSheet.option"
-            />
-          )}
-        </SheetSurface>
-      </SheetModal>
+        onClose={() => setWorktreeBranchSheetOpen(false)}
+        onClosed={() => {
+          const pending = pendingCheckoutBranchRef.current;
+          pendingCheckoutBranchRef.current = null;
+          setPendingCheckoutHandoff(false);
+          if (
+            pending
+            && !creatingRef.current
+            && !worktreeChecked
+            && worktreeHostSupportsCheckout
+            && pending.deviceId === selectedDeviceId
+            && pending.baseRepo === worktreeBranchBaseRepo
+          ) {
+            void worktreeCheckout.pick(pending.branch);
+          }
+        }}
+        heights={permissionSheetHeights}
+        snap={worktreeBranchSheetSnap}
+        onSnapChange={setWorktreeBranchSheetSnap}
+        bottomInset={safeAreaInsets.bottom}
+        worktreeEnabled={worktreeChecked}
+        supportsCheckout={worktreeHostSupportsCheckout}
+        activeBranch={displayedWorktreeBranch}
+        remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
+        branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
+        loading={Boolean(worktreeBranchList?.loading)}
+        failed={Boolean(worktreeBranchList?.failed)}
+        disabled={creating || pendingCheckoutHandoff}
+        canUseWorktree={!worktreeToggleEffectiveDisabled && !worktreeChecked && !worktreeCheckout.busy}
+        sync={worktreeBranchSync}
+        checkout={worktreeCheckout}
+        onRetryBranches={() => loadWorktreeBranches(true)}
+        onSelectBranch={(branch) => {
+          if (worktreeChecked || !worktreeHostSupportsCheckout) {
+            selectWorktreeSourceBranch(branch);
+            return;
+          }
+          if (branch === displayedWorktreeBranch) {
+            setWorktreeBranchSheetOpen(false);
+            return;
+          }
+          // Wait for the native branch sheet to finish dismissing before triggering checkout,
+          // so iOS UIKit never drops a follow-up conflict BottomSheet presentation.
+          if (selectedDeviceId && worktreeBranchBaseRepo) {
+            pendingCheckoutBranchRef.current = {
+              branch,
+              deviceId: selectedDeviceId,
+              baseRepo: worktreeBranchBaseRepo,
+            };
+            setPendingCheckoutHandoff(true);
+          }
+          setWorktreeBranchSheetOpen(false);
+        }}
+        onUseWorktree={() => {
+          if (!worktreeChecked) toggleWorktree();
+          worktreeCheckout.usedWorktree();
+        }}
+      />
+      <WorktreeCheckoutConflictSheet
+        checkout={worktreeCheckout}
+        heights={permissionSheetHeights}
+        bottomInset={safeAreaInsets.bottom}
+        onUseWorktree={
+          !worktreeToggleDisabled && !worktreeChecked
+            ? (branch) => {
+                if (branch) selectWorktreeSourceBranch(branch);
+                toggleWorktree();
+              }
+            : undefined
+        }
+      />
       <ModelPickerSheet
         unified={{
           scope: JSON.stringify([auth.user?.id, selectedDeviceId]),
@@ -7840,6 +8091,55 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginLeft: spacing.sm,
+  },
+  worktreeCheckoutErrorCaption: {
+    color: colors.errorText,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    marginLeft: spacing.sm,
+  },
+  worktreeCheckoutNoticeCard: {
+    gap: spacing.xs,
+    marginLeft: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  worktreeCheckoutNoticeTop: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  worktreeCheckoutNoticeActions: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+  },
+  worktreeCheckoutNoticeText: {
+    color: colors.textSecondary,
+    flex: 1,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  worktreeCheckoutUndoBtn: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeCheckoutUndoText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  worktreeCheckoutDismissBtn: {
+    alignItems: 'center',
+    height: 28,
+    justifyContent: 'center',
+    width: 28,
   },
   worktreeBranchStatusRow: {
     alignItems: 'center',

@@ -20,6 +20,10 @@ import { t } from '../i18n.desktop.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import {
+  clearLocalCapacityTurnInFlight,
+  markLocalCapacityTurnInFlight,
+} from '../usage/subscriptionCapacityQuota.js';
+import {
   backgroundTurnPredatesSessionClear,
   noteAgentMeta,
   noteTurnStarted,
@@ -54,6 +58,7 @@ import {
   InterruptedTurnAutoResumeGuard,
 } from './interruptedTurnAutoResume.js';
 import type { UsageLimitAutoResume } from './usageLimitAutoResume.js';
+import type { NetworkRecoveryAutoResume } from './networkRecoveryAutoResume.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import {
   claudeOpusPlanTerminalErrorData,
@@ -74,6 +79,8 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   /** 限额自动继续：有实质产出时重算连续自动继续次数。 */
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
+  /** 断网恢复自动继续：有实质产出时清空连续在线重试计数，并确认连通已恢复。 */
+  readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   /** Starts live delivery; resolves with the tool events it published (never rejects). */
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
@@ -340,8 +347,18 @@ export function prepareSessionEvent(
         if (!session.remoteHostId && !session.agentDeviceId) beginCompanyTurn(context, context.providerId, event.source);
         deps.turnUsageContextBySession.set(session.id, context);
       }
+      // Quota readings taken while this turn runs must not book its own consumption as external use.
+      if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+        markLocalCapacityTurnInFlight(
+          session.id,
+          getSessionProvider(session.id),
+          session.model,
+          session.agentKind,
+        );
+      }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
+      clearLocalCapacityTurnInFlight(session.id);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -414,12 +431,15 @@ export function prepareSessionEvent(
         );
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
+    // The turn is about to be recorded; until then a quota rise may be its own consumption.
+    if (!isContinuationBoundary && !isSilentStopDone) clearLocalCapacityTurnInFlight(session.id);
   }
   // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
+    clearLocalCapacityTurnInFlight(session.id);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在

@@ -1452,6 +1452,24 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
+  // Unit, message-source.md「协同任务里 Agent 发来的消息」: only the host's orca stamp turns a row into
+  // an agent message (reply-side sender row); a hand-typed envelope keeps the old card.
+  it('marks only host-stamped Orca rows with their sender', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: '[Auto-bridged: worker 异常终止]\n\nQuota' });
+    const items = normalizeRemoteMessages([
+      message({ id: 'typed', role: 'user', content: envelope }),
+      message({ id: 'auto', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'dev-b::w-1', autoBridge: true } } }),
+      message({ id: 'batch', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'w-1', autoBridge: true, autoBridgeBatchCount: 2 } } }),
+    ]);
+    expect(items.map((item) => [item.source.id, Boolean(item.orcaCard), item.agentSender, item.align])).toEqual([
+      ['typed', true, undefined, 'agent'],
+      ['auto', true, { kind: 'worker', role: 'qa', sessionId: 'w-1', deviceId: 'dev-b', auto: true }, 'agent'],
+      ['batch', true, { kind: 'workers', count: 2 }, 'agent'],
+    ]);
+  });
+
   // #9266 unit regression: imSource.im='imessage' used to lose its card/align.
   // Extend the real normalize entry's existing long-body/attachment matrix.
   it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk', 'imessage'])(

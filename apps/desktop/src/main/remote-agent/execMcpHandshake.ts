@@ -13,9 +13,12 @@
  * `server/discover` 成功也算连上，失败只是能力探测，客户端随后改用 `initialize`，不计失败）：
  * - `cindy_exec` 必须至少完成一次成功的 `initialize`：插件引擎只在虚拟工作区的普通任务上运行，
  *   文件与命令只能经它回到任务所在电脑，启动时没连上就是没有工具；
- * - 启动期间发起过握手的每个服务，都必须完成成功的 `initialize`；尝试过的 `tools/list`，以及握手
- *   失败之后，都要有成功的 `tools/list` 兜底。否则拒绝放行，由控制端有界重开一次后明确报错，
- *   不让任务静默跑在没有工具的环境里。
+ * - 其它服务只拦「引擎没等到答复」：握手被引擎放弃（超时、取消）或放行时仍在进行，且之后没有成功的
+ *   `tools/list` 兜底。这正是 `agy` 预加载超时、整批丢弃的情形。服务很快答复了错误（JSON-RPC 错误、
+ *   4xx/5xx、坏正文）只说明这一个服务自身坏了，引擎跳过它，其余工具照常可用，不因此拒绝整个任务。
+ *   0.1.159 起曾把这类服务也算未就绪：被分享人机器上只要有一个 MCP 一直坏着（如自定义 MCP 起不来），
+ *   每次远程任务都被拒，`agy-acp` 明明已报告「其余服务直连」。
+ * 未就绪时拒绝放行，由控制端有界重开一次后明确报错，不让任务静默跑在没有工具的环境里。
  */
 
 export const REMOTE_EXEC_MCP_UNREADY_MARKER = '[REMOTE_EXEC_MCP_UNREADY]';
@@ -42,6 +45,8 @@ export interface McpHandshakeRequestInfo {
 export interface McpServerHandshake {
   attempted: number;
   failed: number;
+  /** 引擎没等到答复的次数（被放弃或放行时仍未完成），计入 `failed`。 */
+  unanswered: number;
   initialized: boolean;
   toolsListAttempted: boolean;
   toolsListed: boolean;
@@ -120,15 +125,20 @@ function responseMessages(text: string): unknown[] | null {
   return messages.length ? messages : null;
 }
 
-/** 一次握手请求的结果：成功；对方正常答复了 JSON-RPC 错误；或没拿到可用回包（超时、取消、非 200、坏正文）。 */
-export type McpHandshakeOutcome = 'ok' | 'rpc-error' | 'failed';
+/**
+ * 一次握手请求的结果：成功；对方正常答复了 JSON-RPC 错误；答复了但不可用（非 200、坏正文、链路报错）；
+ * 或引擎没等到答复（被放弃、超时取消，放行时仍在进行）。
+ */
+export type McpHandshakeOutcome = 'ok' | 'rpc-error' | 'failed' | 'unanswered';
 
 /**
  * HTTP 200 且 JSON-RPC 响应（JSON 或 SSE 正文）无 error 字段时为 `ok`。服务明确拒绝的 4xx（如尚无会话时
- * 对 discover 的 400）与 JSON-RPC 错误同属 `rpc-error`；超时与限流（408、429）和其它状态为 `failed`。
+ * 对 discover 的 400）与 JSON-RPC 错误同属 `rpc-error`；超时（408、504）说明途中有一段没等到答复，记为
+ * `unanswered`；限流（429）和其它状态为 `failed`。
  */
 export function mcpHandshakeOutcome(status: number, body: Buffer | undefined): McpHandshakeOutcome {
-  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return 'rpc-error';
+  if (status === 408 || status === 504) return 'unanswered';
+  if (status >= 400 && status < 500 && status !== 429) return 'rpc-error';
   if (status !== 200) return 'failed';
   if (!body || body.length === 0) return 'ok';
   const messages = responseMessages(body.toString('utf8'));
@@ -138,7 +148,7 @@ export function mcpHandshakeOutcome(status: number, body: Buffer | undefined): M
 
 /**
  * 在放行时统一判定。控制端已生成的回包可能还在传输，供应端的取消仍能使它失效。
- * 只有后续成功的 tools/list 能恢复一次失败，未完成的握手也按失败处理。
+ * 只有后续成功的 tools/list 能恢复一次失败；被取消或未完成的握手记为没等到答复。
  */
 export function createMcpHandshakeTracker() {
   type Attempt = { info: McpHandshakeRequestInfo; signal?: AbortSignal; outcome?: McpHandshakeOutcome };
@@ -153,11 +163,11 @@ export function createMcpHandshakeTracker() {
     finish(): McpHandshakeSnapshot {
       const servers = new Map<string, McpServerHandshake>();
       for (const { info, signal, outcome } of attempts ?? []) {
-        const result = signal?.aborted ? 'failed' : outcome;
+        const result = signal?.aborted ? 'unanswered' : outcome ?? 'unanswered';
         const probeOnly = !info.hasInitialize && !info.hasToolsList;
         if (probeOnly && result === 'rpc-error') continue;
         const entry = servers.get(info.server) ?? {
-          attempted: 0, failed: 0, initialized: false, toolsListAttempted: false, toolsListed: false,
+          attempted: 0, failed: 0, unanswered: 0, initialized: false, toolsListAttempted: false, toolsListed: false,
         };
         servers.set(info.server, entry);
         entry.attempted += 1;
@@ -167,6 +177,7 @@ export function createMcpHandshakeTracker() {
           if (info.hasToolsList) entry.toolsListed = true;
         } else {
           entry.failed += 1;
+          if (result === 'unanswered') entry.unanswered += 1;
           entry.toolsListed = false;
         }
       }
@@ -182,15 +193,27 @@ function serverIncomplete(entry: McpServerHandshake): boolean {
   return entry.failed > 0 && !entry.toolsListed;
 }
 
+/** 非必需服务：只有引擎没等到答复、之后也没成功列出工具，才会拖垮整批预加载。 */
+function serverStalled(entry: McpServerHandshake): boolean {
+  return entry.unanswered > 0 && !entry.toolsListed;
+}
+
 /**
  * 启动期握手没有就绪的服务名（`cindy_exec` 排在前面）；全部就绪时返回空数组。
- * `cindy_exec` 未曾成功 `initialize`（含从未尝试）也算未就绪。
+ * `cindy_exec` 未曾成功 `initialize`（含从未尝试）也算未就绪；其它服务只看是否没等到答复。
  */
 export function unreadyStartupMcpServers(snapshot: McpHandshakeSnapshot): string[] {
   const unready = Object.entries(snapshot)
-    .filter(([name, entry]) => name !== REQUIRED_STARTUP_SERVER && serverIncomplete(entry))
+    .filter(([name, entry]) => name !== REQUIRED_STARTUP_SERVER && serverStalled(entry))
     .map(([name]) => name)
     .sort();
   const required = snapshot[REQUIRED_STARTUP_SERVER];
   return !required || serverIncomplete(required) ? [REQUIRED_STARTUP_SERVER, ...unready] : unready;
+}
+
+/** 启动期答复了错误、被引擎跳过但不阻止放行的非必需服务个数（只用于诊断日志，不记名字）。 */
+export function skippedStartupMcpServerCount(snapshot: McpHandshakeSnapshot): number {
+  return Object.entries(snapshot)
+    .filter(([name, entry]) => name !== REQUIRED_STARTUP_SERVER && !serverStalled(entry) && serverIncomplete(entry))
+    .length;
 }

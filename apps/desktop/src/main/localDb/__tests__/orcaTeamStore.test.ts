@@ -676,6 +676,7 @@ describe('orcaTeamStore', () => {
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL DEFAULT 'New Maker',
         title_source TEXT,
+        im_channel TEXT,
         working_dir TEXT,
         project_dir TEXT,
         workspace_kind TEXT NOT NULL DEFAULT 'project',

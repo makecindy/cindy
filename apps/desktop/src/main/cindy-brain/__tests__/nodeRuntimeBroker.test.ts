@@ -447,6 +447,21 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(inherited.CINDY_GHOST_ID).toBe('parent');
   });
 
+  // Regression (#15390): Desktop snapshots process.env into a plain object before calling this
+  // helper, so Windows' original `Path` spelling must still satisfy the canonical `PATH` entry.
+  // POSIX keeps exact matching: a stray `Path` is not `PATH`.
+  it('keeps Windows environment entries whose inherited key casing differs', () => {
+    const inherited = { Path: 'C:\\Windows\\System32;C:\\Windows', SystemRoot: 'C:\\Windows',
+      Windir: 'C:\\Windows', userprofile: 'C:\\Users\\probe' };
+    expect(pluginNodeEnvironment('demo', inherited, false, 'win32')).toEqual({
+      PATH: inherited.Path, SystemRoot: inherited.SystemRoot, WINDIR: inherited.Windir,
+      USERPROFILE: inherited.userprofile, CINDY_GHOST_ID: 'demo' });
+    // POSIX keeps exact matching: `Path`/`Windir`/`userprofile` must not satisfy the
+    // uppercase entries, and only the exact `SystemRoot` spelling survives.
+    expect(pluginNodeEnvironment('demo', inherited, false, 'linux')).toEqual({
+      SystemRoot: inherited.SystemRoot, CINDY_GHOST_ID: 'demo' });
+  });
+
   it.each([{ childArgs: undefined }, { childArgs: ['probe-child'] }])('passes the complete environment to the utility process: %j', ({ childArgs }) => {
     vi.stubEnv('NODE_OPTIONS', '--require synthetic-preload.cjs');
     vi.stubEnv('HTTPS_PROXY', 'http://probe:synthetic-pass@127.0.0.1:8080');
@@ -675,6 +690,25 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       fakeChild.pid = undefined;
       worker.kill();
       process.env = environment;
+    }
+  });
+
+  // #15390 (unit): the Electron fork receives a plain environment snapshot.
+  // Exact-case fixtures miss real Windows Path/windir and duplicate aliases.
+  it.each(['win32', 'linux'] as const)('passes allowlisted path aliases to the fork on %s', platform => {
+    const original = process.env;
+    const originalPlatform = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: platform });
+      process.env = { Path: 'system-bin', pATH: 'duplicate', windir: 'windows', Node_Options: 'private' };
+      const fork = vi.fn((_entry: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => new FakeUtilityProcess());
+      createUtilityNodeWorkerProcess('demo.cjs', os.tmpdir(), 'demo', fork as never);
+      expect(fork.mock.calls[0][2].env).toEqual(platform === 'win32'
+        ? { CINDY_GHOST_ID: 'demo', PATH: 'system-bin', WINDIR: 'windows' }
+        : { CINDY_GHOST_ID: 'demo' });
+    } finally {
+      process.env = original;
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
     }
   });
 
