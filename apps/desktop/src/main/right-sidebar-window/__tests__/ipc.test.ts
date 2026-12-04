@@ -711,6 +711,18 @@ describe('right-sidebar-window IPC', () => {
     await prepare({ sender: mainWebContents });
     expect(controller.prepareMergeBack).toHaveBeenCalledTimes(1);
 
+    await prepare({ sender: mainWebContents }, { tabIds: ['g_mivo'], reason: 'popout' });
+    expect(controller.prepareMergeBack).toHaveBeenLastCalledWith({
+      tabIds: ['g_mivo'],
+      reason: 'popout',
+    });
+    expect(() =>
+      prepare({ sender: mainWebContents }, { reason: 'bogus' }),
+    ).toThrow(/prepareMergeBack reason/);
+    expect(() =>
+      prepare({ sender: mainWebContents }, { tabIds: [''] }),
+    ).toThrow(/prepareMergeBack tabIds/);
+
     await cancel({ sender: sidebarWebContents });
     expect(controller.cancelMergeBackPrepare).not.toHaveBeenCalled();
 

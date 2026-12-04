@@ -2282,8 +2282,10 @@ interface ElectronAPI {
       detached: boolean,
       handoff?: import('../shared/rightSidebarWindow').RsbWindowTabHandoff,
     ) => Promise<{ detached: boolean; lastOpen: boolean; open: boolean }>;
-    /** 主窗发起整栏合并前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
-    prepareMergeBack?: () => Promise<void>;
+    /** 主窗发起整栏合并或弹出分离栏内插件页签前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
+    prepareMergeBack?: (
+      options?: import('../shared/rightSidebarWindow').RsbWindowPrepareMergeBackOptions,
+    ) => Promise<void>;
     cancelMergeBackPrepare?: () => Promise<void>;
     onPrepareMergeBack?: (
       cb: (payload: import('../shared/rightSidebarWindow').RsbWindowPrepareMergeBackPayload) => void,

@@ -19,6 +19,7 @@ import type {
   RsbWindowCommand,
   RsbWindowCommandRouteRequest,
   RsbWindowContext,
+  RsbWindowPrepareMergeBackOptions,
 } from '../../shared/rightSidebarWindow.js';
 import {
   MAX_STATE_JSON_BYTES,
@@ -426,6 +427,36 @@ function parseTabHandoff(raw: unknown): RsbWindowTabHandoff | undefined {
   return { snapshots };
 }
 
+function parsePrepareMergeBackOptions(
+  raw: unknown,
+): RsbWindowPrepareMergeBackOptions | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const obj = requireObject(raw, 'prepareMergeBack options');
+  let reason: 'merge-back' | 'popout' | undefined;
+  if (obj.reason !== undefined) {
+    if (obj.reason !== 'merge-back' && obj.reason !== 'popout') {
+      throwIpcError('INVALID_PARAMS', 'prepareMergeBack reason must be merge-back or popout');
+    }
+    reason = obj.reason;
+  }
+  let tabIds: string[] | undefined;
+  if (obj.tabIds !== undefined) {
+    if (!Array.isArray(obj.tabIds) || obj.tabIds.length > MAX_HANDOFF_TABS) {
+      throwIpcError('INVALID_PARAMS', 'prepareMergeBack tabIds must be an array');
+    }
+    tabIds = obj.tabIds.map((id) => {
+      if (typeof id !== 'string' || id.length === 0 || id.length > MAX_HANDOFF_STRING_LENGTH) {
+        throwIpcError('INVALID_PARAMS', 'prepareMergeBack tabIds entry must be a non-empty string');
+      }
+      return id;
+    });
+  }
+  return {
+    ...(tabIds !== undefined ? { tabIds } : {}),
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
 export function registerRsbWindowIpc(opts: {
   controller: RsbWindowController;
   getMainWindow: () => BrowserWindow | null;
@@ -518,15 +549,16 @@ export function registerRsbWindowIpc(opts: {
     controller.refreshContext(event.sender);
   });
 
-  ipcMain.handle(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, (event) => {
+  ipcMain.handle(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, (event, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const options = parsePrepareMergeBackOptions(rawOptions);
     const main = getMainWindow();
     if (!main || main.isDestroyed() || event.sender !== main.webContents) {
       log.warn('RSB_WINDOW_PREPARE_MERGE_BACK from non-main-window sender, dropped');
       return;
     }
-    if (hasActiveRsbNativePopupSurfaces()) return;
-    return controller.prepareMergeBack();
+    if (options?.reason !== 'popout' && hasActiveRsbNativePopupSurfaces()) return;
+    return controller.prepareMergeBack(options);
   });
 
   ipcMain.handle(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL, (event) => {

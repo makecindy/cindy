@@ -316,6 +316,7 @@ import type {
   RsbWindowCommandRouteRequest,
   RsbWindowCommandRouteResult,
   RsbWindowContext,
+  RsbWindowPrepareMergeBackOptions,
   RsbWindowTabHandoff,
 } from '../shared/rightSidebarWindow';
 import {
@@ -2612,9 +2613,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       handoff?: RsbWindowTabHandoff,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
       ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
-    /** 主窗发起整栏合并前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
-    prepareMergeBack: (): Promise<void> =>
-      ipcRenderer.invoke(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL),
+    /** 主窗发起整栏合并或弹出分离栏内插件页签前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
+    prepareMergeBack: (options?: RsbWindowPrepareMergeBackOptions): Promise<void> =>
+      ipcRenderer.invoke(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, options),
     /** 主窗转发合并失败时，通知分离侧栏子窗口清除本次 prepared 去重标记。 */
     cancelMergeBackPrepare: (): Promise<void> =>
       ipcRenderer.invoke(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL),

@@ -64,10 +64,12 @@ import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import { ensureGhostPanelsRegistered, useGhostPanelsSync } from '@/cindy-brain/ghostPanels';
+import { GHOST_PANEL_DETACH_DEADLINE_MS } from '@cindy/plugin-protocol';
 import {
   clearGhostPanelDetachPrepared,
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
+  type GhostPanelWebviewHandle,
 } from '@/cindy-brain/ghostPanelDetach';
 import type {
   SidebarTabWindowAssignmentPayload,
@@ -384,7 +386,13 @@ export function SidebarTabWindowLayout() {
   // 上面的 effect 再请 main 摘掉。先在删除页签触发 webview 卸载前完成声明型插件的
   // will-detach 握手,否则等 main 事后发 TEARDOWN 时 webview 已从注册表注销。
   const closeHostedTab = useCallback(
-    async (tabId: string, opts: { skipDetachHandshake?: boolean } = {}) => {
+    async (
+      tabId: string,
+      opts: {
+        excludePreparedWebviews?: Set<GhostPanelWebviewHandle>;
+        consumeRemainingDeadlineMs?: () => number;
+      } = {},
+    ) => {
       if (
         tearingDownRef.current ||
         mergingTabIdsRef.current.has(tabId) ||
@@ -396,20 +404,29 @@ export function SidebarTabWindowLayout() {
       if (!ref) return;
       closingTabIdsRef.current.add(tabId);
       try {
+        const excludeWebviews = opts.excludePreparedWebviews;
         if (
-          !opts.skipDetachHandshake &&
-          hasGhostPanelsForDetach([tabId], { reason: 'teardown' })
+          hasGhostPanelsForDetach([tabId], {
+            reason: 'teardown',
+            excludeWebviews,
+          })
         ) {
-          await prepareGhostPanelsForDetach([tabId], { reason: 'teardown' }).catch(
-            () => undefined,
-          );
-          if (
-            tearingDownRef.current ||
-            unmountedRef.current ||
-            mergingTabIdsRef.current.has(tabId) ||
-            !hostedTabIdsRef.current.has(tabId)
-          ) {
-            return;
+          const remainingMs = opts.consumeRemainingDeadlineMs?.();
+          if (remainingMs === undefined || remainingMs > 0) {
+            await prepareGhostPanelsForDetach([tabId], {
+              reason: 'teardown',
+              deadlineMs: remainingMs,
+              excludeWebviews,
+              recordPreparedWebviews: excludeWebviews,
+            }).catch(() => undefined);
+            if (
+              tearingDownRef.current ||
+              unmountedRef.current ||
+              mergingTabIdsRef.current.has(tabId) ||
+              !hostedTabIdsRef.current.has(tabId)
+            ) {
+              return;
+            }
           }
         }
         if (ref.sessionId === null || isGlobalTabId(tabId)) {
@@ -437,13 +454,34 @@ export function SidebarTabWindowLayout() {
     void (async () => {
       try {
         const tabIds = tabsToClose.map((ref) => ref.tabId);
-        let preparedAll = false;
-        if (hasGhostPanelsForDetach(tabIds, { reason: 'teardown' })) {
-          preparedAll = true;
-          await prepareGhostPanelsForDetach(tabIds, { reason: 'teardown' }).catch(
-            () => undefined,
-          );
+        const preparedWebviews = new Set<GhostPanelWebviewHandle>();
+        let budgetStartedAt: number | null = null;
+        const consumeRemainingDeadlineMs = () => {
+          if (budgetStartedAt === null) budgetStartedAt = Date.now();
+          return GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - budgetStartedAt);
+        };
+        // 按实际参与握手的 webview 去重，并在 1500ms 总预算内循环复核等待期间新补挂载的后台页签，
+        // 不再用单一布尔量跳过尚未挂载的同批页签。
+        while (true) {
+          if (
+            !hasGhostPanelsForDetach(tabIds, {
+              reason: 'teardown',
+              excludeWebviews: preparedWebviews,
+            })
+          ) {
+            break;
+          }
+          const remainingMs = consumeRemainingDeadlineMs();
+          if (remainingMs <= 0) break;
+          const preparedBefore = preparedWebviews.size;
+          await prepareGhostPanelsForDetach(tabIds, {
+            reason: 'teardown',
+            deadlineMs: remainingMs,
+            excludeWebviews: preparedWebviews,
+            recordPreparedWebviews: preparedWebviews,
+          }).catch(() => undefined);
           if (tearingDownRef.current || unmountedRef.current) return;
+          if (preparedWebviews.size === preparedBefore) break;
         }
         for (const ref of tabsToClose) {
           if (tearingDownRef.current || unmountedRef.current) return;
@@ -451,7 +489,10 @@ export function SidebarTabWindowLayout() {
             continue;
           }
           try {
-            await closeHostedTab(ref.tabId, { skipDetachHandshake: preparedAll });
+            await closeHostedTab(ref.tabId, {
+              excludePreparedWebviews: preparedWebviews,
+              consumeRemainingDeadlineMs,
+            });
           } catch (err) {
             log.warn('close popped-out tab failed', { tabId: ref.tabId, err });
           }
@@ -485,10 +526,31 @@ export function SidebarTabWindowLayout() {
         return;
       }
       void (async () => {
-        try {
-          await prepareGhostPanelsForDetach(tabIds, { reason: 'teardown' });
-        } catch {
-          // 握手异常不阻塞优雅拆卸与关窗。
+        const startedAt = Date.now();
+        const preparedWebviews = new Set<GhostPanelWebviewHandle>();
+        while (true) {
+          const remainingMs = GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - startedAt);
+          if (
+            remainingMs <= 0 ||
+            !hasGhostPanelsForDetach(tabIds, {
+              reason: 'teardown',
+              excludeWebviews: preparedWebviews,
+            })
+          ) {
+            break;
+          }
+          const preparedBefore = preparedWebviews.size;
+          try {
+            await prepareGhostPanelsForDetach(tabIds, {
+              reason: 'teardown',
+              deadlineMs: remainingMs,
+              excludeWebviews: preparedWebviews,
+              recordPreparedWebviews: preparedWebviews,
+            });
+          } catch {
+            // 握手异常不阻塞优雅拆卸与关窗。
+          }
+          if (disposed || preparedWebviews.size === preparedBefore) break;
         }
         finalizeTeardown();
       })();

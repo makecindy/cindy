@@ -161,9 +161,18 @@ export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
 }
 
-/** main → 分离侧栏子窗口：主窗发起整栏合并前请求子窗口完成插件 will-detach 握手。 */
+/** 主窗 → main(invoke)：请求分离侧栏子窗口完成整栏合并或指定页签弹出的 will-detach 握手。 */
+export interface RsbWindowPrepareMergeBackOptions {
+  /** 省略表示整栏合并全部面板；传入时仅对指定页签发起定向握手（例如整栏分离时主窗弹出插件页签）。 */
+  tabIds?: string[];
+  reason?: 'merge-back' | 'popout';
+}
+
+/** main → 分离侧栏子窗口：主窗合并整栏或弹出分离栏内插件页签前，请求子窗口完成 will-detach 握手。 */
 export interface RsbWindowPrepareMergeBackPayload {
   requestId: string;
+  tabIds?: string[];
+  reason?: 'merge-back' | 'popout';
 }
 
 // ── 预热/就绪/隐藏复用 IPC channel 常量 ──────────────────────────────

@@ -55,7 +55,11 @@ import {
   ensureGhostPanelsRegistered,
   useGhostPanelsSync,
 } from '@/cindy-brain/ghostPanels';
-import { clearGhostPanelDetachPrepared } from '@/cindy-brain/ghostPanelDetach';
+import {
+  clearGhostPanelDetachPrepared,
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
 
 const log = createLogger('SidebarWindowLayout');
 
@@ -141,14 +145,22 @@ export function SidebarWindowLayout() {
       const requestId = payload?.requestId;
       if (typeof requestId !== 'string' || !requestId) return;
       const startCancelSeq = mergeBackCancelSeq;
+      const targetTabIds = Array.isArray(payload.tabIds) ? payload.tabIds : null;
+      const reason = payload.reason === 'popout' ? 'popout' : 'merge-back';
       void (async () => {
         try {
-          await prepareMountedGhostPanelsForMergeBack(
-            undefined,
-            () => !cancelled && mergeBackCancelSeq === startCancelSeq,
-          );
+          if (targetTabIds !== null) {
+            if (hasGhostPanelsForDetach(targetTabIds, { reason })) {
+              await prepareGhostPanelsForDetach(targetTabIds, { reason });
+            }
+          } else {
+            await prepareMountedGhostPanelsForMergeBack(
+              undefined,
+              () => !cancelled && mergeBackCancelSeq === startCancelSeq,
+            );
+          }
         } catch {
-          // 握手异常不阻塞主窗合并回侧边栏。
+          // 握手异常不阻塞主窗合并回侧边栏或弹出独立窗口。
         } finally {
           if (!cancelled) {
             void sidebar.mergeBackReady?.(requestId).catch((err) => {

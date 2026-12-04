@@ -26,10 +26,12 @@ import {
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
 } from '@/cindy-brain/ghostPanelDetach';
+import { getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import {
   addGlobalPluginTab,
+  effectivePluginView,
   findGlobalTab,
   findGlobalTabByInstance,
   resetPluginPlacement,
@@ -217,12 +219,35 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   // 仅当单实例主视图会被 useSingleInstanceViewGuard 卸载时才纳入整页握手;
   // 声明 mainView.multiple: true 时原整页保持挂载,不得误发 will-detach。
   const mainViewInstanceIds = isSingleInstanceView(ghost) ? [instanceId] : undefined;
-  if (
-    !hasGhostPanelsForDetach(tabIdsToDetach, {
-      reason: 'popout',
-      mainViewInstanceIds,
-    })
-  ) {
+  const hasLocalDetach = hasGhostPanelsForDetach(tabIdsToDetach, {
+    reason: 'popout',
+    mainViewInstanceIds,
+  });
+  const tabSupportsDetach = (() => {
+    if (!existing) return false;
+    const activeView = effectivePluginView(existing.state as PluginViewTabState, ghost);
+    if (
+      activeView === 'panel' &&
+      ghost.manifest.panel?.position !== 'tab' &&
+      ghost.manifest.panel?.html
+    ) {
+      return ghost.manifest.panel.detachHandshake === true;
+    }
+    return ghost.manifest.mainView?.detachHandshake === true;
+  })();
+  // 右栏整栏分离时，右侧组内的插件页签 webview 活在分离侧栏子窗口（SidebarWindowLayout）中，
+  // 主窗本地注册表看不到它；此时必须先经 main 将定向 popout 握手转发给分离窗，避免弹出广播
+  // 触发分离窗立即卸载旧 webview 而丢失待存编辑。未声明 detachHandshake 的插件仍保持零 IPC。
+  const rsbState = getRsbWindowUiState();
+  const needsRemoteSidebarDetach = Boolean(
+    existing &&
+      tabSupportsDetach &&
+      getTabGroup(existing.id) === 'right' &&
+      !hasGhostPanelsForDetach([existing.id], { reason: 'popout' }) &&
+      (rsbState.detached || !rsbState.loaded) &&
+      typeof window.electronAPI?.rightSidebarWindow?.prepareMergeBack === 'function',
+  );
+  if (!hasLocalDetach && !needsRemoteSidebarDetach) {
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (!tab) return;
     rememberPluginWindowPlacement(instanceId, true);
@@ -232,20 +257,45 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
 
   const ownerGen = getDataOwnerGeneration();
   const hadExistingTabId = existing?.id ?? null;
+  const hadWindowPlacement = isPluginWindowPlacement(instanceId);
   inFlightPopoutSeq.set(instanceId, intentSeq);
   rememberPluginWindowPlacement(instanceId, true);
+  const revertEagerWindowPlacementIfUnchanged = () => {
+    if (
+      !hadWindowPlacement &&
+      isDataOwnerGenerationCurrent(ownerGen) &&
+      isPluginPlacementIntentCurrent(instanceId, intentSeq)
+    ) {
+      rememberPluginWindowPlacement(instanceId, false);
+    }
+  };
   void (async () => {
     try {
-      await prepareGhostPanelsForDetach(tabIdsToDetach, {
-        reason: 'popout',
-        mainViewInstanceIds,
-      }).catch(() => undefined);
+      await Promise.all([
+        hasLocalDetach
+          ? prepareGhostPanelsForDetach(tabIdsToDetach, {
+              reason: 'popout',
+              mainViewInstanceIds,
+            }).catch(() => undefined)
+          : Promise.resolve(),
+        needsRemoteSidebarDetach && existing
+          ? window.electronAPI?.rightSidebarWindow
+              ?.prepareMergeBack?.({ tabIds: [existing.id], reason: 'popout' })
+              .catch(() => undefined)
+          : Promise.resolve(),
+      ]);
       if (!isDataOwnerGenerationCurrent(ownerGen)) return;
       if (!isPluginPlacementIntentCurrent(instanceId, intentSeq)) return;
       if (!isPluginWindowPlacement(instanceId)) return;
-      if (hadExistingTabId && !findGlobalTab(hadExistingTabId)) return;
+      if (hadExistingTabId && !findGlobalTab(hadExistingTabId)) {
+        revertEagerWindowPlacementIfUnchanged();
+        return;
+      }
       const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
-      if (!tab || isTabPoppedOut(tab.id)) return;
+      if (!tab || isTabPoppedOut(tab.id)) {
+        if (!tab) revertEagerWindowPlacementIfUnchanged();
+        return;
+      }
       openWindow(tab.id);
     } finally {
       if (inFlightPopoutSeq.get(instanceId) === intentSeq) {
@@ -286,6 +336,7 @@ export function focusExistingPluginTab(ghost: InstalledGhost, view: PluginViewKi
       .then(() => acceptPluginViewIntent(activation, ghost)).catch(() => undefined);
     return true;
   }
+  rememberPluginWindowPlacement(instanceId, false);
   setActiveGlobalTabId(existing.id);
   if (getTabGroup(existing.id) === 'right') requestRightSidebarVisibility('open');
   acceptPluginViewIntent(activation, ghost);

@@ -26,6 +26,7 @@ import type {
   RsbWindowCommandRouteRequest,
   RsbWindowCommandRouteResult,
   RsbWindowContext,
+  RsbWindowPrepareMergeBackOptions,
   RsbWindowState,
   RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
@@ -202,14 +203,18 @@ export class RsbWindowController {
   private deferredCommands = new Map<string, RsbWindowCommand[]>();
   private locale: SupportedLocale | null = null;
   private mergeBackPrepareSeq = 0;
-  private pendingMergeBackPrepare: {
-    requestId: string;
-    win: BrowserWindow;
-    temporarilyUnthrottled: boolean;
-    promise: Promise<void>;
-    resolve: () => void;
-    timeout: NodeJS.Timeout;
-  } | null = null;
+  private pendingMergeBackPrepares = new Map<
+    string,
+    {
+      requestId: string;
+      key: string;
+      win: BrowserWindow;
+      temporarilyUnthrottled: boolean;
+      promise: Promise<void>;
+      resolve: () => void;
+      timeout: NodeJS.Timeout;
+    }
+  >();
 
   constructor(private readonly deps: RsbWindowControllerDeps) {}
 
@@ -352,11 +357,11 @@ export class RsbWindowController {
   }
 
   /**
-   * 主窗发起整栏合并前，把插件 will-detach 握手转发给实际承载面板的分离侧栏子窗口。
+   * 主窗发起整栏合并或弹出分离栏内插件页签前，把插件 will-detach 握手转发给实际承载面板的分离侧栏子窗口。
    * 仅在 detached=true 且子窗口 renderer 已挂载时等待；2s 兜底（1.5s 插件上限 + 0.5s 跨窗余量）
-   * 或子窗口关闭/重载时自动放行，不阻塞后续 setDetached(false)。
+   * 或子窗口关闭/重载时自动放行，不阻塞后续 setDetached(false) / 弹出窗口。
    */
-  prepareMergeBack(): Promise<void> {
+  prepareMergeBack(options?: RsbWindowPrepareMergeBackOptions): Promise<void> {
     if (this.disposed || this.destroyingWindow || !this.deps.settings.read().detached) {
       return Promise.resolve();
     }
@@ -364,13 +369,27 @@ export class RsbWindowController {
     if (!win || win.isDestroyed() || !this.rendererReady) {
       return Promise.resolve();
     }
-    if (this.pendingMergeBackPrepare && this.pendingMergeBackPrepare.win === win) {
-      return this.pendingMergeBackPrepare.promise;
+    const reason = options?.reason === 'popout' ? 'popout' : 'merge-back';
+    const normalizedTabIds = Array.isArray(options?.tabIds)
+      ? [...new Set(options.tabIds)].sort()
+      : null;
+    if (normalizedTabIds !== null && normalizedTabIds.length === 0) {
+      return Promise.resolve();
     }
-    this.settlePendingMergeBackPrepare();
+    const key = normalizedTabIds ? `${reason}:${normalizedTabIds.join(',')}` : `${reason}:*`;
+    for (const entry of [...this.pendingMergeBackPrepares.values()]) {
+      if (entry.win !== win) {
+        this.settlePendingMergeBackPrepareById(entry.requestId);
+      } else if (entry.key === key) {
+        return entry.promise;
+      }
+    }
     const requestId = `rsb-merge-back-${++this.mergeBackPrepareSeq}`;
-    const temporarilyUnthrottled = !this.visible;
-    if (temporarilyUnthrottled) {
+    const alreadyUnthrottled = [...this.pendingMergeBackPrepares.values()].some(
+      (entry) => entry.temporarilyUnthrottled && entry.win === win,
+    );
+    const temporarilyUnthrottled = !this.visible || alreadyUnthrottled;
+    if (!this.visible && !alreadyUnthrottled) {
       try {
         win.webContents.setBackgroundThrottling(false);
       } catch {
@@ -382,50 +401,57 @@ export class RsbWindowController {
       resolvePromise = resolve;
     });
     const timeout = setTimeout(() => {
-      if (this.pendingMergeBackPrepare?.requestId !== requestId) return;
+      if (!this.pendingMergeBackPrepares.has(requestId)) return;
       this.deps.log.warn('right-sidebar merge-back handshake timed out', {
         requestId,
+        reason,
         timeoutMs: MERGE_BACK_PREPARE_TIMEOUT_MS,
       });
-      this.settlePendingMergeBackPrepare();
+      this.settlePendingMergeBackPrepareById(requestId);
     }, MERGE_BACK_PREPARE_TIMEOUT_MS);
     timeout.unref?.();
-    this.pendingMergeBackPrepare = {
+    this.pendingMergeBackPrepares.set(requestId, {
       requestId,
+      key,
       win,
       temporarilyUnthrottled,
       promise,
       resolve: resolvePromise,
       timeout,
-    };
+    });
     try {
-      this.deps.sendToWindow(win, RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, { requestId });
+      this.deps.sendToWindow(win, RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, {
+        requestId,
+        ...(normalizedTabIds ? { tabIds: normalizedTabIds } : {}),
+        reason,
+      });
     } catch (error) {
       this.deps.log.warn('right-sidebar merge-back handshake dispatch failed', {
         requestId,
+        reason,
         error: error instanceof Error ? error.message : String(error),
       });
-      this.settlePendingMergeBackPrepare();
+      this.settlePendingMergeBackPrepareById(requestId);
     }
     return promise;
   }
 
-  /** 分离侧栏子窗口完成本轮 will-detach 握手（含超时放行）后回执，放行主窗合并。 */
+  /** 分离侧栏子窗口完成本轮 will-detach 握手（含超时放行）后回执，放行主窗合并或弹出。 */
   markMergeBackReady(sender: WebContents, requestId: string): boolean {
-    const pending = this.pendingMergeBackPrepare;
-    if (!pending || pending.requestId !== requestId) return false;
+    const pending = this.pendingMergeBackPrepares.get(requestId);
+    if (!pending) return false;
     const win = this.winRef;
     if (!win || win.isDestroyed() || sender !== win.webContents || pending.win !== win) {
       return false;
     }
-    this.settlePendingMergeBackPrepare();
+    this.settlePendingMergeBackPrepareById(requestId);
     return true;
   }
 
   /** 主窗转发合并失败（如 setDetached(false) 被拒绝）时，通知分离侧栏清除本次 prepared 标记。 */
   cancelMergeBackPrepare(): void {
     if (this.disposed || this.destroyingWindow) return;
-    this.settlePendingMergeBackPrepare();
+    this.settlePendingMergeBackPrepare('merge-back:*');
     if (!this.deps.settings.read().detached) return;
     const win = this.winRef;
     if (!win || win.isDestroyed() || !this.rendererReady) return;
@@ -965,13 +991,17 @@ export class RsbWindowController {
     this.recoveryStabilityTimeout = null;
   }
 
-  private settlePendingMergeBackPrepare(): void {
-    const pending = this.pendingMergeBackPrepare;
+  private settlePendingMergeBackPrepareById(requestId: string): void {
+    const pending = this.pendingMergeBackPrepares.get(requestId);
     if (!pending) return;
-    this.pendingMergeBackPrepare = null;
+    this.pendingMergeBackPrepares.delete(requestId);
     clearTimeout(pending.timeout);
+    const stillUnthrottled = [...this.pendingMergeBackPrepares.values()].some(
+      (entry) => entry.temporarilyUnthrottled && entry.win === pending.win,
+    );
     if (
       pending.temporarilyUnthrottled &&
+      !stillUnthrottled &&
       pending.win === this.winRef &&
       !this.visible &&
       this.presentationReady &&
@@ -984,6 +1014,13 @@ export class RsbWindowController {
       }
     }
     pending.resolve();
+  }
+
+  private settlePendingMergeBackPrepare(onlyKey?: string): void {
+    for (const pending of [...this.pendingMergeBackPrepares.values()]) {
+      if (onlyKey !== undefined && pending.key !== onlyKey) continue;
+      this.settlePendingMergeBackPrepareById(pending.requestId);
+    }
   }
 
   // ── 崩溃恢复 ─────────────────────────────────────────────────────

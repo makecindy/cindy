@@ -2209,6 +2209,32 @@ describe('sender guard', () => {
     expect(
       h.sends.filter((s) => s.channel === RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL),
     ).toHaveLength(cancelCountBefore + 1);
+
+    // 定向 popout 握手与整栏 merge-back 互不串键：携带 tabIds/reason 分别推送并独立回执。
+    const beforeTargetedCount = h.sends.filter(
+      (s) => s.channel === RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
+    ).length;
+    const popoutWait = h.controller.prepareMergeBack({ tabIds: ['g_mivo'], reason: 'popout' });
+    const fullWait = h.controller.prepareMergeBack();
+    const afterTargeted = h.sends.filter(
+      (s) => s.channel === RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
+    );
+    expect(afterTargeted).toHaveLength(beforeTargetedCount + 2);
+    const popoutPayload = afterTargeted[beforeTargetedCount].payload as {
+      requestId: string;
+      tabIds?: string[];
+      reason?: string;
+    };
+    const fullPayload = afterTargeted[beforeTargetedCount + 1].payload as {
+      requestId: string;
+      tabIds?: string[];
+      reason?: string;
+    };
+    expect(popoutPayload).toMatchObject({ tabIds: ['g_mivo'], reason: 'popout' });
+    expect(fullPayload.tabIds).toBeUndefined();
+    expect(h.controller.markMergeBackReady(win.webContents as unknown as WebContents, popoutPayload.requestId)).toBe(true);
+    expect(h.controller.markMergeBackReady(win.webContents as unknown as WebContents, fullPayload.requestId)).toBe(true);
+    await Promise.all([popoutWait, fullWait]);
   });
 
 });
