@@ -230,6 +230,11 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
 }
 
+/** Local views enriched with live ACP reported model details (never sent over remote catalogues). */
+export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
+  return listPluginEngineViews().map(withReportedModelDetails);
+}
+
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
 
 /** Shape and size check of a settings change; null = not a valid request. */
@@ -396,7 +401,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
     }
     opts.assertTrusted(event);
-    return listPluginEngineViews().map(withReportedModelDetails);
+    return listPluginEngineViewsWithDetails();
   });
   // Picker opened: ask engine plugins to republish their models (cooldown per plugin in the registry).
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
