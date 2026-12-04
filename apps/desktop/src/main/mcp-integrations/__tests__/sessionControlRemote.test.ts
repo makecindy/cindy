@@ -34,7 +34,9 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
-function createRoundTripFixture() {
+function createRoundTripFixture(
+  runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
   let currentPermissionMode: 'ask' | 'auto' | 'bypassPermissions' = 'ask';
@@ -95,7 +97,7 @@ function createRoundTripFixture() {
         pendingMutation: null,
       };
     }),
-    runSessionAction: vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+    runSessionAction,
     assertExternalInputAllowed: async () => {},
     createQueuedMessage: async ({ targetSessionId, queuedMessageId, message, remoteSender, taskActionDeliveryGuard }) => {
       const item = {
@@ -216,6 +218,32 @@ function createRoundTripFixture() {
 }
 
 describe('createRemoteSessionControl', () => {
+  // #15048: the existing round-trip only covers successful controls. A retry with no
+  // recovery must keep the target's rejection through handoff/service/invokeWrite,
+  // not tell callers the operation may have happened (unit, in-memory transport).
+  it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const rejection = { ok: false as const, errorCode: 'RETRY_NOT_STARTED', message: 'No recoverable input.' };
+      const runSessionAction = vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>()
+        .mockResolvedValueOnce(rejection)
+        .mockResolvedValueOnce({ ok: true, result: { action: 'retry', status: 'requested' } });
+      const f = createRoundTripFixture(runSessionAction);
+      const retry = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', action: 'retry' as const };
+
+      expect(await f.remote.controlSession(retry)).toEqual(rejection);
+      expect(runSessionAction).toHaveBeenCalledTimes(1);
+      // A later explicit retry can still be accepted; the rejection is not cached.
+      expect(await f.remote.controlSession(retry)).toEqual({
+        ok: true, result: { action: 'retry', status: 'requested' },
+      });
+      expect(runSessionAction).toHaveBeenCalledTimes(2);
+      expect(f.getQueue()).toHaveLength(0);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
   it('completes end-to-end runtime, control, steer, and queue operations across real transport ends', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {

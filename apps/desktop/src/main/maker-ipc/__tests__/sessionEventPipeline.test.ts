@@ -4683,6 +4683,32 @@ describe('claude turn model mismatch detection', () => {
       },
     });
   });
+
+  // 2026-12-02 回归(ACP acpInputPatch:true 走 persistedOnly 早退导致常驻服务补参无法撤回 engineOpenTools):
+  // - 生产入口与可观察结果: handleSessionEvent 接到 ACP tool_use(acpInputPatch:true) 时仍不广播重复
+  //   tool_use(维持旧控制端兼容),但必须交给 observePluginEngineEvent 以撤回已登记的常驻服务调用。
+  // - 现有覆盖缺口: claudeSessionBackgroundActivity.test.ts 直接调 observePluginEngineEvent,未经过
+  //   handleSessionEvent 的 persistedOnly 短路分支。
+  // - 最小失败输入: session.agentKind='acp' + tool_use({ toolUseId:'dev', acpInputPatch:true, input:{ IsDaemon:true } })。
+  // - tier: unit。
+  it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {
+    const h = harness(undefined, 'acp');
+    effects.fn('getSessionDbAgentKind').mockReturnValue('acp');
+    const patch = event('tool_use', {
+      toolUseId: 'dev',
+      toolName: 'run_command',
+      acpInputPatch: true,
+      input: { CommandLine: 'pnpm dev', IsDaemon: true },
+    }, { source: undefined });
+
+    h.emit(patch);
+
+    expect(effects.fn('observePluginEngineEvent')).toHaveBeenCalledExactlyOnceWith(
+      'task',
+      expect.objectContaining({ type: 'tool_use', data: expect.objectContaining({ toolUseId: 'dev', acpInputPatch: true }) }),
+    );
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
+  });
 });
 
 describe('fallback turn-start git snapshots', () => {
