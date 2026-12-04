@@ -185,7 +185,12 @@ describe('PluginHostToolPollGuard', () => {
       argsJson: '{}',
       current: () => true,
     });
-    expect(paced1).toEqual({ paced: true, delayMs: 1_950, suppressInfoLog: true });
+    expect(paced1).toEqual({
+      paced: true,
+      delayMs: 1_950,
+      suppressInfoLog: true,
+      isIdlePoll: true,
+    });
     expect(warns).toHaveLength(1);
     expect(warns[0]!.meta).toMatchObject({
       pluginId: 'conversation-map',
@@ -205,6 +210,7 @@ describe('PluginHostToolPollGuard', () => {
     });
     expect(paced2.paced).toBe(true);
     expect(paced2.delayMs).toBe(1_950);
+    expect(paced2.isIdlePoll).toBe(true);
     expect(warns).toHaveLength(1);
 
     // Active foreground user gesture bypasses pacing immediately.
@@ -216,7 +222,7 @@ describe('PluginHostToolPollGuard', () => {
       argsJson: '{}',
       current: () => true,
     });
-    expect(fg).toEqual({ paced: false, delayMs: 0, suppressInfoLog: false });
+    expect(fg).toEqual({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false });
   });
 
   it('staggers concurrent unawaited identical idle polls instead of waking in a thundering herd', async () => {
@@ -385,5 +391,139 @@ describe('PluginHostToolPollGuard', () => {
     expect(runtimeCalls).toBe(2);
     // Only the post-wake assertCurrent / catch checks ran (no 250ms polling reads).
     expect(getGhostCalls - callsBeforeAbortSleep).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps sticky idle-poll status after the 10s window drops below threshold so GhostIdleReaper can still reap the plugin', async () => {
+    vi.useFakeTimers();
+    let now = 500_000;
+    let lastActivityAt = now;
+    const states: Record<string, GhostRuntimeState> = { 'conversation-map': 'running' };
+    const reaper = new GhostIdleReaper({
+      listRuntimeStates: () => ({ ...states }),
+      getGhost: () => makeGhost('conversation-map'),
+      stopRuntime: (id) => {
+        states[id] = 'off';
+      },
+      isEventSubscribed: () => false,
+      hasActivePanel: () => false,
+      isBusy: () => false,
+      getLastActivityAt: () => lastActivityAt,
+      idleTimeoutMs: 5 * 60_000,
+      now: () => now,
+    });
+    reaper.onRuntimeStateChanged('conversation-map', 'running');
+
+    const guard = new PluginHostToolPollGuard({
+      windowMs: 10_000,
+      threshold: 6,
+      minIntervalMs: 2_500,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    });
+
+    // First 5 polls at 550ms cadence are below threshold and refresh activity.
+    for (let i = 0; i < 5; i++) {
+      now += 550;
+      const res = await guard.pace({
+        pluginId: 'conversation-map',
+        server: 'cindy_helper',
+        tool: 'list_sessions',
+        argsJson: '{}',
+        current: () => true,
+      });
+      expect(res.isIdlePoll).toBe(false);
+      lastActivityAt = now;
+    }
+    const activityBeforeThrottling = lastActivityAt;
+
+    // Sustained 550ms polling for >5 minutes: even after the 10s window drops from 6 to ~4
+    // requests per 10s due to 2.5s pacing, every poll stays `isIdlePoll: true` and never
+    // refreshes `lastActivityAt`.
+    for (let i = 0; i < 130; i++) {
+      now += 550;
+      const res = await guard.pace({
+        pluginId: 'conversation-map',
+        server: 'cindy_helper',
+        tool: 'list_sessions',
+        argsJson: '{}',
+        current: () => true,
+      });
+      expect(res.isIdlePoll).toBe(true);
+      expect(res.paced).toBe(true);
+      if (!res.isIdlePoll) lastActivityAt = now;
+    }
+    expect(lastActivityAt).toBe(activityBeforeThrottling);
+    expect(now - lastActivityAt).toBeGreaterThanOrEqual(5 * 60_000);
+
+    // GhostIdleReaper reaps the continuously idle-polling plugin once 5 minutes have elapsed.
+    expect(reaper.sweep()).toEqual(['conversation-map']);
+    reaper.dispose();
+
+    // After a genuine quiet window (>= 10s with no arrivals), idle-poll latch clears cleanly.
+    now += 10_500;
+    const afterQuiet = await guard.pace({
+      pluginId: 'conversation-map',
+      server: 'cindy_helper',
+      tool: 'list_sessions',
+      argsJson: '{}',
+      current: () => true,
+    });
+    expect(afterQuiet.isIdlePoll).toBe(false);
+    expect(afterQuiet.paced).toBe(false);
+  });
+
+  it('enforces minIntervalMs execution spacing even when unawaited concurrent polls saturate maxDelayMs', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(300_000);
+
+    const guard = new PluginHostToolPollGuard({
+      windowMs: 10_000,
+      threshold: 2,
+      minIntervalMs: 2_500,
+      maxDelayMs: 5_000,
+    });
+
+    const executedAt: number[] = [];
+    // 1st call executes immediately at t=300_000.
+    await guard.pace({
+      pluginId: 'conversation-map',
+      server: 'cindy_helper',
+      tool: 'list_sessions',
+      argsJson: '{}',
+      current: () => true,
+    });
+    executedAt.push(Date.now());
+
+    // Fire 7 unawaited calls every 550ms, saturating maxDelayMs (5_000ms) well before they finish.
+    const pending: Array<Promise<unknown>> = [];
+    for (let i = 0; i < 7; i++) {
+      await vi.advanceTimersByTimeAsync(550);
+      pending.push(
+        guard
+          .pace({
+            pluginId: 'conversation-map',
+            server: 'cindy_helper',
+            tool: 'list_sessions',
+            argsJson: '{}',
+            current: () => true,
+          })
+          .then(() => {
+            executedAt.push(Date.now());
+          }),
+      );
+    }
+
+    // Advance fake clock until all 7 queued calls have been serially paced out.
+    for (let step = 0; step < 12; step++) {
+      await vi.advanceTimersByTimeAsync(2_500);
+    }
+    await Promise.all(pending);
+
+    expect(executedAt).toHaveLength(8);
+    for (let i = 1; i < executedAt.length; i++) {
+      expect(executedAt[i]! - executedAt[i - 1]!).toBeGreaterThanOrEqual(2_500);
+    }
   });
 });

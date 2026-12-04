@@ -72,7 +72,7 @@ const productionIdentityDeps = {
   inFlightHostToolCalls: new Map<string, number>(),
   hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
   getHostToolPollGuard: () => ({
-    pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false }),
+    pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),
     clearPlugin: () => {},
     clear: () => {},
   }),

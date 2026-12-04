@@ -46,7 +46,12 @@ export interface PluginHostToolPollGuardOptions {
 
 interface PollBucket {
   timestamps: number[];
-  nextAllowedAt: number;
+  /** Sticky latch: stays true while identical idle polls continue without a full quiet window. */
+  pollingActive: boolean;
+  /** Earliest timestamp the next execution is allowed (re-checked on wake even under backlog cap). */
+  nextExecAt: number;
+  /** Staggered wake hint for concurrent arrivals, bounded by maxDelayMs. */
+  nextWakeAt: number;
   lastTouchedAt: number;
 }
 
@@ -102,25 +107,33 @@ export class PluginHostToolPollGuard {
     tool: string;
     argsJson: string;
     current: () => boolean;
-  }): Promise<{ paced: boolean; delayMs: number; suppressInfoLog: boolean }> {
+  }): Promise<{ paced: boolean; delayMs: number; suppressInfoLog: boolean; isIdlePoll: boolean }> {
     if (input.server !== 'cindy_helper' || !READONLY_HISTORY_HELPER_TOOLS.has(input.tool)) {
-      return { paced: false, delayMs: 0, suppressInfoLog: false };
+      return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };
     }
     if (this.options.isForegroundActive?.(input.pluginId)) {
-      return { paced: false, delayMs: 0, suppressInfoLog: false };
+      this.clearPollingLatch(input.pluginId);
+      return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };
     }
 
     const nowMs = this.now();
     const key = `${input.pluginId}\0${input.server}\0${input.tool}\0${hashArgs(input.argsJson)}`;
     const bucket = this.getOrCreateBucket(key, nowMs);
+    // Only exit sticky idle-poll state after a full quiet window with zero arrivals.
+    if (bucket.pollingActive && nowMs - bucket.lastTouchedAt >= this.windowMs) {
+      bucket.pollingActive = false;
+    }
     this.pruneTimestamps(bucket, nowMs);
     bucket.timestamps.push(nowMs);
     bucket.lastTouchedAt = nowMs;
 
-    if (bucket.timestamps.length < this.threshold) {
-      bucket.nextAllowedAt = Math.max(bucket.nextAllowedAt, nowMs + this.minIntervalMs);
-      return { paced: false, delayMs: 0, suppressInfoLog: false };
+    if (!bucket.pollingActive && bucket.timestamps.length < this.threshold) {
+      bucket.nextExecAt = Math.max(bucket.nextExecAt, nowMs + this.minIntervalMs);
+      bucket.nextWakeAt = Math.max(bucket.nextWakeAt, bucket.nextExecAt);
+      return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };
     }
+
+    bucket.pollingActive = true;
 
     const warnKey = `${input.pluginId}\0${input.server}\0${input.tool}`;
     const prevWarn = this.lastWarnAt.get(warnKey);
@@ -136,22 +149,52 @@ export class PluginHostToolPollGuard {
       });
     }
 
-    // Reserve the next slot synchronously BEFORE awaiting sleep so concurrent unawaited
-    // setInterval polls are staggered serially instead of waking in a thundering herd.
-    const maxScheduledAt = nowMs + this.maxDelayMs;
-    const scheduledAt = Math.min(Math.max(nowMs, bucket.nextAllowedAt), maxScheduledAt);
-    const delayMs = scheduledAt - nowMs;
-    const reservedNext = Math.min(scheduledAt + this.minIntervalMs, maxScheduledAt + this.minIntervalMs);
-    bucket.nextAllowedAt = reservedNext;
-    bucket.lastTouchedAt = scheduledAt;
+    // Re-check and claim `nextExecAt` on wake so even when concurrent unawaited setInterval
+    // polls saturate `maxDelayMs`, consecutive executions are strictly >= minIntervalMs apart.
+    let totalDelayMs = 0;
+    while (input.current()) {
+      const curNow = this.now();
+      if (curNow >= bucket.nextExecAt) {
+        bucket.nextExecAt = curNow + this.minIntervalMs;
+        bucket.nextWakeAt = Math.max(bucket.nextWakeAt, bucket.nextExecAt);
+        bucket.lastTouchedAt = curNow;
+        return {
+          paced: totalDelayMs > 0,
+          delayMs: totalDelayMs,
+          suppressInfoLog: true,
+          isIdlePoll: true,
+        };
+      }
 
-    if (delayMs > 0) {
-      await this.sleep(delayMs, input.current);
-      if (!input.current() && bucket.nextAllowedAt === reservedNext) {
-        bucket.nextAllowedAt = Math.min(bucket.nextAllowedAt, this.now());
+      const maxScheduledAt = curNow + this.maxDelayMs;
+      const scheduledWake = Math.min(Math.max(bucket.nextExecAt, bucket.nextWakeAt), maxScheduledAt);
+      const waitMs = Math.max(1, scheduledWake - curNow);
+      const reservedWake = Math.min(scheduledWake + this.minIntervalMs, maxScheduledAt);
+      bucket.nextWakeAt = reservedWake;
+      bucket.lastTouchedAt = Math.max(bucket.lastTouchedAt, curNow);
+
+      await this.sleep(waitMs, input.current);
+      totalDelayMs += waitMs;
+      if (!input.current()) {
+        if (bucket.nextWakeAt === reservedWake) {
+          bucket.nextWakeAt = Math.min(bucket.nextWakeAt, this.now());
+        }
+        break;
       }
     }
-    return { paced: delayMs > 0, delayMs, suppressInfoLog: true };
+    return {
+      paced: totalDelayMs > 0,
+      delayMs: totalDelayMs,
+      suppressInfoLog: true,
+      isIdlePoll: true,
+    };
+  }
+
+  private clearPollingLatch(pluginId: string): void {
+    const prefix = `${pluginId}\0`;
+    for (const [key, bucket] of this.buckets) {
+      if (key.startsWith(prefix)) bucket.pollingActive = false;
+    }
   }
 
   clearPlugin(pluginId: string): void {
@@ -175,7 +218,13 @@ export class PluginHostToolPollGuard {
     if (this.buckets.size >= MAX_TRACKED_KEYS) {
       this.evictStaleOrOldest(nowMs);
     }
-    const created: PollBucket = { timestamps: [], nextAllowedAt: 0, lastTouchedAt: nowMs };
+    const created: PollBucket = {
+      timestamps: [],
+      pollingActive: false,
+      nextExecAt: 0,
+      nextWakeAt: 0,
+      lastTouchedAt: nowMs,
+    };
     this.buckets.set(key, created);
     return created;
   }

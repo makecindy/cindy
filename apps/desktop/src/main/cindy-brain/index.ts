@@ -221,33 +221,39 @@ function getHostToolPollGuard(): PluginHostToolPollGuard {
 
 /** UI and Node requests share the installed group's authority and invocation guards. */
 async function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
-  inFlightHostToolCalls.set(id, (inFlightHostToolCalls.get(id) ?? 0) + 1);
-  try {
-    return await handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
-      getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
-      createRuntime: (server, caller) => {
-        const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
-        const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
-        if (!root || !runtime) return runtime;
-        return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
+  let idlePollRequest = false;
+  return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
+    getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
+    createRuntime: (server, caller) => {
+      const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
+      const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
+      if (!runtime) return runtime;
+      return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
+        // Only track real non-idle-poll executions as busy; pacing sleeps and background idle
+        // polling must never keep GhostIdleReaper from reclaiming an idle plugin logic page.
+        if (!idlePollRequest) inFlightHostToolCalls.set(id, (inFlightHostToolCalls.get(id) ?? 0) + 1);
+        try {
           // Metadata inspection and denied requests must not touch disk. The
           // gateway invokes call only inside the current, approved caller scope.
-          await fs.promises.mkdir(root, { recursive: true });
-          return runtime.call(tool, args);
-        } };
-      },
-      paceIdlePoll: async (input) => {
-        const res = await getHostToolPollGuard().pace(input);
-        if (!res.paced) noteGhostRuntimeActivity(input.pluginId);
-        return res;
-      },
-      recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
-    }));
-  } finally {
-    const remaining = (inFlightHostToolCalls.get(id) ?? 1) - 1;
-    if (remaining <= 0) inFlightHostToolCalls.delete(id);
-    else inFlightHostToolCalls.set(id, remaining);
-  }
+          if (root) await fs.promises.mkdir(root, { recursive: true });
+          return await runtime.call(tool, args);
+        } finally {
+          if (!idlePollRequest) {
+            const remaining = (inFlightHostToolCalls.get(id) ?? 1) - 1;
+            if (remaining <= 0) inFlightHostToolCalls.delete(id);
+            else inFlightHostToolCalls.set(id, remaining);
+          }
+        }
+      } };
+    },
+    paceIdlePoll: async (input) => {
+      const res = await getHostToolPollGuard().pace(input);
+      if (res.isIdlePoll) idlePollRequest = true;
+      else noteGhostRuntimeActivity(input.pluginId);
+      return res;
+    },
+    recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
+  }));
 }
 
 /** Same Main approval boundary for local dialogs and negotiated remote management receipts. */
