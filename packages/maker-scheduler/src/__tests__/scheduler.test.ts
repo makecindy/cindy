@@ -11606,6 +11606,7 @@ describe('resident lifecycle (持续运行)', () => {
   it('r5 守卫：lastFiredAt 落库窗口内完成暂停，迟到管线按离册复查丢弃', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
+    let releaseCalls = 0;
     let runsStarted = 0;
     const h = makeHarness({
       clock,

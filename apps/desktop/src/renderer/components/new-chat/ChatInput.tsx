@@ -1484,7 +1484,7 @@ export function ChatInput({
   // sentinel to keep the transient draft alive across sidebar switches.
   const storageKey = draftKey ?? sessionId;
   const composerActionSessionId = sessionId && storageKey === sessionId && deviceLinkDeviceId === null &&
-    !remoteHostId && !effectiveAgentDeviceId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
+    !remoteHostId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
   const pluginUiCandidates = usePluginUiComposerCandidates(composerActionSessionId !== null);
   const composerRegionVisible = usePluginUiRegions().composer;
   const hasPluginToolbar = pluginUiCandidates.toolbar;

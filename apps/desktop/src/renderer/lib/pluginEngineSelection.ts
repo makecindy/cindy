@@ -224,11 +224,12 @@ export function pluginEngineModelName(
 }
 
 /**
- * Cindy's two modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
+ * Cindy's generic modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
  * is no longer listed. The picker localizes them through `newChat.permissionSelector.modes.acp.*`.
  */
 export const PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES: readonly PluginEnginePermissionMode[] = [
   { id: 'ask', displayName: 'Default permissions' },
+  { id: 'auto', displayName: 'Auto-review' },
   { id: 'bypassPermissions', displayName: 'Full access' },
 ];
 
