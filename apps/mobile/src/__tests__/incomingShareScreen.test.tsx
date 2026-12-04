@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
   dismissTo: vi.fn(), back: vi.fn(), canGoBack: vi.fn(() => true), replace: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
-  routes: [] as Array<{ name: string }>,
+  routes: [] as Array<{ name: string; params?: Record<string, string> }>,
+  routeIndex: undefined as number | undefined,
   cachedSessions: [] as any[],
   liveActivity: {} as Record<string, { phase?: string }>,
   runningSessions: new Set<string>(),
@@ -51,7 +52,7 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: 
 vi.mock('expo-router', () => ({
   useIsFocused: () => true,
   useRouter: () => ({ dismissTo: mock.dismissTo, back: mock.back, canGoBack: mock.canGoBack, replace: mock.replace }),
-  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes }) }),
+  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes, index: mock.routeIndex ?? mock.routes.length - 1 }) }),
 }));
 vi.mock('expo-router/react-navigation', () => ({
   usePreventRemove: (prevent: boolean, callback: typeof mock.onRemove) => {
@@ -141,6 +142,7 @@ beforeEach(() => {
   mock.canGoBack.mockReset().mockReturnValue(true);
   mock.replace.mockReset();
   mock.routes = [];
+  mock.routeIndex = undefined;
   mock.cachedSessions = [];
   mock.liveActivity = {};
   mock.runningSessions = new Set();
@@ -320,12 +322,19 @@ it('returns to an already-open new-task screen without overwriting its route par
   expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith('/sessions/new');
 });
 
-// 入口/结果：IncomingShareScreen 返回已打开的 /sessions/new 路由；依据：#15369 Expo Router POP_TO 无参数时会把原 route.params 覆盖成 {}；
-// 缺口：原测试仅覆盖无 params 的 sessions/new 路由；最小反例：原路由携带 workingDir/deviceId 时 dismissTo 须原样透传；tier: unit。
-it('forwards existing route params when returning to an already-open new-task screen', async () => {
-  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
-  const existingParams = { deviceId: 'first', deviceName: 'first', workingDir: '/repo/project' };
-  mock.routes = [{ name: 'sessions/new', params: existingParams } as any, { name: 'incoming-share' }];
+// 入口/结果：IncomingShareScreen 返回 POP_TO 实际选中的新建页，保留电脑和目录。
+// #15369：原用例只有一个新建页，挡不住旧页参数覆盖。最小反例：两个活动新建页使用不同电脑，
+// 且当前分享页之后还有不参与返回的路由。tier: unit。
+it('forwards the params of the nearest new-task screen in the active stack', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+  const existingParams = { deviceId: 'second', deviceName: 'second', workingDir: '/repo/current' };
+  mock.routes = [
+    { name: 'sessions/new', params: { deviceId: 'first', workingDir: '/repo/old' } },
+    { name: 'sessions/new', params: existingParams },
+    { name: 'incoming-share' },
+    { name: 'sessions/new', params: { deviceId: 'preloaded' } },
+  ];
+  mock.routeIndex = 2;
   await act(async () => root.render(el(IncomingShareScreen)));
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
   expect(mock.select).toHaveBeenCalledWith('share-1', 'new', undefined);

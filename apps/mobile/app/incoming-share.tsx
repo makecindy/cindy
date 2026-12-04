@@ -608,7 +608,17 @@ export default function IncomingShareScreen() {
                 const openNewTask = () => {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
-                  const existingNewRoute = navigation.getState?.()?.routes?.find((route) => route.name === 'sessions/new');
+                  const state = navigation.getState?.();
+                  // Match POP_TO's nearest active route, not an earlier draft on another computer.
+                  let existingNewRoute;
+                  if (state) {
+                    for (let index = state.index; index >= 0; index -= 1) {
+                      const route = state.routes[index];
+                      if (route?.name !== 'sessions/new') continue;
+                      existingNewRoute = route;
+                      break;
+                    }
+                  }
                   const existingParams = existingNewRoute?.params as Record<string, string | undefined> | undefined;
                   // Preserve existing params on an already-open /sessions/new route:
                   // StackRouter POP_TO without merge replaces params with {}.
