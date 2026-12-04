@@ -23,6 +23,7 @@ import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGr
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
+import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -4548,6 +4549,38 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
     expect(bubbles.hasAttribute('inert')).toBe(false);
   } finally { focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+// Unit, #15551: opening only the group must consume its exact task result.
+it('reads the matching task completion in the group and preserves independent attention', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 30));
+  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting'];
+  const sources = new Map<string, NonNullable<ReturnType<typeof makerChatStore.getLastGroupTaskReply>>>();
+  const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockImplementation(id => sources.get(id));
+  const messages = ids.map((sessionId, index) => {
+    const executionId = 'execution-' + sessionId;
+    const clientId = 'group-cindy:' + executionId + ':1';
+    const content = 'Answer ' + sessionId;
+    if (sessionId !== 'extra-output') sources.set(sessionId, { clientId: sessionId === 'different-turn' ? 'other' : clientId, content, answerId: 'result' });
+    addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : 'done', sources.get(sessionId));
+    return msg({ id: sessionId, sequence: index + 1, content, authorKind: 'bot', authorBotId: 'mimi',
+      process: { groupId: 'g1', sessionId, clientId, executionId, deviceId: 'here' } });
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages }) });
+  try {
+    renderView();
+    await screen.findByText('Answer matched');
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting']);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  } finally {
+    rect.mockRestore();
+    focus.mockRestore();
+    source.mockRestore();
+    ids.forEach(id => clearSessionAttention(id));
+  }
 });
 
 // Unit: a warm entry with several screens after NEW must start there before the fresh read.
