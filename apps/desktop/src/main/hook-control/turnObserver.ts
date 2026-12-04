@@ -104,7 +104,7 @@ export interface HookTurnObserverDeps {
   /** tool_result 全文旁路(出站图片收集留在调用方, 观察器不碰 IO)。 */
   onToolResult?: (fullText: string) => void;
   /** 完整 turn（含后台续跑）收口时同步通知，早于 finished settle；附这一轮最后见到的来源。 */
-  onTurnTerminal?: (origin: SendOrigin | undefined) => void;
+  onTurnTerminal?: (origin: SendOrigin | undefined, completion?: AgentEvent) => void;
   /** 可重试终态错误由外层决定是否续跑时延迟触发 onTurnTerminal，避免中途释放观察归属。 */
   shouldDeferErrorTerminalNotify?: (errorData: unknown, errorReason: string | null) => boolean;
   /** silent-stop 自动续跑守卫的 settle 订阅(生产为 maker-ipc 的同名函数)。 */
@@ -192,11 +192,11 @@ export function observeHookTurn(
     let turnTerminalNotified = false;
     let pendingSettleUnsub: (() => void) | undefined;
     let pendingContinuationUnsub: (() => void) | undefined;
-    const notifyTurnTerminal = (): void => {
+    const notifyTurnTerminal = (completion?: AgentEvent): void => {
       if (turnTerminalNotified) return;
       turnTerminalNotified = true;
       try {
-        onTurnTerminal?.(turnOrigin);
+        onTurnTerminal?.(turnOrigin, completion);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn(`[hook-runner] onTurnTerminal failed: ${message}`);
@@ -216,8 +216,8 @@ export function observeHookTurn(
       offStatus();
       stopListening = undefined;
     };
-    const finish = (): void => {
-      notifyTurnTerminal();
+    const finish = (completion?: AgentEvent): void => {
+      notifyTurnTerminal(completion);
       teardown();
       resolve();
     };
@@ -346,7 +346,7 @@ export function observeHookTurn(
           );
           return;
         }
-        finish();
+        finish(ev);
       } else if (isTerminalAgentErrorEvent(ev)) {
         const data = ev.data as {
           message?: string;

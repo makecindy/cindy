@@ -5,7 +5,7 @@
  * 读位置与远程目录有时限，读不到就算这个来源不可用；路线里没有这种来源时不读。
  */
 import { randomUUID } from 'node:crypto';
-import { isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
@@ -32,6 +32,10 @@ import {
   pluginEngineKeyFromProviderId,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import {
+  formatPluginEngineAccountLabel,
+  formatProviderAccountLabel,
+} from '../../shared/subscriptionProviderName.js';
 import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -267,6 +271,24 @@ function usesStrategy(route: ModelGroupRoute, strategy: ModelGroupRoute['strateg
   return route.strategy === strategy || route.candidates.some((candidate) => !candidate.off && candidate.via?.strategy === strategy);
 }
 
+/**
+ * ACP 插件引擎模型的视觉能力判定：
+ * 1. 运行中会话实报的 promptCapabilities.image（reportedModelDetails）优先；
+ * 2. 未实报时（冷启动、空跑、远端/分享引擎、多账号未上报）与内置模型同口径按模型 ID 推断；
+ * 3. 既未实报又不在已知视觉/纯文本名单内时返回 undefined（未知），避免把未知模型误判成「明确不支持图片」
+ *    而在带图轮次误触发强切（显式图片例外下 pick 仍会优先选已知 acceptsImage === true 的来源）。
+ */
+function acpCandidateAcceptsImage(
+  detail: { imageInput?: boolean } | undefined,
+  modelId: string,
+): boolean | undefined {
+  if (typeof detail?.imageInput === 'boolean') return detail.imageInput;
+  const capability = classifyVisionCapability(modelId);
+  if (capability === 'vision') return true;
+  if (capability === 'no-vision') return false;
+  return undefined;
+}
+
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   /** 「轮流」「用完再换」上一次选中的候选；只在内存里，重启后从第一个开始。 */
   const lastPicked = new Map<string, { sourceKey: string; rowKey: string }>();
@@ -477,8 +499,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
           : null;
         const baseSourceName = engine?.name ?? candidate.providerId;
-        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-          ? `${baseSourceName} · ${accountFact.label}`
+        const sourceName = accountFact?.label
+          ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
           : baseSourceName;
         const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
           ?.filter((window) => window.models !== undefined
@@ -501,7 +523,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const baseEligible = !candidate.off && remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
-        const acceptsImage = detail?.imageInput === true;
+        const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const defaultTier = defaultModelGroupSourceTier({
           agentKind: 'acp',
           providerId: candidate.providerId,
@@ -517,8 +539,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
             : accountFact;
           const effectiveAccountFact = refreshedAccountFact ?? accountFact;
-          const finalSourceName = effectiveAccountFact?.label && effectiveAccountFact.label !== baseSourceName
-            ? `${baseSourceName} · ${effectiveAccountFact.label}`
+          const finalSourceName = effectiveAccountFact?.label
+            ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
             : sourceName;
           const sourceRunning = candidate.accountId
             ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
@@ -536,7 +558,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             defaultTier,
             ...(needsPrice ? { price: null } : {}),
             ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
-            acceptsImage,
+            ...(acceptsImage !== undefined ? { acceptsImage } : {}),
           };
         };
         if (!baseEligible) return buildFact(false);
@@ -608,8 +630,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
       const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
-      const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-        ? `${baseSourceName} · ${accountFact.label}`
+      const sourceName = accountFact?.label
+        ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
         : baseSourceName;
       const defaultTier = defaultModelGroupSourceTier({
         agentKind: candidate.agentKind,

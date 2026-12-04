@@ -83,12 +83,39 @@ export interface PluginEngineDescriptor {
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }
 
-/** 本机可用的智能路由 / 模型组摘要，供 send_to_session / create_worker / set_worker_runtime 传 model_group。 */
+/** 用户自建的自定义路由摘要：排在可用模型结果最前，供 AI 按名称与用途说明优先选用。 */
+export interface AvailableCustomRouteSummary {
+  id: string;
+  name: string;
+  note?: string;
+  models: string[];
+  strategy: string;
+  effort?: string;
+  sources: number;
+  available?: boolean;
+}
+
+/** 按供应商合并的路由展开摘要（与用户自建自定义路由分离列出）。 */
+export interface AvailableMergedProviderRouteSummary {
+  id: string;
+  name: string;
+  parentName: string;
+  strategy: string;
+  sources: number;
+}
+
+/** 兼容旧版：扁平智能路由 / 模型组摘要。 */
 export interface AvailableModelGroupSummary {
   id: string;
   name: string;
+  kind?: 'custom' | 'merged_provider';
+  note?: string;
+  models?: string[];
+  effort?: string;
+  parentName?: string;
   strategy: string;
   sources: number;
+  available?: boolean;
 }
 
 export interface ListAvailableModelsDeps {
@@ -115,7 +142,11 @@ export interface ListAvailableModelsDeps {
     pluginEngineCatalogUnavailable?: true;
     /** Plugin engines offered at the queried location; listed when `agent` is omitted or `'acp'`. */
     pluginEngines?: PluginEngineDescriptor[];
-    /** Local model groups (smart routing) available when listing the host's own catalog. */
+    /** User-authored custom smart routes (surfaced FIRST at the same layer as available models). */
+    customRoutes?: AvailableCustomRouteSummary[];
+    /** Merged provider routes (separated from user custom routes). */
+    mergedProviderRoutes?: AvailableMergedProviderRouteSummary[];
+    /** Legacy flat model groups summary (kept for older callers/hosts). */
     modelGroups?: AvailableModelGroupSummary[];
   }, string>>;
 }
@@ -125,17 +156,22 @@ function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
 
+const CUSTOM_ROUTE_SELECTION_GUIDANCE =
+  '用户已配置自定义路由（custom_routes）。当用户提及路由名或用途角色（如「专家」「苦工」），或未指定具体模型由你选型时，优先按 custom_routes[].name 与 note 匹配并传 model_group: id；只有用户点名具体模型/引擎或无匹配自定义路由时，再从下方具体模型列表挑选。';
+
 const DESCRIPTION = [
-  '列出每个 agent 当前 host 支持的 model id 清单, 用于 send_to_session 新建普通任务或 create_worker 前确认 model 名拼写。',
+  '列出当前 host 可用的自定义路由（优先展示）及每个 agent 支持的 model id 清单, 用于切换模型、send_to_session 新建普通任务、create_worker / create_workers 或 set_session_runtime / set_worker_runtime 前查看可选项。',
   'Codex 和 Claude Code 支持的 model 完全不同, 不可跨用。',
   '',
   '普通任务使用 device 选择任务电脑、provider_device_id 选择供应商位置；execution_device_id / agent_device_id 是兼容旧名。位置参数同时给新旧名时必须一致。',
   '参数:',
-  '- agent: 可选, codex / claude-code / pi / acp; 不传返全部(含 plugin_engines)',
+  '- agent: 可选, codex / claude-code / pi / acp; 不传返全部(含 custom_routes 与 plugin_engines)',
   '- device: 可选，任务和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；local 为本机。旧名 execution_device_id 继续支持。',
   '- provider_device_id: 可选，模型供应商位置，取 locations[].provider_device_id；local 相对 device 指定的任务电脑。不传 device 时保留当前任务的模型位置。旧名 agent_device_id 继续支持。',
   '',
   '返回值:',
+  '- custom_routes（排在最前）: 用户自建的自定义路由 [{id, name, note?, models, strategy, effort?, sources, available?}]。send_to_session(create)、set_session_runtime、create_worker / create_workers 与 set_worker_runtime 均可传 model_group: id 按路由自动选路并持续托管（跨电脑建任务或建 Worker 传该目标电脑的 custom_routes[].id 亦可）。当用户说「换成某某路由」「找某某去做…」或未指定具体模型时，优先按 name 和 note 选用匹配的 custom_routes。',
+  '- selection_guidance: 存在 custom_routes 时返回选型优先级提示。',
   '- device: 显式查询的任务电脑；provider_device_id: 实际模型位置；locations: 其他可选供应商位置。agent_device_id 保留为旧名。send_to_session 使用同一 device、provider_device_id 和 model；Worker 仍用 execution_device_id、agent_device_id。',
   '- codex: Codex agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
   '- claude_code: Claude Code agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
@@ -144,7 +180,7 @@ const DESCRIPTION = [
   '- plugin_engine_catalog_unavailable: true 表示未能取得插件目录，不等于没有插件引擎，已返回的内置模型仍有效。',
   '- providers: 当前已连接且实际提供该模型的来源 [{provider_id, provider_name}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
   '- default_provider_id: 未显式选择来源时 host 当前解析出的默认来源；providers 只有一项时直接使用该项。',
-  '- model_groups: 列本机目录时返回本机可用的智能路由 / 模型组 [{id, name, strategy, sources}]；send_to_session(create)、create_worker / create_workers 与 set_worker_runtime 可传 model_group: id 按组选路并持续托管。',
+  '- merged_provider_routes: 按供应商合并的路由展开项 [{id, name, parent_name, strategy, sources}]，同样可传给 model_group: id；与用户自建的 custom_routes 分离列出（旧 host 仍可能只返回扁平 model_groups）。',
   '',
   'tier 字段 (用于精准选型, 不要靠 label 推断):',
   "- tier='budget': openai-codex/ 或 codex/ 前缀的 gateway 折扣路由 (如 openai-codex/gpt-5.5、codex/gpt-5.5)",
@@ -203,10 +239,26 @@ export function registerListAvailableModelsTool(
           result.message,
         );
       }
+      const hasStructuredRoutes = result.customRoutes !== undefined || result.mergedProviderRoutes !== undefined;
       return okPayload({
         ...(execution_device_id !== undefined ? { device: execution_device_id } : {}),
         ...(result.agentDeviceId !== undefined
           ? { provider_device_id: toToolAgentDeviceId(result.agentDeviceId), agent_device_id: toToolAgentDeviceId(result.agentDeviceId) }
+          : {}),
+        ...(result.customRoutes?.length
+          ? {
+              custom_routes: result.customRoutes.map((route) => ({
+                id: route.id,
+                name: route.name,
+                ...(route.note ? { note: route.note } : {}),
+                models: route.models,
+                strategy: route.strategy,
+                ...(route.effort ? { effort: route.effort } : {}),
+                sources: route.sources,
+                ...(route.available !== undefined ? { available: route.available } : {}),
+              })),
+              selection_guidance: CUSTOM_ROUTE_SELECTION_GUIDANCE,
+            }
           : {}),
         ...(result.locations
           ? {
@@ -232,7 +284,18 @@ export function registerListAvailableModelsTool(
               })),
             }
           : {}),
-        ...(result.modelGroups?.length ? { model_groups: result.modelGroups } : {}),
+        ...(result.mergedProviderRoutes?.length
+          ? {
+              merged_provider_routes: result.mergedProviderRoutes.map((route) => ({
+                id: route.id,
+                name: route.name,
+                parent_name: route.parentName,
+                strategy: route.strategy,
+                sources: route.sources,
+              })),
+            }
+          : {}),
+        ...(!hasStructuredRoutes && result.modelGroups?.length ? { model_groups: result.modelGroups } : {}),
       });
     },
   });

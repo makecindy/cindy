@@ -83,9 +83,16 @@ import {
   SlashCommandDecoration,
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
+import {
+  getDirectoryDrilldownReplacement,
+  mentionNeedsTrailingSeparator,
+  resolveAtResourceCompletionRange,
+} from './composerAtCompletionRange';
+
+const NONE_TRIGGER: TriggerState = { kind: 'none' };
 
 import { cn } from '@/lib/utils';
-import { markComposerTypingActivity } from '@/lib/composerTypingActivity';
+import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -267,7 +274,10 @@ import {
   pastedProjectChipAttrs,
 } from './pastePipeline';
 import { upgradePastedPathsToChips, type PendingPathRange } from './pathPaste';
-import { composerDocIsEmpty } from './composerDocState';
+import {
+  composerDocIsEmpty,
+  isSmartComposerDraftMultiline,
+} from './composerDocState';
 import { canUseLocalAttachmentPicker } from './localAttachmentPicker';
 import {
   isComposerBlankPointerTarget,
@@ -339,6 +349,7 @@ import {
   type ComposerSuggestionAction,
   type ComposerSuggestionEntry,
 } from '@/lib/composerSuggestion';
+import { canStartComposerScreenshot, registerComposerTarget, startComposerScreenshot } from '@/features/region-screenshot/composerScreenshot';
 import {
   addRecentWritableDir,
   countUserExtraDirs,
@@ -353,6 +364,7 @@ import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { getNextPermissionMode } from '@/lib/permissionModeCycle';
 import { matchesKeyboardEvent } from '../../../shared/appShortcuts';
 import {
+  getComposerModifierShortcutLabel,
   getComposerSendShortcutPreference,
   getComposerSendShortcutLabel,
   hasComposerModifier,
@@ -473,7 +485,6 @@ import type { VoiceInputState } from '@cindy/voice-input-core';
 import {
   playVoiceInputEndCue,
   playVoiceInputStartCue,
-  prepareVoiceInputCues,
 } from '@/voice-input/startCue';
 import {
   formatVoiceInputShortcut,
@@ -2043,9 +2054,10 @@ export function ChatInput({
     return pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, active))?.permissionModes
       ?? PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES;
   }, [pluginEngineSession, pluginEngines, sessionId]);
-  // Keep the existing draft/editor mounted during a companion call, but reuse
-  // every disabled guard (typing, drop, button and hotkey sends) until it ends.
-  const disabled = disabledProp || voiceConversationActive;
+  // Keep the composer fully editable during a voice call so the user can type,
+  // attach files, and send/queue/steer messages normally alongside voice.
+  const disabled = Boolean(disabledProp);
+  const runtimeControlsDisabled = disabled;
   // device-link 远程会话:null = 已确认本地会话,undefined = 所有权尚未解析,string = 远程会话。
   // 预测守卫用原始值区分 null vs undefined,下游通路继续用 ?? undefined 归一化。
   const deviceLinkDeviceId = _deviceLinkDeviceId;
@@ -2139,6 +2151,7 @@ export function ChatInput({
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
+  const voiceBusyOnCurrentComposerRef = useRef(false);
   const composerFullyEmptyRef = useRef<() => boolean>(() => true);
   composerFullyEmptyRef.current = () => {
     const ed = editorRef.current;
@@ -2151,10 +2164,6 @@ export function ChatInput({
     );
   };
   const resolvedPlaceholder = placeholder ?? t('newChat.chatInput.defaultPlaceholder');
-  const composerSendShortcutLabel = getComposerSendShortcutLabel(
-    composerSendShortcutPreference,
-    window.electronAPI?.platform,
-  );
   const steerShortcutLabel = useMemo(
     () => (window.electronAPI?.platform === 'darwin' ? '⌘↵' : 'Ctrl+Enter'),
     [],
@@ -2164,7 +2173,7 @@ export function ChatInput({
   // sentinel to keep the transient draft alive across sidebar switches.
   const storageKey = draftKey ?? sessionId;
   const composerActionSessionId = sessionId && storageKey === sessionId && deviceLinkDeviceId === null &&
-    !remoteHostId && !effectiveAgentDeviceId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
+    !remoteHostId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
   const pluginUiCandidates = usePluginUiComposerCandidates(composerActionSessionId !== null);
   const composerRegionVisible = usePluginUiRegions().composer;
   const hasPluginToolbar = pluginUiCandidates.toolbar;
@@ -2316,9 +2325,24 @@ export function ChatInput({
       setToolbarWidthMode((currentMode) => (currentMode === nextMode ? currentMode : nextMode));
     };
     update();
-    const ro = new ResizeObserver(update);
+    let rafId: number | null = null;
+    const scheduleUpdate = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        update();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        update();
+      });
+    };
+    const ro = new ResizeObserver(scheduleUpdate);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
   const toolbarWidthMeasured = toolbarWidthMode !== 'unmeasured';
   const autoNarrowToolbar =
@@ -3142,6 +3166,11 @@ export function ChatInput({
   const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders;
   const composerMutationLockedRef = useRef(composerEditorLocked);
   composerMutationLockedRef.current = composerEditorLocked;
+  // 快捷键截图「添加到输入框」按可见输入框的实际草稿键投递; 与「+ → 截图…」同样只收本机附件。
+  // 发送 / 交接中 (编辑器锁定) 时截图延后投递, 不写进即将被发送流程清空的草稿。
+  useEffect(() => storageKey && localAttachmentPickerEnabled
+    ? registerComposerTarget(storageKey, () => mergedCardRef.current, () => composerMutationLockedRef.current)
+    : undefined, [storageKey, localAttachmentPickerEnabled]);
 
   useEffect(() => {
     setWorkingDir(initialWorkingDir ?? null);
@@ -3765,9 +3794,18 @@ export function ChatInput({
           return true;
         }
 
+        const isMultiline =
+          event.key === 'Enter' &&
+          getComposerSendShortcutPreference() === 'smart' &&
+          isSmartComposerDraftMultiline({
+            doc: view.state.doc,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          });
+
         // Newline keys follow the send preference for both structured lists
         // and plain Markdown restored from old drafts or pasted text.
-        if (handleComposerListEnter(view, event, getComposerSendShortcutPreference())) {
+        if (handleComposerListEnter(view, event, getComposerSendShortcutPreference(), isMultiline)) {
           event.preventDefault();
           return true;
         }
@@ -3781,6 +3819,7 @@ export function ChatInput({
           platform: window.electronAPI?.platform,
           followUpBehavior: getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
+          multiline: isMultiline,
         });
         if (enterIntent === 'native') return false;
         if (enterIntent === 'ignore') {
@@ -3835,6 +3874,12 @@ export function ChatInput({
       const nextRenderSnapshot = composerRenderSnapshot(
         composerTriggerSnapshotOf(ed),
         !composerDocIsEmpty(ed.state.doc),
+        getComposerSendShortcutPreference() === 'smart' &&
+          isSmartComposerDraftMultiline({
+            doc: ed.state.doc,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          }),
       );
       if (shouldRefreshComposerRender(renderSnapshotRef.current, nextRenderSnapshot)) {
         renderSnapshotRef.current = nextRenderSnapshot;
@@ -3917,6 +3962,7 @@ export function ChatInput({
       const nextRenderSnapshot = composerRenderSnapshot(
         composerTriggerSnapshotOf(ed),
         !composerDocIsEmpty(ed.state.doc),
+        renderSnapshotRef.current?.multiline ?? false,
       );
       if (shouldRefreshComposerRender(renderSnapshotRef.current, nextRenderSnapshot)) {
         renderSnapshotRef.current = nextRenderSnapshot;
@@ -4116,7 +4162,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : { kind: 'none' };
+  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : NONE_TRIGGER;
   const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';
@@ -4303,6 +4349,7 @@ export function ChatInput({
     ownerStorageKey: voiceOwnerStorageKeyRef.current,
     currentStorageKey: storageKeyForDraftRef.current,
   });
+  voiceBusyOnCurrentComposerRef.current = voiceBusyOnCurrentComposer;
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
@@ -4335,18 +4382,18 @@ export function ChatInput({
     () => formatVoiceInputShortcut(voiceInputSettings.shortcut),
     [voiceInputSettings.shortcut],
   );
-  useEffect(() => {
-    if (voiceInputSettings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [voiceInputSettings.playInteractionSound]);
   const voiceConversationButtonRef = useRef<HTMLButtonElement>(null);
   const wasVoiceConversationActive = useRef(voiceConversationActive);
   useEffect(() => {
-    if (wasVoiceConversationActive.current && !voiceConversationActive && onStartVoiceConversation)
+    if (
+      wasVoiceConversationActive.current &&
+      !voiceConversationActive &&
+      onStartVoiceConversation &&
+      !editor?.isFocused
+    )
       voiceConversationButtonRef.current?.focus();
     wasVoiceConversationActive.current = voiceConversationActive;
-  }, [voiceConversationActive, onStartVoiceConversation]);
+  }, [voiceConversationActive, onStartVoiceConversation, editor]);
   const handleVoiceInputStart = useCallback((): boolean => {
     // 同步 claim 录音后立刻返回是否占用；授权确认（beforeStart）与启动提示音
     // 由 useVoiceInput 的后台启动流程继续处理。
@@ -4512,11 +4559,21 @@ export function ChatInput({
         }
       }
 
-      const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
+      const sendShortcutPreference = getComposerSendShortcutPreference();
+      const editorForEnter = editorRef.current;
+      const enterIntent = resolveComposerEnterIntent(event, sendShortcutPreference, {
         turnRunning: showStopButtonRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
+        multiline:
+          event.key === 'Enter' &&
+          sendShortcutPreference === 'smart' &&
+          isSmartComposerDraftMultiline({
+            doc: editorForEnter && !editorForEnter.isDestroyed ? editorForEnter.state.doc : null,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          }),
       });
       const isModifiedEnter = hasComposerModifier(event, platform);
       if (
@@ -5840,6 +5897,15 @@ export function ChatInput({
         disabled: composerMutationLocked,
         run: () => suggestionFileInputRef.current?.click(),
       });
+      // 截图完成后添加回本输入框; 只在 macOS / Windows 主窗口提供 (见 composerScreenshot)。
+      if (storageKey && canStartComposerScreenshot()) {
+        actions.push({
+          id: 'capture-screenshot',
+          label: t('regionScreenshot.composerEntry'),
+          disabled: composerMutationLocked,
+          run: () => void startComposerScreenshot(storageKey),
+        });
+      }
     }
     if (inSessionGoalEnabled || onNewGoal) {
       actions.push({
@@ -5940,6 +6006,7 @@ export function ChatInput({
     runNewGoalAction,
     remoteComposerGhosts.failed,
     remoteComposerGhosts.reload,
+    storageKey,
     t,
     deviceLinkDeviceId,
     writableDirs,
@@ -6267,58 +6334,35 @@ export function ChatInput({
     [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey, slashPaletteBuddy],
   );
 
-  const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
+  const resolveEffectiveAtRange = useCallback((names: string[]): { from: number; to: number } | null => {
     if (!editor || !effectiveAt) return null;
     const { from } = effectiveAt;
 
     // synthetic query 没有文档内触发符，替换范围由 transaction mapping 单独跟踪。
-    // 不能像 typed `@` 一样向后扫到空白，否则在已有单词中间激活并输入过滤词时
-    // 会把激活前就存在的单词后缀一起删除。
     if (effectiveAt.activation === 'synthetic') {
       const to = syntheticAtRangeEndRef.current;
       return to !== null && to >= from ? { from, to } : null;
     }
 
-    // Extend replace-range to the end of the complete query run (up to
-    // whitespace / chip boundary / end of paragraph). The caret may sit
-    // inside either a typed `@query` or a synthetic `query`; selecting an
-    // entry must not leave the suffix after the caret behind.
-    let $from;
-    try {
-      $from = editor.state.doc.resolve(from);
-    } catch {
-      return null;
-    }
-    const parent = $from.parent;
-    const parentStart = $from.start();
-    const triggerOffset = 1;
-    let runEnd = from + triggerOffset;
-    const offset = from - parentStart + triggerOffset;
-    let stopped = false;
-    parent.forEach((child, childOffset) => {
-      if (stopped || childOffset + child.nodeSize <= offset) return;
-      if (child.type.name === 'mentionChip' || !child.isText) {
-        stopped = true;
-        return;
-      }
-      const localStart = Math.max(0, offset - childOffset);
-      const text = child.text ?? '';
-      for (let i = localStart; i < text.length; i++) {
-        if (/\s/.test(text[i])) {
-          runEnd = parentStart + childOffset + i;
-          stopped = true;
-          return;
-        }
-      }
-      runEnd = parentStart + childOffset + text.length;
-    });
-    return { from, to: runEnd };
+    return resolveAtResourceCompletionRange(
+      editor.state.doc,
+      editor.state.selection,
+      from,
+      effectiveAt.query,
+      names,
+    );
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(
     (selectedItem: AtResourceItem) => {
       if (!editor || !effectiveAt) return;
-      const range = resolveEffectiveAtRange();
+      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
+      const { name, relPath, type } = selectedItem;
+      const range = resolveEffectiveAtRange([
+        name, name.replace(/\.md$/, ''), relPath,
+        ...(directoryQuery ? [directoryQuery, `${name}/`] : []),
+        ...(type === 'agent' ? [relPath.split('/').pop() ?? ''] : []),
+      ]);
       if (!range) return;
       const { from, to } = range;
       // `file-picker` remains in the shared AtResourceItem protocol for
@@ -6349,7 +6393,6 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
       if (directoryQuery) {
         // 合成「+」形态:查询词在面板搜索框里 —— 钻取改搜索框就行,不往编辑器正文塞
         // 路径文本(那会在选完文件后残留一段没人要的字);也不要把焦点从搜索框抢走,
@@ -6363,11 +6406,11 @@ export function ChatInput({
           .chain()
           .focus()
           .command(({ tr }) => {
-            tr.replaceWith(
-              from,
-              to,
-              editor.schema.text(`@${directoryQuery}`),
-            );
+            const replacement = getDirectoryDrilldownReplacement(tr.doc, to, directoryQuery);
+            tr.replaceWith(from, replacement.to, editor.schema.text(replacement.text));
+            if (replacement.selectionOffset !== null) {
+              tr.setSelection(TextSelection.create(tr.doc, from + replacement.selectionOffset));
+            }
             return true;
           })
           .run();
@@ -6402,8 +6445,16 @@ export function ChatInput({
         .focus()
         .command(({ tr }) => {
           const node = editor.schema.nodes.mentionChip.create(attrs);
-          // Replace `@query` run with chip + a single space after
-          tr.replaceWith(from, to, [node, editor.schema.text(' ')]);
+          // Keep punctuation adjacent to the chip; otherwise leave the usual
+          // separator so the next typed word does not join the resource. A
+          // directory drill-down may already have left that separator in the
+          // preserved draft immediately after the caret.
+          const appendSeparator = mentionNeedsTrailingSeparator(tr.doc, to);
+          tr.replaceWith(
+            from,
+            to,
+            appendSeparator ? [node, editor.schema.text(' ')] : [node],
+          );
           return true;
         })
         .run();
@@ -6426,7 +6477,7 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const range = resolveEffectiveAtRange();
+      const range = resolveEffectiveAtRange([entry.action.label]);
       if (!range) return;
       // 打开面板下一级页面的动作不把焦点还给编辑器：TipTap 的 focus 延后执行，焦点落回
       // 编辑器时「+」弹层按焦点离开收起，刚打开的下一级页面会随之关掉。
@@ -6477,7 +6528,7 @@ export function ChatInput({
     [closeComposerSuggestionPanel, composerMutationLocked, editor, trigger],
   );
   const composerSuggestionFocusTarget = useCallback(() => {
-    if (!editor || editor.isDestroyed) return null;
+    if (!editor || editor.isDestroyed || composerMutationLockedRef.current) return null;
     return editor.view.dom;
   }, [editor]);
 
@@ -7361,6 +7412,7 @@ export function ChatInput({
             // 选择发送，保证本 turn 与 UI/SQLite 的 effort 相同。
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
+          clearComposerTypingActivity();
           result = await onSend(
             routedText,
             sendModel,
@@ -9456,13 +9508,13 @@ export function ChatInput({
   const openModelPickerShortcut = useAppShortcutDisplay('open-model-picker');
   const [shortcutModelPickerToggleRequest, setShortcutModelPickerToggleRequest] = useState(0);
   useEffect(() => {
-    if (!ownsHardwareComposerActions) return;
+    if (!ownsHardwareComposerActions || hideRuntimeControls) return;
     return subscribeDesktopShortcutCommand((command) => {
       if (command.type !== 'open-model-picker') return false;
       setShortcutModelPickerToggleRequest((n) => n + 1);
       return true;
     });
-  }, [ownsHardwareComposerActions]);
+  }, [ownsHardwareComposerActions, hideRuntimeControls]);
 
   useEffect(() => {
     if (!ownsHardwareComposerActions) {
@@ -10142,7 +10194,19 @@ export function ChatInput({
   );
 
   const hasMessage = !isEditorEmpty(editor);
-  renderSnapshotRef.current = composerRenderSnapshot(trigger, hasMessage);
+  const smartDraftMultiline =
+    composerSendShortcutPreference === 'smart' &&
+    isSmartComposerDraftMultiline({
+      doc: editor && !editor.isDestroyed ? editor.state.doc : null,
+      voiceBusyOnCurrentComposer,
+      voiceDraftText: voiceInput.draftText,
+    });
+  renderSnapshotRef.current = composerRenderSnapshot(trigger, hasMessage, smartDraftMultiline);
+  const composerSendShortcutLabel = getComposerSendShortcutLabel(
+    composerSendShortcutPreference,
+    window.electronAPI?.platform,
+    composerSendShortcutPreference === 'smart' ? { multiline: smartDraftMultiline } : undefined,
+  );
   const hasComposerPayload = hasMessage || hasPreparedOrPendingAttachments || browserComments.length > 0;
   const hasVoiceDraftText = voiceBusyOnCurrentComposer && voiceInput.draftText.trim().length > 0;
   const recommendationComposerState = {
@@ -10263,10 +10327,25 @@ export function ChatInput({
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(card);
     observer.observe(editorBlock);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [showPromptPreview]);
   // 可见推荐本身就是一次可发送输入：按钮点击时会先把它同步写入正文，再走现有发送链。
   const canSend = hasComposerPayload || showRecommendationOverlay;
@@ -10324,16 +10403,21 @@ export function ChatInput({
   // 禁用态 Send (见 sendButtonDisabled), 停止任务的能力由次槽 Stop 承担.
   const mainSlotIsStop =
     !queueEditActive &&
-    showStopButton && (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
+    showStopButton &&
+    (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
-    showStopButton && (canSend || voiceBusyOnCurrentComposer) && !sendDispatchInFlight;
+    showStopButton &&
+    (canSend || voiceBusyOnCurrentComposer) &&
+    !sendDispatchInFlight;
   // Companion-only idle action: keep the existing send/stop slots and voice-release
-  // target. Recording/refinement and queue editing must never become "start call".
+  // target. Recording/refinement, active call on this session, and queue editing
+  // must never become "start call".
   // A recommendation is still a suggestion: keep the call available until the
   // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
     onStartVoiceConversation &&
+      !voiceConversationActive &&
       !queueEditActive &&
       !mainSlotIsStop &&
       !hasComposerPayload &&
@@ -10384,6 +10468,11 @@ export function ChatInput({
   const pluginHeader = pluginUiCandidates.header && !remoteHostId && !deviceLinkDeviceId
     ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
 
+  const permissionControlsDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;
+  const planModeIndicatorDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
+
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
@@ -10403,7 +10492,7 @@ export function ChatInput({
         <div className="-mb-2 w-full">
           <PlanModeIndicator
             onExit={() => void onPlanModeChange?.(false)}
-            disabled={composerMutationLocked}
+            disabled={planModeIndicatorDisabled}
           />
         </div>
       )}
@@ -10665,8 +10754,9 @@ export function ChatInput({
                   <button
                     type="button"
                     aria-label={t('chat.browserComment.clear')}
+                    disabled={composerMutationLocked}
                     onClick={clearBrowserComments}
-                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full group-hover/bcomment:inline-flex"
+                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 group-hover/bcomment:inline-flex"
                     style={{
                       backgroundColor: 'var(--surface-chip)',
                       color: 'var(--text-secondary)',
@@ -10725,8 +10815,9 @@ export function ChatInput({
                         <button
                           type="button"
                           aria-label={t('chat.browserComment.removeOne')}
+                          disabled={composerMutationLocked}
                           onClick={() => removeBrowserComment(item.id)}
-                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
                           style={{
                             backgroundColor: 'var(--surface-chip)',
                             color: 'var(--text-secondary)',
@@ -10985,9 +11076,9 @@ export function ChatInput({
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}
                     deviceId={deviceLinkDeviceId ?? undefined}
-                    disabled={composerEditorLocked || settingsLocked || sharedGuest}
+                    disabled={permissionControlsDisabled}
                     shortcut={
-                      !isCreateAgentVariant && !composerEditorLocked && !settingsLocked && !sharedGuest
+                      !isCreateAgentVariant && !permissionControlsDisabled
                         ? cyclePermissionShortcut || undefined
                         : undefined
                     }
@@ -11274,7 +11365,7 @@ export function ChatInput({
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}
                     // 断开来源回落到默认来源后,面板会高亮同模型的回落行;点击该行必须重新
                     // 发出来源选择,把显示中的默认来源钉回会话的显式来源。
-                    reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}
+                    reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
                     // 已建会话按实际路由口径解析当前来源(含停用拷贝,跟真实扣费路由);
                     // 草稿是新路由选择,保持准入口径(PR #744 review 第十轮)。
                     actualRoute={!!sessionId}
@@ -11289,7 +11380,7 @@ export function ChatInput({
                     switching={remoteSwitchInFlight}
                     switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
-                      disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
+                      runtimeControlsDisabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                     compactToolbar={useNarrowToolbar}
@@ -11391,6 +11482,10 @@ export function ChatInput({
                       disabledMode={modeBlocked('steer') ? 'steer' : undefined}
                       defaultMode={runningDeliveryMode}
                       modifierSendsAlternate={modifierSendsAlternate}
+                      defaultSendsWithEnter={
+                        composerSendShortcutPreference === 'enter' ||
+                        (composerSendShortcutPreference === 'smart' && !smartDraftMultiline)
+                      }
                       platform={window.electronAPI?.platform}
                       onSend={(mode) => void handleClickSend(mode)}
                       onDefaultChange={setFollowUpBehavior}
@@ -11415,7 +11510,13 @@ export function ChatInput({
                                     ? t('settings.composer.sendShortcut.hintModifierEnter', {
                                         shortcut: composerSendShortcutLabel,
                                       })
-                                    : t('settings.composer.sendShortcut.hint')
+                                    : composerSendShortcutPreference === 'smart'
+                                      ? t('settings.composer.sendShortcut.hintSmart', {
+                                          shortcut: getComposerModifierShortcutLabel(
+                                            window.electronAPI?.platform,
+                                          ),
+                                        })
+                                      : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it

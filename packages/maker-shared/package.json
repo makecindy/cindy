@@ -9,7 +9,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./model-route": "./src/modelRoute.ts",
+    "./model-name-cache": "./src/modelNameCache.ts",
     "./agent-capabilities": "./src/agentCapabilities.ts",
+    "./inbox-cleared-mood": "./src/inboxClearedMood.ts",
     "./app-icons": "./src/appIcons.ts",
     "./agent-input-projection": "./src/agentInputProjection.ts",
     "./auto-review-intent": "./src/autoReviewIntent.ts",
@@ -75,6 +77,7 @@
     "./mcp-app-controller": "./src/mcpAppController.ts",
     "./message-presentation": "./src/messagePresentation.ts",
     "./message-search": "./src/messageSearch.ts",
+    "./message-sender": "./src/messageSender.ts",
     "./message-source": "./src/messageSource.ts",
     "./message-window": "./src/messageWindow.ts",
     "./orca-team": "./src/orcaTeam.ts",
@@ -123,6 +126,7 @@
     "./worktree-paths": "./src/worktreePaths.ts",
     "./codex-usage-buckets": "./src/codexUsageBuckets.ts",
     "./subscription-usage": "./src/subscriptionUsage.ts",
+    "./subscription-capacity": "./src/subscriptionCapacity.ts",
     "./quota-level": "./src/quotaLevel.ts",
     "./mixed-balance": "./src/mixedBalance.ts",
     "./plugin-engine-quota": "./src/pluginEngineQuota.ts",
@@ -172,6 +176,7 @@
     "@eslint/js": "^9.0.0",
     "@types/node": "*",
     "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.2.4"

@@ -173,6 +173,8 @@ describe('isAccountUsageLimitReachedText', () => {
     '{"error":{"type":"usage_limit_reached","resets_at":1790000000}}',
     'usageLimitExceeded',
     'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
+    'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+    'Third party quota exhausted',
     'The plugin engine account has reached its usage limit.',
     'You have exhausted your quota. Resets in 1h.',
   ])('recognizes an account usage limit: %s', (message) => {
@@ -191,6 +193,7 @@ describe('isAccountUsageLimitReachedText', () => {
     'HTTP 402: Usage limit reached',
     '402: Usage limit reached',
     'upstream error (402): Individual quota reached',
+    'HTTP 402: Third-party quota reached',
     '402 Payment Required: usage limit reached',
     '{"error":{"code":"credit_balance_exhausted","message":"Usage limit reached"}}',
     'You hit your spend cap set by the owner of your workspace.',
@@ -371,6 +374,29 @@ describe('redactSensitiveText', () => {
     expect(
       extractNonSecretErrorSignals('{"code":"origin_gateway_timeout","status":504}'),
     ).toEqual({ usageLimit: false });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：extractNonSecretErrorSignals（session.ts redactEventForListeners 与
+  //   rendererEventRedaction 调用）；从 `(code 404)` 括号语法提取 `errorStatus: 404`，同时过滤 token 片段。
+  // - Bug／规则依据：makecindy/cindy#14975，Antigravity ACP 返回 `NOT_FOUND (code 404): Requested entity was not found.`
+  //   因未包含 404 且不允许 `(` 前导导致 errorStatus 丢失。
+  // - 现有覆盖缺口：现有用例仅验证 401/402/403/429/529 与空白/JSON 分隔符，未覆盖 `(code 404)`。
+  // - 最小失败输入：`ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.`。
+  // - tier：unit。
+  it('extracts parenthesized 404 status without matching token fragments', () => {
+    expect(
+      extractNonSecretErrorSignals(
+        'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      ),
+    ).toEqual({ errorStatus: 404, usageLimit: false });
+    expect(extractNonSecretErrorSignals('{"status":404,"error":"NOT_FOUND"}')).toEqual({
+      errorStatus: 404,
+      usageLimit: false,
+    });
+    expect(extractNonSecretErrorSignals('Authorization: Bearer tok-404-x')).toEqual({
+      usageLimit: false,
+    });
   });
 
   it('keeps redaction idempotent for existing placeholders', () => {

@@ -4,10 +4,20 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
 
-const accountAuth = vi.hoisted(() => ({
-  peekGrokAccessToken: vi.fn(() => 'token-a'),
-  recoverGrokAuthAfterRejection: vi.fn(async () => 'logged_out'),
-}));
+const accountAuth = vi.hoisted(() => {
+  // 凭证服务的统一失效出口在收口登出后自己通知 UI;替身按同一契约回调已注入的 handler。
+  let onInvalidated: (providerId: string) => void = () => {};
+  return {
+    peekGrokAccessToken: vi.fn(() => 'token-a'),
+    recoverGrokAuthAfterRejection: vi.fn(async (_token: string, providerId = 'xai') => {
+      onInvalidated(providerId);
+      return 'logged_out';
+    }),
+    setGrokAuthInvalidatedHandler: vi.fn((cb: (providerId: string) => void) => {
+      onInvalidated = cb;
+    }),
+  };
+});
 vi.mock('../grok-oauth-login.desktop.js', () => accountAuth);
 import { createXaiProxyAuthInvalidationObserver, setXaiAuthInvalidatedHandler } from '../xai-auth-invalidation-host.js';
 

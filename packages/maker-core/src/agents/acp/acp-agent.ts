@@ -52,6 +52,8 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpRequiredMcpUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
@@ -60,6 +62,7 @@ import {
   type AcpVerificationRecovery,
   type AcpSession,
   type AcpReportedModelDetails,
+  type OpenAcpSessionOptions,
 } from './session.js';
 
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
@@ -67,14 +70,29 @@ export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
 /** Never executed: AcpAgent only talks to transports the host opens for plugin entries. */
 const ACP_PLUGIN_BINARY_PLACEHOLDER = 'plugin-provided';
 
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
 /**
- * `acp-plugin:<ghostId>:<harnessId>` → registry key `<ghostId>:<harnessId>`. A provider the user
- * took an account out into (`…:<harnessId>~<suffix>`, subscription-account-pools.md 插件引擎的账号)
- * runs the same engine; harness ids never contain `~`.
+ * `acp-plugin:<ghostId>:<harnessId>` → registry key `<ghostId>:<harnessId>`.
+ * - Taken-out plugin account (`…:<harnessId>~<suffix>`) runs the same engine.
+ * - Host-routed harness (`…:<harnessId>@<hostProviderId>`) pairs the harness with a Cindy host
+ *   model provider and account pool through a single-session loopback proxy.
+ * Harness ids never contain `~` or `@`.
  */
 export function acpHarnessKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
   const separator = raw.lastIndexOf(':');
   if (separator <= 0 || separator >= raw.length - 1) return null;
   const harness = raw.slice(separator + 1);
@@ -83,8 +101,27 @@ export function acpHarnessKeyFromProviderId(providerId: string | null | undefine
   return tilde > 0 && /^[a-z0-9]{8}$/.test(harness.slice(tilde + 1)) ? raw.slice(0, separator + 1 + tilde) : null;
 }
 
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function acpHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
+}
+
 export function acpProviderIdForHarness(key: string): string {
   return `${ACP_PLUGIN_PROVIDER_PREFIX}${key}`;
+}
+
+export function acpProviderIdForHostRoutedHarness(key: string, hostProviderId: string): string {
+  return `${ACP_PLUGIN_PROVIDER_PREFIX}${key}@${hostProviderId}`;
 }
 
 export interface AcpEndpointConnectOptions {
@@ -104,6 +141,16 @@ export interface AcpEndpointConnectOptions {
    * login): the host starts the entry with that account's directory.
    */
   accountDir?: string;
+  /**
+   * The task pairs this plugin harness with one of Cindy's own model providers / account pools
+   * through a single-session loopback proxy (`acp-plugin:<key>@<hostProviderId>`).
+   */
+  hostModelRoute?: { providerId: string; model?: string };
+  /**
+   * Local Cindy session id for this task (omitted for device-hosted tasks whose session lives on
+   * another computer). Used by the host's process monitor to associate the ACP tree with its title.
+   */
+  sessionId?: string;
 }
 
 /** Host side: starts the endpoint process for one task and adapts it to a line transport. */
@@ -123,6 +170,7 @@ export interface AcpAgentDeps extends AgentDeps {
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   /** Scoped to the same local provider as the model details; never observes hosted tasks. */
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
+  observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
   /** Optional host persistence for ACP context watermarks across idle release / restarts. */
   contextWatermarkStore?: AcpContextWatermarkStore;
   /**
@@ -266,6 +314,8 @@ export class AcpAgent extends BaseAgent {
     if (!harnessKey) {
       throw new AgentStartupStoppedError(new Error('A plugin engine task needs its harness id (acp-plugin:<plugin>:<harness>)'));
     }
+    const hostProviderId = acpHostProviderIdFromProviderId(opts.providerId);
+    const onPromptSent = hosted?.guest ? undefined : this.acpDeps.observeTurnStart?.(harnessKey, opts.sessionId);
 
     let reviewReadGrants: ReviewReadGrant[] = [];
     if (reviewMode) {
@@ -278,8 +328,9 @@ export class AcpAgent extends BaseAgent {
 
     const managed = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     // The base provider can rotate through managed logins. Their details belong only to a
-    // separate account provider, never to the original login or a guest's settings.
-    const observedProvider = !hosted && opts.providerId
+    // separate account provider, never to the original login or a guest's settings. Host-routed
+    // harnesses borrow Cindy's own model providers, so never cache their models as standalone.
+    const observedProvider = !hosted && !hostProviderId && opts.providerId
       && (!managed || managed.defaultProfile || opts.providerId !== acpProviderIdForHarness(harnessKey))
       ? opts.providerId
       : undefined;
@@ -327,7 +378,15 @@ export class AcpAgent extends BaseAgent {
         });
       }
     }
+    let bridgeDisposed = false;
     const disposeBridge = (): void => {
+      if (bridgeDisposed) return;
+      bridgeDisposed = true;
+      try {
+        extra?.closeSessionInstance?.();
+      } catch (error) {
+        logger.warn('acp: tool bridge instance close failed', { message: String(error) });
+      }
       try {
         extra?.disposeSessionCtx?.();
       } catch (error) {
@@ -461,6 +520,8 @@ export class AcpAgent extends BaseAgent {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
+      ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
     // A task hosted for another computer (the same account's or a provider-share guest's) gets the
     // personal instructions that computer sent with the task (`userPrompt` of the remote-agent start
@@ -529,6 +590,7 @@ export class AcpAgent extends BaseAgent {
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
+          ...(onPromptSent ? { onPromptSent } : {}),
           logger,
           onVendorOptionsChange: (patch) => {
             for (const [key, value] of Object.entries(patch)) {
@@ -540,9 +602,10 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        // The agent turned the session down because of its account (signed out, used up, busy): end
-        // this endpoint now so the host can prove it stopped and try another account right away.
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError)) {
+        // The agent turned the session down because of its account, connectivity, or missing model
+        // catalog: end this endpoint now so the host gets exit proof for failover or retry.
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+          || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }
         if (tracked.stopped()) throw new AgentStartupStoppedError(error);

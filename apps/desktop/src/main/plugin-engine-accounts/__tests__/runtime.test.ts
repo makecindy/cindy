@@ -699,7 +699,7 @@ describe('plugin engine account pool', () => {
       return { ok: true };
     });
     const added = await runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k1', methodId: 'api-key', secret: 'sk-test' });
-    expect(added.accounts.map(account => account.identity)).toEqual([undefined, 'a@example.com', 'b@example.com', 'c@example.com']);
+    expect(added.accounts.map(account => account.identity)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
     expect(added.pluginEngine?.methods.map(method => method.id)).toEqual(['api-key']);
 
     // #13706: a failed worker reply can include private data. Only the fixed reason may escape.
@@ -714,7 +714,133 @@ describe('plugin engine account pool', () => {
         .rejects.toMatchObject({ message: reason });
     }
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
-    expect(after.accounts).toHaveLength(4);
+    expect(after.accounts).toHaveLength(3);
+  });
+
+  // 2026-12-04 (unit): adding the first account to a plugin engine whose CLI default login was never
+  // signed in persisted the synthetic `default` placeholder alongside the new account, so the
+  // settings page suddenly showed an extra "Account 1 · Sign in required" row above it.
+  // Minimal failing input: no saved pool and `default` confirmed `signed-out`, then `action: 'add'`.
+  it('hides the unused signed-out default placeholder when adding the first account, while showing real or uncertain defaults', async () => {
+    h.files.clear();
+    h.status.clear();
+    h.status.set('default', { state: 'signed-out' });
+    // Mirror the settings page reading the empty slot before the user clicks Add account.
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'first@example.com' } });
+      return { ok: true };
+    });
+
+    const first = await runPluginEngineAccountCommand({
+      action: 'add', providerId: PROVIDER, loginKey: 'first', methodId: 'api-key', secret: 'sk-first',
+    });
+    expect(first.accounts.map(account => ({ id: account.id, identity: account.identity, status: account.status }))).toEqual([
+      { id: expect.stringMatching(/^cindy-/), identity: 'first@example.com', status: 'ready' },
+    ]);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(account => account.id)).toEqual(['default', first.accounts[0]!.id]);
+
+    const keepCases: Array<{
+      name: string;
+      prepare: () => Promise<void>;
+      expectedDefaultStatus: 'ready' | 'unavailable' | 'signed-out';
+    }> = [
+      {
+        name: 'default signed in via terminal after an earlier signed-out read',
+        prepare: async () => {
+          h.status.set('default', { state: 'signed-out' });
+          await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+          h.status.set('default', { state: 'signed-in', identity: { email: 'orig@example.com' } });
+        },
+        expectedDefaultStatus: 'ready',
+      },
+      {
+        name: 'default status probe fails (unknown original login)',
+        prepare: async () => {
+          h.status.delete('default');
+        },
+        expectedDefaultStatus: 'unavailable',
+      },
+      {
+        name: 'default was previously confirmed and then signed out',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'orig@example.com' }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an existing task binding',
+        prepare: async () => {
+          await writePluginEngineBindings(ENGINE, ['task:existing'], 'default', PROVIDER);
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an explicit user setting (paused)',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: true, limit: 4, weight: 1 }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+    ];
+
+    for (const entry of keepCases) {
+      h.files.clear();
+      h.status.clear();
+      resetPluginEngineAccountsRuntimeForTests();
+      await entry.prepare();
+      h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+        h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+        return { ok: true };
+      });
+      const view = await runPluginEngineAccountCommand({
+        action: 'add', providerId: PROVIDER, loginKey: 'k-keep', methodId: 'api-key', secret: 'sk-keep',
+      });
+      expect(view.accounts.map(account => account.id), entry.name).toEqual(['default', expect.stringMatching(/^cindy-/)]);
+      expect(view.accounts[0]?.status, entry.name).toBe(entry.expectedDefaultStatus);
+    }
+  });
+
+  it('resumes an unbound legacy native session in the original CLI profile after adding the first account', async () => {
+    h.files.clear();
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+      return { ok: true };
+    });
+    const added = await runPluginEngineAccountCommand({
+      action: 'add', providerId: PROVIDER, loginKey: 'first', methodId: 'api-key', secret: 'sk-first',
+    });
+    expect(added.accounts.map(account => account.id)).toEqual([expect.stringMatching(/^cindy-/)]);
+    const addedAccountId = added.accounts[0]!.id;
+    await writePluginEngineBindings(ENGINE, ['task:new-task'], addedAccountId, PROVIDER);
+    expect(await readPluginEngineSessionAccount(PROVIDER, { sessionId: 'new-task' })).toMatchObject({
+      state: 'bound', account: { number: 1, isDefault: false },
+    });
+
+    h.status.set('default', { state: 'signed-in' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'legacy-native' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const resumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-task', resumeSessionId: 'legacy-native', model: 'default', workingDir: '/w',
+    });
+    expect(resumed.id).toBe('legacy-native');
+    expect(start.mock.calls[0]?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toMatchObject({
+      id: 'plugin-engine:default', defaultProfile: true,
+    });
+
+    h.status.set('default', { state: 'signed-out' });
+    const after = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(after.accounts.map(account => account.id)).toEqual(['default', addedAccountId]);
   });
 
   // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
@@ -1509,6 +1635,45 @@ describe('plugin engine account pool', () => {
       }
     },
   );
+
+  it('creates a standalone provider directly via action=create and rejects create on an extracted suffix', async () => {
+    const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands');
+    const parsed = parseSubscriptionAccountCommand({
+      action: 'create',
+      providerId: PROVIDER,
+      loginKey: 'create-key-1',
+      methodId: 'api-key',
+    });
+    expect(parsed).toEqual({
+      action: 'create',
+      providerId: PROVIDER,
+      loginKey: 'create-key-1',
+      methodId: 'api-key',
+    });
+
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'standalone@google.com' } });
+      return { ok: true };
+    });
+
+    const created = await runPluginEngineAccountCommand(parsed);
+    expect(created.providerId).toMatch(new RegExp(`^${PROVIDER}~[a-z0-9]{8}$`));
+    expect(created.pluginEngine?.separate).toBe(true);
+    expect(created.accounts).toHaveLength(1);
+    expect(created.accounts[0]?.identity).toBe('standalone@google.com');
+
+    // The base provider keeps only its previous accounts; the new account lives in its own standalone provider.
+    const baseView = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(baseView.accounts.some(account => account.identity === 'standalone@google.com')).toBe(false);
+
+    // Creating directly from an extracted provider suffix is rejected.
+    await expect(runPluginEngineAccountCommand({
+      action: 'create',
+      providerId: created.providerId,
+      loginKey: 'create-key-2',
+      methodId: 'api-key',
+    })).rejects.toThrow('Account not found');
+  });
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字
@@ -1530,4 +1695,55 @@ it('reads strategies an older version stored for a plugin engine pool under the 
     strategy: 'rotate', accounts: [{ id: 'default', weight: 3 }], providers: { ab12cd34: { strategy: 'weighted' } },
   });
   expect(file.engines['other:engine']?.strategy).toBe('expiring');
+});
+
+// 2026-12-04 规则依据(model-groups.md §3.5)：跨电脑展示插件引擎账号时，通过已核实指纹生成的 accountKey
+// 在本机与另一台同账号电脑间去重。公开/本地安装同一插件共享同一命名空间前缀，企业命名空间保持隔离，
+// 未登录或账号不匹配时不返回 accountKey。
+it('exposes only scoped digests for verified plugin engine logins, never the raw fingerprints', async () => {
+  const localEngine = '_ns__local__dsh-plugin:dsh';
+  const orgEngine = '_ns__acme__dsh-plugin:dsh';
+  h.harnesses.push(
+    { ...h.harnesses[0]!, key: localEngine, ghostId: '_ns__local__dsh-plugin', providerId: `acp-plugin:${localEngine}` },
+    { ...h.harnesses[0]!, key: orgEngine, ghostId: '_ns__acme__dsh-plugin', providerId: `acp-plugin:${orgEngine}` },
+  );
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1, reloginIdentity: 'expected@example.com' },
+    ],
+  }));
+  await updatePluginEnginePool(localEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  await updatePluginEnginePool(orgEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'same@example.com' }, fingerprint: 'fp-123' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-mismatch' });
+
+  const rootView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const localView = await readPluginEnginePoolView(`acp-plugin:${localEngine}`, undefined, true);
+  const orgView = await readPluginEnginePoolView(`acp-plugin:${orgEngine}`, undefined, true);
+
+  const rootA = rootView.accounts.find(account => account.id === A)!;
+  const rootB = rootView.accounts.find(account => account.id === B)!;
+  const localA = localView.accounts.find(account => account.id === A)!;
+  const orgA = orgView.accounts.find(account => account.id === A)!;
+
+  expect(rootA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(JSON.stringify(rootView)).not.toContain('fp-123');
+  expect(localA.accountKey).toBe(rootA.accountKey);
+  expect(orgA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(orgA.accountKey).not.toBe(rootA.accountKey);
+  expect(rootB.accountKey).toBeUndefined();
+
+  h.status.set(B, { state: 'signed-in', identity: { email: 'expected@example.com' }, fingerprint: 'fp-other' });
+  const matchedView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const matchedB = matchedView.accounts.find(account => account.id === B)!;
+  expect(matchedB.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(matchedB.accountKey).not.toBe(rootA.accountKey);
 });

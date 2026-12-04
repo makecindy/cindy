@@ -173,6 +173,13 @@ const ACCOUNT_DELETION_RECEIPT_KEY = 'cindy.mobile.auth.accountDeletionReceipt';
 const LEGACY_PENDING_OAUTH_KEY = 'xdt.mobile.pendingOAuth';
 const PENDING_OAUTH_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_STARTUP_GATE_TIMEOUT_MS = 20 * 1000;
+/**
+ * When a verified local user profile & realm endpoints are already restored,
+ * cap the startup wait so fast-network refreshes (and instant 401 revocations)
+ * settle cleanly without flashing Home -> Login, while weak/offline launches
+ * release the splash in <=400ms instead of stalling up to 20s.
+ */
+const AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS = 400;
 type MobilePassportRefreshPair = Awaited<ReturnType<CindyAuthClient['refreshAccount']>>;
 const mobilePassportRefreshFlights = new Map<string, Promise<MobilePassportRefreshPair>>();
 
@@ -1686,12 +1693,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const restored = await restoreLocalIdentity(isCurrent);
         if (!restored || !isCurrent() || !restored.hasSession) return;
         const { did } = restored;
-        if (!userRef.current) setDeferredSessionRecovery(true);
+        const hasCachedIdentity = userRef.current !== null;
+        if (!hasCachedIdentity) setDeferredSessionRecovery(true);
         try {
-          await awaitAuthStartupGate(
-            refresh(did),
-            AUTH_STARTUP_GATE_TIMEOUT_MS,
-          );
+          if (hasCachedIdentity) {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS,
+            );
+          } else {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_STARTUP_GATE_TIMEOUT_MS,
+            );
+          }
         } catch (error) {
           if (isCurrent() && allowLoginForInvalidVault(error)) return;
           // transient:保留降级会话,由下方自愈 effect 自动补刷 token。

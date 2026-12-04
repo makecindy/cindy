@@ -188,8 +188,9 @@
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "自動",
       "routeDefault": "路定",
-      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
-      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
+      "taskEffortHint": "僅此務",
+      "draftEffortHint": "僅此務",
+      "customEffort": "自定"
     },
     "anotherDevice": "他機",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 源）",

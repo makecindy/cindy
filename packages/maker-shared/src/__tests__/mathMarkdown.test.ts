@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { latexToUnicodeApproximation, normalizeMathDelimiters, tokenizeInlineMath } from '../mathMarkdown.js';
 
@@ -439,5 +440,126 @@ describe('tokenizeInlineMath', () => {
     const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
     expect(plain('x^{a_b}')).toBe('x^(a_b)');
     expect(plain('2^{n_1+n_2}')).toBe('2^(n₁+n₂)');
+  });
+});
+
+/*
+ * 测试价值（fix 历史 → 性质）
+ * - 生产入口与可观察结果：normalizeMathDelimiters 决定 Desktop / Mobile 聊天正文里哪些字符变成公式块；
+ *   tokenizeInlineMath / latexToUnicodeApproximation 决定 Mobile 行内公式的可见文本。
+ * - Bug 依据：b59490c088c（转义定界符被当公式）、d1180921e1b（链接标签 / 表格里的 `\[..\]` 被拆成
+ *   display 块）、c398bf0b37d / f9b47da8a8d / e35262e7619（流式残缺输入、深嵌套、`\toString` 等原型键
+ *   让分词抛错或吞字符）。
+ * - 现有覆盖缺口：上方表驱动用例钉住具体样本；这里用随机 Markdown/LaTeX 片段陈述一般律：
+ *   只改定界符不丢正文、保行数模式行数不变、结果幂等、受保护上下文原样、任意前缀不抛错。
+ * - 回退验证（父版本换入后失败、同一反例在修复版本通过）：d1180921e1b ← `[\[Schedule\] Schedule][ref-1]`
+ *   被拆成 display 块；b59490c088c ← `\\(\\)` 被当成行内公式；e35262e7619 ← `tokenizeInlineMath('\toString')`
+ *   命中 Object.prototype 抛错。c398bf0b37d / f9b47da8a8d 的排版细节不在这些律里，未计入覆盖。
+ * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
+ */
+describe('properties from fix history', () => {
+  const B = '\\';
+  // 反斜杠只以定界符形式出现，`strip` 才能无歧义地抹掉定界符（转义定界符另有一条性质）。
+  const atom = fc.constantFrom(
+    `${B}(`, `${B})`, `${B}[`, `${B}]`, '$', '`', '```', '[', ']', '(', ')', '|', '\n', ' ', '> ',
+    'x', 'E=mc^2', '中文', '-', '*', '1. ', '| --- |', '](https://e.com)',
+  );
+  const markdown = fc.array(atom, { maxLength: 40 }).map((parts) => parts.join(''));
+  const strip = (text: string) =>
+    text
+      .split(`${B}(`).join('')
+      .split(`${B})`).join('')
+      .split(`${B}[`).join('')
+      .split(`${B}]`).join('')
+      .replace(/[$\s]/g, '');
+
+  it('only delimiters and whitespace change; every other character survives in order', () => {
+    fc.assert(
+      fc.property(markdown, (src) => {
+        expect(strip(normalizeMathDelimiters(src))).toBe(strip(src));
+      }),
+      { seed: 20261210, numRuns: 600 },
+    );
+  });
+
+  it('preserveLineCount keeps the exact line count', () => {
+    fc.assert(
+      fc.property(markdown, (src) => {
+        const kept = normalizeMathDelimiters(src, { preserveLineCount: true });
+        expect(kept.split('\n').length).toBe(src.split('\n').length);
+      }),
+      { seed: 20261211, numRuns: 600 },
+    );
+  });
+
+  it('escaped delimiters are literal text and never open or close math', () => {
+    const literal = fc.constantFrom(`${B}${B}(`, `${B}${B})`, `${B}${B}[`, `${B}${B}]`, 'x', ' ', '中文', '\n', '$');
+    fc.assert(
+      fc.property(fc.array(literal, { maxLength: 30 }), (parts) => {
+        const src = parts.join('');
+        expect(normalizeMathDelimiters(src)).toBe(src);
+      }),
+      { seed: 20261214, numRuns: 400 },
+    );
+  });
+
+  it('escaped brackets inside link labels, table rows and inline code stay verbatim', () => {
+    const word = fc.constantFrom('Schedule', 'E=mc^2', '姓名', 'x', 'a + b = c');
+    const protectedSnippet = fc.oneof(
+      fc.tuple(word, word).map(([a, b]) => `[${B}[${a}${B}] ${b}](cindy://session/1)`),
+      fc.tuple(word, word).map(([a, b]) => `[${B}[${a}${B}] ${b}][ref-1]`),
+      fc.tuple(word, word).map(([a, b]) => `\n| 名称 | 说明 |\n| --- | ---: |\n| ${a} | ${B}[${b}${B}] |\n`),
+      word.map((a) => `\`${B}(${a}${B})\``),
+      word.map((a) => `\`\`${B}[${a}${B}]\`\``),
+    );
+    const prose = fc.constantFrom('', '见 ', '请填写 ', 'see ');
+    fc.assert(
+      fc.property(prose, protectedSnippet, prose, (before, snippet, after) => {
+        const src = `${before}${snippet}${after}`;
+        expect(normalizeMathDelimiters(src)).toBe(src);
+      }),
+      { seed: 20261212, numRuns: 300 },
+    );
+  });
+
+  const shallowTex = fc
+    .array(
+      fc.constantFrom(
+        `${B}frac`, `${B}sqrt`, `${B}text`, `${B}mathrm`, `${B}left`, `${B}right`, `${B}toString`,
+        `${B}constructor`, `${B}__proto__`, `${B}hasOwnProperty`, `${B}alpha`, `${B}theta`, `${B},`,
+        '{', '}', '^', '_', '(', ')', '|', 'x', '2', '+', '=', ' ', "'", `${B}`,
+      ),
+      { maxLength: 30 },
+    )
+    .map((parts) => parts.join(''));
+  // 流式深嵌套（f9b47da8a8d / c398bf0b37d：`\sqrt{` × 2000 曾栈溢出）。
+  const deepTex = fc
+    .tuple(
+      fc.constantFrom(`${B}sqrt{`, `${B}frac{`, `${B}text{`, `${B}mathrm{`, '^{', '_{', '{'),
+      fc.integer({ min: 1, max: 2500 }),
+      fc.boolean(),
+    )
+    .map(([open, depth, closed]) => open.repeat(depth) + 'x' + (closed ? '}'.repeat(depth) : ''));
+  const tex = fc.oneof({ arbitrary: shallowTex, weight: 9 }, { arbitrary: deepTex, weight: 1 });
+  const streamingPrefix = fc
+    .tuple(tex, fc.nat())
+    .map(([source, cut]) => source.slice(0, cut % (source.length + 1)));
+
+  it('latexToUnicodeApproximation never throws on any streaming prefix, including prototype keys', () => {
+    fc.assert(
+      fc.property(streamingPrefix, (prefix) => {
+        expect(typeof latexToUnicodeApproximation(prefix)).toBe('string');
+      }),
+      { seed: 20261213, numRuns: 600 },
+    );
+  });
+
+  it('tokenizeInlineMath never throws and never emits empty segments on any streaming prefix', () => {
+    fc.assert(
+      fc.property(streamingPrefix, (prefix) => {
+        for (const seg of tokenizeInlineMath(prefix)) expect(seg.text.length).toBeGreaterThan(0);
+      }),
+      { seed: 20261215, numRuns: 600 },
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { PassThrough, Transform } from "node:stream";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   chainResponseTransforms,
@@ -524,4 +525,96 @@ it.each(["\n", "\r\n"])("preserves SSE metadata and line endings when repairing 
   const repaired = { ...event, item: { ...item, content: [{ type: "output_text", text: "" }] } };
   expect(await pump(new ResponsesNullArrayRepairTransform(), [wire])).toBe(prefix
     + `data: ${JSON.stringify(repaired)}` + newline + ": between data lines" + newline + "data:" + newline + newline);
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：ResponsesNullArrayRepairTransform（Codex 实际收到的 Responses SSE 字节）。
+ * - Bug依据：035bef212fb（第三方模型把必需数组发成 null，Codex 丢弃 item 后「说一句就停」，#4251）、
+ *   ab0a5bbe164（added 事件缺 summary/content/arguments/input/text 初始化字段，#4509）。
+ * - 现有覆盖缺口：上方用例各用一种固定切分；没有验证任意事件序列 × 任意分隔符 × 任意字节切分
+ *   （含 UTF-8 中间、CR/LF 之间）下输出都一致，且每个 added item 都带上 Codex 要求的字段。
+ * - 最小失败输入：回退 ab0a5bbe164 → 单帧 output_item.added {item:{type:"message"}} 输出仍缺 content。
+ * - tier：unit（内存 Transform）。实测耗时：本文件单独运行约 1s。
+ */
+describe("properties from fix history", () => {
+  const itemArb = fc.oneof(
+    fc.record({ type: fc.constant("reasoning"), id: fc.constant("rs_1"), summary: fc.constantFrom(null, undefined, [], [{ type: "summary_text", text: "想" }]) }),
+    fc.record({ type: fc.constant("message"), id: fc.constant("msg_1"), role: fc.constant("assistant"),
+      content: fc.constantFrom(null, undefined, [], [{ type: "output_text" }], [{ type: "output_text", text: "已有" }]) }),
+    fc.record({ type: fc.constant("function_call"), call_id: fc.constant("call_1"), name: fc.constant("shell"), arguments: fc.constantFrom(undefined, "", "{}") }),
+    fc.record({ type: fc.constant("custom_tool_call"), call_id: fc.constant("call_2"), name: fc.constant("exec"), input: fc.constantFrom(undefined, "", "x") }),
+  ).map((item) => Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined)));
+  const eventArb = fc.oneof(
+    fc.record({ type: fc.constantFrom("response.output_item.added", "response.output_item.done"), output_index: fc.nat(3), item: itemArb }),
+    fc.record({ type: fc.constant("response.output_text.delta"), item_id: fc.constant("msg_1"), delta: fc.string({ maxLength: 6, unit: "grapheme" }) }),
+    fc.record({ type: fc.constant("response.completed"), response: fc.record({ id: fc.constant("resp_1"), status: fc.constant("completed"), output: fc.array(itemArb, { maxLength: 2 }) }) }),
+  );
+  const frameArb = fc.record({
+    event: eventArb,
+    named: fc.boolean(),
+    newline: fc.constantFrom("\n", "\r\n"),
+    delimiter: fc.constantFrom("\n\n", "\r\n\r\n", "\n\r\n", "\r\n\n"),
+  });
+
+  function parseFrames(text: string): unknown[] {
+    return text.split(/\r?\n\r?\n/).flatMap((frame) => {
+      const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      return data ? [JSON.parse(data)] : [];
+    });
+  }
+
+  it("any byte-level chunking gives the same output, and every added item carries the fields Codex requires", async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(frameArb, { minLength: 1, maxLength: 6 }),
+      fc.array(fc.nat(), { maxLength: 6 }),
+      async (frames, cuts) => {
+        const wire = frames.map(({ event, named, newline, delimiter }) => (named ? `event: ${event.type}${newline}` : "")
+          + `data: ${JSON.stringify(event)}${delimiter}`).join("");
+        const bytes = Buffer.from(wire, "utf8");
+        const offsets = [...new Set(cuts.map((cut) => cut % (bytes.length + 1)))].sort((a, b) => a - b);
+        const pieces = [0, ...offsets].map((start, index, all) => bytes.subarray(start, all[index + 1] ?? bytes.length));
+        const whole = await pump(new ResponsesNullArrayRepairTransform(), [wire]);
+        const out: Buffer[] = [];
+        const transform = new ResponsesNullArrayRepairTransform();
+        const done = new Promise<void>((resolve, reject) => {
+          transform.on("data", (chunk: Buffer) => out.push(chunk));
+          transform.on("end", resolve);
+          transform.on("error", reject);
+        });
+        for (const piece of pieces) transform.write(piece);
+        transform.end();
+        await done;
+        expect(Buffer.concat(out).toString("utf8")).toBe(whole);
+
+        const events = parseFrames(whole) as Array<Record<string, unknown>>;
+        expect(events).toHaveLength(frames.length);
+        events.forEach((event, index) => {
+          const source = frames[index]!.event as Record<string, unknown>;
+          expect(event.type).toBe(source.type);
+          const items = event.type === "response.completed"
+            ? (event.response as { output: Array<Record<string, unknown>> }).output
+            : event.item ? [event.item as Record<string, unknown>] : [];
+          for (const item of items) {
+            if (item.type === "reasoning" && "summary" in item) expect(Array.isArray(item.summary)).toBe(true);
+            if (item.type === "message" && "content" in item) expect(Array.isArray(item.content)).toBe(true);
+            if (event.type !== "response.output_item.added") continue;
+            if (item.type === "reasoning") expect(Array.isArray(item.summary)).toBe(true);
+            if (item.type === "message") {
+              expect(Array.isArray(item.content)).toBe(true);
+              for (const part of item.content as Array<Record<string, unknown>>) expect(typeof part.text).toBe("string");
+            }
+            if (item.type === "function_call") expect(typeof item.arguments).toBe("string");
+            if (item.type === "custom_tool_call") expect(typeof item.input).toBe("string");
+          }
+          // Terminal frames never get invented fields (an empty tool argument could run a different command).
+          if (event.type === "response.output_item.done") {
+            const before = source.item as Record<string, unknown>;
+            const after = event.item as Record<string, unknown>;
+            expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
+          }
+        });
+      },
+    ), { seed: 0x5e05, numRuns: 150 });
+  });
 });
