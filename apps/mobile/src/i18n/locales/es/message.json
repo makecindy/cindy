@@ -458,7 +458,7 @@
       "handoffTitleEnglishSource": "Handoff: el resumen de contexto enviado a la siguiente parte de esta conversación (no forma parte de la transcripción del chat; se muestra solo aquí)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} tokens ahorrados",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Compactación manual",
       "auto": "Compactación automática",
       "aria": "Chat compactado"

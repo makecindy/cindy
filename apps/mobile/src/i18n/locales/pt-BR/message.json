@@ -458,7 +458,7 @@
       "handoffTitleEnglishSource": "Transferência — o resumo do contexto enviado à próxima etapa desta conversa (não faz parte do histórico da conversa; exibido apenas aqui)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} tokens economizados",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Compactação manual",
       "auto": "Compactação automática",
       "aria": "Conversa compactada"

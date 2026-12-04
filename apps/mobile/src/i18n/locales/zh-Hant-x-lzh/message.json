@@ -449,7 +449,7 @@
       "handoffTitleEnglishSource": "交接之文——整理後遣予後續言談之上下文摘要，原文為英文（不入言談錄，唯示於此）"
     },
     "compact": {
-      "savedTokens": "省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手壓",
       "auto": "自壓",
       "aria": "言談已壓"

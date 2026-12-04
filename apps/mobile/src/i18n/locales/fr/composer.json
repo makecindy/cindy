@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Impossible de terminer la réception des fichiers partagés. Libérez de l'espace de stockage, puis rouvrez cet écran pour réessayer.",
+    "shareReceiveFailed": "Impossible de terminer la réception du contenu partagé. Rouvrez cet écran pour réessayer.",
     "emptyFile": "Ce fichier est vide et ne peut pas être envoyé en pièce jointe.",
     "fileTooLarge": "Le fichier dépasse {{limit}} : il ne peut être envoyé que via une connexion directe à l'ordinateur, actuellement indisponible. Vérifiez que Cindy est à jour sur l'ordinateur, gardez cette app ouverte et réessayez.",
     "cancelled": "Envoi de la pièce jointe annulé.",

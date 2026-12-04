@@ -354,6 +354,12 @@ import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/sessi
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
 import { useMobileVoiceProcessingIndicator } from '@/session/useMobileVoiceProcessingIndicator';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
+import {
+  claimShortcutAutoVoice,
+  consumeShortcutAutoVoice,
+  peekShortcutAutoVoice,
+  subscribeShortcutAutoVoice,
+} from '@/shortcuts/shortcutIntent';
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
@@ -581,11 +587,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     visualDraft?: string;
     suggestion?: string;
     draft?: string;
+    shortcutVoiceId?: string;
     recoverySessionId?: string;
     editSessionId?: string;
     creationError?: string;
   }>();
   const routeDeviceId = String(params.deviceId ?? '');
+  const shortcutVoiceId = readRouteString(params.shortcutVoiceId);
   const routeDeviceName = deviceDisplayName(routeDeviceId, typeof params.deviceName === 'string' ? params.deviceName : undefined);
   const initialWorkingDir = readRouteString(params.workingDir);
   const visualFocusComposer = MOBILE_VISUAL_MOCK_ENABLED && readRouteString(params.visualFocusComposer) === '1';
@@ -1489,6 +1497,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   useNewSessionWorkspacePreferences({
     selectedDeviceId,
+    deferDefaultDevice: !!incomingShareBatch?.newSessionDevice,
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
@@ -2092,17 +2101,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [editRecoveredDraft]);
 
-  const incomingShareDeviceSettled = !!selectedDeviceId
-    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isShareTargetFocused && newSessionPreferencesLoaded && incomingShareDeviceSettled && !creating,
-    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
-      voiceDictionaryLearningTrackerRef, setDraft }, text),
-    attachmentCount: attachments.length,
-    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
-  });
-
   const handleFirstMessageInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
     const nextHeight = Math.max(
       MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
@@ -2241,6 +2239,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
+
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  useIncomingShareComposer({
+    destination: 'new',
+    ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating
+      && (!!incomingShareBatch?.newSessionDevice || incomingShareDeviceSettled),
+    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
+    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
+      voiceDictionaryLearningTrackerRef, setDraft }, text),
+    attachmentCount: attachments.length,
+    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
+  });
 
   const handleBack = useCallback(() => {
     // 弹栈返回,保留首页已挂载的状态(设备筛选等)。此前用 replace('/devices') 会重挂载
@@ -3553,7 +3564,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setFirstMessageDraft,
   };
 
-  const startVoiceRecording = useCallback(async () => {
+  const startVoiceRecording = useCallback(async (): Promise<boolean> => {
     const requestedAt = Date.now();
     if (
       voicePermissionRequestInFlightRef.current
@@ -3562,7 +3573,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
-    ) return;
+    ) return false;
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     failedVoiceRetry.clear();
     setVoiceError(null);
@@ -3576,12 +3587,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!selectedDeviceId) {
         setVoiceState('error');
         setVoiceError(t('session.new.voiceSelectDeviceFirst'));
-        return;
+        return false;
       }
       if (!isMobileRealtimeAudioAvailable()) {
         setVoiceState('error');
         setVoiceError(mobileVoiceRealtimeAudioUnavailableError());
-        return;
+        return false;
       }
       permissionRequestSeq = voicePermissionRequestSeqRef.current + 1;
       voicePermissionRequestSeqRef.current = permissionRequestSeq;
@@ -3618,18 +3629,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           voicePermissionRequestAbortRef.current = null;
         }
       }
-      if (permissionResult === 'cancelled') return;
+      if (permissionResult === 'cancelled') return false;
       if (permissionResult === 'denied') {
         voiceStopInFlightRef.current = false;
         voiceRecordingActiveRef.current = false;
         setVoiceState('error');
         setVoiceError(mobileVoiceMicPermissionError());
-        return;
+        return false;
       }
       if (
         voicePermissionRequestSeqRef.current !== permissionRequestSeq
         || AppState.currentState !== 'active'
-      ) return;
+      ) return false;
       startupSeq = voiceStartupSeqRef.current + 1;
       voiceStartupSeqRef.current = startupSeq;
       voiceStartupInFlightRef.current = true;
@@ -3675,7 +3686,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (voiceStartupSeqRef.current !== startupSeq) {
         // This run never opened the microphone; release only its claimed ASR.
         void prewarmedVoice?.asr.stop().catch(() => undefined);
-        return;
+        return false;
       }
       const selectionBefore = takeRefinementContextTail(currentDraft.slice(0, initialSelection.start));
       const selectionAfter = currentDraft.slice(initialSelection.end, initialSelection.end + 1200);
@@ -3752,9 +3763,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           voiceStopInFlightRef.current = false;
         }
         await controller.cancel().catch(() => undefined);
-        return;
+        return false;
       }
       voiceStartupInFlightRef.current = false;
+      return true;
     } catch (err) {
       // A claimed prewarmed connection may not have reached the controller yet
       // (e.g. session construction threw); closing it again after the
@@ -3764,7 +3776,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         startupSeq === null
         && permissionRequestSeq !== null
         && voicePermissionRequestSeqRef.current !== permissionRequestSeq
-      ) return;
+      ) return false;
       if (startupSeq !== null && voiceStartupSeqRef.current !== startupSeq) {
         if (createdController) {
           if (voiceControllerSessionRef.current === createdController) {
@@ -3773,7 +3785,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           }
           await createdController.cancel().catch(() => undefined);
         }
-        return;
+        return false;
       }
       const controller = voiceControllerSessionRef.current;
       voiceControllerSessionRef.current = null;
@@ -3783,6 +3795,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       voiceRecordingActiveRef.current = false;
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
+      return false;
     }
   }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceIsProcessing, voiceState]);
 
@@ -3934,8 +3947,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     voiceStartedOnPressInRef.current = true;
     const pendingSeq = ++voiceStartPendingSeqRef.current;
     setVoiceStartPending(true);
-    void startVoiceRecording()
-      .catch(() => undefined)
+    return startVoiceRecording()
+      .catch(() => false)
       .finally(() => {
         // start() 可早于首段 PCM 返回。已有录音时由 setVoiceState 接续胶囊,
         // 只有未起录的取消/失败才在这里收回,避免 pending → idle → listening 闪烁。
@@ -3969,6 +3982,46 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     handheldStopAfterStartRef.current = false;
     void finishVoiceRecording();
   }, [finishVoiceRecording, voiceState]);
+
+  // iOS Shortcuts / Action Button "Voice New Task": immediately open voice recording once this
+  // screen is focused, foreground-active (tracked via `pluginAppActive` AppState listener),
+  // and has a selected computer ready.
+  const [shortcutAutoVoiceTick, setShortcutAutoVoiceTick] = useState(0);
+  useEffect(
+    () => subscribeShortcutAutoVoice(() => setShortcutAutoVoiceTick((n) => n + 1)),
+    [],
+  );
+  useEffect(() => {
+    const pending = peekShortcutAutoVoice();
+    if (!pending) return;
+    if (!isShareTargetFocused || !pluginAppActive) return;
+    if (!selectedDeviceId || creating) return;
+    if (voiceState !== 'idle' && voiceState !== 'done' && voiceState !== 'error') return;
+    if (pending.deviceId && pending.deviceId !== selectedDeviceId) return;
+    if (
+      voicePermissionRequestInFlightRef.current
+      || voiceStartupInFlightRef.current
+      || voiceStopInFlightRef.current
+      || voiceRecordingActiveRef.current
+    ) return;
+    if (!claimShortcutAutoVoice(pending, shortcutVoiceId)) return;
+    const startup = handleVoiceButtonPressIn();
+    voiceStartedOnPressInRef.current = false;
+    void Promise.resolve(startup).then((started) => {
+      if (started) consumeShortcutAutoVoice(Date.now(), pending);
+      const latest = peekShortcutAutoVoice();
+      if (latest && latest !== pending) setShortcutAutoVoiceTick((tick) => tick + 1);
+    });
+  }, [
+    creating,
+    handleVoiceButtonPressIn,
+    isShareTargetFocused,
+    pluginAppActive,
+    selectedDeviceId,
+    shortcutVoiceId,
+    shortcutAutoVoiceTick,
+    voiceState,
+  ]);
 
   useEffect(() => {
     return () => {

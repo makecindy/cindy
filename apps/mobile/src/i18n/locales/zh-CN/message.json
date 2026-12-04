@@ -457,7 +457,7 @@
       "handoffTitleEnglishSource": "交接内容——整理后发送给后续对话的上下文摘要，原文为英文（不计入对话记录，仅在此展示）"
     },
     "compact": {
-      "savedTokens": "节省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手动压缩",
       "auto": "自动压缩",
       "aria": "对话已压缩"

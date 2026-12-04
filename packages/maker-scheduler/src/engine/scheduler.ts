@@ -3616,9 +3616,11 @@ export class Scheduler extends EventEmitter {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
-    this.silencedRuns.delete(runId);
-    const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
-    if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    const wasSilenced = this.silencedRuns.delete(runId);
+    if (wasSilenced) {
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    }
     return true;
   }
 
