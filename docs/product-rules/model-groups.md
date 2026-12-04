@@ -709,7 +709,7 @@ Agent 在查看可用模型时就能**与具体模型同层、且优先看到**�
   - 当前/任意任务切换：`set_session_runtime(model_group)`（与具体模型参数互斥，可叠加 `effort` / `fast` / `permission_mode`，支持本机、Node Host 与跨电脑）；`get_session_runtime`（`route_source.model_group`）与 `get_task_digest`（`current_route.model_group`，共享任务访客隐藏）读回当前托管路由。
   - 全局默认模型与伙伴：`set_app_default_model`、`update_teammate_profile` 接受 `model-group:<routeId>`（写入新任务草稿 `modelGroup` 与伙伴链）。在这两个入口选择自定义路由时必须省略 `effort`，沿用路由及来源的配置；具体型号仍可指定档位，单个任务仍可单独调档。`get_teammate_state` 返回 `modelGroupName`。
   - 跨电脑派活：`create_worker` / `create_workers` 支持 `execution_device_id` + `model_group`，`send_to_session` 支持 `device` + `model_group`；两者均由目标电脑按其自身路由解析。
-  - AI 管理说明：`cindy_helper` `settings` 分类提供 `manage_custom_routes`（`action: "list" | "set_note"`，走任务实效性闸 `assertTaskActionCurrent()` 并仅限本机，支持读写自定义路由 `note`；增删路由与改成员仍只在设置页）。
+  - AI 管理说明：`cindy_helper` `settings` 分类提供 `manage_custom_routes`（`action: "list" | "setNote"`，走任务实效性闸 `assertTaskActionCurrent()` 并仅限本机，支持读写自定义路由 `note`；增删路由与改成员仍只在设置页）。
 
 ## 7. 每轮重新选（待实现，2026-11-21 用户裁决）
 
