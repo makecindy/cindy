@@ -4091,34 +4091,57 @@ assertRouteCurrent();
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
-    const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
-      : (opts.makerMemoryScopeKey ?? opts.workingDir);
-    // This per-session injection flag must not mutate the shared manager.
-    if (makerMemoryEnabled && makerMemory) {
-      try {
-        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
-        const memoryContext = await loadMemoryContext({
-          manager: makerMemory, scopeKey: memoryScopeKey, hosted: !!hosted,
-          snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-        });
-        makerMemoryRules = memoryContext.rules;
-        makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'codex',
-        });
-        log.debug('maker memory loaded for session', {
-          rulesBytes: makerMemoryRules.length,
-          indexBytes: makerMemoryIndex.length,
-        });
-      } catch (e) {
-        log.warn('maker memory load failed at session start (skipping injection)', {
-          error: String(e),
-        });
-      }
-    }
+    // 提前发起异步加载但不阻塞 getSessionHost()/ensureStarted，把 Windows 上的
+    // git rev-parse 与 MEMORY.md 读盘与 codex app-server 冷启动并行重叠，到拼装
+    // developerInstructions / thread/start 前再汇合。
+    let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+    const memoryPrepPromise: Promise<{
+      scopeKey: string;
+      rules: string;
+      index: string;
+      flushController: MemoryFlushController | null;
+    }> | null = makerMemoryEnabled && makerMemory
+      ? (async () => {
+          let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+          if (!opts.makerMemoryScopeKey) {
+            try {
+              scopeKey = await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId);
+            } catch (e) {
+              log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
+                error: String(e),
+              });
+            }
+          }
+          // This per-session injection flag must not mutate the shared manager.
+          try {
+            // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
+            const memoryContext = await loadMemoryContext({
+              manager: makerMemory, scopeKey, hosted: !!hosted,
+              snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
+            });
+            const flushController = new MemoryFlushController({
+              logger: log.child('memory-flush'),
+              workdir: scopeKey,
+              agentKind: 'codex',
+            });
+            log.debug('maker memory loaded for session', {
+              rulesBytes: memoryContext.rules.length,
+              indexBytes: memoryContext.index.length,
+            });
+            return {
+              scopeKey,
+              rules: memoryContext.rules,
+              index: memoryContext.index,
+              flushController,
+            };
+          } catch (e) {
+            log.warn('maker memory load failed at session start (skipping injection)', {
+              error: String(e),
+            });
+            return { scopeKey, rules: '', index: '', flushController: null };
+          }
+        })()
+      : null;
 
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
     // Reviewer context only: the agent's public text and tool calls, in the order the user sees them.
@@ -7847,6 +7870,19 @@ assertRouteCurrent();
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    if (memoryPrepPromise) {
+      try {
+        const prepared = await awaitCodexRouteSelection(memoryPrepPromise, startupRouteSignal);
+        assertCurrentHost('maker memory load');
+        memoryScopeKey = prepared.scopeKey;
+        makerMemoryRules = prepared.rules;
+        makerMemoryIndex = prepared.index;
+        memoryFlushController = prepared.flushController;
+      } catch (error) {
+        releaseHostBindingLeaseIfNeeded();
+        throw error;
+      }
+    }
     const developerInstructions = buildCodexDeveloperInstructions({
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
