@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["CindyShortcutsModule"],
+    "appDelegateSubscribers": ["CindyShortcutsAppDelegate"]
+  },
+  "android": {
+    "modules": ["app.cindy.shortcuts.CindyShortcutsModule"]
+  }
+}

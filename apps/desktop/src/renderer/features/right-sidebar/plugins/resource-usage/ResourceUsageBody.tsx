@@ -42,12 +42,14 @@ const KIND_ICON: Record<ProcessUsageEntry['kind'], LucideIcon> = {
   'agent-claude': Bot,
   'agent-codex': Bot,
   'agent-pi': Bot,
+  'agent-acp': Bot,
 };
 
 const AGENT_NAME: Record<string, string> = {
   'agent-claude': 'Claude Code',
   'agent-codex': 'Codex',
   'agent-pi': 'Pi',
+  'agent-acp': 'ACP',
 };
 
 const UTILITY_LABEL_KEY: Record<string, string> = {
@@ -75,6 +77,7 @@ function entryName(entry: ProcessUsageEntry, t: TFunction): string {
       return t('rightSidebar.resourceUsage.agentRoles.codexService');
     }
   }
+  if (entry.kind === 'agent-acp' && entry.label) return entry.label;
   if (entry.kind.startsWith('agent-')) return AGENT_NAME[entry.kind] ?? 'Agent';
   if (entry.kind === 'utility' && entry.label) {
     const serviceKey = UTILITY_LABEL_KEY[entry.label];

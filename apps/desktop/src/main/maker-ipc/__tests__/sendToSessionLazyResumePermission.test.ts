@@ -12,7 +12,8 @@ import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.j
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
 import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
-import { createSessionHandoffHandler, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
+import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import {
   assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun, SessionRestartInProgressError,
   waitForSendToSessionLock, withSessionRestartLock,
@@ -401,6 +402,32 @@ it('settles a created handoff refused at the desktop restart fence', async () =>
     releaseRestart();
     await restarting;
   }
+});
+
+it('releases the remote follow-up receipt when the real send path fails to read the target model before enqueue', async () => {
+  const modelRead = vi.fn(async () => { throw new Error('Fixture model store unavailable'); });
+  const enqueue = vi.fn();
+  const host = botTaskDispatchHarness({ target: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    modelChoiceStore: { read: modelRead }, enqueueSendToSessionMessage: enqueue,
+  });
+  const send = (params: SessionHandoffSendParams) => host.sendToSessionInternal({ ...params }) as Promise<SessionHandoffSendResult>;
+  const abandon = vi.fn(async () => {});
+  let released = false;
+  const handle = createSessionHandoffHandler({ send,
+    validate: async (_device, input) => {
+      if (input.release) { released = true; return true; }
+      return !released;
+    },
+    sendTaskReturn: (params, guard) => deliverRemotePluginTaskReturn(params, guard, { send, abandon,
+      open: async () => ({ clientId: 'plugin-task:fixture', runId: 'fixture', pluginId: 'fixture' }), name: () => undefined }),
+  });
+  const wire = { sessionId: 'target', taskActionReceipt: 'receipt', message: 'Fixture', sender: { sessionId: 'child' } };
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+  expect(modelRead).toHaveBeenCalledExactlyOnceWith('target');
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(abandon).toHaveBeenCalledExactlyOnceWith('fixture');
+  expect(released).toBe(true);
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
 });
 
 // Unit/guard: execute the same service closure as Agent tools. A plugin has no task to

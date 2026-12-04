@@ -14,6 +14,8 @@ import { _resetSidebarCommandsForTests, onRequestRightSidebarVisibility } from '
 import { __resetSidebarTabWindowsStateForTest, __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { openPluginUiView } from '../openPluginUiView';
 import { type InstalledGhost } from '../../../../../shared/ghost';
+import type { PluginViewUsageActivation } from '../../../../../shared/pluginUsage';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ readInstalledGhostsSnapshot: () => installed.ghosts }));
@@ -34,6 +36,11 @@ const ipc = {
   reorder: vi.fn(async () => {}),
 };
 const visibility = vi.fn();
+const recordViewActivation = vi.fn(async () => {});
+const usageActivation: PluginViewUsageActivation = {
+  eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim', kind: 'task-view',
+  source: 'user', owner: { dataOwnerId: 'tab-owner', ownerGeneration: 1 }, revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f',
+};
 
 beforeEach(() => {
   __resetGlobalTabsForTest(); __resetTabGroupsForTest();
@@ -42,7 +49,8 @@ beforeEach(() => {
   rows.clear(); active.clear(); localStorage.clear(); vi.clearAllMocks();
   installed.ghosts = [];
   vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
-  window.electronAPI = { localDb: { rightSidebarTabs: ipc }, platform: 'darwin' } as unknown as Window['electronAPI'];
+  window.electronAPI = { localDb: { rightSidebarTabs: ipc }, platform: 'darwin',
+    ghosts: { recordViewActivation } } as unknown as Window['electronAPI'];
   onRequestRightSidebarVisibility(visibility);
 });
 afterEach(() => { _resetStore(); _resetSidebarCommandsForTests(); __resetGlobalTabsForTest(); __resetTabGroupsForTest(); });
@@ -51,6 +59,46 @@ const taskTabs = (sessionId: string) =>
   getBucket(sessionId).tabs.filter((tab) => tab.kind === 'plugin-task').map((tab) => tab.state);
 
 describe('openPluginTaskTab', () => {
+  // D2: sender route success means delivery or queueing, while only the receiver's store can accept the tab.
+  // Existing routing coverage does not exercise the same Host event across those two stages. tier: unit.
+  it.each(['routed', 'queued'] as const)('records the original event in the accepting window after %s', async route => {
+    const previous = getDataOwnerGeneration();
+    setDataOwnerGeneration('tab-owner', 1);
+    try {
+      vi.mocked(routeSidebarCommand).mockResolvedValueOnce(route);
+      await openPluginTaskTab('task-1', 'sim', { usageActivation });
+      expect(routeSidebarCommand).toHaveBeenCalledWith({ type: 'open-plugin-task', sessionId: 'task-1',
+        instanceId: 'sim', usageActivation }, { userInitiated: true });
+      expect(taskTabs('task-1')).toHaveLength(0);
+      expect(recordViewActivation).not.toHaveBeenCalled();
+
+      await openPluginTaskTab('task-1', 'sim', { usageActivation });
+      expect(taskTabs('task-1')).toHaveLength(1);
+      expect(recordViewActivation).toHaveBeenCalledExactlyOnceWith(usageActivation);
+    } finally {
+      setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
+    }
+  });
+
+  // D2: the minimum negative input is a rejected insert or a queued event from the previous owner.
+  it('does not record failed task tabs or successful opens from a superseded owner', async () => {
+    const previous = getDataOwnerGeneration();
+    setDataOwnerGeneration('tab-owner', 1);
+    try {
+      ipc.upsert.mockRejectedValueOnce(new Error('write failed'));
+      await expect(openPluginTaskTab('task-1', 'sim', { usageActivation })).rejects.toThrow('write failed');
+      expect(taskTabs('task-1')).toHaveLength(0);
+      expect(recordViewActivation).not.toHaveBeenCalled();
+
+      setDataOwnerGeneration('new-owner', 2);
+      await openPluginTaskTab('task-1', 'sim', { usageActivation });
+      expect(taskTabs('task-1')).toHaveLength(1);
+      expect(recordViewActivation).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
+    }
+  });
+
   // Named global pages must be created and activated by the actual sidebar host,
   // not merely persisted by its main-window mirror. Real tab owner/approval; tier: unit.
   it.each(['attached', 'routed', 'stale-context'] as const)('opens global named pages through the sidebar owner: %s', async route => {

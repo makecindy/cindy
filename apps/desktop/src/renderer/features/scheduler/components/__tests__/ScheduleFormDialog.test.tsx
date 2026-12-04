@@ -333,6 +333,18 @@ it('sends the explicit local Harness and location when generating a bound hook',
   })));
 });
 
+// PR 15400, unit/jsdom: a missing Node dependency must render the localized
+// repair text after Generate rejects with the desktop IPC error.
+it('translates the missing Node dependency when generating a hook', async () => {
+  const generatePreRunHook = vi.fn().mockRejectedValue(new Error('[INTERNAL] HOOK_NODE_REQUIRED'));
+  vi.stubGlobal('electronAPI', { maker: { schedule: { generatePreRunHook, webhookReceiver: async () => 'cloud' } } });
+  mount(schedule({ preRunHook: { command: 'node check.mjs' } }));
+  fireEvent.click(await screen.findByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), { target: { value: 'check changes' } });
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiGenerate' }));
+  await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
+});
+
 // A saved Webhook remains selected but its address settings cannot be configured while signed out.
 // Saving unrelated fields must preserve it so receiving resumes after signing in.
 it('keeps the saved Webhook trigger while signed out', async () => {

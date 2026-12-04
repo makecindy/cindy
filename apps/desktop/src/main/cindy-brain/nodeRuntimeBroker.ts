@@ -170,6 +170,8 @@ export interface GhostNodeRuntimeDiagnosticsSnapshot {
   byGhost: Record<string, GhostNodePluginRuntimeDiagnostics>;
 }
 
+export type ResolvePluginChildExtraEnv = (baseEnv: NodeJS.ProcessEnv) => Record<string, string> | undefined;
+
 export interface GhostNodeRuntimeBrokerDeps {
   getGhost(id: string): InstalledGhost | null;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
@@ -211,9 +213,15 @@ export interface GhostNodeRuntimeBrokerDeps {
     args: string[],
     inheritEnv?: boolean,
     harnessProxy?: string,
+    resolveExtraEnv?: ResolvePluginChildExtraEnv,
   ) => NodeWorkerProcess;
   /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
+  /**
+   * Local ACP harness spawns only (skipped for remote/guest workspaces and non-harness workers).
+   * Resolves toolchain thread caps against the prepared child env without overwriting existing keys.
+   */
+  resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -1556,6 +1564,21 @@ export class GhostNodeRuntimeBroker {
   }
 
   /**
+   * Returns OS PIDs of currently live ACP plugin harness processes (dedicated per-task
+   * raw-stdio child processes; never includes shared JSON-RPC plugin workers).
+   */
+  listHarnessProcessPids(): number[] {
+    const pids: number[] = [];
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        const pid = entry.proc.pid;
+        if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) pids.push(pid);
+      }
+    }
+    return pids;
+  }
+
+  /**
    * 以原样 stdio 模式启动插件声明的任务执行引擎入口(Cindy 主进程发起,一个任务一个进程)。
    *
    * 与 childSpawn 走同一条 utilityProcess「原样 stdio」通道(`spawnChildProcess`),但不经
@@ -1650,12 +1673,28 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
       ];
-      const pendingProxy = !options?.remoteWorkspace && !options?.guestWorkspace
+      const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
+      const pendingProxy = isLocalWorkspace
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
       if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
+      if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
+        resolveExtraEnv = (baseEnv) => {
+          try {
+            return this.deps.resolveLocalHarnessExtraEnv?.(baseEnv);
+          } catch (error) {
+            this.deps.log?.warn('failed to resolve local harness extra env (ignored)', {
+              ghostId,
+              harnessId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
+        };
+      }
       proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-        ghost.manifest.node?.inheritEnv === true, harnessProxy);
+        ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
     } catch (error) {
       return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }

@@ -389,7 +389,7 @@
       "sourceReads": 1
     },
     "apps/desktop/src/main/maker-host/__tests__/codexAuthInvalidation.test.ts": {
-      "nonBigintInode": 31
+      "nonBigintInode": 27
     },
     "apps/desktop/src/main/maker-host/__tests__/codexAuthIsolatedSandbox.test.ts": {
       "nonBigintInode": 3
