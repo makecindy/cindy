@@ -2601,6 +2601,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/preload/browserPopupSwipePreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/preload/ghostPagePreload.ts',
           config: 'vite.ghost-preload.config.ts',
           target: 'preload',
