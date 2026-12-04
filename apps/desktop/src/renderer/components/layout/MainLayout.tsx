@@ -2243,7 +2243,7 @@ export function MainLayout() {
   const rightSidebarCollapsedListenersRef = useRef(new Set<() => void>());
   const rightSidebarActiveTabRef = useRef<{ sessionId: string | null; tabId: string | null }>(null);
   const rightSidebarActiveTabListeners = useRef(new Set<() => void>());
-  const handleRightSidebarActiveTabChange = useCallback((tabId: string | null) => {
+  const handleRightSidebarActiveTabChange = useStableCallback((tabId: string | null) => {
     const sessionId = rightSidebarSessionId;
     const previous = rightSidebarActiveTabRef.current;
     if (previous?.sessionId !== sessionId || previous.tabId !== tabId) {
@@ -2251,7 +2251,7 @@ export function MainLayout() {
       for (const listener of rightSidebarActiveTabListeners.current) listener();
     }
     rememberRightSidebarActiveTab(tabId);
-  }, [rememberRightSidebarActiveTab, rightSidebarSessionId]);
+  });
   const rightSidebarVisuallyCollapsed = rsbDetached || isRightSidebarCollapsed;
   useLayoutEffect(() => {
     for (const listener of rightSidebarCollapsedListenersRef.current) listener();
