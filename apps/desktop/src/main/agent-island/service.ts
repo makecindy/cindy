@@ -1269,6 +1269,7 @@ export class AgentIslandService {
     event: AgentEvent,
   ): void {
     if (this.archivedSessionIds.has(meta.sessionId)) return;
+    if (event.type === 'status' && isCompletionDoneEvent(event) && !isCancelledTerminalEvent(event)) return;
     const hydrated = this.hydrateMeta(meta);
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
