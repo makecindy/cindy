@@ -19335,7 +19335,8 @@
         "compactResumeFirst": "Send a message to resume this session before compacting its context.",
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
-        "copySessionLink": "Copy session link"
+        "copySessionLink": "Copy session link",
+        "deliveryReceipt": "This result"
       },
       "sessionBranches": {
         "title": "Session branches",

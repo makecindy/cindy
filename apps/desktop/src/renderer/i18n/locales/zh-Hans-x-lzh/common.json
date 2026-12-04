@@ -19250,7 +19250,8 @@
         "compactResumeFirst": "请先遣一讯以续此差事，再压缩上下文。",
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "录差事链接"
+        "copySessionLink": "录差事链接",
+        "deliveryReceipt": "本次结果"
       },
       "sessionBranches": {
         "title": "差事分支",

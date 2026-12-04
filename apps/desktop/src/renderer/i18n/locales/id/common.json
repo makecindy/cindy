@@ -19332,7 +19332,8 @@
         "compactResumeFirst": "Kirim pesan dulu untuk melanjutkan sesi sebelum memadatkan konteks.",
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch sesi",
-        "copySessionLink": "Salin tautan sesi"
+        "copySessionLink": "Salin tautan sesi",
+        "deliveryReceipt": "Hasil ini"
       },
       "sessionBranches": {
         "title": "Branch sesi",
