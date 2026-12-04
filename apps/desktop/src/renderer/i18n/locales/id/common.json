@@ -2492,6 +2492,7 @@
         "visibilityHint": "0% menyembunyikan wallpaper; 100% menampilkannya penuh.",
         "desktopVisibilityLabel": "Transparansi desktop",
         "desktopVisibilityHint": "Menampilkan desktop dan jendela di belakang Cindy. Teks dan kontrol tetap jelas.",
+        "desktopVisibilityHintWindows": "Menampilkan desktop dan jendela di belakang Cindy. Teks dan kontrol tetap jelas. Jika desktop masih tidak terlihat setelah fitur diaktifkan, mulai ulang aplikasi agar perubahan berlaku.",
         "desktopBlurLabel": "Buram desktop",
         "desktopBlurHint": "Memburamkan desktop di belakang jendela. 0 untuk mematikan; makin besar nilainya makin buram. Sistem tanpa pengaturan intensitas blur memakai efek default.",
         "desktopBlurSwitchHint": "Memburamkan desktop di belakang jendela dengan efek sistem Windows. Butuh Windows 11 22H2 atau lebih baru. Setelah dimatikan, mulai ulang aplikasi agar berlaku.",
