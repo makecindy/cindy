@@ -1,6 +1,6 @@
 import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
-import { describeToolUse } from './toolUseDescriptor.js';
+import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
@@ -15,12 +15,36 @@ type SourceItem<T extends HistoryMessageSource> = {
 };
 type GroupItem<T extends HistoryMessageSource> = { type: 'group'; summary: HistoryWorkSummary; children?: HistoryViewItem<T>[] };
 
-/** Content-sensitive range revision: outline rows carry a body stamp instead of the body. */
-function historyRowsHash(rows: readonly HistoryMessageSource[]): number {
+type RowHashPair = readonly [number, number];
+
+function computeSingleRowHash(row: HistoryMessageSource): RowHashPair {
+  const text = JSON.stringify(row);
+  let forward = 2166136261;
+  let backward = 3245307887;
+  const last = text.length - 1;
+  for (let i = 0; i <= last; i += 1) {
+    forward = Math.imul(forward ^ text.charCodeAt(i), 16777619);
+    backward = Math.imul(backward ^ text.charCodeAt(last - i), 604107029);
+  }
+  return [forward >>> 0, backward >>> 0];
+}
+
+/** Content-sensitive range revision: outline rows carry a body stamp instead of the body.
+ *  Caches per-row hashes within one synchronous projection pass so nested groups and
+ *  active previews never re-serialize the same row multiple times. */
+function historyRowsHash(
+  rows: readonly HistoryMessageSource[],
+  cache?: Map<HistoryMessageSource, RowHashPair>,
+): number {
   let hash = 2166136261;
   for (const row of rows) {
-    const text = JSON.stringify(row);
-    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+    let pair = cache?.get(row);
+    if (!pair) {
+      pair = computeSingleRowHash(row);
+      cache?.set(row, pair);
+    }
+    hash = Math.imul(hash ^ pair[0], 16777619);
+    hash = Math.imul(hash ^ pair[1], 16777619);
   }
   return hash >>> 0;
 }
@@ -35,6 +59,16 @@ export function isHistoryDetailTool(name: string): boolean {
 
 export function hasVisibleHistoryResult(content: unknown): boolean {
   const text = messageContentToPreview(content);
+  if (
+    !text ||
+    (!text.includes('xdt_') &&
+      !text.includes('xdt-file:') &&
+      !text.includes('cindy-media:') &&
+      !text.includes('target_session_id') &&
+      !text.includes('\\u'))
+  ) {
+    return false;
+  }
   if (extractPayloadToolResultMedia(text).length > 0 || extractPayloadToolResultFiles(text).length > 0 || extractPayloadToolCardIds(text).length > 0 || /^(?:cindy-media|xdt-file):\/\/\S+$/.test(text.trim())) return true;
   // Source listings often contain these field names and error markers. Only a
   // real result object can claim a card; ordinary tool errors remain activities.
@@ -86,7 +120,10 @@ const rowFacts = new Map<string, RowFacts>();
 function computeRowFacts(row: HistoryMessageSource): RowFacts {
   if (row.role === 'tool_use') {
     const tool = parseMessageToolUse(row);
-    const descriptor = describeToolUse(tool.toolName, tool.input);
+    // Only MCP tools can produce a `fileDelivery` fact; skip non-MCP tools
+    // (especially Bash/exec command intent parsing) entirely.
+    if (parseToolName(tool.toolName).kind !== 'mcp') return NO_FACTS;
+    const descriptor = describeToolUse(tool.toolName, tool.input, { includeCommandIntent: false });
     return { fileDelivery: descriptor.kind === 'mcp' && !!descriptor.createdPath, visibleResult: false };
   }
   if (row.role === 'tool_result') return { fileDelivery: false, visibleResult: hasVisibleHistoryResult(row.content) };
@@ -115,22 +152,29 @@ function contentDigest(content: unknown): string {
 }
 
 function factsFor(row: HistoryMessageSource): RowFacts {
-  if (row.role !== 'tool_use' && row.role !== 'tool_result') return NO_FACTS;
+  if (row.role === 'tool_use') {
+    // Non-MCP tool_use rows never produce RowFacts; avoid hashing their bodies
+    // and avoid evicting real tool_result / MCP entries from the bounded cache.
+    const tool = parseMessageToolUse(row);
+    if (parseToolName(tool.toolName).kind !== 'mcp') return NO_FACTS;
+  } else if (row.role === 'tool_result') {
+    if (row.content == null || row.content === '' || row.content === '<tool_use_error>') {
+      return NO_FACTS;
+    }
+  } else {
+    return NO_FACTS;
+  }
   const key = `${row.id}\u0000${row.role}\u0000${row.historyContentStamp ?? ''}\u0000${contentDigest(row.content)}`;
   const hit = rowFacts.get(key);
-  if (hit) return hit;
+  if (hit) {
+    rowFacts.delete(key);
+    rowFacts.set(key, hit);
+    return hit;
+  }
   const facts = computeRowFacts(row);
   rowFacts.set(key, facts);
   if (rowFacts.size > ROW_FACTS_LIMIT) rowFacts.delete(rowFacts.keys().next().value!);
   return facts;
-}
-
-function hasFileDelivery(row: HistoryMessageSource): boolean {
-  return factsFor(row).fileDelivery;
-}
-
-function hasVisibleResult(row: HistoryMessageSource): boolean {
-  return factsFor(row).visibleResult;
 }
 
 /**
@@ -144,9 +188,22 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   lazyDetails = false,
 ): HistoryViewItem<T>[] {
   if (lazyDetails) {
+    // Several passes inspect the same row. Reuse its facts within this synchronous
+    // projection so even a hit in the content-keyed cache only hashes the body once.
+    // A new projection gets a new map: callers may mutate rows between reads.
+    const facts = new Map<HistoryMessageSource, RowFacts>();
+    const readFacts = (row: HistoryMessageSource): RowFacts => {
+      if (row.role !== 'tool_use' && row.role !== 'tool_result') return NO_FACTS;
+      let value = facts.get(row);
+      if (!value) {
+        value = factsFor(row);
+        facts.set(row, value);
+      }
+      return value;
+    };
     const scopes = historySubagentScopes(rows);
-    const visibleTools = new Set(rows.filter((row) => row.role === 'tool_result' && hasVisibleResult(row)).map((row) => row.toolUseId));
-    for (const row of rows) if (hasFileDelivery(row)) visibleTools.add(parseMessageToolUse(row).toolUseId);
+    const visibleTools = new Set(rows.filter((row) => row.role === 'tool_result' && readFacts(row).visibleResult).map((row) => row.toolUseId));
+    for (const row of rows) if (readFacts(row).fileDelivery) visibleTools.add(parseMessageToolUse(row).toolUseId);
     const children = new Map<string, T[]>();
     const visible = rows.filter((row) => {
       const parent = scopes.get(row.id);
@@ -164,7 +221,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
         const result = file.toolUseId && results.get(file.toolUseId);
         return !result || !messageContentToPreview(result.content).includes('<tool_use_error>');
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
-    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false);
+    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {
       if (item.type === 'work') return { ...item, ...(item.children ? { children: attach(item.children) } : {}) };
       const header = item.messages.find((row) => row.role === 'tool_use');
@@ -192,11 +249,12 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     });
     return attach(projected);
   }
-  return projectHistorySourceView(rows, streaming, true);
+  return projectHistorySourceView(rows, streaming, true, factsFor);
 }
 
 function projectHistorySourceView<T extends HistoryMessageSource>(
   rows: readonly T[], streaming: boolean, preserveMixedSegments: boolean,
+  readFacts: (row: HistoryMessageSource) => RowFacts,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
   const visibleResults = new Set<string>();
@@ -206,13 +264,13 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       if (tool.toolUseId) names.set(tool.toolUseId, tool.toolName);
-      if (!preserveMixedSegments && tool.toolUseId && hasFileDelivery(row)) visibleResults.add(tool.toolUseId);
+      if (!preserveMixedSegments && tool.toolUseId && readFacts(row).fileDelivery) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) nestedCalls.add(tool.toolUseId);
     }
     if (row.role === 'tool_result' && row.toolUseId) {
       settledTools.add(row.toolUseId);
-      if (hasVisibleResult(row)
+      if (readFacts(row).visibleResult
         || (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(row.toolUseId);
     }
   }
@@ -238,7 +296,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       && !(toolId && visibleResults.has(toolId))
     ));
     const plainAssistant = !nested && row.role === 'assistant' && typeof row.content === 'string'
-      && !meta?.botCollaboration && !meta?.botDirectMessage
+      && !meta?.botCollaboration && !meta?.botDirectMessage && !meta?.voiceCall
       && !meta?.systemCardType && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
     return { type: 'source', row, activity, archivable: activity || (
       plainAssistant && !isDeliveryProseText(row.content as string)
@@ -249,7 +307,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   // between its tools, which would move the media and create an extra work group.
   let toolSegment: SourceItem<T>[] = [];
   const flushToolSegment = () => {
-    if ((preserveMixedSegments || toolSegment.some((item) => item.row.role === 'tool_result' && hasVisibleResult(item.row)))
+    if ((preserveMixedSegments || toolSegment.some((item) => item.row.role === 'tool_result' && readFacts(item.row).visibleResult))
       && toolSegment.some((item) => !item.activity)) {
       for (const item of toolSegment) { item.activity = false; item.archivable = false; }
     }
@@ -282,6 +340,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const ms = item.type === 'group' ? item.summary.endedAtMs : rowEndMs(item.row);
     return Number.isFinite(ms) ? ms : null;
   };
+  const rowHashCache = new Map<HistoryMessageSource, RowHashPair>();
   const group = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
     const first = run[0].row;
     const last = run[run.length - 1].row;
@@ -289,7 +348,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const startedAtMs = boundary ?? Date.parse(first.createdAt);
     // 并行的动作可能乱序完成:按起点排的行里,更早的 thinking 可能结束得比最后一行还晚。
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
-    const hash = historyRowsHash(run.map((item) => item.row));
+    const hash = historyRowsHash(run.map((item) => item.row), rowHashCache);
     return { type: 'group', summary: {
       key: `work-${anchor.clientId || anchor.id}`,
       anchorClientId: anchor.clientId || anchor.id,

@@ -438,11 +438,11 @@ describe('mobile session composer desktop-first surface', () => {
       'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
     );
     expect(source).not.toContain('canStop: canUseComposer && canStopQueue,');
-    expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);');
+    expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;');
     expect(source).toContain('const composerVoicePlacement = voiceUiAvailable');
     expect(source).toContain('hasTrailingAction: composerSendSlotIsStop || composerShowSendButton');
     expect(source).toContain('const renderComposerVoiceButton = (buttonStyle?: StyleProp<ViewStyle>) => (');
-    // 录音状态由语音按钮形态表达（Mic / 红点计时胶囊 / spinner），状态行只承载错误与声纹过滤提示。
+    // 录音状态由语音按钮表达；状态行只承载错误与声纹提示。
     expect(source).toContain('const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);');
     expect(voiceButtonSource).toContain(') : voiceRecordingTimer.label !== null ? (');
     expect(voiceButtonSource).toContain('<VoiceRecordingPillContent');

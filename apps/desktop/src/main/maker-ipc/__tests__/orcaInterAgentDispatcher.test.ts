@@ -2,7 +2,7 @@ import type { SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/
 import type { AgentEvent, Logger, Maker, Session } from '@cindy/maker-core';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, appendAutoReviewUserIntent, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
@@ -13,6 +13,10 @@ import {
   type OrcaInterAgentDispatcher,
 } from '../orcaInterAgentDispatcher.js';
 import { AgentInputCoordinator, type AgentInputSendOpts } from '../agent-input-coordinator.js';
+import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice.js';
+import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
+import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
 import { AUTO_BRIDGE_BATCH_MAX_CHARS, AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../orcaAutoBridgeBatch.js';
 
@@ -30,7 +34,7 @@ vi.mock('../../logger.js', () => ({
 }));
 
 interface TestSessionMeta {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   workDir: string;
   model: string;
 }
@@ -134,6 +138,120 @@ describe('sender-chosen steering into an active turn', () => {
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
   const steerReport = { ...report, delivery: 'steer' as const };
+  // Unit, #14225. Exercise idle Orca dispatch, the real queue and send-time routing.
+  // The former direct path sent to A, bypassing the pending selection altogether.
+  async function savedRouteHarness() {
+    const sessionId = report.targetSessionId;
+    const store = testModelChoiceStore(() => 'owner');
+    const selection = { type: 'route', id: 'route-b' } as const;
+    await store.write(sessionId, { kind: 'route', selection, options: {} });
+    const target = { agentKind: 'pi', providerId: 'b', model: 'B' } as const;
+    const upstream = vi.fn();
+    const resolve = vi.fn<NonNullable<RunModelGroupBeforeSendPorts['resolveDeferredSelection']>>(
+      async () => ({ outcome: 'routed', groupName: 'Route B', route: target,
+        modelName: 'B', sourceName: 'b', why: 'only', quota: null, trace: [] }),
+    );
+    let model = 'A';
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => { binding.mockRestore(); });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (id, _message, _createOpts, opts) => {
+        await runModelGroupBeforeSend({
+          readSession: async () => ({ source: 'desktop', agentKind: 'pi', providerId: 'a', model }),
+          readDeferredChoice: store.read, clearDeferredChoice: store.clear, resolveDeferredSelection: resolve,
+          applySameEngineRoute: async args => {
+            if (args.modelChoiceCommit) store.land(id, args.modelChoiceCommit);
+            model = args.model;
+            return {};
+          },
+          settleAppliedChoice: id => finalizeAppliedSessionModelChoice(store, id, () => {}),
+          performCrossSwitch: vi.fn(), evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+        }, id);
+        upstream(model, opts.persistUserMessage?.clientId);
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+    });
+    const h = createHarness({
+      hasSavedModelChoice: async id => !!await store.read(id),
+      shouldQueueNewTurn: (id, report) => coordinator.shouldQueueNewTurn(id, report),
+      enqueueQueuedMessage: (id, item) => { coordinator.enqueue(id, item); },
+    });
+    const typeMessage = () => coordinator.enqueue(sessionId, {
+      clientId: 'typed', text: 'ping', persistedContent: 'ping', model: 'A', effort: 'medium',
+      permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId: 'typed', role: 'user', content: 'ping', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'pi', model: 'A', workingDir: '/fixture' },
+    }, { manualUiSend: true });
+    return { ...h, coordinator, resolve, store, upstream, sessionId, typeMessage };
+  }
+
+  it.each(['lead', 'worker'] as const)('dispatches the original %s input once on the saved route', async source => {
+    const h = await savedRouteHarness();
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, source, senderLabel: source === 'lead' ? 'Lead' : 'Worker',
+      ...(source === 'worker' ? { autoBridge: true, reportClientId: 'report-id' } : {}),
+    });
+    expect(result).toMatchObject({ ok: true, mode: 'queued' });
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', source === 'lead' ? 'client-1' : 'report-id'));
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  it('dispatches a typed input once on the saved route', async () => {
+    const h = await savedRouteHarness();
+    h.typeMessage();
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'typed'));
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  // #14699, unit: a missing expanded route must preserve the original queued
+  // input; staging a different route and manually continuing drains that same ID.
+  it('continues the same queued Orca input after replacing an unavailable expanded route', async () => {
+    const h = await savedRouteHarness();
+    const previous = await h.store.write(h.sessionId, {
+      kind: 'route', selection: { type: 'route', id: 'src:disconnected' }, options: {},
+    });
+    h.resolve.mockResolvedValueOnce({ outcome: 'missing', groupName: '', trace: [] });
+    const queued = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead', senderLabel: 'Lead' });
+    expect(queued).toMatchObject({ ok: true, mode: 'queued' });
+    await vi.waitFor(() => expect(h.coordinator.getProjection(h.sessionId).recovery)
+      .toMatchObject({ kind: 'queue-head', clientId: 'client-1' }));
+    expect(h.upstream).not.toHaveBeenCalled();
+    expect((await h.store.read(h.sessionId))?.raw).toBe(previous);
+
+    const selection = { type: 'route', id: 'route-b' } as const;
+    await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
+    await h.coordinator.retryLastError(h.sessionId, 'client-1');
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  // The failed typed input can already have a second Orca input waiting behind it
+  // on upgrade. Retry the same queue head; both client IDs must drain once on A.
+  it('retries a blocked typed input and drains the next Orca message after route deletion', async () => {
+    const h = await savedRouteHarness();
+    h.resolve.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Route B', trace: [] });
+    h.typeMessage();
+    await vi.waitFor(() => expect(h.coordinator.getProjection(h.sessionId).recovery).toMatchObject({ kind: 'queue-head' }));
+    const queued = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead', senderLabel: 'Lead' });
+    expect(queued).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue.map(item => item.clientId)).toEqual(['typed', 'client-1']);
+    expect(h.upstream).not.toHaveBeenCalled();
+
+    h.resolve.mockResolvedValue({ outcome: 'missing', groupName: '', trace: [] });
+    await h.coordinator.retryLastError(h.sessionId, 'typed');
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledWith('A', 'typed'));
+    h.coordinator.onTurnEvent(h.sessionId, 'done');
+    await vi.waitFor(() => expect(h.upstream.mock.calls).toEqual([['A', 'typed'], ['A', 'client-1']]));
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
   // #9346, unit: healthy live reports bypassed the empty Stop, including a Stop
   // arriving during preparation. Lead dispatch is not a Worker report.
   it.each(['initial', 'preparation', 'history', 'handoff'])('queues a Worker report behind an empty Stop (%s)', async timing => {
@@ -410,13 +528,14 @@ describe('sender-chosen steering into an active turn', () => {
     expect(JSON.parse(result.content[0]!.text)).toMatchObject(mode === 'complete'
       ? { status: 'done', result: 'Lead reply after restart' } : { status: 'idle', result: '' });
   });
-  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered') {
+  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered',
+    needsRefresh?: () => boolean) {
     const live = { ...createLiveSession(async () => ({ accepted: true })),
       isTurnRunning: vi.fn(() => true), getTurnGeneration: vi.fn(() => 7),
       capabilities: { sameTurnSteer: { supported: true } }, remoteHostId: null as string | null };
     const steer = vi.fn<NonNullable<OrcaInterAgentDispatcherDeps<TestSessionMeta>['steerControlInput']>>(async () => outcome);
     const lock = vi.fn(async (_id: string, task: () => Promise<unknown>) => task());
-    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer,
+    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer, needsOrcaRuntimeRefresh: needsRefresh,
       withSendToSessionLock: lock as OrcaInterAgentDispatcherDeps<TestSessionMeta>['withSendToSessionLock'],
       shouldQueueNewTurn: () => true,
       resolveWorkerSenderLabel: async () => 'reviewer',
@@ -424,6 +543,21 @@ describe('sender-chosen steering into an active turn', () => {
     });
     return { ...h, live, steer, lock };
   }
+
+  // Unit: a worker requesting same-turn delivery must not cross an unhydrated
+  // Lead boundary, including when promotion races asynchronous preparation.
+  it.each(['already promoted', 'promoted during preparation'])(
+    'durably queues a report without steering when the Lead is %s', async (when) => {
+      let first = when === 'promoted during preparation';
+      const h = setup('steered', () => { if (first) { first = false; return false; } return true; });
+      await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(steerReport))
+        .resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'client-1' });
+      expect(h.steer).not.toHaveBeenCalled();
+      expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledExactlyOnceWith('target-session', expect.objectContaining({
+        clientId: 'client-1', durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+      }), expect.any(Function));
+    },
+  );
   // Unit regression: no-live reports used to bootstrap before retaining the
   // message, and a queued ACK could precede persistence. Exercise the dispatcher.
   it('retains a cold Lead report and waits for its queue receipt before acknowledging', async () => {
@@ -482,9 +616,11 @@ describe('sender-chosen steering into an active turn', () => {
   });
   it('steers Lead messages into a worker turn when chosen', async () => {
     const h = setup();
+    h.deps.hasSavedModelChoice = vi.fn(async () => true);
     expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       ...steerReport, source: 'lead', senderLabel: 'Lead',
     })).toMatchObject({ ok: true, mode: 'steered' });
+    expect(h.deps.hasSavedModelChoice).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
   });
   it('dispatches directly to an idle target without a fallback reason', async () => {
@@ -863,6 +999,22 @@ describe('Orca lead/worker dispatcher', () => {
     expect(h.liveSession.send).toHaveBeenCalledTimes(1);
   });
 
+  // ACP harness §4, unit: a report reaching a live but unhydrated ACP Lead
+  // must be explicitly rejected before delivery if the bridge startup fails.
+  it('does not deliver a Worker report to a stale ACP runtime after hydration fails', async () => {
+    const stale = createLiveSession(async () => ({ accepted: true }), 'acp');
+    const h = createHarness({
+      getLiveSession: () => stale,
+      hydrateOrcaSessionIfNeeded: async () => { throw new Error('Cindy collaboration tools unavailable'); },
+    });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: stale.id, rawContent: 'Review finished', source: 'worker',
+      senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'hydrate-failure-test' },
+    });
+    expect(result).toMatchObject({ ok: false, dispatchOutcome: { code: 'SEND_FAILED', message: 'Cindy collaboration tools unavailable' } });
+    expect(stale.send).not.toHaveBeenCalled();
+  });
+
   it('serializes concurrent live prepare/send on the per-session lock', async () => {
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => {
@@ -1172,6 +1324,64 @@ describe('Orca lead/worker dispatcher', () => {
     );
     expect(accepted).toHaveBeenCalledTimes(2);
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('tags direct Worker createOpts before registering recovery receipt and skips aborted turns', async () => {
+    const order: string[] = [];
+    const taggedOpts = new WeakSet<object>();
+    const controller = new AbortController();
+    const rememberDirectWorkerInput = vi.fn(
+      (_runtime: object, _generation: number, _item: AgentInputQueuedMessage, _signal: AbortSignal) => {
+        order.push('remember');
+        return () => {};
+      },
+    );
+    const tagDirectWorkerCreateOpts = vi.fn(
+      async (_sid: string, opts: AgentInputQueuedMessage['createOpts']) => {
+        order.push('tag');
+        taggedOpts.add(opts);
+      },
+    );
+    const liveSession = createLiveSession(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    Object.assign(liveSession, { getTurnGeneration: () => 1 });
+    const h = createHarness({
+      getLiveSession: vi.fn(() => liveSession),
+      directWorkerRecovery: {
+        getInputAbortSignal: () => controller.signal,
+        tagDirectWorkerCreateOpts,
+        rememberDirectWorkerInput,
+      },
+    });
+
+    const dispatched = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Run with smart routing',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-test' },
+    });
+    expect(dispatched).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(order).toEqual(['tag', 'remember']);
+    expect(tagDirectWorkerCreateOpts).toHaveBeenCalledTimes(1);
+    expect(rememberDirectWorkerInput).toHaveBeenCalledTimes(1);
+    expect(taggedOpts.has(rememberDirectWorkerInput.mock.calls[0]![2].createOpts)).toBe(true);
+
+    // If the turn is aborted while tagging awaits, do not register a stale direct receipt.
+    rememberDirectWorkerInput.mockClear();
+    tagDirectWorkerCreateOpts.mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Aborted during tag',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-abort-test' },
+    });
+    expect(rememberDirectWorkerInput).not.toHaveBeenCalled();
   });
 
   it('rolls back a resumed accepted race before queueing and accepts it again on drain', async () => {

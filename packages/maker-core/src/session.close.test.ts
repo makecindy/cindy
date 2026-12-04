@@ -142,7 +142,14 @@ describe('Session close lifecycle', () => {
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ type: 'error', turnAttemptToken: 8,
-      data: { isTerminal: true, reason: 'session_event_loop_crashed' } });
+      data: {
+        isTerminal: true,
+        reason: cause === 'requested-close' ? 'session_closed_mid_turn' : 'session_event_loop_crashed',
+        message: cause === 'requested-close'
+          ? 'Session closed before the current turn delivered a terminal event'
+          : 'Session event loop stopped unexpectedly without a terminal event',
+      },
+    });
     expect(handle.send).toHaveBeenCalledOnce();
   });
 
@@ -1124,17 +1131,22 @@ describe('Session shutdown-scoped terminal-error suppression', () => {
 // #9323: explicit app-quit reservation fences events before a host reaper
 // kills the transport; async detach then cancels. The older shutdown guard is
 // deliberately idle-only; normal active crashes still need to be delivered.
-describe('Session explicit host shutdown reservation', () => {
+// #11735: the existing Claude shutdown coverage missed Pi's close fallback.
+// Public send/prepare/detach must deliver cancellation with usage, not a model
+// failure, for an accepted unfinished turn (unit; no process or real waits).
+describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown reservation', (agentKind) => {
+  const usage = { inputTokens: 120, outputTokens: 8, cacheReadTokens: 60, cacheCreationTokens: 0 };
   function fixture() {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
     const handle = {
-      id: 'shutdown-claude', agentKind: 'claude-code', model: 'm',
+      id: 'shutdown-runtime', agentKind, model: 'm',
       send: vi.fn(async () => { running = true; }), isTurnRunning: () => running,
       events: () => queue, abort: vi.fn(async () => {}),
       close: vi.fn(async () => { queue.end(); }), setInteractionResolver() {},
+      getPendingTurnUsage: () => usage,
     } as unknown as AgentSessionHandle;
-    const session = new Session({ id: 'shutdown-task', agentKind: 'claude-code', workDir: '/repo',
+    const session = new Session({ id: 'shutdown-task', agentKind, workDir: '/repo',
       handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
     const seen: AgentEvent[] = [];
     session.onEvent(event => seen.push(event));
@@ -1150,12 +1162,12 @@ describe('Session explicit host shutdown reservation', () => {
     expect(handle.abort).not.toHaveBeenCalled();
     expect(seen).toEqual([]);
     await expect(session.send('late work')).rejects.toThrow();
-    queue.push({ type: 'error', source: 'claude-code',
+    queue.push({ type: 'error', source: agentKind,
       data: { message: 'SIGKILL', isTerminal: true, reason: 'sdk_stream_crashed' } });
     queue.end();
     await session.detach({ reason: 'app-quit' });
     expect(handle.close).toHaveBeenCalledOnce();
-    expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'cancelled' }]]);
+    expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'cancelled', usage }]]);
     expect(session.getStatus()).toBe('closed');
   });
 
@@ -1164,12 +1176,12 @@ describe('Session explicit host shutdown reservation', () => {
     const gate = createDeferred();
     let signal: AbortSignal | undefined;
     const handle = {
-      id: 'preparing', agentKind: 'claude-code', model: 'm',
+      id: 'preparing', agentKind, model: 'm',
       send: vi.fn(async () => {}), isTurnRunning: () => false,
       events: () => queue, abort: vi.fn(async () => {}),
       close: vi.fn(async () => { queue.end(); }), setInteractionResolver() {},
     } as unknown as AgentSessionHandle;
-    const session = new Session({ id: 'preparing-task', agentKind: 'claude-code', workDir: '/repo',
+    const session = new Session({ id: 'preparing-task', agentKind, workDir: '/repo',
       handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
     const accepted = vi.fn(async (value?: AbortSignal) => { signal = value; await gate.promise; });
     const sending = session.send('not yet dispatched', { onAccepted: accepted });
@@ -1187,7 +1199,7 @@ describe('Session explicit host shutdown reservation', () => {
   it('keeps a real crash observed before quit and does not replace it with cancellation', async () => {
     const { queue, session, seen } = fixture();
     await session.send('work');
-    queue.push({ type: 'error', source: 'claude-code',
+    queue.push({ type: 'error', source: agentKind,
       data: { message: 'natural crash', isTerminal: true, reason: 'sdk_stream_crashed' } });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     session.prepareForHostShutdown();
@@ -1198,10 +1210,81 @@ describe('Session explicit host shutdown reservation', () => {
   it('does not add cancellation to a completed turn', async () => {
     const { queue, session, seen } = fixture();
     await session.send('work');
-    queue.push({ type: 'done', source: 'claude-code', data: { status: 'completed' } });
+    queue.push({ type: 'done', source: agentKind, data: { status: 'completed' } });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     session.prepareForHostShutdown();
     await session.detach({ reason: 'app-quit' });
     expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'completed' }]]);
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`Session.runEventLoop` 在 turn 未完成时若底层事件流无终态异常结束（`session_event_loop_crashed`），
+   *   须升级为结构化 `warn` 日志并携带 `handle.getCloseDiagnostics()`（仅脱敏结构化标量字段）与既有 `lastEventType`，
+   *   同时保持对外抛出的错误事件消息与 `reason: 'session_event_loop_crashed'` 不变。
+   * - Bug／规则依据：供应商组 9 机实测出现 `Session event loop stopped unexpectedly without a terminal event` 但此前仅打 `debug` 且无前因诊断（G5）；`log-upload-and-redaction.md`。
+   * - 现有覆盖缺口：已有测试未覆盖 `getCloseDiagnostics()` 透传与意外中断时的 `warn` 诊断结构。
+   * - 最小失败输入：turn 进行中推送一条 `text` 后直接 `queue.end()`，且 handle 暴露 `getCloseDiagnostics()`。
+   * - tier：unit（内存 `AsyncQueue`）。
+   */
+  it('logs structured redacted warn diagnostics with handle close diagnostics when event loop exits mid-turn', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const warn = vi.fn();
+    const logger = { ...createLogger(), warn, child() { return logger; } };
+    const handle = {
+      id: 'remote-proxy',
+      agentKind,
+      model: 'm',
+      send: vi.fn(async () => { running = true; }),
+      isTurnRunning: () => running,
+      events: () => queue,
+      abort: vi.fn(async () => { running = false; }),
+      close: vi.fn(async () => { running = false; queue.end(); }),
+      setInteractionResolver() {},
+      getCloseDiagnostics: () => ({
+        closeReason: 'read-failed',
+        errorCode: 'LINK_TIMEOUT',
+        eventCount: 1,
+        closed: true,
+        // Non-primitive fields must never leak through.
+        nestedSecret: { raw: 'should-be-dropped' } as unknown as string,
+      }),
+    } as unknown as AgentSessionHandle;
+
+    const session = new Session({
+      id: 'diag-session',
+      agentKind,
+      workDir: '/repo',
+      handle,
+      capabilities: {} as never,
+      logger,
+      turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => seen.push(event));
+
+    await session.send('hello');
+    queue.push({ type: 'text', source: agentKind, data: { text: 'partial' } });
+    queue.end();
+
+    await vi.waitFor(() => expect(seen.some((e) => e.type === 'error')).toBe(true));
+    expect(seen.find((e) => e.type === 'error')?.data).toMatchObject({
+      reason: 'session_event_loop_crashed',
+      isTerminal: true,
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'event loop ended unexpectedly mid-turn without a terminal event',
+      expect.objectContaining({
+        unfinishedTurn: true,
+        lastEventType: 'text',
+        lastProductActivityAgoMs: expect.any(Number),
+        handle: {
+          closeReason: 'read-failed',
+          errorCode: 'LINK_TIMEOUT',
+          eventCount: 1,
+          closed: true,
+        },
+      }),
+    );
   });
 });

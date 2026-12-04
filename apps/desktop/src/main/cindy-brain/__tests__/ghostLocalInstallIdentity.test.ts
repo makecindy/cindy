@@ -10,7 +10,8 @@ import JSZip from 'jszip';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 import { findInstalledGhostForDeliveryTarget, findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
-import { assertGhostInstallConsent, confirmedControlPoints, confirmedUiCapability, confirmedTaskCapability, obtainGhostInstallConsent } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
+import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount } from '../../../shared/ghost.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { GhostManager, type GhostManagerOptions } from '../GhostManager.js';
@@ -23,10 +24,14 @@ import type { GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
+const installAndDock = createDesktopGhostPackageInstaller({
+  reject: rejection => { throw new Error(rejection.reason); },
+  rememberAddition() {}, startIfResident() {}, bindUsage: async () => {}, warn() {},
+});
+
 const createCallbacks = createGhostProductionCallbacks<{
   install: (event: unknown, file: string, options: unknown) => Promise<{ ghost: InstalledGhost }>;
 }>({
-  functions: ['installAndDock', 'installAndDockLocked'],
   variables: ['installLocalFile'],
   callbacks: { install: ['ipcMain.handle', 'ghosts:install'] },
 });
@@ -57,7 +62,7 @@ describe('local installation consent identity', () => {
       rejectBrokerWithoutDeclaredRedirectPort: vi.fn(), rejectUnauthorizedTokenBroker: vi.fn(),
       throwIpcError: (code: string) => { throw new Error(code); },
       throwInstallError: () => { throw new Error('install rejected'); },
-      obtainGhostInstallConsent, assertGhostInstallConsent, confirmedUiCapability, confirmedTaskCapability, confirmedControlPoints,
+      obtainGhostInstallConsent, installAndDock,
       createWindowGhostInstallConsentPrompt: () => prompt,
       findInstalledGhostForDeliveryTarget, installedGhostStoragePart,
       withGhostInstallLock: async (_id: string, operation: () => unknown) => operation(),
@@ -103,7 +108,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     readLocalGhostUpdateSource: () => ({ sourceChanged: true, authorizationOverrides: {} }),
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget,
     forgeOidcInstallConfirmFacts: () => null, beginGhostMutation: () => () => {},
-    withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDockLocked: install,
+    withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDock: install,
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
@@ -201,9 +206,9 @@ it.each([false, true])('commits a shared archive with its exact digest (missing 
       mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
     const factory = createGhostProductionCallbacks<{
       installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
-    }>({ functions: ['installLocalPluginSharePackage', 'installAndDock', 'installAndDockLocked'] });
-    const install = factory({ confirmedUiCapability, getGhostManager: () => manager, captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
-      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, assertGhostInstallConsent, confirmedTaskCapability, confirmedControlPoints,
+    }>({ functions: ['installLocalPluginSharePackage'] });
+    const install = factory({ getGhostManager: () => manager, captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
+      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, installAndDock,
       withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
       rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },
@@ -256,7 +261,7 @@ const shareUiCallbacks = createGhostProductionCallbacks<{
   installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
   requestPluginUiApproval: (id: string, sender: undefined, explicit: boolean,
     remote: { prompt: GhostInstallConsentPrompt; assertCurrent(): void }) => Promise<{ granted: boolean }>;
-}>({ functions: ['installLocalPluginSharePackage', 'installAndDock', 'installAndDockLocked', 'requestPluginUiApproval'] });
+}>({ functions: ['installLocalPluginSharePackage', 'requestPluginUiApproval'] });
 
 // F01, unit with isolated archive I/O: RemotePluginManagement -> share installer/consent -> real
 // archive/receipt, then the separate UI approval entry. Existing share tests stubbed
@@ -275,9 +280,9 @@ it('keeps remote share installation separate from later page capability approval
     const sha256 = createHash('sha256').update(await fs.readFile(file)).digest('hex');
     const manager = new GhostManager({ getRootDir: () => path.join(directory, 'plugins'),
       mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
-    const callbacks = shareUiCallbacks({ confirmedUiCapability, getGhostManager: () => manager,
+    const callbacks = shareUiCallbacks({ getGhostManager: () => manager,
       captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
-      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, assertGhostInstallConsent, confirmedTaskCapability, confirmedControlPoints,
+      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, installAndDock,
       withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
       rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },

@@ -21,7 +21,8 @@ export async function commitContextRebuildWithPorts(
     sourceUserClientId: string | null;
     handoffCoverage?: HandoffCoverage;
     followUpHandoff?: string;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    /** 'acp' = plugin engine task; readers that only know the built-in engines ignore it. */
+    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
     expectedClearedAt?: number | null;

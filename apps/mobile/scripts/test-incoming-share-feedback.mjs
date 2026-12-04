@@ -118,6 +118,7 @@ class ShareIntoViewController: UIResponder {
   func present(_ alert: UIAlertController, animated: Bool) { alerts.append(alert) }
   func shareString(_ key: String) -> String { key }
   func parseProvider(_ provider: NSItemProvider) async -> SharePayload? { provider.payload }
+  ${method("nonisolated private func cleanupSharedPayloads").replace("private func", "func")}
   ${method("nonisolated private func processInputItems").replace("private func", "func")}
   ${method("func openParentApp()")}
   ${method("private func openURL(")}
@@ -205,6 +206,16 @@ Task.detached {
   check(duplicate.count == 1)
   let standalone = await controller.processInputItems([NSExtensionItem([], "selection")])
   check(standalone.count == 1 && standalone[0].value == "selection")
+  // Verify cancel / save-failure cleanup removes owned copies but never touches text payloads.
+  let cancelledCopy = root.appendingPathComponent("cindy-share-" + UUID().uuidString).appendingPathComponent("cancelled.pdf")
+  try! FileManager.default.createDirectory(at: cancelledCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try! Data("cancelled".utf8).write(to: cancelledCopy)
+  controller.cleanupSharedPayloads([
+    SharePayload(type: .file, value: cancelledCopy.absoluteString, mimeType: "application/pdf", metadata: nil),
+    text,
+  ])
+  check(!FileManager.default.fileExists(atPath: cancelledCopy.deletingLastPathComponent().path))
+  check(FileManager.default.fileExists(atPath: referenced.path))
 }
 check(finished.wait(timeout: .now() + 5) == .success)
 print("PASS: generated Swift share feedback (success, failure, timeout, missing responder, duplicate/late reply, cancel, Done)")

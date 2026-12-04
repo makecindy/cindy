@@ -50,10 +50,16 @@ describe('Host service discovery', () => {
     expect(catalog.replace([browser.value])).toBe(false);
   });
 
+  // GitHub discovery must map the group to the helper registry. Gateway-only
+  // coverage misses a missing discovery map entry even when the call works.
   it('reflects supplied handlers and live enablement without executing tools or retaining a runtime', () => {
     let enabled = true;
     const browser = provider('cindy_browser', [{ name: 'browser', category: 'browser' }], () => enabled);
-    const helper = provider('cindy_helper', [{ name: 'terminal_list', category: 'terminal' }, { name: 'stop_session', category: 'control' }]);
+    const helper = provider('cindy_helper', [
+      { name: 'terminal_list', category: 'terminal' },
+      { name: 'stop_session', category: 'control' },
+      { name: 'find_pr_sessions', category: 'github' },
+    ]);
     const catalog = new HostServiceCatalog();
     catalog.replace([browser.value, helper.value]);
     expect(catalog.list(context)).toEqual(expect.arrayContaining([
@@ -61,6 +67,7 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'terminal', available: true }),
       expect.objectContaining({ group: 'control', available: true, tools: ['stop_session'] }),
       expect.objectContaining({ group: 'history', available: false }),
+      expect.objectContaining({ group: 'github', server: 'cindy_helper', available: true, tools: ['find_pr_sessions'] }),
       expect.objectContaining({ group: 'scheduler', available: false }),
     ]));
     enabled = false;
@@ -102,5 +109,27 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'browser', available: true }),
     ]) });
     expect(JSON.stringify(execute.list(context))).not.toContain('approved');
+  });
+
+  it('projects catalog entries for Tier 0 capabilities with server support gating', () => {
+    const catalog = new HostServiceCatalog();
+    catalog.replace([
+      provider('cindy_browser', [{ name: 'browser', category: 'browser' }]).value,
+      provider('cindy_computer', [{ name: 'click', category: 'computer' }]).value,
+    ]);
+    const projected = catalog.projectForCapabilities((server) => server !== 'cindy_computer');
+    expect(projected.find((entry) => entry.group === 'browser')).toEqual({
+      group: 'browser',
+      server: 'cindy_browser',
+      available: true,
+      tools: ['browser'],
+    });
+    expect(projected.find((entry) => entry.group === 'computer')).toEqual({
+      group: 'computer',
+      server: 'cindy_computer',
+      available: false,
+      reason: 'unsupported',
+      tools: [],
+    });
   });
 });

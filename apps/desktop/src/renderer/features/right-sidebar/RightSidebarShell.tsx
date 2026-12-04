@@ -66,6 +66,8 @@ import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
 import {
   isTabPoppedOut,
@@ -140,6 +142,7 @@ interface RightSidebarShellProps {
   subagentsAvailable?: boolean;
   /** RightSidebar aside 当前是否真实展开。折叠时 keep-alive body 仍挂载但不可见。 */
   shellVisible?: boolean;
+  showCreationShortcuts?: boolean;
   isMac: boolean;
   /**
    * 主窗口 Mac 内嵌形态专用:true 时 Shell 顶部渲染 46px 合并顶栏(#650 起随全局 chrome 行高 50→46)(TabStrip +
@@ -207,6 +210,7 @@ export function RightSidebarShell({
   deviceLinkDeviceId,
   subagentsAvailable,
   shellVisible = true,
+  showCreationShortcuts,
   isMac,
   unifiedTopbar = false,
   onCloseSidebar,
@@ -371,12 +375,23 @@ export function RightSidebarShell({
     () => projectedTabs.tabs.filter((tab) => inGroup(tab.id)),
     [inGroup, projectedTabs.tabs],
   );
-  const sessionActiveTabId = projectedTabs.activeTabId;
+  // A silently discovered singleton has no task selection. Keep its group's
+  // global page visible, including when it was only the group's default page.
+  const firstTaskTab = projectedTabs.tabs[0];
+  const passiveGroup = bucket.activeTabId === null && firstTaskTab?.kind === 'subagents'
+    ? tabGroupOf(groupAssignments, firstTaskTab.id)
+    : null;
+  const keepGlobalPage = passiveGroup !== null &&
+    allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
+  const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
   /** 本组可见页签 = 归本组的全局页签(钉在前) + 归本组的当前任务页签。 */
   const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
   // 激活位:用户选中的全局页签优先并跨任务保持;否则是任务自己的激活页签(在本组时);
   // 本组不含任务级激活页签时用组内上次选中的;再没有就落到第一个页签。
   const groupRememberedActiveId = groupActiveVersion;
+  const defaultTab = keepGlobalPage && passiveGroup === groupId
+    ? pinnedTabs[0]
+    : sessionTabs[0] ?? pinnedTabs[0];
   // 独立窗口:激活位只在本窗口内存里(不写任务桶、不碰主窗的全局激活位)。
   const [hostedActiveTabId, setHostedActiveTabId] = useState<string | null>(null);
   const activeTabId = soloMode
@@ -389,7 +404,7 @@ export function RightSidebarShell({
         ? sessionActiveTabId
         : groupRememberedActiveId && tabs.some((tab) => tab.id === groupRememberedActiveId)
           ? groupRememberedActiveId
-          : (sessionTabs[0]?.id ?? pinnedTabs[0]?.id ?? null);
+          : (defaultTab?.id ?? null);
 
   useEffect(() => {
     onActiveTabChange?.(activeTabId);
@@ -651,6 +666,9 @@ export function RightSidebarShell({
 
   const creationMenu = useTabCreationMenu({
     sessionId, subagentsAvailable: subagentsEnabled, onSelect: handleAdd,
+    reviewAvailable: tabAvailability.reviewAvailable,
+    showCreationShortcuts: showCreationShortcuts && isPrimaryGroup,
+    existingTabs: bucket.tabs,
     sideChatPlacement: soloMode
       ? { onOptimisticAdd: (tabId) => { setHostedActiveTabId(tabId); onTabCreated?.(tabId); } }
       : isPrimaryGroup ? undefined : { groupId },
@@ -673,13 +691,22 @@ export function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
+      const kind = selection?.kind === 'plugin-view' ? 'panel'
+        : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;
+      const instanceId = (selection?.state as { instanceId?: unknown } | null)?.instanceId;
+      const ghost = kind && typeof instanceId === 'string' ? findInstalledGhostByInstanceId(installedGhosts, instanceId) : null;
+      const activation = ghost && kind && typeof instanceId === 'string' ? capturePluginViewIntent(instanceId, kind) : undefined;
+      const noteActivation = () => acceptPluginViewIntent(activation, ghost);
       if (soloMode) {
         setHostedActiveTabId(tabId);
+        noteActivation();
         return;
       }
       setGroupActiveTabId(groupId, sessionId, tabId);
       if (isGlobalTabId(tabId)) {
         setActiveGlobalTabId(tabId);
+        noteActivation();
         return;
       }
       // 选中本组的任务页签 = 离开本组里的全局页签(别的组里的全局页签不受影响);
@@ -689,11 +716,11 @@ export function RightSidebarShell({
         setActiveGlobalTabId(null);
       }
       if (!sessionId) return;
-      void setActiveTab(sessionId, tabId).catch((err) => {
+      void setActiveTab(sessionId, tabId).then(noteActivation).catch((err) => {
         log.error('handleActivate failed', { sessionId, tabId, err });
       });
     },
-    [activeGlobalTabId, groupId, pinnedTabs, sessionId, soloMode],
+    [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
 
   // 程序打开的任务页签(插件任务页)要露出来:与用户点选同口径离开本组的全局页签。

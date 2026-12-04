@@ -222,6 +222,8 @@ export function appendSpeechModels(
   current: CustomProviderConfig,
   request: CustomProviderConfig,
   presets: ProviderPreset[] = [],
+  mode: 'audio_speech' | 'realtime' = 'audio_speech',
+  registry = BUNDLED_CATALOG.modelRegistry,
 ): CustomProviderConfig {
   if ((current.auth?.method ?? 'apiKey') !== 'apiKey')
     throw new Error('api_key_connection_required');
@@ -249,11 +251,132 @@ export function appendSpeechModels(
     )
       throw new Error('connection_changed');
     for (const model of draft.models) {
-      if (!isSpeechModel(model)) throw new Error('speech_model_required');
+      if (mode === 'audio_speech' ? !isSpeechModel(model) : !isRealtimeModel(model, registry)) throw new Error('speech_model_required');
       if (known.has(model.id)) continue;
       runtime.models.push(structuredClone(model));
       known.add(model.id);
     }
   }
   return next;
+}
+
+const realtimeReferences: Record<'openai', string[]> = {
+  openai: ['gpt-realtime-2', 'gpt-realtime-mini'],
+};
+
+function bailianRealtimeReferences(hostname: string): string[] {
+  if (['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(hostname)) {
+    return ['qwen-audio-3.1-realtime-flash', 'qwen-audio-3.1-realtime-plus'];
+  }
+  if (hostname === 'token-plan.cn-beijing.maas.aliyuncs.com') {
+    return ['qwen-audio-3.0-realtime-plus'];
+  }
+  const region = bailianWorkspaceHost.exec(hostname)?.[1];
+  if (region === 'cn-beijing' || region === 'ap-southeast-1') {
+    return ['qwen-audio-3.1-realtime-flash', 'qwen-audio-3.1-realtime-plus'];
+  }
+  return [];
+}
+
+const geminiLiveReferences: readonly ProviderRuntimeModelConfig[] = [
+  {
+    id: 'gemini-4-live',
+    name: 'Gemini 4 Live',
+    mode: 'realtime',
+    modalities: { input: ['audio', 'text'], output: ['audio', 'text'] },
+    defaultEnabled: true,
+  },
+  {
+    id: 'gemini-3.8-live',
+    name: 'Gemini 3.8 Live',
+    mode: 'realtime',
+    modalities: { input: ['audio', 'text'], output: ['audio', 'text'] },
+    defaultEnabled: false,
+  },
+];
+
+function isOfficialGeminiBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== 'https:' ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return false;
+    }
+    return (
+      url.hostname === 'generativelanguage.googleapis.com' &&
+      /^\/(?:v1(?:beta|alpha)(?:\/openai)?)?\/?$/.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Onboarding realtime voice references only: no account entitlement or WS probe is implied. */
+export function realtimeReferenceModels(baseUrl: string): ProviderRuntimeModelConfig[] {
+  if (isOfficialGeminiBaseUrl(baseUrl)) {
+    return geminiLiveReferences.map((model) => structuredClone(model));
+  }
+  const service = speechServiceForUrl(baseUrl);
+  if (!service) return [];
+  const ids =
+    service === 'openai'
+      ? realtimeReferences.openai
+      : service === 'bailian'
+        ? bailianRealtimeReferences(new URL(baseUrl).hostname)
+        : [];
+  return ids.flatMap((id, index) => {
+    const base = findBaseModel(BUNDLED_CATALOG.modelRegistry, id);
+    return base?.defaults.mode === 'realtime'
+      ? [{ id, name: base.defaults.name ?? id, defaultEnabled: index === 0 }]
+      : [];
+  });
+}
+
+const NON_CONVERSATIONAL_REALTIME_RE =
+  /^(?:openai\/)?gpt-realtime-(?:whisper|translate)$|^(?:qwen\/)?qwen3-(?:asr|tts)-flash-realtime$|^fun-asr-realtime-|^volc\.seedasr\.sauc\.|^(?:google\/)?lyria-realtime-|^(?:google\/|models\/)?gemini-[a-z0-9.-]*(?:translate|transcribe|whisper|asr)(?:$|-)/i;
+
+const GEMINI_CONVERSATIONAL_LIVE_RE =
+  /^(?:google\/|models\/)?gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/i;
+
+export function isRealtimeModel(
+  model: {
+    id: string;
+    mode?: string;
+    modalities?: { input?: readonly string[]; output?: readonly string[] };
+    discoveredMetadata?: ModelMetadata;
+  },
+  registry = BUNDLED_CATALOG.modelRegistry,
+): boolean {
+  if (NON_CONVERSATIONAL_REALTIME_RE.test(model.id.trim())) return false;
+  const base = findBaseModel(registry, model.id)?.defaults;
+  const mode =
+    model.mode ??
+    model.discoveredMetadata?.mode ??
+    base?.mode ??
+    (GEMINI_CONVERSATIONAL_LIVE_RE.test(model.id.trim()) ? 'realtime' : undefined);
+  if (mode !== 'realtime') return false;
+  // Prefer authoritative registry modalities over supplemental chat-catalog rows
+  // (provider-models.json only records chat modalities like text/image).
+  const modalities = base?.modalities ?? model.discoveredMetadata?.modalities ?? model.modalities;
+  if (
+    modalities &&
+    (!modalities.input?.includes('audio') || !modalities.output?.includes('audio'))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function providerRealtimeSetup(provider: ProviderView): { agent: AgentKind } | undefined {
+  if (provider.source !== 'user' || provider.suspended || provider.auth.native || provider.auth.method !== 'apiKey') return;
+  for (const agent of ['codex', 'pi', 'claude-code'] as const) {
+    const route = provider.routing[agent];
+    if (route && !route.disabled && route.authStrategy === 'api-key-header') return { agent };
+  }
 }

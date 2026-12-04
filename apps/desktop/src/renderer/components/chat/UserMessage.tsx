@@ -5,9 +5,12 @@ import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotDmThreadPreview } from '@/features/bots/BotDmThreadPreview';
 import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
+import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 /**
  * UserMessage
@@ -24,9 +27,9 @@ import { hasEmbeddedImPrompt } from './userMessageDisplayText';
  */
 
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -36,6 +39,7 @@ import {
   Target,
 } from 'lucide-react';
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import {
   projectSlashCommandsInText,
   slashCommandDisplayLabel,
@@ -86,6 +90,7 @@ import {
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import { ChatImageView } from './ChatImageView';
+import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox } from './ToolPayloadLightbox';
 import { MessageActionBar } from './MessageActionBar';
@@ -126,6 +131,7 @@ import {
 } from './GhostSummonCard';
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { BotTaskLetterOpen, BotTaskLetterPill } from './BotStartedTasks';
+import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
@@ -216,6 +222,10 @@ interface UserMessageProps {
    *  edit-last-message: 只有最后一条 user 消息显示编辑入口(编辑 = rewind 到
    *  这条 + 重发,更早的消息编辑会静默丢弃后续轮次,v1 不开放)。 */
   isLastUserMessage?: boolean;
+  /** 乐观显示中、尚未落库确认的用户消息(任务/worktree 创建中、agent 启动中、
+   *  远端发件箱在途等)。隐藏依赖落库行的历史动作(分叉/回退/删除/开话题),
+   *  并透传给 UserMessageEditBox 让编辑重发等落库后再执行。 */
+  isPendingPersist?: boolean;
   /** 伙伴对话使用常显、无 Fork 的轻量消息操作栏。 */
   simplifiedBotConversation?: boolean;
   /** 伙伴私聊引用回复:本条回复的那条消息,气泡正文上方显示引用块。 */
@@ -226,6 +236,7 @@ interface UserMessageProps {
   hookSource?: ImMessageSource;
   /** 手机 / 另一台电脑远程发来时的发送设备;查看者就是该设备时不显示标签。 */
   sourceDevice?: MessageSourceDevice;
+  dispatchRoute?: MessageDispatchRoute;
   /** 插件任务派发的消息来源。 */
   sourcePlugin?: MessageSourcePlugin;
   /** /goal 目标设定/更新标记:在气泡上方渲一个「目标 / 目标已更新」徽标。 */
@@ -863,11 +874,13 @@ export function UserMessage({
   delivery,
   isFirstUserMessage,
   isLastUserMessage,
+  isPendingPersist,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
   hookSource,
   sourceDevice,
+  dispatchRoute,
   sourcePlugin,
   goalBadge,
   blockedByGhost,
@@ -879,8 +892,8 @@ export function UserMessage({
   // renderer 'cc' ↔ maker 'claude-code' 别名映射 (DB / Session 用 'cc', maker IPC 用 'claude-code')
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
-  // 插件引擎任务(agent_kind = 'acp')不支持分叉与回退，也不读任何内置 Harness 的能力
-  // (docs/plans/acp-plugin-bridge.md)。
+  // 插件引擎任务(agent_kind = 'acp')不读任何内置 Harness 的能力。分叉由主进程从 Cindy 的记录交接；
+  // 回退要改动插件 Agent 自己的历史，仍不支持(docs/plans/acp-plugin-bridge.md)。
   const pluginEngineTask = isPluginEngineKind(agentKind);
   // device-link 远程会话:fork/rewind 能力按被控端读(本机会话 deviceId undefined,行为不变)。
   // 媒体来源(device/ssh)用于把附件/文件预览 URL 改写到 cindy-remote-media://(入方向媒体)。
@@ -898,10 +911,10 @@ export function UserMessage({
   // remoteHostId 非空时直接关掉这两个能力, 避免点了落到后端错误。
   const isRemote = Boolean(remoteHostId);
   const forkSupported =
-    !isRemote && !pluginEngineTask && (!agentKind || (capabilities?.fork?.supported ?? true));
+    !isRemote && (pluginEngineTask || !agentKind || (capabilities?.fork?.supported ?? true));
   const rewindSupported =
-    !isRemote && !pluginEngineTask &&
-    (!agentKind || (capabilities?.rewind?.supported ?? true));
+    !isRemote &&
+    (!agentKind || pluginEngineTask || (capabilities?.rewind?.supported ?? true));
 
   const hasImages = images && images.length > 0;
   const hasFiles = files && files.length > 0;
@@ -1086,13 +1099,16 @@ export function UserMessage({
   const copyBody = quotesEncoded ? stripChatQuoteMarkerLines(projectedSource) : projectedSource;
   const visibleSource = quotesEncoded ? stripChatQuoteMarkerLines(ghostBody) : ghostBody;
   // Display decoding must not change an unedited resend's wire bytes.
-  const editSubmitText = forwardedDraftBody !== undefined
-    ? forwardedDraftBody
-    : quotesEncoded
-    ? ghostBody
-    : copyBody !== visibleSource
-      ? visibleSource
-      : undefined;
+  const originalImText = hookSource?.contentFormat === 'user-text'
+    ? hookSource.userText ?? content
+    : undefined;
+  const editSubmitText = forwardedDraftBody ?? (
+    originalImText !== undefined && originalImText !== displayContent
+      ? originalImText
+      : quotesEncoded
+        ? ghostBody
+        : copyBody !== visibleSource ? visibleSource : undefined
+  );
   const copyText = hasFiles
     ? `${copyBody}\n\n${t('chat.userMessage.attachmentPrefix')}${files!.map((f) => f.name).join(', ')}`
     : copyBody;
@@ -1148,6 +1164,7 @@ export function UserMessage({
   const navigationMode = useSessionNavigationMode();
   const canFork =
     !sharedGuest &&
+    !isPendingPersist &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -1206,17 +1223,19 @@ export function UserMessage({
   // 第一条消息同样可回退：Codex / Pi 回到原生线程开头，Claude 目标之前没有可续接的
   // 回复时换全新原生会话(见 main 侧 commitRewindAtMessage)。
   // 按 capabilities.rewind.supported gate；文件恢复能力由实际 Git 保存点决定。
-  const canRewind =
+  const canRewindTarget =
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
     !orcaCommunication &&
     !hasEmbeddedImPrompt(hookSource);
+  const canRewind = canRewindTarget && !isPendingPersist;
 
   // ── edit-last-message ──────────────────────────────────────────────────
   // 编辑 = rewind 到本条 + 用编辑后的文本立即重发(见 UserMessageEditBox)。
-  // 只在最后一条 user 消息开放;能力门控与 Rewind 完全一致(编辑走同一条
-  // commit 链路,rewind 不可用则编辑必然也不可用),首条消息同样可编辑。
+  // 只在最后一条 user 消息开放;能力门控与 Rewind 一致(编辑走同一条 commit 链路),
+  // 首条消息与尚未落库的最后一条乐观消息同样允许进入编辑态(未落库时由 EditBox
+  // 挂起等落库确认再提交,不提前 stop 或误报「已有新消息」)。
   // 进入编辑态零副作用,取消原样恢复。
   const [editing, setEditing] = useState(false);
   // 被意识钩子拦下的消息(订阅槽①):从未落库、无 turn 可 rewind,编辑走
@@ -1225,19 +1244,13 @@ export function UserMessage({
   const isBlocked = Boolean(blockedByGhost);
   const canEdit = !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
-    : canRewind && Boolean(isLastUserMessage));
+    : canRewindTarget && Boolean(isLastUserMessage));
 
   // 中断运行中的 turn——Stop 语义与输入框的 Stop 按钮完全一致
-  // (useCCAgentChat.stopSession):有排队消息时 keepQueue+pauseQueue(停当前 +
-  // 暂停整个队列,防止 stop 落地后队列头在 rewind 之前抢跑新 turn),否则普通 stop。
+  // (useCCAgentChat.stopSession):始终 keepQueue+pauseQueue，保留并暂停任何排队或未发出的消息。
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-    } else {
-      makerChatStore.stopSession(sessionId);
-    }
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
@@ -1252,7 +1265,12 @@ export function UserMessage({
   // 错乱时间线,不如让用户先发送/清空队列再编辑。点击时读快照即可(非响应式):
   // mid-edit 队列突增的竞态由 commitEditAndResend 的同名硬守卫兜底。
   const handleEdit = useCallback(() => {
-    if (sessionId && makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0) {
+    if (
+      sessionId &&
+      makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+    ) {
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
@@ -1282,18 +1300,6 @@ export function UserMessage({
     if (editing && !isLastUserMessage) setEditing(false);
   }, [editing, isLastUserMessage]);
 
-  const orcaWorkerRole =
-    automationOrigin?.kind === 'session' ? automationOrigin.orcaSenderLabel : undefined;
-  const orcaBatchCount = automationOrigin?.kind === 'session' ? automationOrigin.orcaAutoBridgeBatchCount : undefined;
-  const orcaCardTitle =
-    orcaBatchCount
-      ? t('chat.userMessage.orcaFromWorkerBatch', { count: orcaBatchCount })
-      : orcaCommunication?.orcaSource === 'lead'
-        ? t('chat.userMessage.orcaFromLead')
-        : orcaWorkerRole
-          ? t('chat.userMessage.orcaFromWorkerNamed', { role: orcaWorkerRole })
-          : t('chat.userMessage.orcaFromWorker');
-
   // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
   // （2026-11-10 主人裁决；普通任务页不变）。
   const botLetter =
@@ -1309,7 +1315,7 @@ export function UserMessage({
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   // 私聊话题：只有本机伙伴主对话里、主人自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(
-    simplifiedBotConversation && !sharedGuest && !isBlocked && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
+    simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
     messageClientId,
   );
 
@@ -1333,7 +1339,7 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
       editInMenu={sessionRunning === true}
       onRewind={!isBlocked && canRewind ? handleRewind : undefined}
@@ -1343,11 +1349,17 @@ export function UserMessage({
 
   // Define each renderer once, then place it inside the hook / ordinary branch
   // so the ordinary message keeps its established badge-before-attachment order.
+  const imageSrcs = hasImages
+    ? images.map((img) => ('url' in img ? img.url : `data:${img.mimeType};base64,${img.base64}`))
+    : [];
+  // Same count the task gallery uses for this message's uploads, so a repeated
+  // upload opens the gallery at the copy that was clicked.
+  const imageRepeats = repeatIndexes(imageSrcs);
   const imageAttachmentNodes =
     !orcaCommunication && hasImages
       ? images.map((img, idx) => {
           const isUrlMode = 'url' in img;
-          const src = isUrlMode ? img.url : `data:${img.mimeType};base64,${img.base64}`;
+          const src = imageSrcs[idx]!;
           const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
           return (
             <ChatImageView
@@ -1358,6 +1370,7 @@ export function UserMessage({
               sessionId={sessionId}
               annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
               annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+              galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
             />
           );
         })
@@ -1415,7 +1428,7 @@ export function UserMessage({
       <div
         className={cn(
           'flex flex-col gap-2',
-          botLetter
+          botLetter || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
             : orcaCommunication || hookSource
             ? 'w-full max-w-[560px] items-start'
@@ -1430,6 +1443,23 @@ export function UserMessage({
                 : 'max-w-[488px] items-end',
         )}
       >
+        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (
+          <ErrorNotice
+            message={t('newChat.modelSelector.preparation.usingPrevious', {
+              actual: messageDispatchRouteLabel(
+                dispatchRoute,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
+              target: messageDispatchRouteLabel(
+                dispatchRoute.selected,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
+            })}
+            details={dispatchRoute.switchError}
+          />
+        )}
         {sharedAuthorName && (
           <span
             {...{ [SHARE_SOURCE_ATTR]: '' }}
@@ -1470,8 +1500,7 @@ export function UserMessage({
                 aria-expanded={orcaExpanded}
                 onClick={() => setOrcaExpanded((value) => !value)}
               >
-                <Bot size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
-                <span className="min-w-0 flex-1 truncate">{orcaCardTitle}</span>
+                <OrcaMessageHeading source={orcaCommunication.orcaSource} origin={automationOrigin} />
                 {orcaExpanded ? (
                   <ChevronDown size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
                 ) : (
@@ -1480,9 +1509,17 @@ export function UserMessage({
               </button>
               {orcaExpanded && (
                 <div className="border-t border-[var(--msg-tool-card-border)] px-3 py-2">
-                  <pre data-selection-quote-body="" className="chat-content-text m-0 whitespace-pre-wrap break-words font-mono text-[length:calc(var(--app-code-font-size)_-_2px)] leading-[calc(var(--app-code-font-size)_+_4px)] text-foreground">
-                    {displayContent}
-                  </pre>
+                  <div
+                    data-selection-quote-body=""
+                    className="chat-content-text min-w-0 text-13 text-foreground [&_.msg-markdown>*:first-child]:mt-0 [&_.msg-markdown>*:last-child]:mb-0"
+                  >
+                    <MarkdownRenderer
+                      content={displayContent}
+                      workingDir={workingDir}
+                      currentSessionId={sessionId}
+                      allowPrivilegedLinks={allowPrivilegedLinks}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -1561,15 +1598,11 @@ export function UserMessage({
             />
             {/* /goal 目标设定/更新:气泡上方右对齐渲一个徽标(不进气泡、不入 copyText)。 */}
             {goalBadge && (
-              <span
-                className="inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-11 font-medium"
-                style={{ backgroundColor: 'var(--surface-chip)', color: 'var(--text-secondary)' }}
-              >
-                <Target size={11} strokeWidth={2} aria-hidden className="shrink-0" />
+              <Badge className="max-w-full" icon={<Target size={11} strokeWidth={2} />}>
                 <span className="min-w-0 truncate">
                   {goalBadge.updated ? t('goal.objectiveBadgeUpdated') : t('goal.objectiveBadge')}
                 </span>
-              </span>
+              </Badge>
             )}
             {/* 伙伴私聊：图片与文件随正文进同一个气泡（编辑态照常在上方）。 */}
             {!attachmentsInBubble && imageAttachmentNodes}
@@ -1590,6 +1623,7 @@ export function UserMessage({
                 pastedTextRanges={pastedTextRanges}
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
+                isPendingPersist={isPendingPersist}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}

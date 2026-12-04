@@ -16,7 +16,7 @@ describe('localized host key errors', () => {
       filePath,
     });
     expect(message).toContain(filePath);
-    expect(message).toContain('"example.com:2222"');
+    expect(message).toContain('example.com:2222');
     expect(message).toContain('SHA256:new');
     expect(message).toContain('~/.ssh/known_hosts');
     expect(message).not.toMatch(/\{\{|settings\.remote\.hostKeyError/);

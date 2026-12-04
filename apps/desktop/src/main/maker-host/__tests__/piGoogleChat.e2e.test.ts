@@ -96,6 +96,60 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
 });
 
 describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () => {
+  // #15028, E2E: only the SDK request proves which version path an inherited
+  // model endpoint produces. Exercise both models on one saved connection.
+  it.each(['native-gemini', 'chat'])('streams %s on its own protocol path', async model => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-pi-protocol-'));
+    const seen: string[] = [];
+    const expected = model === 'chat' ? '/v1/chat/completions'
+      : '/v1beta/models/native-gemini:streamGenerateContent?alt=sse';
+    const server = createServer((req, res) => {
+      req.resume();
+      seen.push(req.url ?? '');
+      if (req.url !== expected) {
+        res.writeHead(404).end('Unknown fixture route');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = model === 'chat'
+        ? { choices: [{ index: 0, delta: { content: 'fixture-ok' }, finish_reason: 'stop' }] }
+        : { candidates: [{ content: { role: 'model', parts: [{ text: 'fixture-ok' }] }, finishReason: 'STOP' }] };
+      res.end(`data: ${JSON.stringify(chunk)}\n\n` + (model === 'chat' ? 'data: [DONE]\n\n' : ''));
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+      const config = { id: 'mixed', name: 'Mixed', runtimes: { pi: {
+        baseUrl: endpoint + '/v1', wireProtocol: 'openai-chat' as const,
+        models: [{ id: 'native-gemini', name: 'Gemini', api: 'google-generative-ai' as const }, { id: 'chat', name: 'Chat' }],
+      } } };
+      const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+      handle = await new PiAgent({
+        binaryPath: binary, logger, runtimeConfig: { endpoint },
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+        resolvePiNativeProviders: async () => native,
+      }).startSession({ sessionId: 'mixed-gateway', workingDir: root, providerId: native.providers[0].id, model });
+      await handle.send({ type: 'user', content: 'Hello' });
+      const events: AgentEvent[] = [];
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+      expect(seen).toEqual([expected]);
+      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+      expect(events.some(event => event.type === 'text' && JSON.stringify(event.data).includes('fixture-ok'))).toBe(true);
+    } finally {
+      try { await handle?.close(); } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
   it.each([
     { status: 200, staleRoute: false },
     // #10225: the route resolver drops this legacy path before the request.
@@ -105,7 +159,10 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
     // #11023: the private gateway URL is intentionally unavailable. The strict
     // loopback reproduces its reported store rejection without a paid endpoint.
     { status: 200, staleRoute: false, customGateway: true },
-  ])('settles HTTP $status (stale route: $staleRoute, custom: $customGateway)', async ({ status, staleRoute, customGateway }) => {
+    // #12771: a second connection offering the same model retains native wire defaults.
+    { status: 200, staleRoute: false, customGateway: true, neighbor: true },
+  ])('settles HTTP $status (stale route: $staleRoute, custom: $customGateway, neighbor: $neighbor)', async ({ status, staleRoute, customGateway, neighbor }) => {
+    const strictGateway = customGateway && !neighbor;
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-google-chat-'));
     const agentHome = path.join(root, 'agent');
     const workingDir = path.join(root, 'work');
@@ -120,17 +177,19 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString());
       const hasStore = Object.hasOwn(body, 'store');
-      const code = hasStore ? 400 : status;
+      const rejectsRetention = strictGateway && Object.hasOwn(body, 'prompt_cache_retention');
+      const code = rejectsRetention ? 422 : hasStore && !neighbor ? 400 : status;
       requests.push({ url: req.url ?? '', body, status: code });
       if (code !== 200) {
         res.writeHead(code, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code, status: code === 401 ? 'UNAUTHENTICATED' : 'INVALID_ARGUMENT',
-          message: hasStore ? 'Invalid JSON payload received. Unknown name "store": Cannot find field.'
+          message: rejectsRetention ? 'extra_forbidden: body.prompt_cache_retention'
+            : hasStore ? 'Invalid JSON payload received. Unknown name "store": Cannot find field.'
             : code === 401 ? 'API key not valid. Please pass a valid API key.' : 'Missing required field: messages.' } }));
         return;
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (customGateway && requests.length === 1) {
+      if (strictGateway && requests.length === 1) {
         for (const choice of [
           { index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0,
             id: longId, type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) },
@@ -155,7 +214,7 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const official = 'https://generativelanguage.googleapis.com/v1beta/openai';
       const upstream = customGateway ? 'https://truefoundry.example.invalid/v1' : official;
       const modelId = customGateway ? 'production-chat' : 'gemini-3.8-flash';
-      const config = { id: 'google-fixture', name: 'Google', runtimes: { pi: {
+      const config = { id: neighbor ? 'adjacent-fixture' : 'google-fixture', name: 'Google', runtimes: { pi: {
         ...(!customGateway ? { catalogPresetId: 'google-gemini-api' } : {}),
         baseUrl: upstream, wireProtocol: 'openai-chat' as const,
         models: [{ id: modelId, name: modelId,
@@ -172,7 +231,9 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
         // The persisted local override is sanitized and projected through the
         // production catalog path, not injected into Pi's generated models.json.
         const parsed = sanitizeModelCatalogOverrides({ patches: {
-          [`${encodeURIComponent(custom.id)}:${modelId}`]: { perAgent: { pi: { supportsStore: false, maxToolCallIdLength: 64 } } },
+          [`google-fixture:${modelId}`]: { perAgent: { pi: {
+            supportsLongCacheRetention: false, supportsStore: false, maxToolCallIdLength: 64,
+          } } },
         } });
         expect(parsed.invalid).toEqual([]);
         custom.models.pi = custom.models.pi!.map(model =>
@@ -212,9 +273,13 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const elapsedMs = performance.now() - started;
       expect(requests.map(request => ({ url: request.url, hasStore: Object.hasOwn(request.body, 'store'),
         status: request.status })), JSON.stringify(events.filter(event => event.type === 'error' || event.type === 'done')))
-        .toEqual(Array.from({ length: customGateway ? 2 : 1 }, () => ({ url: '/v1beta/openai/chat/completions', hasStore: false, status })));
-      expect(serialized.providers[provider.id].models[0].compat.supportsStore).toBe(false);
-      if (customGateway) {
+        .toEqual(Array.from({ length: strictGateway ? 2 : 1 }, () => ({ url: '/v1beta/openai/chat/completions', hasStore: !!neighbor, status })));
+      if (neighbor) {
+        expect(requests[0].body).toMatchObject({ store: false, prompt_cache_retention: '24h' });
+      } else {
+        expect(serialized.providers[provider.id].models[0].compat.supportsStore).toBe(false);
+      }
+      if (strictGateway) {
         expect(serialized.providers[provider.id].models[0].compat.maxToolCallIdLength).toBe(64);
         const messages = requests[1].body.messages as Array<{ role: string; tool_calls?: Array<{ id: string }>; tool_call_id?: string }>;
         const callId = messages.flatMap(message => message.tool_calls ?? [])[0].id;

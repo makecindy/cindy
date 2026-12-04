@@ -233,6 +233,12 @@ Claude Code 适配层 `toSdkModelString` 会按目录窗口自动追加 `[1m]`�
 ## 已接入
 
 - `capabilities/models/create/list/get/setModel/send/getRun/listRuns/readMessages/cancel/setHidden/archive`。
+- `capabilities().runProgress:true` 支持按本轮输入分页读取完整的进展文本，详见[插件任务进展协议](protocol-compatibility/plugin-task-run-progress.md)。
+- `capabilities().followUps:true`（2026-11-25）：`send` 带 `followUps: true` 的那一轮用 `send_to_session` 新开的任务，之后发回的
+  每条消息成为插件的后续轮次（`followUpOf`）。`register.ts` 的 `sendToSession` 在调用开始时读来源任务当前输入
+  （`getSessionActiveInputClientIds`），新建成功后 `noteOpenedTask` 记 `followUp` 回执；投递到已有任务前 `openFollowUp` 查回执、
+  记 run，并以它的 `clientId` 强制排队、在 `origin.pluginReply` 盖章。`accept` 对后续轮次只记执行身份，不做插件派发检查，
+  失败也不拦消息；`cancel` 拒绝。详见[后续轮次协议](protocol-compatibility/plugin-task-follow-ups.md)。
 - `capabilities().runPreview:true`（2026-11-17，未发布）：`getRun` 在 run 为 running 且任务当前执行仍是该 run 时可带 `preview:{text}`，取本机正在输出、尚未落库的那一段文字，去内部引用标记、最多 32768 字符；工具调用后重置，不是最终输出，不写回执，`listRuns` 不带。协议见 [插件任务流式预览](protocol-compatibility/plugin-task-run-preview.md)。
 - `archive({taskId})` 归档本插件自建的空闲本地任务（有执行中或排队输入时返回 `TASK_BUSY`），走与侧栏归档相同的 `patchSessionMetaInDb` 路径；可逆（用户可恢复），不提供删除。归档后的任务由「存储空间 → 数据库清理」按既有规则处理。
 - create 可传 `hidden:true`、`setHidden({taskId, hidden})` 切换，`get`/`list` 快照恒返回 `hidden` 布尔值；仅身份卡声明 `agent.hiddenTasks: true`（必须同时 `agent.tasks: true`）时可用，见下文「后台任务」。
@@ -297,7 +303,7 @@ Claude Code 适配层 `toSdkModelString` 会按目录窗口自动追加 `[1m]`�
 ## 当前限制与后续工作
 
 - 仅本插件创建的本地普通任务；不支持选择既有任务、远端任务或 Bot（setHidden 同样只作用于自有本地任务）；自有普通任务可通过 startTeam 成为 Orca Lead。
-- 已支持通过 `setModel` 修改任务模型；尚未开放其它配置修改/归档任务、队列暂停、事件订阅、逐输入费用与用量。usage 明确返回 unavailable。
+- 已支持通过 `setModel` 修改任务模型、`archive` 归档自有任务、队列控制（见 `plugin-queue-control.md`）与事件订阅（见 `plugin-event-subscriptions.md`）；逐输入费用与用量仍明确返回 `unavailable`。
 - 回执已经持久化，但完整的重启后终态补账、无输入别名的自动续跑归属尚未闭环。缺少原生证据时返回 reconciling，不重放请求、不报告成功；目前不应作为无人值守正式评测的完成依据。
 - 一旦 Session INSERT 已开始、创建进程中断或回执撤回失败，结果仍可能不明：保留回执，重放只读取已存在任务，不补建，可能返回 TASK_NOT_FOUND。旧孤立回执没有本次失败证据，不自动修复；已删除任务不复活、已撤销任务及旧 key 不接管。此限制与创建前明确失败后的显式重试不同。
 - 无推理档位的模型以空 effort 表示；显式提供不支持的档位仍拒绝。

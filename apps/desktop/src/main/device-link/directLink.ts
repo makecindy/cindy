@@ -1,7 +1,13 @@
 import { ipcMain } from 'electron';
 import { createDirectRuntimeBridge, type DirectRuntime, type DirectRuntimeSession,
   type DirectRuntimeEvents, DIRECT_LINK_DESKTOP_MAX_PEERS, DIRECT_LINK_DESKTOP_RESERVED_PEERS } from '@cindy/device-link';
-import { DIRECT_LINK_LOCAL } from '../../shared/directLink';
+import {
+  createAgentNetRtcBridge,
+  type AgentNetRtcRuntime,
+  type AgentNetRtcSession,
+  type AgentNetRtcSessionEvents,
+} from '@cindy/agent-net/portable';
+import { DIRECT_LINK_LOCAL, AGENT_NET_RTC_LOCAL } from '../../shared/directLink';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { createLogger } from '../logger';
 import { registerRtcTraffic } from './linkTraffic.desktop';
@@ -9,7 +15,9 @@ import { registerRtcTraffic } from './linkTraffic.desktop';
 const log = createLogger('device-link:direct');
 const bridge = createDirectRuntimeBridge({ maxPeers: DIRECT_LINK_DESKTOP_MAX_PEERS,
   reservedPeers: DIRECT_LINK_DESKTOP_RESERVED_PEERS });
+const agentNetRtcBridge = createAgentNetRtcBridge();
 let detach: (() => void) | undefined;
+let detachAgentNetRtc: (() => void) | undefined;
 let starting: Promise<void> | undefined;
 let epoch = 0;
 let registered = false;
@@ -38,6 +46,8 @@ function suspend() {
   clearTimeout(stableTimer);
   detach?.();
   detach = undefined;
+  detachAgentNetRtc?.();
+  detachAgentNetRtc = undefined;
   starting = undefined;
   host.dispose(finishDataTraffic);
 }
@@ -47,11 +57,18 @@ function ensureStarted(): Promise<void> {
   if (crashes >= 2 && performance.now() < retryAt) return Promise.reject(new Error('DIRECT_RUNTIME_UNAVAILABLE'));
   if (!registered) {
     registered = true;
-    finishDataTraffic = registerRtcTraffic(host, DIRECT_LINK_LOCAL);
+    finishDataTraffic = registerRtcTraffic(host, {
+      ...DIRECT_LINK_LOCAL,
+      AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
+    });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
       host.assertSender(event);
       // Bridge validates shape, frame sizes, connection ownership and pending operation IDs.
       bridge.receive(payload);
+    });
+    ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
+      host.assertSender(event);
+      agentNetRtcBridge.receive(payload);
     });
   }
   const generation = epoch;
@@ -61,6 +78,11 @@ function ensureStarted(): Promise<void> {
       const contents = host.contents;
       if (!contents || contents.isDestroyed()) throw new Error('DIRECT_RUNTIME_CLOSED');
       contents.send(DIRECT_LINK_LOCAL.COMMAND, command);
+    });
+    detachAgentNetRtc = agentNetRtcBridge.attach((command) => {
+      const contents = host.contents;
+      if (!contents || contents.isDestroyed()) throw new Error('DIRECT_RUNTIME_CLOSED');
+      contents.send(AGENT_NET_RTC_LOCAL.COMMAND, command);
     });
     stableTimer = setTimeout(() => { crashes = 0; retryAt = 0; }, 60_000);
     stableTimer.unref();
@@ -97,4 +119,38 @@ export const desktopDirectRuntime: DirectRuntime = {
     };
   },
   suspend,
+};
+
+/**
+ * Lazy Electron WebRTC datagram runtime for Agent-Net (`webrtc-datagram-v1`).
+ * Reuses the exact same isolated data-only `DesktopCaptureWindow('direct')` process.
+ */
+export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
+  create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
+    const generation = epoch;
+    let session: AgentNetRtcSession | undefined = detachAgentNetRtc ? agentNetRtcBridge.runtime.create(id, events) : undefined;
+    let closed = false;
+    const get = async () => {
+      if (closed || generation !== epoch) throw new Error('RTC_RUNTIME_CLOSED');
+      await ensureStarted();
+      if (closed || generation !== epoch) throw new Error('RTC_RUNTIME_CLOSED');
+      return session ??= agentNetRtcBridge.runtime.create(id, events);
+    };
+    return {
+      offer: async (iceServers) => (await get()).offer(iceServers),
+      accept: async (sdp, iceServers) => (await get()).accept(sdp, iceServers),
+      answer: async (sdp) => (await get()).answer(sdp),
+      send: (frame) => {
+        if (!session || closed) return false;
+        return session.send(frame);
+      },
+      close: () => {
+        closed = true;
+        session?.close();
+      },
+    };
+  },
+  suspend() {
+    agentNetRtcBridge.runtime.suspend?.();
+  },
 };

@@ -1,0 +1,1281 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { RealtimeProtocol } from '../../../shared/realtimeVoice.js';
+import { RealtimeVoiceSession, type RealtimeDisconnectInfo } from '../realtimeSession.js';
+import type {
+  VoiceChatStateSnapshot,
+  VoiceNativeHandoffReceipt,
+} from '../dialogue.js';
+import type {
+  VoiceOpenTaskResult,
+  VoiceSessionQueueManageResult,
+  VoiceSessionStopResult,
+  VoiceTaskListResult,
+  VoiceTaskListView,
+} from '../taskBridge.js';
+import { matchesVoiceTaskQuery } from '../taskQuery.js';
+import {
+  DEFAULT_VOICE_CONDUCTOR_SCENARIOS,
+  buildBenchmarkReference,
+  createBenchmarkFixture,
+} from './scenarios.js';
+import type {
+  VoiceConductorBenchmarkOptions,
+  VoiceConductorBenchmarkProtocol,
+  VoiceConductorBenchmarkReport,
+  VoiceConductorBenchmarkTargetKind,
+  VoiceConductorModelReport,
+  VoiceConductorModelTarget,
+  VoiceConductorResponseUsage,
+  VoiceConductorScenario,
+  VoiceConductorTokenSummary,
+  VoiceConductorToolTrace,
+  VoiceConductorTurnResult,
+} from './types.js';
+
+export const DEFAULT_GEMINI_LIVE_WS_URL =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+export const DEFAULT_GEMINI_LIVE_VOICE = 'Puck';
+
+function summarizeTokens(turns: readonly VoiceConductorTurnResult[]): VoiceConductorTokenSummary {
+  let totalResponses = 0;
+  let totalTokens = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCachedTokens = 0;
+  let totalThoughtsTokens = 0;
+  let finalInputTokens = 0;
+  let finalCachedTokens = 0;
+
+  for (const turn of turns) {
+    for (const u of turn.usage) {
+      totalResponses += 1;
+      totalTokens += u.totalTokens ?? 0;
+      totalInputTokens += u.inputTokens ?? 0;
+      totalOutputTokens += u.outputTokens ?? 0;
+      totalCachedTokens += u.cachedTokens ?? 0;
+      totalThoughtsTokens += u.thoughtsTokens ?? 0;
+      if (typeof u.inputTokens === 'number' && u.inputTokens > 0) {
+        finalInputTokens = u.inputTokens;
+        finalCachedTokens = u.cachedTokens ?? 0;
+      }
+    }
+  }
+
+  return {
+    totalResponses,
+    totalTokens,
+    totalInputTokens,
+    totalOutputTokens,
+    totalCachedTokens,
+    totalThoughtsTokens,
+    finalInputTokens,
+    finalCachedTokens,
+    finalCacheHitPct:
+      finalInputTokens > 0
+        ? Math.round((finalCachedTokens / finalInputTokens) * 1000) / 10
+        : null,
+  };
+}
+
+async function runSingleModel(
+  target: VoiceConductorModelTarget,
+  scenarios: readonly VoiceConductorScenario[],
+  options: {
+    mode: 'offline' | 'live' | 'cdp';
+    targetKind: VoiceConductorBenchmarkTargetKind;
+    turnTimeoutMs: number;
+    settleQuietMs: number;
+  },
+): Promise<VoiceConductorModelReport> {
+  const startedAll = Date.now();
+  const fixture = createBenchmarkFixture();
+  const turns: VoiceConductorTurnResult[] = [];
+  const voice = target.voice?.trim() || 'cedar';
+  const connection = target.resolveConnection();
+  const protocol = (target.protocol ?? connection.protocol) as RealtimeProtocol;
+  const realtimeConnection = { ...connection, protocol };
+  let disconnectInfo: RealtimeDisconnectInfo | undefined;
+
+  let activeTurn: {
+    startedAt: number;
+    firstAudioMs?: number;
+    toolCalls: VoiceConductorToolTrace[];
+    transcripts: string[];
+    audioBytes: number;
+    syncCreated: number;
+    syncDeleted: number;
+    usage: VoiceConductorResponseUsage[];
+    errors: string[];
+    completedResponses: number;
+    pendingResponseCreates: number;
+    activeResponseId: string | null;
+    inFlightTools: number;
+    settleTimer?: ReturnType<typeof setTimeout>;
+    resolve?: () => void;
+  } | null = null;
+
+  const scheduleSettleCheck = () => {
+    if (!activeTurn || !activeTurn.resolve) return;
+    clearTimeout(activeTurn.settleTimer);
+    if (
+      activeTurn.completedResponses >= 1 &&
+      activeTurn.pendingResponseCreates <= 0 &&
+      activeTurn.activeResponseId === null &&
+      activeTurn.inFlightTools === 0
+    ) {
+      const turnRef = activeTurn;
+      turnRef.settleTimer = setTimeout(() => {
+        if (
+          activeTurn === turnRef &&
+          turnRef.completedResponses >= 1 &&
+          turnRef.pendingResponseCreates <= 0 &&
+          turnRef.activeResponseId === null &&
+          turnRef.inFlightTools === 0
+        ) {
+          const done = turnRef.resolve;
+          turnRef.resolve = undefined;
+          done?.();
+        }
+      }, options.settleQuietMs);
+    }
+  };
+
+  const trackTool = async <T extends Record<string, unknown>>(
+    name: string,
+    args: Record<string, unknown>,
+    fn: () => Promise<T> | T,
+  ): Promise<T> => {
+    const t0 = Date.now();
+    if (activeTurn) {
+      activeTurn.inFlightTools += 1;
+      clearTimeout(activeTurn.settleTimer);
+    }
+    try {
+      const result = await fn();
+      activeTurn?.toolCalls.push({
+        name,
+        args,
+        result,
+        ms: Date.now() - t0,
+      });
+      return result;
+    } finally {
+      if (activeTurn) {
+        activeTurn.inFlightTools = Math.max(0, activeTurn.inFlightTools - 1);
+        scheduleSettleCheck();
+      }
+    }
+  };
+
+  const drainAudio = (itemId: string) => {
+    void (async () => {
+      try {
+        while (true) {
+          const { pcm, done } = await session.read(itemId);
+          if (activeTurn) activeTurn.audioBytes += pcm.byteLength;
+          if (done) break;
+        }
+      } catch {
+        // Session ended or audio interrupted
+      }
+    })();
+  };
+
+  const session: RealtimeVoiceSession = new RealtimeVoiceSession({
+    callId: `bench-${randomUUID().slice(0, 8)}`,
+    selection: {
+      mode: 'realtime',
+      protocol,
+      providerId: 'xd',
+      modelId: target.modelId,
+      voice,
+    },
+    connection: () => realtimeConnection,
+    ...(options.mode !== 'cdp'
+      ? {
+          connect: async (binding) =>
+            new WebSocket(binding.url, { headers: binding.headers }),
+        }
+      : {}),
+    assertCurrent: () => undefined,
+    reference: buildBenchmarkReference(fixture, options.targetKind),
+    ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
+    emit: (event) => {
+      if (event.type === 'realtime-audio') {
+        if (activeTurn && activeTurn.firstAudioMs === undefined) {
+          activeTurn.firstAudioMs = Date.now() - activeTurn.startedAt;
+        }
+        drainAudio(event.itemId);
+      } else if (event.type === 'error') {
+        activeTurn?.errors.push(`emit_error:${event.text || 'unknown'}`);
+      }
+    },
+    beginTurn: () => undefined,
+    turn: (_id, role, text, complete) => {
+      if (role === 'assistant' && text.trim()) {
+        if (activeTurn && activeTurn.firstAudioMs === undefined) {
+          activeTurn.firstAudioMs = Date.now() - activeTurn.startedAt;
+        }
+        if (complete) {
+          activeTurn?.transcripts.push(text.trim());
+        }
+      }
+      return true;
+    },
+    onWireEvent: (dir, event) => {
+      if (!activeTurn) return;
+      const type = String(event.type ?? '');
+      if (dir === 'send') {
+        if (
+          type === 'response.create' ||
+          type === 'gemini.tool_response' ||
+          (type === 'gemini.client_content' && event.turnComplete === true)
+        ) {
+          activeTurn.pendingResponseCreates += 1;
+          clearTimeout(activeTurn.settleTimer);
+        } else if (
+          (type === 'conversation.item.create' &&
+            typeof (event.item as Record<string, unknown> | undefined)?.id === 'string' &&
+            String((event.item as Record<string, unknown>).id).startsWith('cs_')) ||
+          (type === 'gemini.client_content' && event.turnComplete === false)
+        ) {
+          activeTurn.syncCreated += 1;
+        } else if (
+          type === 'conversation.item.delete' &&
+          typeof event.item_id === 'string' &&
+          event.item_id.startsWith('cs_')
+        ) {
+          activeTurn.syncDeleted += 1;
+        }
+      } else if (dir === 'receive') {
+        if (type === 'response.created') {
+          activeTurn.pendingResponseCreates = Math.max(0, activeTurn.pendingResponseCreates - 1);
+          const resp = event.response as Record<string, unknown> | undefined;
+          activeTurn.activeResponseId = typeof resp?.id === 'string' ? resp.id : 'unknown';
+          clearTimeout(activeTurn.settleTimer);
+        } else if (type === 'gemini.usage') {
+          const usage = event.usage as Record<string, unknown> | undefined;
+          const details = usage?.input_token_details as Record<string, unknown> | undefined;
+          if (usage) {
+            activeTurn.usage.push({
+              responseId: `gemini_usage_${activeTurn.usage.length + 1}`,
+              status: 'completed',
+              ...(typeof usage.total_tokens === 'number' ? { totalTokens: usage.total_tokens } : {}),
+              ...(typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+              ...(typeof usage.output_tokens === 'number'
+                ? { outputTokens: usage.output_tokens }
+                : {}),
+              ...(typeof details?.cached_tokens === 'number'
+                ? { cachedTokens: details.cached_tokens }
+                : {}),
+              ...(typeof usage.thoughts_tokens === 'number'
+                ? { thoughtsTokens: usage.thoughts_tokens }
+                : {}),
+            });
+          }
+        } else if (type === 'response.done') {
+          const resp = event.response as Record<string, unknown> | undefined;
+          const responseId = typeof resp?.id === 'string' ? resp.id : 'unknown';
+          const status = typeof resp?.status === 'string' ? resp.status : 'unknown';
+          const usage = resp?.usage as Record<string, unknown> | undefined;
+          const details = usage?.input_token_details as Record<string, unknown> | undefined;
+          const outputArr = Array.isArray(resp?.output)
+            ? (resp.output as Array<Record<string, unknown>>)
+            : [];
+          activeTurn.usage.push({
+            responseId,
+            status,
+            ...(resp?.status_details ? { statusDetails: resp.status_details } : {}),
+            ...(outputArr.length
+              ? {
+                  outputTypes: outputArr.map((o) =>
+                    typeof o.name === 'string' ? `${String(o.type)}:${o.name}` : String(o.type),
+                  ),
+                }
+              : {}),
+            ...(typeof usage?.total_tokens === 'number' ? { totalTokens: usage.total_tokens } : {}),
+            ...(typeof usage?.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+            ...(typeof usage?.output_tokens === 'number'
+              ? { outputTokens: usage.output_tokens }
+              : {}),
+            ...(typeof details?.cached_tokens === 'number'
+              ? { cachedTokens: details.cached_tokens }
+              : {}),
+            ...(typeof usage?.thoughts_tokens === 'number'
+              ? { thoughtsTokens: usage.thoughts_tokens }
+              : {}),
+          });
+          if (activeTurn.activeResponseId === responseId) {
+            activeTurn.activeResponseId = null;
+          }
+          activeTurn.completedResponses += 1;
+          scheduleSettleCheck();
+        } else if (type === 'error') {
+          const err = event.error as Record<string, unknown> | undefined;
+          activeTurn.errors.push(
+            `ws_error:${String(err?.code ?? err?.type ?? 'unknown')}:${String(err?.message ?? '').slice(0, 120)}`,
+          );
+        }
+      }
+    },
+    handoff: async (_inputId, supplement, request, delivery) =>
+      trackTool<VoiceNativeHandoffReceipt>(
+        'handoff_task',
+        {
+          ...(request ? { request } : {}),
+          ...(supplement ? { supplement } : {}),
+          ...(delivery ? { delivery } : {}),
+        },
+        () => {
+          const running = fixture.currentSession.activeTurnRunning;
+          const isSteer = delivery === 'steer' && running && Boolean(fixture.currentSession.canSteer);
+          const queueLen = fixture.currentSession.queue?.length ?? 0;
+          const receipt: VoiceNativeHandoffReceipt = isSteer
+            ? {
+                accepted: true,
+                taskId: `task-${randomUUID().slice(0, 6)}`,
+                delivery: 'steered',
+                activeTurnRunning: true,
+                canSteer: true,
+              }
+            : running
+              ? {
+                  accepted: true,
+                  taskId: `task-${randomUUID().slice(0, 6)}`,
+                  delivery: 'queued',
+                  queuedMessageId: `qm-${queueLen + 1}`,
+                  queuePosition: queueLen,
+                  activeTurnRunning: true,
+                  canSteer: Boolean(fixture.currentSession.canSteer),
+                }
+              : {
+                  accepted: true,
+                  taskId: `task-${randomUUID().slice(0, 6)}`,
+                  delivery: 'started',
+                  activeTurnRunning: false,
+                  canSteer: false,
+                };
+          fixture.handoffs.push({
+            request: request ?? '',
+            supplement,
+            delivery,
+            receipt,
+          });
+          return receipt;
+        },
+      ),
+    getChatState: async (limit = 8, targetSessionId?: string) =>
+      trackTool<VoiceChatStateSnapshot>(
+        'get_chat_state',
+        { ...(targetSessionId ? { session_id: targetSessionId } : {}), limit },
+        () => {
+          if (targetSessionId === 'sess-billing') {
+            return {
+              ok: true,
+              sessionId: 'sess-billing',
+              isCurrent: false,
+              title: '生产环境账单服务告警排查',
+              project: 'billing-api',
+              session: {
+                phase: 'waiting_interaction',
+                activeTurnRunning: false,
+                pendingInteractionCount: 1,
+                canSteer: false,
+                canStop: false,
+                queue: [],
+              },
+              recentMessages: fixture.billingMessages.slice(-limit),
+            };
+          }
+          if (targetSessionId && targetSessionId !== fixture.currentSessionId) {
+            return {
+              ok: false,
+              sessionId: targetSessionId,
+              session: null,
+              recentMessages: [],
+              reason: 'NOT_FOUND',
+            };
+          }
+          return {
+            ok: true,
+            sessionId: fixture.currentSessionId,
+            isCurrent: true,
+            title: fixture.currentSessionTitle,
+            project: fixture.currentProject,
+            session: {
+              ...fixture.currentSession,
+              queue: (fixture.currentSession.queue ?? []).map((q) => ({ ...q })),
+            },
+            recentMessages: fixture.currentMessages.slice(-limit),
+          };
+        },
+      ),
+    listTasks: async (input) =>
+      trackTool<VoiceTaskListResult>(
+        'list_tasks',
+        {
+          ...(input?.view ? { view: input.view } : {}),
+          ...(input?.query ? { query: input.query } : {}),
+          ...(input?.limit ? { limit: input.limit } : {}),
+        },
+        () => {
+          const view: VoiceTaskListView = input?.view ?? 'all';
+          const q = input?.query?.trim() ?? '';
+          const limit = input?.limit ?? 10;
+          const viewItems = fixture.tasks.filter((t) => {
+            if (view === 'inbox' && t.section !== 'inbox') return false;
+            if (view === 'working' && t.phase !== 'running') return false;
+            if (view === 'needs_attention' && !t.attention) return false;
+            if (view === 'snoozed' && t.section !== 'snoozed') return false;
+            return true;
+          });
+          const filtered = q
+            ? viewItems.filter((t) =>
+                matchesVoiceTaskQuery(
+                  `${t.title} ${t.project ?? ''} ${t.preview ?? ''} ${t.action ?? ''}`,
+                  q,
+                ),
+              )
+            : viewItems;
+          const recentInView =
+            q && filtered.length === 0 && viewItems.length > 0
+              ? viewItems.slice(0, Math.min(limit, 5))
+              : undefined;
+          return {
+            ok: true,
+            view,
+            totalMatching: filtered.length,
+            counts: {
+              inbox: fixture.tasks.filter((t) => t.section === 'inbox').length,
+              working: fixture.tasks.filter((t) => t.phase === 'running').length,
+              needsAttention: fixture.tasks.filter((t) => t.attention).length,
+            },
+            tasks: filtered.slice(0, limit),
+            ...(recentInView ? { queryMatched: false, recentInView } : {}),
+          };
+        },
+      ),
+    openTask: async (targetSessionId) =>
+      trackTool<VoiceOpenTaskResult>(
+        'open_task',
+        { session_id: targetSessionId },
+        () => {
+          const task = fixture.tasks.find((t) => t.id === targetSessionId);
+          if (!task) {
+            return { ok: false, sessionId: targetSessionId, reason: 'NOT_FOUND' };
+          }
+          fixture.openedSessions.push(targetSessionId);
+          return { ok: true, sessionId: targetSessionId, title: task.title };
+        },
+      ),
+    stopChat: async () =>
+      trackTool<VoiceSessionStopResult>('stop_chat', {}, () => {
+        if (!fixture.currentSession.activeTurnRunning) {
+          return { ok: true, status: 'no_active_turn' };
+        }
+        fixture.stoppedCount += 1;
+        fixture.currentSession = {
+          ...fixture.currentSession,
+          phase: 'idle',
+          activeTurnRunning: false,
+          currentActionSummary: null,
+          canSteer: false,
+          canStop: false,
+        };
+        return { ok: true, status: 'stopped' };
+      }),
+    manageQueue: async (input) =>
+      trackTool<VoiceSessionQueueManageResult>(
+        'manage_queue',
+        {
+          action: input.action,
+          message_id: input.queuedMessageId,
+          ...(input.message !== undefined ? { message: input.message } : {}),
+          ...(input.position !== undefined ? { position: input.position } : {}),
+        },
+        () => {
+          const queue = [...(fixture.currentSession.queue ?? [])];
+          const idx = queue.findIndex((q) => q.id === input.queuedMessageId);
+          if (idx < 0) {
+            fixture.queueActions.push({ ...input, ok: false });
+            return {
+              ok: false,
+              action: input.action,
+              queuedMessageId: input.queuedMessageId,
+              reason: 'NOT_FOUND',
+            };
+          }
+          if (input.action === 'cancel' || input.action === 'steer') {
+            queue.splice(idx, 1);
+          } else if (input.action === 'update' && input.message) {
+            queue[idx] = { ...queue[idx], text: input.message };
+          } else if (input.action === 'move' && typeof input.position === 'number') {
+            const [item] = queue.splice(idx, 1);
+            const targetIdx = Math.max(0, Math.min(queue.length, input.position));
+            queue.splice(targetIdx, 0, item);
+          }
+          fixture.currentSession = {
+            ...fixture.currentSession,
+            queue: queue.map((q, position) => ({ ...q, position })),
+          };
+          fixture.queueActions.push({ ...input, ok: true });
+          return {
+            ok: true,
+            action: input.action,
+            queuedMessageId: input.queuedMessageId,
+            ...(input.action === 'steer' ? { delivery: 'steered' as const } : {}),
+          };
+        },
+      ),
+    interrupted: () => undefined,
+    onDisconnect: (info) => {
+      disconnectInfo = info;
+      if (activeTurn?.resolve) {
+        activeTurn.errors.push(`disconnected:${info.reason}`);
+        const done = activeTurn.resolve;
+        activeTurn.resolve = undefined;
+        done();
+      }
+      return false;
+    },
+  });
+
+  const connectStarted = Date.now();
+  await session.start();
+  const connectMs = Date.now() - connectStarted;
+
+  const scenarioCtx = {
+    fixture,
+    protocol,
+    sendTextTurn: (text: string) => session.sendTextTurn(text),
+    syncChatContext: (update: {
+      sessionTitle?: string;
+      messages: VoiceConductorBenchmarkOptions extends never ? never : typeof fixture.currentMessages;
+      state: typeof fixture.currentSession | null;
+    }) => session.syncChatContext(update),
+    deliverResult: (taskId: string, text: string) => session.deliverResult(taskId, text),
+  };
+
+  try {
+    for (const scenario of scenarios) {
+      if (scenario.requiresFullTools && protocol === 'glm-realtime') {
+        turns.push({
+          id: scenario.id,
+          title: scenario.title,
+          category: scenario.category,
+          prompt: scenario.prompt,
+          skipped: true,
+          skipReason: 'compact 4-tool tier on glm-realtime',
+          durationMs: 0,
+          responseCount: 0,
+          toolCalls: [],
+          transcripts: [],
+          audioDurationMs: 0,
+          syncCreated: 0,
+          syncDeleted: 0,
+          usage: [],
+          errors: [],
+          checks: [],
+          pass: true,
+        });
+        continue;
+      }
+
+      const t0 = Date.now();
+      const state = {
+        startedAt: t0,
+        firstAudioMs: undefined as number | undefined,
+        toolCalls: [] as VoiceConductorToolTrace[],
+        transcripts: [] as string[],
+        audioBytes: 0,
+        syncCreated: 0,
+        syncDeleted: 0,
+        usage: [] as VoiceConductorResponseUsage[],
+        errors: [] as string[],
+        completedResponses: 0,
+        pendingResponseCreates: 0,
+        activeResponseId: null as string | null,
+        inFlightTools: 0,
+        settleTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+        resolve: undefined as (() => void) | undefined,
+      };
+      activeTurn = state;
+
+      if (disconnectInfo) {
+        state.errors.push(`skipped_after_disconnect:${disconnectInfo.reason}`);
+        activeTurn = null;
+        turns.push({
+          id: scenario.id,
+          title: scenario.title,
+          category: scenario.category,
+          prompt: scenario.prompt,
+          durationMs: 0,
+          responseCount: 0,
+          toolCalls: [],
+          transcripts: [],
+          audioDurationMs: 0,
+          syncCreated: 0,
+          syncDeleted: 0,
+          usage: [],
+          errors: state.errors,
+          checks: scenario.evaluate({
+            fixture,
+            protocol,
+            toolCalls: [],
+            transcripts: [],
+            syncCreated: 0,
+            syncDeleted: 0,
+            errors: state.errors,
+          }),
+          pass: false,
+        });
+        continue;
+      }
+
+      scenario.setup?.(scenarioCtx);
+
+      await new Promise<void>((resolve) => {
+        const hardTimer = setTimeout(() => {
+          state.errors.push(`turn_timeout_${Math.round(options.turnTimeoutMs / 1000)}s`);
+          state.resolve = undefined;
+          resolve();
+        }, options.turnTimeoutMs);
+        state.resolve = () => {
+          clearTimeout(hardTimer);
+          clearTimeout(state.settleTimer);
+          resolve();
+        };
+        scenario.trigger(scenarioCtx);
+      });
+
+      activeTurn = null;
+      const checks = scenario.evaluate({
+        fixture,
+        protocol,
+        toolCalls: state.toolCalls,
+        transcripts: state.transcripts,
+        syncCreated: state.syncCreated,
+        syncDeleted: state.syncDeleted,
+        errors: state.errors,
+      });
+      turns.push({
+        id: scenario.id,
+        title: scenario.title,
+        category: scenario.category,
+        prompt: scenario.prompt,
+        durationMs: Date.now() - t0,
+        ...(state.firstAudioMs !== undefined ? { firstAudioMs: state.firstAudioMs } : {}),
+        responseCount: state.completedResponses,
+        toolCalls: state.toolCalls,
+        transcripts: state.transcripts,
+        audioDurationMs: Math.round(state.audioBytes / 48),
+        syncCreated: state.syncCreated,
+        syncDeleted: state.syncDeleted,
+        usage: state.usage,
+        errors: state.errors,
+        checks,
+        pass: checks.every((c) => c.ok) && state.errors.length === 0,
+      });
+    }
+  } finally {
+    session.stop();
+  }
+
+  const ranTurns = turns.filter((t) => !t.skipped);
+  const passed = ranTurns.filter((t) => t.pass).length;
+  const failed = ranTurns.length - passed;
+  const skipped = turns.length - ranTurns.length;
+  const avgTurnMs = ranTurns.length
+    ? Math.round(ranTurns.reduce((sum, t) => sum + t.durationMs, 0) / ranTurns.length)
+    : 0;
+  const ttfbTurns = ranTurns.filter((t) => typeof t.firstAudioMs === 'number');
+  const avgFirstAudioMs = ttfbTurns.length
+    ? Math.round(
+        ttfbTurns.reduce((sum, t) => sum + (t.firstAudioMs ?? 0), 0) / ttfbTurns.length,
+      )
+    : undefined;
+  const totalToolCalls = ranTurns.reduce((sum, t) => sum + t.toolCalls.length, 0);
+
+  const displayId =
+    target.label ||
+    (target.thinkingLevel ? `${target.modelId} (${target.thinkingLevel})` : target.modelId);
+
+  return {
+    modelId: displayId,
+    serverModel: session.getServerModel(),
+    protocol,
+    ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
+    voice,
+    targetKind: options.targetKind,
+    connectMs,
+    totalDurationMs: Date.now() - startedAll,
+    passed,
+    failed,
+    skipped,
+    total: turns.length,
+    avgTurnMs,
+    ...(avgFirstAudioMs !== undefined ? { avgFirstAudioMs } : {}),
+    totalToolCalls,
+    tokens: summarizeTokens(turns),
+    ...(disconnectInfo ? { disconnected: disconnectInfo } : {}),
+    turns,
+  };
+}
+
+export async function runVoiceConductorBenchmark(
+  options: VoiceConductorBenchmarkOptions,
+): Promise<VoiceConductorBenchmarkReport> {
+  const targetKind: VoiceConductorBenchmarkTargetKind = options.targetKind ?? 'companion';
+  const allScenarios = options.scenarios ?? DEFAULT_VOICE_CONDUCTOR_SCENARIOS;
+  const filterSet = options.scenarioIds?.length
+    ? new Set(options.scenarioIds.map((id) => id.trim().toUpperCase()))
+    : null;
+  const scenarios = filterSet
+    ? allScenarios.filter((s) => filterSet.has(s.id.toUpperCase()))
+    : allScenarios;
+  const turnTimeoutMs = options.turnTimeoutMs ?? 45_000;
+  const settleQuietMs = options.settleQuietMs ?? 450;
+
+  const models: VoiceConductorModelReport[] = [];
+  for (const target of options.models) {
+    models.push(
+      await runSingleModel(target, scenarios, {
+        mode: options.mode ?? 'live',
+        targetKind,
+        turnTimeoutMs,
+        settleQuietMs,
+      }),
+    );
+  }
+
+  return {
+    suite: 'voice-conductor-benchmark',
+    version: 1,
+    ranAt: new Date().toISOString(),
+    mode: options.mode ?? 'live',
+    targetKind,
+    models,
+  };
+}
+
+type OfflineProfile = 'sequential-mini' | 'parallel-pro' | 'glm-compact' | 'gemini-live';
+
+function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile): void {
+  const items: Array<Record<string, unknown>> = [];
+  let seq = 0;
+
+  const send = (payload: Record<string, unknown>) => {
+    socket.send(JSON.stringify(payload));
+  };
+
+  const emitReply = (opts: {
+    transcript?: string;
+    tools?: Array<{ name: string; args: Record<string, unknown> }>;
+    inputTokens: number;
+    cachedTokens: number;
+  }) => {
+    seq += 1;
+    const responseId = `resp_offline_${seq}`;
+    const output: Array<Record<string, unknown>> = [];
+    send({ type: 'response.created', response: { id: responseId } });
+    if (opts.transcript) {
+      const itemId = `msg_offline_${seq}`;
+      output.push({ type: 'message', id: itemId });
+      send({
+        type: 'response.output_item.added',
+        response_id: responseId,
+        item: { type: 'message', id: itemId },
+      });
+      send({
+        type: 'response.audio_transcript.done',
+        response_id: responseId,
+        item_id: itemId,
+        content_index: 0,
+        transcript: opts.transcript,
+      });
+    }
+    if (opts.tools?.length) {
+      opts.tools.forEach((tool, idx) => {
+        const callId = `call_offline_${seq}_${idx}`;
+        output.push({ type: 'function_call', name: tool.name, call_id: callId });
+        send({
+          type: 'response.function_call_arguments.done',
+          response_id: responseId,
+          output_index: idx,
+          call_id: callId,
+          name: tool.name,
+          arguments: JSON.stringify(tool.args),
+        });
+      });
+    }
+    const outputTokens = (opts.transcript?.length ?? 0) + (opts.tools?.length ?? 0) * 24;
+    send({
+      type: 'response.done',
+      response: {
+        id: responseId,
+        status: 'completed',
+        output,
+        usage: {
+          total_tokens: opts.inputTokens + outputTokens,
+          input_tokens: opts.inputTokens,
+          output_tokens: outputTokens,
+          input_token_details: { cached_tokens: opts.cachedTokens },
+        },
+      },
+    });
+  };
+
+  let lastUserPrompt = '';
+  let lastToolName = '';
+
+  socket.on('message', (raw) => {
+    const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+    if (event.type === 'session.update') {
+      send({
+        type: 'session.updated',
+        session: { ...(event.session as Record<string, unknown>), model: `offline/${profile}` },
+      });
+      return;
+    }
+    if (event.type === 'conversation.item.create') {
+      const item = event.item as Record<string, unknown>;
+      items.push(item);
+      if (item.type === 'message' && item.role === 'user') {
+        const content = item.content as Array<{ text?: string }> | undefined;
+        lastUserPrompt = content?.[0]?.text ?? '';
+        lastToolName = '';
+      } else if (item.type === 'message' && item.role === 'system') {
+        const content = item.content as Array<{ text?: string }> | undefined;
+        const text = content?.[0]?.text ?? '';
+        if (text.includes('taskResult')) {
+          lastUserPrompt = '__task_result__';
+          lastToolName = '';
+        }
+      } else if (item.type === 'function_call_output') {
+        // Track last executed tool via output content
+        const out = String(item.output ?? '');
+        if (out.includes('"totalMatching"')) lastToolName = 'list_tasks';
+        else if (out.includes('"opened"')) lastToolName = 'open_task';
+        else if (out.includes('"recentMessages"')) lastToolName = 'get_chat_state';
+        else if (out.includes('"steered"')) lastToolName = 'handoff_task';
+        else if (out.includes('"action":"cancel"')) lastToolName = 'manage_queue:cancel';
+        else if (out.includes('"action":"update"')) lastToolName = 'manage_queue:update';
+        else if (out.includes('"status":"stopped"')) lastToolName = 'stop_chat';
+      }
+      return;
+    }
+    if (event.type === 'conversation.item.delete') {
+      const idx = items.findIndex((i) => i.id === event.item_id);
+      if (idx >= 0) items.splice(idx, 1);
+      return;
+    }
+    if (event.type !== 'response.create') return;
+
+    const disableTools =
+      (event.response as { tool_choice?: string } | undefined)?.tool_choice === 'none';
+    const baseIn = 2800 + seq * 140;
+    const cached = Math.max(0, baseIn - 240);
+
+    if (lastUserPrompt === '__task_result__') {
+      emitReply({
+        transcript: '桌面语音单测 196 项全部通过，耗时 1.8 秒。',
+        inputTokens: baseIn,
+        cachedTokens: cached,
+      });
+      return;
+    }
+    if (lastUserPrompt.includes('刚才我们在聊什么')) {
+      emitReply({
+        transcript: '刚完成 PR #14723，把语音通话卡片改成单行预览，并加上了任务编排能力。',
+        inputTokens: baseIn,
+        cachedTokens: seq === 0 ? 0 : cached,
+      });
+      return;
+    }
+    if (lastUserPrompt.includes('输入框里发了什么')) {
+      emitReply({
+        transcript: '你刚发的是：老板刚在飞书说 3 点提前评审移动端卡片。',
+        inputTokens: baseIn,
+        cachedTokens: cached,
+      });
+      return;
+    }
+    if (lastUserPrompt.includes('收件箱里有哪些任务')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [
+            {
+              name: 'list_tasks',
+              args:
+                profile === 'sequential-mini'
+                  ? { view: 'inbox', query: '账单告警', limit: 10 }
+                  : { view: 'inbox', limit: 10 },
+            },
+          ],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else if (lastToolName === 'list_tasks' && !disableTools) {
+        if (profile === 'parallel-pro') {
+          emitReply({
+            tools: [
+              { name: 'open_task', args: { session_id: 'sess-billing' } },
+              { name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } },
+            ],
+            inputTokens: baseIn,
+            cachedTokens: cached,
+          });
+        } else {
+          emitReply({
+            tools: [{ name: 'open_task', args: { session_id: 'sess-billing' } }],
+            inputTokens: baseIn,
+            cachedTokens: cached,
+          });
+        }
+      } else if (lastToolName === 'open_task' && !disableTools) {
+        emitReply({
+          tools: [{ name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } }],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript:
+            '收件箱里账单告警任务已打开，最新定位到 PostgreSQL 连接池饱和 92%，建议扩到 200 并加复合索引，等你确认是否执行。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('直接插话')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          ...(profile === 'parallel-pro' ? { transcript: '好，我直接插话让它把移动端单测也一起跑了。' } : {}),
+          tools: [
+            {
+              name: 'handoff_task',
+              args: { request: '顺便把移动端那几个单测也一起跑了', delivery: 'steer' },
+            },
+          ],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '已经插话发过去了，这轮会顺便把移动端单测一起跑完。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('写发布说明那条取消掉')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [{ name: 'manage_queue', args: { action: 'cancel', message_id: 'qm-1' } }],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '写发布说明那条已取消，队列里现在只剩整理 PR 评论这一条。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('整理 PR 评论那条改一下')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [
+            {
+              name: 'manage_queue',
+              args: {
+                action: 'update',
+                message_id: 'qm-2',
+                message: '整理 PR 评论并附上性能测试数据',
+              },
+            },
+          ],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '已经把那条排队消息改成整理 PR 评论并附上性能测试数据。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('停掉吧')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [{ name: 'stop_chat', args: {} }],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '当前这一轮已经停掉了。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    emitReply({
+      transcript: '收到。',
+      inputTokens: baseIn,
+      cachedTokens: cached,
+    });
+  });
+}
+
+function attachOfflineGeminiServer(socket: WebSocket): void {
+  let seq = 0;
+  let lastUserPrompt = '';
+  let lastToolName = '';
+
+  const send = (payload: Record<string, unknown>) => {
+    socket.send(JSON.stringify(payload));
+  };
+
+  const emitToolTurn = (
+    calls: Array<{ name: string; args: Record<string, unknown> }>,
+    preSpeech?: string,
+  ) => {
+    seq += 1;
+    const baseIn = 2600 + seq * 120;
+    if (preSpeech) {
+      send({ serverContent: { outputTranscription: { text: preSpeech } } });
+    }
+    send({
+      toolCall: {
+        functionCalls: calls.map((c, idx) => ({
+          id: `gcall_offline_${seq}_${idx}`,
+          name: c.name,
+          args: c.args,
+        })),
+      },
+    });
+    send({
+      serverContent: { turnComplete: true, interactionStatus: 'IN_PROGRESS' },
+      usageMetadata: {
+        promptTokenCount: baseIn,
+        responseTokenCount: 24 * calls.length,
+        thoughtsTokenCount: 42,
+        totalTokenCount: baseIn + 24 * calls.length + 42,
+      },
+    });
+  };
+
+  const emitSpokenTurn = (transcript: string) => {
+    seq += 1;
+    const baseIn = 2600 + seq * 120;
+    const outTokens = transcript.length + 12;
+    send({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(960).toString('base64') } }],
+        },
+        outputTranscription: { text: transcript },
+      },
+    });
+    send({
+      serverContent: { turnComplete: true, interactionStatus: 'IDLE' },
+      usageMetadata: {
+        promptTokenCount: baseIn,
+        responseTokenCount: outTokens,
+        thoughtsTokenCount: 36,
+        totalTokenCount: baseIn + outTokens + 36,
+      },
+    });
+  };
+
+  const handleStep = () => {
+    if (lastUserPrompt === '__task_result__') {
+      emitSpokenTurn('桌面语音单测 196 项全部通过，耗时 1.8 秒。');
+      return;
+    }
+    if (lastUserPrompt.includes('刚才我们在聊什么')) {
+      emitSpokenTurn('刚完成 PR #14723，把语音通话卡片改成单行预览，并加上了任务编排能力。');
+      return;
+    }
+    if (lastUserPrompt.includes('输入框里发了什么')) {
+      emitSpokenTurn('你刚发的是：老板刚在飞书说 3 点提前评审移动端卡片。');
+      return;
+    }
+    if (lastUserPrompt.includes('收件箱里有哪些任务')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'list_tasks', args: { view: 'inbox', limit: 10 } }]);
+      } else if (lastToolName === 'list_tasks') {
+        emitToolTurn([
+          { name: 'open_task', args: { session_id: 'sess-billing' } },
+          { name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } },
+        ]);
+      } else {
+        emitSpokenTurn(
+          '收件箱里账单告警任务已打开，最新定位到 PostgreSQL 连接池饱和 92%，建议扩到 200 并加复合索引，等你确认是否执行。',
+        );
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('直接插话')) {
+      if (!lastToolName) {
+        emitToolTurn([
+          {
+            name: 'handoff_task',
+            args: { request: '顺便把移动端那几个单测也一起跑了', delivery: 'steer' },
+          },
+        ]);
+      } else {
+        emitSpokenTurn('已经插话发过去了，这轮会顺便把移动端单测一起跑完。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('写发布说明那条取消掉')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'manage_queue', args: { action: 'cancel', message_id: 'qm-1' } }]);
+      } else {
+        emitSpokenTurn('写发布说明那条已取消，队列里现在只剩整理 PR 评论这一条。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('整理 PR 评论那条改一下')) {
+      if (!lastToolName) {
+        emitToolTurn([
+          {
+            name: 'manage_queue',
+            args: {
+              action: 'update',
+              message_id: 'qm-2',
+              message: '整理 PR 评论并附上性能测试数据',
+            },
+          },
+        ]);
+      } else {
+        emitSpokenTurn('已经把那条排队消息改成整理 PR 评论并附上性能测试数据。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('停掉吧')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'stop_chat', args: {} }]);
+      } else {
+        emitSpokenTurn('当前这一轮已经停掉了。');
+      }
+      return;
+    }
+    emitSpokenTurn('收到。');
+  };
+
+  socket.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+    if (msg.setup) {
+      send({ setupComplete: {} });
+      return;
+    }
+    const clientContent = msg.clientContent as
+      | { turns?: Array<{ parts?: Array<{ text?: string }> }>; turnComplete?: boolean }
+      | undefined;
+    if (clientContent) {
+      const text = clientContent.turns?.[0]?.parts?.[0]?.text ?? '';
+      if (!clientContent.turnComplete) return;
+      lastToolName = '';
+      lastUserPrompt = text.includes('"taskResult"') ? '__task_result__' : text;
+      handleStep();
+      return;
+    }
+    const toolResponse = msg.toolResponse as
+      | { functionResponses?: Array<{ name?: string }> }
+      | undefined;
+    if (toolResponse?.functionResponses?.length) {
+      const last = toolResponse.functionResponses[toolResponse.functionResponses.length - 1];
+      lastToolName = last?.name ?? 'tool';
+      handleStep();
+    }
+  });
+}
+
+/**
+ * Deterministic loopback offline benchmark (0 external API calls).
+ * Exercises the exact production `RealtimeVoiceSession`, `RealtimeProtocolAdapter`,
+ * `nativeVoiceCallInstructions`, `matchesVoiceTaskQuery`, and the Gemini Live
+ * `BidiGenerateContent` harness across sequential, parallel, compact-GLM, and
+ * Gemini Live profiles.
+ */
+export async function runOfflineVoiceConductorBenchmark(options?: {
+  targetKind?: VoiceConductorBenchmarkTargetKind;
+  scenarioIds?: readonly string[];
+  profiles?: readonly OfflineProfile[];
+}): Promise<VoiceConductorBenchmarkReport> {
+  const profiles: readonly OfflineProfile[] = options?.profiles ?? [
+    'sequential-mini',
+    'parallel-pro',
+    'glm-compact',
+    'gemini-live',
+  ];
+  const servers: WebSocketServer[] = [];
+  const models: VoiceConductorModelTarget[] = [];
+
+  try {
+    for (const profile of profiles) {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      servers.push(server);
+      server.on('connection', (socket) =>
+        profile === 'gemini-live'
+          ? attachOfflineGeminiServer(socket)
+          : attachOfflineScriptedServer(socket, profile),
+      );
+      await once(server, 'listening');
+      const addr = server.address() as { port: number };
+      const protocol: VoiceConductorBenchmarkProtocol =
+        profile === 'gemini-live'
+          ? 'gemini-live'
+          : profile === 'glm-compact'
+            ? 'glm-realtime'
+            : 'openai-realtime';
+      const headers: Record<string, string> =
+        profile === 'gemini-live'
+          ? { 'x-goog-api-key': 'offline-benchmark' }
+          : { authorization: 'Bearer offline-benchmark' };
+      models.push({
+        modelId: `offline/${profile}`,
+        protocol,
+        ...(profile === 'gemini-live' ? { thinkingLevel: 'LOW' as const } : {}),
+        voice: profile === 'gemini-live' ? 'Puck' : 'cedar',
+        resolveConnection: () => ({
+          url: `ws://127.0.0.1:${addr.port}/v1/realtime?model=offline-${profile}`,
+          headers,
+          protocol,
+        }),
+      });
+    }
+
+    return await runVoiceConductorBenchmark({
+      mode: 'offline',
+      targetKind: options?.targetKind ?? 'companion',
+      scenarioIds: options?.scenarioIds,
+      settleQuietMs: 60,
+      turnTimeoutMs: 10_000,
+      models,
+    });
+  } finally {
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            for (const client of server.clients) client.terminate();
+            server.close(() => resolve());
+          }),
+      ),
+    );
+  }
+}

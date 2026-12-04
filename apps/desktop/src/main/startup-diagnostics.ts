@@ -9,7 +9,8 @@
  *
  * 1. **run marker(退出尸检)**:每个进程实例在
  *    `<userData>/diagnostics/run-markers/run-<pid>.json` 维护一份状态标记:
- *      - 启动时写 `running`,之后每 HEARTBEAT_INTERVAL_MS 刷新 heartbeatAt
+ *      - 启动时写 `running`(`startedAt` 记**进程启动时刻**,`heartbeatAt` 记写标记时刻),
+ *        之后每 HEARTBEAT_INTERVAL_MS 刷新 heartbeatAt
  *        (心跳跑在 main event loop 上——事后 heartbeatAt 冻结在死亡时刻之前
  *        很久,即为「主进程 event loop 被卡死(hang)」的直接证据);
  *      - lifecycle.beginShutdown → `shutdown-begin`(带 reason);
@@ -52,7 +53,7 @@ const log = createLogger('startup-diagnostics');
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /**
  * 进程启动时刻与标记 startedAt 的比较容差:`ps` 只报到秒,再留一点采样偏差。
- * 写标记的进程启动必然早于 startedAt,因此容差只需覆盖精度,不必放大。
+ * 标记 startedAt 就是写标记那个进程的启动时刻,容差只需覆盖采样精度,不必放大。
  */
 const PID_REUSE_TOLERANCE_MS = 2_000;
 /** PID 复用核对要拉起 PowerShell / ps,延后到启动高峰之后,不和首屏抢 CPU。 */
@@ -76,11 +77,12 @@ export type RunMarkerState = 'running' | 'shutdown-begin' | 'exited';
 export interface RunMarker {
   pid: number;
   version: string;
-  startedAt: string; // ISO
+  /** 进程启动时刻(ISO),不是写标记的时刻——写标记发生在启动后段,慢启动时差几十秒。 */
+  startedAt: string;
   heartbeatAt: string; // ISO
   heartbeatIntervalMs: number;
   state: RunMarkerState;
-  /** beginShutdown 的触发入口,e.g. 'before-quit' / 'uncaughtException' / 'update-relaunch' */
+  /** 退出原因,e.g. 'before-quit' / 'uncaughtException' / 'update-relaunch' */
   shutdownReason?: string;
   shutdownAt?: string;
   /** runQuitDisposers 全链跑完的时刻;缺失 = disposer chain 没跑完 */
@@ -93,7 +95,7 @@ export interface RunMarker {
 
 export type PreviousRunReportKind =
   | 'clean' // exited + exitCode 0 — 正常退出
-  | 'crash-exit' // exited + exitCode !== 0 — 经过 lifecycle 的崩溃退出
+  | 'crash-exit' // exited + 非零退出码或未捕获异常 — 经过 lifecycle 的崩溃退出
   | 'shutdown-incomplete' // shutdown-begin — 开始 shutdown 但没跑完
   | 'abnormal' // running — 无任何退出记录(crash / kill / hang)
   | 'ended-asleep' // running 且停在睡眠中,之后系统重启过 — 系统结束了进程,不是崩溃
@@ -106,6 +108,34 @@ export interface PreviousRunReport {
   marker?: RunMarker;
   /** 标记的 pid 仍存活、但已被这一时刻启动的另一个进程占用(PID 复用)。 */
   pidReusedSince?: string;
+  /** 由最后一次心跳推算的存活下界(秒);算不出时为 undefined。 */
+  aliveAtLeastSec?: number;
+}
+
+/**
+ * 由标记推算的存活下界(秒)。最后一次心跳只证明那一刻进程还活着,不给出退出时刻或
+ * 退出原因;startedAt 是进程启动时刻,所以差值是「至少存活多久」。
+ * 只能向下取整:21.8 秒的心跳间隔只证明进程活了至少 21 个完整秒,四舍五入成 22 会
+ * 报出证据撑不住的数(维护者在 #11838 里明确要求向下取整)。
+ */
+function aliveLowerBoundSec(marker: RunMarker): number | null {
+  const started = Date.parse(marker.startedAt);
+  const lastBeat = Date.parse(marker.heartbeatAt);
+  if (!Number.isFinite(started) || !Number.isFinite(lastBeat)) return null;
+  return Math.max(0, Math.floor((lastBeat - started) / 1000));
+}
+
+/**
+ * 本进程真实启动时刻(epoch ms)。Electron 主进程在全局 process 上挂了
+ * getCreationTime()(OS 进程创建时刻);非 Electron 环境没有这个方法。读不到时按 uptime
+ * 估算;再不行返回 null,由调用方退回写标记时刻。
+ */
+function readProcessStartedAtMs(): number | null {
+  const getCreationTime = (process as { getCreationTime?: () => number | null }).getCreationTime;
+  const created = typeof getCreationTime === 'function' ? getCreationTime.call(process) : null;
+  if (typeof created === 'number' && Number.isFinite(created) && created > 0) return created;
+  const uptimeSec = process.uptime();
+  return Number.isFinite(uptimeSec) && uptimeSec > 0 ? Date.now() - uptimeSec * 1000 : null;
 }
 
 /**
@@ -125,7 +155,10 @@ function endedWhileAsleep(marker: RunMarker, bootTimeMs: number | null): boolean
 /** pid 已不属于写标记的实例时,按标记最后状态给出它的退出结论。 */
 function classifyEndedRun(marker: RunMarker, bootTimeMs: number | null): PreviousRunReportKind {
   if (marker.state === 'exited') {
-    return marker.exitCode != null && marker.exitCode !== 0 ? 'crash-exit' : 'clean';
+    // Electron 进入 app.exit 后可能已锁定退出码，销毁窗口期间仍可能出现异常。
+    const failed = marker.shutdownReason === 'uncaughtException' ||
+      (marker.exitCode != null && marker.exitCode !== 0);
+    return failed ? 'crash-exit' : 'clean';
   }
   if (marker.state === 'shutdown-begin') return 'shutdown-incomplete';
   return endedWhileAsleep(marker, bootTimeMs) ? 'ended-asleep' : 'abnormal';
@@ -146,6 +179,11 @@ export interface RunMarkerStoreDeps {
   isPidAlive?: (pid: number) => boolean;
   /** 本次系统启动时刻(epoch ms),读不到返回 null;默认由 os.uptime() 推算。测试注入 */
   bootTimeMs?: () => number | null;
+  /**
+   * 进程启动时刻(epoch ms),读不到返回 null;默认读 Electron 的 process.getCreationTime(),
+   * 再退回 uptime 估算。测试注入。
+   */
+  processStartedAtMs?: () => number | null;
   warn?: (msg: string, err?: unknown) => void;
 }
 
@@ -170,6 +208,7 @@ export class RunMarkerStore {
   private readonly now: () => Date;
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly bootTimeMs: () => number | null;
+  private readonly processStartedAtMs: () => number | null;
   private readonly warn: (msg: string, err?: unknown) => void;
   private current: RunMarker | null = null;
   private writeFailureLogged = false;
@@ -181,6 +220,7 @@ export class RunMarkerStore {
     this.now = deps.now ?? (() => new Date());
     this.isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
     this.bootTimeMs = deps.bootTimeMs ?? defaultBootTimeMs;
+    this.processStartedAtMs = deps.processStartedAtMs ?? readProcessStartedAtMs;
     this.warn = deps.warn ?? ((msg, err) => log.warn(msg, err));
   }
 
@@ -209,13 +249,25 @@ export class RunMarkerStore {
     }
   }
 
+  /**
+   * 标记的 startedAt 取**进程启动时刻**,不是写标记的时刻:写标记发生在 crashReporter
+   * 初始化之后,慢启动时进程已经跑了几十秒,用写标记时刻会把退出报告的存活时长算成
+   * ~0s(issue #11838)。读不到进程启动时刻时退回写标记时刻。
+   */
+  private startedAtIso(fallbackIso: string): string {
+    const startedAtMs = this.processStartedAtMs();
+    return startedAtMs !== null && Number.isFinite(startedAtMs) && startedAtMs > 0
+      ? new Date(startedAtMs).toISOString()
+      : fallbackIso;
+  }
+
   /** 本实例启动:写 running 标记。 */
   begin(): void {
     const nowIso = this.now().toISOString();
     this.current = {
       pid: this.pid,
       version: this.version,
-      startedAt: nowIso,
+      startedAt: this.startedAtIso(nowIso),
       heartbeatAt: nowIso,
       heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
       state: 'running',
@@ -252,6 +304,13 @@ export class RunMarkerStore {
       this.current.shutdownAt = this.now().toISOString();
       this.persist();
     }
+  }
+
+  /** 正常退出期间出现未捕获异常时更新归因，保留清理开始时间。 */
+  markUncaughtExceptionDuringQuit(): void {
+    if (this.current?.shutdownReason !== 'before-quit') return;
+    this.current.shutdownReason = 'uncaughtException';
+    this.persist();
   }
 
   /** runQuitDisposers 全链完成。 */
@@ -298,10 +357,20 @@ export class RunMarkerStore {
         continue;
       }
       if (this.isPidAlive(marker.pid)) {
-        reports.push({ kind: 'still-running', file, marker });
+        reports.push({
+          kind: 'still-running',
+          file,
+          marker,
+          aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined,
+        });
         continue;
       }
-      reports.push({ kind: classifyEndedRun(marker, this.bootTimeMs()), file, marker });
+      reports.push({
+        kind: classifyEndedRun(marker, this.bootTimeMs()),
+        file,
+        marker,
+        aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined,
+      });
       this.remove(file);
     }
     return reports;
@@ -312,7 +381,7 @@ export class RunMarkerStore {
    * 早已退出、编号被别的程序占用时,它的标记会被永久保留,每次启动都误报「另一个实例在运行」,
    * 而它真正的退出结论永远不会出现。
    *
-   * 用 OS 报告的进程启动时刻核对:写标记的进程启动时刻必然不晚于 marker.startedAt,当前占用
+   * 用 OS 报告的进程启动时刻核对:marker.startedAt 就是写标记那个进程的启动时刻,当前占用
    * 该 PID 的进程若明显晚于它启动,就不可能是写标记的那个实例——按标记状态补出退出结论并清掉
    * 标记。读不到启动时刻或时刻对不上时保持 still-running,不臆断。
    *
@@ -333,7 +402,12 @@ export class RunMarkerStore {
       if (!marker || marker.pid !== report.marker.pid) return [];
       if (marker.state === 'exited') {
         this.remove(report.file);
-        return [{ kind: classifyEndedRun(marker, this.bootTimeMs()), file: report.file, marker }];
+        return [{
+          kind: classifyEndedRun(marker, this.bootTimeMs()),
+          file: report.file,
+          marker,
+          aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined,
+        }];
       }
       const ownerStartedAtMs = startTimes.get(marker.pid);
       const markerStartedAtMs = Date.parse(marker.startedAt);
@@ -342,7 +416,7 @@ export class RunMarkerStore {
         !Number.isFinite(markerStartedAtMs) ||
         ownerStartedAtMs <= markerStartedAtMs + PID_REUSE_TOLERANCE_MS
       ) {
-        return [{ ...report, marker }];
+        return [{ ...report, marker, aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined }];
       }
       this.remove(report.file);
       return [
@@ -350,6 +424,7 @@ export class RunMarkerStore {
           kind: classifyEndedRun(marker, this.bootTimeMs()),
           file: report.file,
           marker,
+          aliveAtLeastSec: aliveLowerBoundSec(marker) ?? undefined,
           pidReusedSince: new Date(ownerStartedAtMs).toISOString(),
         },
       ];
@@ -380,18 +455,31 @@ interface CrashDumpEntry {
   sizeBytes: number;
 }
 
+interface CrashDumpScanResult {
+  dumps: CrashDumpEntry[];
+  /** 首个扫描错误的系统错误码。null 表示扫描完成。 */
+  errorCode: string | null;
+}
+
 /**
  * 递归扫描 crashDumps 目录下 sinceMs 之后的 .dmp(Crashpad 在 mac/win 的完成、
  * pending 子目录布局不同,直接递归覆盖)。深度限 4,防御性避免异常目录结构。
  */
-export function scanCrashDumps(rootDir: string, sinceMs: number): CrashDumpEntry[] {
-  const out: CrashDumpEntry[] = [];
+export function scanCrashDumps(rootDir: string, sinceMs: number): CrashDumpScanResult {
+  const dumps: CrashDumpEntry[] = [];
+  let errorCode: string | null = null;
+  const recordError = (err: unknown): void => {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    // 文件系统错误消息、堆栈和 path 可能包含本机路径。这里只保留系统错误码。
+    errorCode ??= typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code) ? code : 'UNKNOWN';
+  };
   const walk = (dir: string, depth: number): void => {
     if (depth > 4) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      recordError(err);
       return;
     }
     for (const e of entries) {
@@ -402,17 +490,17 @@ export function scanCrashDumps(rootDir: string, sinceMs: number): CrashDumpEntry
         try {
           const st = fs.statSync(p);
           if (st.mtimeMs >= sinceMs) {
-            out.push({ path: p, mtimeMs: st.mtimeMs, sizeBytes: st.size });
+            dumps.push({ path: p, mtimeMs: st.mtimeMs, sizeBytes: st.size });
           }
-        } catch {
-          /* 文件竞态消失 — 忽略 */
+        } catch (err) {
+          recordError(err);
         }
       }
     }
   };
   walk(rootDir, 0);
-  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return out;
+  dumps.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { dumps, errorCode };
 }
 
 // ── module-level 单例接线(electron 侧) ──────────────────────────────────────
@@ -446,8 +534,8 @@ function logPreviousRunReports(reports: PreviousRunReport[]): boolean {
       case 'crash-exit':
         hadAbnormal = true;
         log.error(
-          `[exit-diagnosis] previous run exited with non-zero code: pid=${m!.pid} v=${m!.version} ` +
-            `exitCode=${m!.exitCode} reason=${m!.shutdownReason ?? '?'} ` +
+          `[exit-diagnosis] previous run exited abnormally: pid=${m!.pid} v=${m!.version} ` +
+            `exitCode=${m!.exitCode ?? '?'} reason=${m!.shutdownReason ?? '?'} ` +
             `disposersCompleted=${m!.disposedAt ? 'yes' : 'no'} exitedAt=${m!.exitedAt ?? '?'} — ` +
             `process went through lifecycle shutdown but exited abnormally (renderer crash / uncaughtException / fatal signal)`,
         );
@@ -483,16 +571,15 @@ function logPreviousRunReports(reports: PreviousRunReport[]): boolean {
         hadAbnormal = true;
         // 心跳跑在 main event loop:若进程死前 event loop 已被卡死(hang),
         // heartbeatAt 会冻结在卡死时刻 —— 与「用户看到 app 消失」的时间差即 hang 时长。
-        const started = Date.parse(m!.startedAt);
-        const lastBeat = Date.parse(m!.heartbeatAt);
-        const aliveSec =
-          Number.isFinite(started) && Number.isFinite(lastBeat)
-            ? Math.round((lastBeat - started) / 1000)
-            : null;
+        // 末次心跳只证明那一刻还活着,所以只给存活下界,不给退出时刻或退出原因。
+        const aliveSec = aliveLowerBoundSec(m!);
+        const beatIntervalSec = m!.heartbeatIntervalMs > 0 ? Math.round(m!.heartbeatIntervalMs / 1000) : null;
         log.error(
           `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${m!.pid} ` +
-            `v=${m!.version} startedAt=${m!.startedAt} lastHeartbeatAt=${m!.heartbeatAt}` +
-            `${aliveSec !== null ? ` (~${aliveSec}s alive)` : ''} — no graceful shutdown was recorded; ` +
+            `v=${m!.version} startedAt=${m!.startedAt} lastHeartbeatAt=${m!.heartbeatAt} ` +
+            `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
+            `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
+            `no graceful shutdown was recorded; ` +
             `likely native crash, external kill, or main-process hang. ` +
             `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
             `Check the crash dumps listed below and Windows WER (AppHang) records.`,
@@ -525,7 +612,10 @@ function logCrashDumpScan(hadAbnormal: boolean): void {
     log.warn('cannot resolve crashDumps path', err);
     return;
   }
-  const dumps = scanCrashDumps(dumpDir, Date.now() - DUMP_SCAN_WINDOW_MS);
+  const { dumps, errorCode } = scanCrashDumps(dumpDir, Date.now() - DUMP_SCAN_WINDOW_MS);
+  if (errorCode !== null) {
+    log.warn(`[exit-diagnosis] crash dump scan incomplete (code=${errorCode})`);
+  }
   if (dumps.length > 0) {
     const listed = dumps
       .slice(0, DUMP_LIST_CAP)
@@ -535,11 +625,8 @@ function logCrashDumpScan(hadAbnormal: boolean): void {
       `[exit-diagnosis] ${dumps.length} crash dump(s) in the last 14 days under ${dumpDir}: ${listed}` +
       (dumps.length > DUMP_LIST_CAP ? ` … +${dumps.length - DUMP_LIST_CAP} more` : '');
     log.warn(line);
-  } else {
-    log.warn(
-      `[exit-diagnosis] no crash dumps found under ${dumpDir} in the last 14 days — the abnormal ` +
-        `exit above was likely an external kill or a hard hang (see Windows WER AppHang) rather than a native crash`,
-    );
+  } else if (errorCode === null) {
+    log.warn(`[exit-diagnosis] no crash dumps found under ${dumpDir} in the last 14 days`);
   }
 }
 
@@ -627,6 +714,10 @@ export function getPreviousRunReports(): readonly PreviousRunReport[] {
 /** lifecycle.beginShutdown → 记录 shutdown 入口。init 前调用是 no-op。 */
 export function noteShutdownBegin(reason: string): void {
   _store?.markShutdownBegin(reason);
+}
+
+export function noteUncaughtExceptionDuringQuit(): void {
+  _store?.markUncaughtExceptionDuringQuit();
 }
 
 /** powerMonitor 'suspend' → 记录挂起时刻。init 前调用是 no-op。 */

@@ -108,3 +108,28 @@ it('also accepts a task-row selection when the mounted route retains companion i
   expect(ack).toHaveBeenCalledOnce();
   expect(appendText).toHaveBeenCalledOnce();
 });
+
+// 入口/结果：真实 useIncomingShareComposer 通过目标维度订阅；依据：头条目卡在另一目标时曾导致目标编辑器收不到后续分享；
+// 缺口：原测试仅存在单一批次；最小反例：batch-1 选定 'other-task' 未消费，batch-2 选定 'chosen' 时当前编辑器须正常消费 batch-2。
+it('consumes a batch assigned to this destination even when an earlier batch is stuck on another target', () => {
+  const stuckAck = vi.fn();
+  const stuck = stageIncomingShareBatch([link], stuckAck, 'stuck-other')!;
+  selectIncomingShareDestination(stuck.id, 'other-task');
+  const freshAck = vi.fn();
+  const fresh = stageIncomingShareBatch([file], freshAck, 'fresh-chosen')!;
+  selectIncomingShareDestination(fresh.id, 'chosen');
+  act(() => root.render(<Composer destination={['chosen', 'alias']} />));
+  expect(freshAck).toHaveBeenCalledOnce();
+  expect(stuckAck).not.toHaveBeenCalled();
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
+// 入口/结果：真实 useIncomingShareComposer 稳定化数组 destination 依赖；依据：[sessionId].tsx 每次渲染新建数组会导致 effect 反复重跑；
+// 缺口：原测试未对等价数组重复渲染做断言；最小反例：满槽报错后以相同元素的新数组重渲染不得再次触发 onError。
+it('does not re-run the intake effect when re-rendered with an equivalent fresh destination array', () => {
+  share();
+  act(() => root.render(<Composer destination={['chosen', 'alias']} count={20} />));
+  expect(onError).toHaveBeenCalledTimes(1);
+  act(() => root.render(<Composer destination={['chosen', 'alias']} count={20} />));
+  expect(onError).toHaveBeenCalledTimes(1);
+});

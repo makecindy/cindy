@@ -83,7 +83,7 @@ vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
 vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
-  toCoreAgentKind: (kind: string) => (kind === 'codex' ? 'codex' : 'claude-code'),
+  toCoreEngineKind: (kind: string) => (kind === 'acp' ? 'acp' : kind === 'codex' ? 'codex' : 'claude-code'),
 }));
 vi.mock('../../messagePersistence', () => ({
   persistUserMessage: mocks.persistUserMessage,
@@ -120,6 +120,24 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { ImAccountScopeClosedError } from '../../accountBoundary';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { readXdGatewayApiKey } from '../apiKey';
+import { persistUserMessage } from '../../messagePersistence';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  createSession: options => getMaker().createSession(options),
+  sessionControl: control,
+  listProviders: mocks.listProviders,
+  persistUserMessage,
+  readGatewayKey: readXdGatewayApiKey,
+  pendingHandoff: { peek: async () => null, consume: () => undefined },
+  readRemoteProviderRoute: mocks.readRemoteRoute,
+  resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+});
+
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
 import { installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
 import { setSilencedRunProbe } from '../../../scheduler-host/silent-output';
@@ -438,7 +456,8 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
       'U1',
       expect.stringContaining('排队'),
-      { threadTs: '100.1' },
+      // issue #1558: 排队提示点名挂回排队那条消息本身, 不借用在途 turn 的目标
+      { threadTs: '100.1', replyToMessageId: 'C1|100.1' },
     );
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
   });

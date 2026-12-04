@@ -37,7 +37,7 @@ vi.mock('@/hooks/useSwallowActivationClickSettings', () => ({
   useSwallowActivationClickSettings: () => ({ enabled: false, setEnabled: vi.fn() }),
 }));
 
-function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
+function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32', hostOwned = false) {
   const getLoginItem = vi.fn(async (): Promise<LoginItemState> => ({
     available: true,
     enabled: false,
@@ -56,6 +56,7 @@ function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
     configurable: true,
     value: {
       platform,
+      hostSettings: { hostOwned },
       windowBehavior: {
         getLoginItem,
         setLoginItem,
@@ -100,7 +101,7 @@ describe('WindowBehaviorSection login startup', () => {
     }
   });
 
-  it.each(['win32', 'darwin'] as const)(
+  it.each(['win32', 'darwin', 'linux'] as const)(
     'starts off on %s and saves explicit on/off choices',
     async (platform) => {
       const api = installWindowBehaviorApi(platform);
@@ -118,12 +119,26 @@ describe('WindowBehaviorSection login startup', () => {
     },
   );
 
-  it('does not expose or query login startup on Linux', async () => {
-    const api = installWindowBehaviorApi('linux');
+  it('does not expose or query login startup on a managed Linux cloud instance', async () => {
+    const api = installWindowBehaviorApi('linux', true);
     render(<WindowBehaviorSection />);
     expect(screen.queryByRole('switch', { name: label })).toBeNull();
     expect(api.getLoginItem).not.toHaveBeenCalled();
     await act(async () => {});
+  });
+
+  // Review: an unrecognized Linux install must say why the switch is disabled.
+  it('explains a disabled switch when the Linux installation cannot start at login', async () => {
+    const api = installWindowBehaviorApi('linux');
+    api.getLoginItem.mockResolvedValue({
+      available: false,
+      unavailableReason: 'installation',
+      enabled: false,
+      requiresApproval: false,
+    });
+    render(<WindowBehaviorSection />);
+    expect(await screen.findByText('settings.windowBehavior.loginItem.installation')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: label }).hasAttribute('disabled')).toBe(true);
   });
 
   it('keeps the development-build control disabled without an installation hint', async () => {
@@ -157,9 +172,17 @@ describe('WindowBehaviorSection login startup', () => {
     render(<WindowBehaviorSection />);
     const toggle = screen.getByRole('switch', { name: label });
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    api.getLoginItem.mockResolvedValue({ available: true, enabled: true, requiresApproval: false });
+    // macOS rejects a write during its native status read. Keep the row stable while locked.
+    let finish!: (state: LoginItemState) => void;
+    api.getLoginItem.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.focus(window);
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('settings.windowBehavior.loginItem.loading')).toBeNull();
+    fireEvent.click(toggle);
+    expect(api.setLoginItem).not.toHaveBeenCalled();
+    await act(async () => finish({ available: true, enabled: true, requiresApproval: false }));
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(toggle.hasAttribute('disabled')).toBe(false);
   });
 
   it('shows read failure instead of presenting an editable default', async () => {
@@ -230,12 +253,58 @@ describe('WindowBehaviorSection close behavior', () => {
 
     await waitFor(() => expect(api.setLinuxCloseBehavior).toHaveBeenCalledWith('quit'));
     expect(api.setWindowsCloseBehavior).not.toHaveBeenCalled();
+
+    // Regression (Linux parity): swallowActivationClick row must render on Linux
+    // with its searchable ID and without the macOS restart note. Tier: unit (jsdom).
+    const swallowControl = document
+      .getElementById(windowBehaviorSettings.swallowActivationClickLabel.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(swallowControl?.getAttribute('data-setting-id')).toBe(
+      windowBehaviorSettings.swallowActivationClickLabel.id,
+    );
+    expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
+  });
+
+  // 依据：B6 要求 Linux 检测到 StatusNotifierWatcher 后提供托盘配额卡片开关且使用 Linux 专属文案，未检测到时隐藏。
+  // 覆盖缺口：已有 Linux 用例未覆盖 menubar.available=true 时的开关文案。最小失败输入：Linux 下 getMenubarState 返回 available=true。
+  // tier: unit (jsdom)。
+  it('shows Linux tray quota card toggle only when StatusNotifierWatcher tray panel is available', async () => {
+    installWindowBehaviorApi('linux');
+    const { windowBehavior } = window.electronAPI;
+    windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
+    windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
+
+    render(<WindowBehaviorSection />);
+
+    const card = await screen.findByRole('switch', {
+      name: windowBehaviorSettings.linuxTrayCardLabel.titleKey,
+    });
+    expect(card.getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.menubarLabel.titleKey }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.trayCardLabel.titleKey }),
+    ).toBeNull();
+    fireEvent.click(card);
+    await waitFor(() => expect(card.getAttribute('aria-checked')).toBe('false'));
+    expect(windowBehavior.setMenubarEnabled).toHaveBeenCalledWith(false);
   });
 
   it('keeps tray and quit on Windows', async () => {
     const api = installWindowBehaviorApi('win32');
+    // Unit regression for #11277: exercise the searchable Windows hover-card switch.
+    const { windowBehavior } = window.electronAPI;
+    windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
+    windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
 
     render(<WindowBehaviorSection />);
+
+    const card = await screen.findByRole('switch', { name: windowBehaviorSettings.trayCardLabel.titleKey });
+    expect(card.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(card);
+    await waitFor(() => expect(card.getAttribute('aria-checked')).toBe('false'));
+    expect(windowBehavior.setMenubarEnabled).toHaveBeenCalledWith(false);
 
     expect(await screen.findByText('settings.windowBehavior.closeBehavior.label')).toBeTruthy();
     expect(api.getWindowsCloseBehavior).toHaveBeenCalledTimes(1);

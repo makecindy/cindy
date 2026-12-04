@@ -209,6 +209,8 @@ async function startSession(
     reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
     resolveClaudeSubagentModelAccess?: AgentDeps['resolveClaudeSubagentModelAccess'];
     resolveVerifiedContextWindow?: AgentDeps['resolveVerifiedContextWindow'];
+    resolveModelContextLimit?: AgentDeps['resolveModelContextLimit'];
+    subagentModel?: string;
     availableModels?: NonNullable<AgentDeps['capabilityAdditions']>['availableModels'];
     model?: string;
   },
@@ -230,6 +232,8 @@ async function startSession(
   deps.reviewAutoPermissionAction = options?.reviewAutoPermissionAction;
   deps.resolveClaudeSubagentModelAccess = options?.resolveClaudeSubagentModelAccess;
   deps.resolveVerifiedContextWindow = options?.resolveVerifiedContextWindow;
+  deps.resolveModelContextLimit = options?.resolveModelContextLimit;
+  if (options?.subagentModel) deps.runtimeConfig.subagentModel = options.subagentModel;
   deps.capabilityAdditions = options?.availableModels
     ? { availableModels: options.availableModels }
     : undefined;
@@ -499,6 +503,37 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
         },
       },
     });
+    await handle.close();
+  });
+
+  it('uses the 1M subagent wire channel with a 400K working budget', async () => {
+    const subagentModel = 'claude-sonnet-4-6';
+    const { handle, hooks, env } = await startSession(undefined, {
+      subagentModel,
+      resolveVerifiedContextWindow: (_providerId, model, budget) => model === subagentModel
+        ? Math.min(budget ?? 400_000, 1_000_000)
+        : null,
+      resolveModelContextLimit: (_providerId, model) => model === subagentModel ? 400_000 : null,
+      availableModels: [{
+        id: subagentModel,
+        displayName: 'Sonnet 4.6',
+        contextWindow: 400_000,
+        efforts: ['high'],
+        defaultEffort: 'high',
+      }],
+    });
+    const wireModel = `${subagentModel}[1m]`;
+    expect(env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe(wireModel);
+    expect(JSON.parse(env?.XDT_MAKER_MODEL_CONTEXT_WINDOWS ?? '{}')[wireModel]).toBe(400_000);
+    for (const tool of ['Agent', 'Task']) {
+      const hook = hooks?.PreToolUse?.find((entry) => entry.matcher === tool)?.hooks[0];
+      if (!hook) throw new Error('expected subagent model access hook');
+      await expect(hook({
+        hook_event_name: 'PreToolUse',
+        tool_name: tool,
+        tool_input: { model: subagentModel },
+      })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { model: wireModel } } });
+    }
     await handle.close();
   });
 
@@ -2167,6 +2202,122 @@ describe('remote sessions apply host-disabled built-in surfaces', () => {
       (startParams?.extraOptions as { settings?: { deniedMcpServers?: unknown } })
         ?.settings?.deniedMcpServers,
     ).toEqual([{ serverName: 'claude.ai Claude Docs' }]);
+    await handle.close();
+  });
+});
+
+// Regression: dismissed AskUserQuestion previously resolved with `{ answers: {} }` (no dismissed flag),
+// causing canUseTool to return `{ behavior: 'allow', updatedInput: { answers: {} } }`.
+describe('AskUserQuestion dismissal returns deny instead of allow with empty answers', () => {
+  const questionInput = {
+    questions: [{ question: 'Proceed with migration?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+  };
+
+  it.each([
+    { label: 'permission mode -> bypassPermissions', expectPerm: 'allow' as const, trigger: (h: Awaited<ReturnType<typeof startSession>>['handle']) => h.setPermissionMode?.('bypassPermissions') },
+    { label: 'permission mode -> auto', expectPerm: 'deny' as const, trigger: (h: Awaited<ReturnType<typeof startSession>>['handle']) => h.setPermissionMode?.('auto') },
+    { label: 'plan mode -> enabled', expectPerm: 'deny' as const, trigger: (h: Awaited<ReturnType<typeof startSession>>['handle']) => h.setPlanMode?.(true) },
+  ])('denies pending AskUserQuestion on $label without allowing empty answers', async ({ expectPerm, trigger }) => {
+    const { handle, canUseTool, seen } = await startSession(() => 'prompt', {
+      permissionMode: 'default',
+      decide: () => undefined,
+    });
+    const events: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) events.push(ev as { type: string; data?: unknown });
+    })();
+
+    const pendingAsk = canUseTool('AskUserQuestion', questionInput, { toolUseID: 'toolu_ask_dismiss' });
+    // Also attach a pending tool permission to verify bypassPermissions still allows permissions while denying AskUserQuestion.
+    const pendingPerm = canUseTool('Bash', { command: 'echo hi' }, { toolUseID: 'toolu_perm_concurrent' });
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+
+    await trigger(handle);
+
+    const askResult = await pendingAsk;
+    expect(askResult).toEqual({
+      behavior: 'deny',
+      message: expect.stringMatching(/dismissed before the user answered/i),
+    });
+    const permResult = await pendingPerm;
+    expect(permResult).toMatchObject({ behavior: expectPerm });
+
+    await vi.waitFor(() => {
+      const askDismissed = events.find(
+        (ev) => ev.type === 'interaction_dismissed' && (ev.data as { requestId?: string })?.requestId === 'toolu_ask_dismiss',
+      );
+      expect(askDismissed?.data).toMatchObject({ requestId: 'toolu_ask_dismiss', resolvedAs: 'deny' });
+    });
+    await handle.close();
+  });
+
+  it('denies AskUserQuestion when no resolver is attached or host returns dismissed, and allows answered questions', async () => {
+    const bare = await startSession(() => 'prompt', { bare: true });
+    await expect(
+      bare.canUseTool('AskUserQuestion', questionInput, { toolUseID: 'toolu_ask_bare' }),
+    ).resolves.toEqual({
+      behavior: 'deny',
+      message: expect.stringMatching(/dismissed before the user answered/i),
+    });
+    await bare.handle.close();
+
+    const dismissed = await startSession(() => 'prompt', {
+      decide: () => ({ kind: 'ask_user_question', answers: {}, dismissed: true }),
+    });
+    await expect(
+      dismissed.canUseTool('AskUserQuestion', questionInput, { toolUseID: 'toolu_ask_host_dismissed' }),
+    ).resolves.toEqual({
+      behavior: 'deny',
+      message: expect.stringMatching(/dismissed before the user answered/i),
+    });
+    await dismissed.handle.close();
+
+    const answered = await startSession(() => 'prompt', {
+      decide: () => ({ kind: 'ask_user_question', answers: { 'Proceed with migration?': 'Yes' } }),
+    });
+    await expect(
+      answered.canUseTool('AskUserQuestion', questionInput, { toolUseID: 'toolu_ask_answered' }),
+    ).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { ...questionInput, answers: { 'Proceed with migration?': 'Yes' } },
+    });
+    await answered.handle.close();
+  });
+
+  it('forwards dismissed AskUserQuestion as deny on remote SSH sessions', async () => {
+    const config = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = config;
+    const workingDir = await makeTempDir();
+    let onApprovalRequest: ((params: unknown) => Promise<unknown>) | undefined;
+    const deps = createDeps(() => 'prompt');
+    deps.remoteCcQueryFactory = (async (args: { onApprovalRequest: (params: unknown) => Promise<unknown> }) => {
+      onApprovalRequest = args.onApprovalRequest;
+      return createFakeQuery() as never;
+    }) as NonNullable<AgentDeps['remoteCcQueryFactory']>;
+    const handle = await new ClaudeCodeAgent(deps).startSession({
+      sessionId: 'session-remote-ask-dismiss',
+      model: 'claude-opus-4-6',
+      workingDir,
+      remoteHostId: 'remote-1',
+      permissionMode: 'default',
+    });
+    handle.setInteractionResolver(async () => ({ kind: 'ask_user_question', answers: {}, dismissed: true }));
+    await expect(
+      onApprovalRequest!({
+        sessionId: 'session-remote-ask-dismiss',
+        requestId: 'toolu_remote_ask_dismiss',
+        kind: 'ask_user_question',
+        toolName: 'AskUserQuestion',
+        input: questionInput,
+        questions: questionInput.questions,
+      }),
+    ).resolves.toMatchObject({
+      kind: 'ask_user_question',
+      behavior: 'deny',
+      answers: {},
+      dismissed: true,
+      reason: expect.stringMatching(/dismissed before the user answered/i),
+    });
     await handle.close();
   });
 });

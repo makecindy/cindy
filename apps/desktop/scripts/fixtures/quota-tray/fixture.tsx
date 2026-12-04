@@ -42,6 +42,20 @@ mountPage({
       });
       if (ctx.case === 'crowded') sources.unshift({ kind: 'balance', id: 'cindy', logoSvg: MENUBAR_CINDY_LOGO, available: 90.2,
         fullAmount: 100, burnPerDay: 3, observedAtMs: now, currency: 'CNY', quota: null });
+      // detail-fit: a plugin engine reporting four windows, as Antigravity does; its detail page has
+      // the longest legend and reset sentence (a Windows recording, 2026-11-26: the page jumped up
+      // and down nonstop on Antigravity and Grok, never on OpenAI).
+      if (ctx.case === 'detail-fit') sources.unshift({
+        kind: 'subscription', id: 'antigravity', providerId: 'acp-plugin:agy:agy', family: 'plugin',
+        logoSvg: familyLogo('plugin'), brand: 'Antigravity', account: null, plan: 'Google AI Pro',
+        windows: [
+          { kind: 'custom', label: 'Gemini Models · weekly', usedPercent: 5, resetsAtMs: now + 5 * 86400000, windowMinutes: 10080 },
+          { kind: 'custom', label: 'Gemini Models · 5h', usedPercent: 6, resetsAtMs: now + 3 * 3600000, windowMinutes: 300 },
+          { kind: 'custom', label: 'Claude and GPT models · weekly', usedPercent: 2, resetsAtMs: now + 6 * 86400000, windowMinutes: 10080 },
+          { kind: 'custom', label: 'Claude and GPT models · 5h', usedPercent: 4, resetsAtMs: now + 2 * 3600000, windowMinutes: 300 },
+        ],
+        credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+      });
       const view = buildMenubarView({
         nowMs: now, locale: ctx.locale, moneySymbol: '¥', settings, sources, tasks: [],
         usage: { days, scopes: { all: scope, local: scope } }, updatedAtMs: now,
@@ -51,6 +65,16 @@ mountPage({
       view.presentation = QUOTA_PANEL_DESIGN;
       view.tasks = [{ sessionId: 'usage-task', title: 'Usage task', harness: 'codex', logoSvg: familyLogo('codex'),
         value: 25, tokens: 10, running: false, startedAtMs: null, idleStatus: '', meta: '' }];
+      if (ctx.case === 'usage-money') {
+        const usage = view.usage.scopes[view.settings.scope];
+        usage.daily = daily.map(day => ({ ...day, money: [0, 0, 0], paid: 0 }));
+        const last = usage.daily[usage.daily.length - 1];
+        last.money = [9_999.99, 10_000, 6_221.18];
+        last.paid = 10_001;
+        usage.models['7'] = [{ name: 'Example model', harness: 'codex', money: 100.01, tokens: 20 }];
+        view.taskMoneySymbol = '$';
+        view.tasks[0].value = 26_221.17;
+      }
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',

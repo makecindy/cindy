@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { setFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { isFeishuAppId } from '../../shared/feishuAppId';
 
 const log = createLogger('useFeishuBot');
 
@@ -67,8 +68,6 @@ export interface UseFeishuBotReturn {
   clear: () => Promise<void>;
 }
 
-const APP_ID_PATTERN = /^cli_[A-Za-z0-9]{10,30}$/;
-
 // Module-level cache so re-mounting (e.g. switching settings tabs) doesn't
 // flash the default `idle` state for one frame before IPC getState() resolves.
 interface FeishuBotCache {
@@ -110,6 +109,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const saveSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadRequestVersionRef = useRef(0);
+  const lifecycleWriteVersionRef = useRef(0);
   const statusPushVersionRef = useRef(0);
   const latestStatusPushRef = useRef<{
     status: FeishuBotStatus;
@@ -246,7 +246,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       setValidationError(t('logic.validation.feishuFieldsRequired'));
       return false;
     }
-    if (!APP_ID_PATTERN.test(trimmedAppId)) {
+    if (!isFeishuAppId(trimmedAppId)) {
       setValidationError(t('logic.validation.feishuAppIdFormat'));
       return false;
     }
@@ -394,13 +394,22 @@ export function useFeishuBot(): UseFeishuBotReturn {
   }, [isClearing, isReconnecting, reloadState, t]);
 
   const setLifecycleAnnouncement = useCallback((enabled: boolean) => {
-    setLifecycleAnnouncementState(enabled);
-    if (cachedState) cachedState = { ...cachedState, lifecycleAnnouncement: enabled };
-    window.electronAPI.feishuBot.setLifecycleAnnouncement(enabled).catch((err) => {
+    const version = ++lifecycleWriteVersionRef.current;
+    void window.electronAPI.feishuBot.setLifecycleAnnouncement(enabled).then((result) => {
+      if (version !== lifecycleWriteVersionRef.current) return;
+      if (!result.ok) {
+        toast.error(t('ipcError.INTERNAL'));
+        return;
+      }
+      setLifecycleAnnouncementState(enabled);
+      if (cachedState) cachedState = { ...cachedState, lifecycleAnnouncement: enabled };
+    }).catch((err) => {
+      if (version !== lifecycleWriteVersionRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('setLifecycleAnnouncement failed:', msg);
+      toast.error(t(mapIpcErrorToI18nKey(err, { fallback: 'ipcError.INTERNAL' })));
     });
-  }, []);
+  }, [t]);
 
   const setService = useCallback(
     (nextService: FeishuBotService) => {

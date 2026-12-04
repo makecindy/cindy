@@ -12,8 +12,10 @@ import {
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   companionCloudCapsVersion,
+  isCloudDeviceId,
   parseCompanionCloudRemoteActionResult,
   parseCompanionCloudRemoteTargets,
+  type CompanionCloudRemoteActionResult,
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
@@ -74,7 +76,7 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
     const offered = phase.kind === 'ready' ? phase.targets : [target];
     setPhase({ kind: 'moving', target });
     setError(null);
-    let result;
+    let result: CompanionCloudRemoteActionResult;
     try {
       result = parseCompanionCloudRemoteActionResult(await invoke(homeDeviceId, COMPANION_CLOUD_HAND_OVER_CHANNEL,
         whenBusy ? [botId, target.deviceId, { whenBusy }] : [botId, target.deviceId]));
@@ -97,14 +99,21 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       ]);
       return;
     }
-    setError(t(result.code === 'BUSY' ? 'devices.cloudCompanion.transferBusy'
-      : result.code === 'HOME_CONFLICT' ? 'devices.cloudCompanion.switchConflict' : 'devices.cloudCompanion.switchFailed', { name, device: target.name }));
+    const cloud = isCloudDeviceId(target.deviceId);
+    const errorKey = result.code === 'BUSY' ? 'transferBusy'
+      : result.code === 'SKILL_TARGET_OUTDATED' ? (cloud ? 'skillTargetOutdated' : 'desktopSkillTargetOutdated')
+      : result.code === 'TARGET_OUTDATED' ? (cloud ? 'projectMoveRefused' : 'targetOutdated')
+      : result.code === 'HOME_CONFLICT' ? 'switchConflict' : 'switchFailed';
+    setError(t(`devices.cloudCompanion.${errorKey}`, {
+      name, device: target.name, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
+    }));
   };
 
   const confirm = (target: CompanionCloudRemoteTarget) => {
     const description = t('devices.cloudCompanion.moveDescription', { name, device: target.name });
+    const limitedNote = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailableNote' : 'devices.cloudCompanion.olderTargetNote';
     Alert.alert(t('devices.cloudCompanion.moveTitle', { name, device: target.name }), target.outdated
-      ? `${description}\n\n${t('devices.cloudCompanion.olderTargetNote', { name, device: target.name })}` : description, [
+      ? `${description}\n\n${t(limitedNote, { device: target.name })}` : description, [
       { text: t('devices.common.cancel'), style: 'cancel' },
       { text: t('devices.cloudCompanion.moveAction', { device: target.name }), onPress: () => void move(target) },
     ]);
@@ -116,9 +125,13 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       {phase.kind === 'loading' || phase.kind === 'moving' ? <ActivityIndicator style={styles.spinner} /> : null}
       {phase.kind === 'moving' ? <Text style={styles.note}>{t('devices.cloudCompanion.moving', { name, device: phase.target.name })}</Text> : null}
       {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeName })}</Text> : null}
-      {phase.kind === 'ready' ? phase.targets.map(target => <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
-        label={`${t('devices.cloudCompanion.moveTo', { device: target.name || t('devices.cloudCompanion.unknownDevice') })}${target.outdated ? ` · ${t('devices.cloudCompanion.olderTarget')}` : ''}`}
-        onPress={() => confirm(target)} testID={`cloudHome.target.${target.deviceId}`} />) : null}
+      {phase.kind === 'ready' ? phase.targets.map(target => {
+        const moveLabel = t('devices.cloudCompanion.moveTo', { device: target.name || t('devices.cloudCompanion.unknownDevice') });
+        const limitedLabel = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailable' : 'devices.cloudCompanion.olderTarget';
+        return <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
+          label={target.outdated ? `${moveLabel} · ${t(limitedLabel)}` : moveLabel}
+          onPress={() => confirm(target)} testID={`cloudHome.target.${target.deviceId}`} />;
+      }) : null}
       {error ? <Text style={styles.note} accessibilityRole="alert">{error}</Text> : null}
     </View>
   </CompanionSheet>;

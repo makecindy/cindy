@@ -68,6 +68,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 
@@ -745,6 +746,127 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.answerUserQuestion(SESSION_ID, request.requestId, { 'Choose?': 'A' });
     await vi.waitFor(() => expect(pendingAskStatuses()).toEqual(['answered']));
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+  });
+
+  // Regression: Stop and terminal errors must keep retained async questions pending in messages,
+  // empty {} closes must mark bubbles expired (not answered), and followUpExpiredAskUser must
+  // focus a still-live card or send a delayed-context ordinary message when expired.
+  // Entry: makerChatStore event/stop/followUp methods; tier: unit.
+  it('retains pending async bubble status across stop/error, marks empty close expired, and supports safe follow-up', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex' });
+    emitAskUserRequest('async-keep', [{ question: 'Keep alive?' }], 'async');
+    makerChatStore.stopSession(SESSION_ID);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-keep');
+    expect(pendingAskStatuses()).toEqual(['pending']);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'error', source: 'codex', data: { message: 'network blip' } },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-keep');
+    expect(pendingAskStatuses()).toEqual(['pending']);
+
+    // Follow-up against a still-pending question focuses the live card instead of sending duplicate.
+    const focusedLive = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-keep',
+      questions: [{ question: 'Keep alive?' }],
+      answers: { 'Keep alive?': 'Yes' },
+    });
+    expect(focusedLive).toBe(true);
+    expect(window.electronAPI.maker.input.enqueue).not.toHaveBeenCalled();
+
+    // Closing with empty answers must settle as expired, NOT answered.
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-keep',
+      reason: 'resolved',
+      decision: { kind: 'ask_user_question', answers: {} },
+    });
+    expect(pendingAskStatuses()).toEqual(['expired']);
+
+    // Collaborator-answered card preserves skippedKeys and answeredBy metadata.
+    emitAskUserRequest('async-collab', [{ question: 'Q1?' }, { question: 'Q2?' }], 'async');
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-collab',
+      reason: 'resolved',
+      decision: {
+        kind: 'ask_user_question',
+        answers: { 'Q1?': 'A', 'Q2?': '' },
+        skippedKeys: ['Q2?'],
+        answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+      },
+    });
+    const collabMsg = makerChatStore.getSnapshot(SESSION_ID).messages.find(
+      (m) => m.askUserRequestId === 'async-collab',
+    );
+    expect(collabMsg).toMatchObject({
+      askUserStatus: 'answered',
+      askUserSkippedKeys: ['Q2?'],
+      askUserAnsweredBy: { kind: 'shared_member', displayName: 'Fico' },
+    });
+
+    // Follow-up against an expired card sends a delayed ordinary user message carrying original question.
+    const sent = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-keep',
+      questions: [{ question: 'Keep alive?' }],
+      answers: { 'Keep alive?': 'Yes, please continue' },
+    });
+    expect(sent).toBe(true);
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce();
+    const queued = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls[0][1];
+    expect(queued.clientId).toContain('question-reply:followup:async-keep:');
+    expect(queued.text).toContain('<cindy_question_context>');
+    expect(queued.text).toContain('Yes, please continue');
+    expect(queued.chatMessage.content).toBe('> Keep alive?\n\nYes, please continue');
+  });
+
+  it('releases protected draft image URLs when interaction_dismissed or session purge discards the draft', () => {
+    const syncSpy = vi.mocked(setRemoteOptimisticAttachmentUrls);
+    const blobUrlA = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const blobUrlB = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+
+    emitAskUserRequest('req-gc-dismiss', [{ question: 'Screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-dismiss',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-a', name: 'a.png', path: 'clipboard://a', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlA },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlA);
+
+    // Another window answers -> interaction_dismissed clears draft -> GC protection released.
+    syncSpy.mockClear();
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'req-gc-dismiss',
+      reason: 'resolved',
+      decision: { answers: { 'Screenshot?': 'Done' } },
+    });
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlA);
+
+    // Purging a session with an unsent draft also releases GC protection.
+    emitAskUserRequest('req-gc-purge', [{ question: 'Another screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-purge',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-b', name: 'b.png', path: 'clipboard://b', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlB },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlB);
+    syncSpy.mockClear();
+    makerChatStore.purgeSession(SESSION_ID);
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlB);
   });
 
 });

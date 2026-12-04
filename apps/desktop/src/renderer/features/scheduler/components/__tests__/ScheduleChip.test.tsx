@@ -48,6 +48,23 @@ it('keeps the clock-minute label for a daily schedule', () => {
   expect(screen.queryByLabelText('scheduler.chips.scheduleField.intervalMinutesAria')).toBeNull();
 });
 
+it.each([
+  { stored: '0 9 * * *', chooseCustom: true },
+  { stored: '0 9,18 * * *', chooseCustom: false },
+])('lets the user edit the full Cron expression $stored', ({ stored, chooseCustom }) => {
+  const onChange = renderChip(stored);
+  const customLabel = 'scheduler.chips.scheduleMenu.custom';
+  if (chooseCustom) fireEvent.click(screen.getByRole('button', { name: customLabel }));
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: customLabel });
+  expect(input.value).toBe(stored);
+  expect(onChange).not.toHaveBeenCalled();
+
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.change(input, { target: { value: '0 9,17 * * *' } });
+  expect(input.value).toBe('0 9,17 * * *');
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '0 9,17 * * *', intervalMs: undefined });
+});
+
 it.each([7, 28, 59])('keeps legacy */%i when the selected minute menu is clicked again', (minutes) => {
   const onChange = renderChip(`*/${minutes} * * * *`);
   const menu = screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.intervalMinutes' });
@@ -86,10 +103,32 @@ it.each(staleCronValues)('starts the hour preset at its default, ignoring exact-
 
 it.each([7, 28, 59])('switches a stale Cron from the current %i-minute interval and keeps the legacy value on menu re-selection', (minutes) => {
   const onChange = renderChip('*/5 * * * *', minutes * 60_000);
-  fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.timingMode.cron' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.chips.timingMode.cron' }));
   expect(onChange).toHaveBeenCalledWith({ cronExpr: `*/${minutes} * * * *`, intervalMs: undefined });
   expect(screen.getByRole('combobox').textContent).toContain(`${minutes}*`);
   onChange.mockClear();
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.intervalMinutes' }));
   expect(onChange).not.toHaveBeenCalled();
+});
+
+// Issue 15195, regression: the popover closed only when the pointer landed on the outer
+// column, so the gap between the two cards and the empty area under the shorter
+// right-hand card — both owned by the inner two-column row — left it stuck open.
+// The row is the popover content's second child: the mode card, then the row.
+function scheduleChipColumns(): HTMLElement {
+  const content = screen.getByRole('dialog');
+  return content.firstElementChild!.children[1] as HTMLElement;
+}
+
+it('closes the schedule popover when the pointer lands on the two-column row', () => {
+  renderChip('30 9 * * *');
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  fireEvent.pointerDown(scheduleChipColumns());
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the schedule popover open when the pointer lands inside a card', () => {
+  renderChip('30 9 * * *');
+  fireEvent.pointerDown(screen.getByRole('textbox', { name: 'scheduler.chips.scheduleField.scheduleMinuteAria' }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
 });

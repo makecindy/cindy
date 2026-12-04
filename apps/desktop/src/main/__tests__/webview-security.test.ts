@@ -18,6 +18,9 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -43,7 +46,14 @@ import {
 import { getEffectiveAppShortcuts, type AppShortcutId } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
+import * as appShortcuts from '../app-shortcuts/index';
+import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 import { resolveGhostMediaHandoverTarget } from '../cindy-brain/ghostMediaHandoverTargetTracker';
+import {
+  appendGhostPanelSlotToken,
+  GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM,
+} from '../../shared/pluginIdentity';
 import {
   BLANK_POPUP_WINDOW_WEB_PREFERENCES,
   DEFERRED_POPUP_ROUTE_TIMEOUT_MS,
@@ -52,10 +62,12 @@ import {
   setRsbPopupHostResolver,
   setRsbPopupOpenerReportSubscriber,
   RSB_BROWSER_POPUP_CHANNEL,
+  RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
+  extractGhostPanelSlotAttachMeta,
   hardenLoginCaptchaSession,
   installGhostGuestNavigationHandlers,
   installGhostMediaHandoverSource,
@@ -267,6 +279,77 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     contents.getOpenHandler = () => openHandler;
     return contents;
   }
+
+  it.each([
+    ['darwin', true],
+    ['win32', false],
+  ] as const)('forwards the existing terminal override instead of the palette default on %s', (platform, meta) => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const filePath = join(directory, 'app-shortcuts.v1.json');
+    const store = new AppShortcutStore({ platform, getFilePath: () => filePath });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    try {
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        overrides: {
+          'open-terminal': { code: 'KeyK', meta, ctrl: !meta, alt: false, shift: false },
+        },
+      }));
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+
+      guest.emit('before-input-event', event, {
+        type: 'keyDown', code: 'KeyK', meta, control: !meta, alt: false, shift: false,
+      });
+
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'open-terminal',
+      });
+    } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a dictation key with voice input and restores the palette after clearing it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const store = new AppShortcutStore({
+      platform: 'darwin',
+      getFilePath: () => join(directory, 'app-shortcuts.v1.json'),
+    });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const voiceSpy = vi.spyOn(voiceInputDataStore, 'getLoadedShortcut').mockReturnValue({
+      code: 'KeyK', key: 'k',
+      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+    });
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+      const input = {
+        type: 'keyDown', code: 'KeyK', meta: true, control: false, alt: false, shift: false,
+      };
+
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(host.send).not.toHaveBeenCalled();
+
+      voiceSpy.mockReturnValue(null);
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'command-palette',
+      });
+    } finally {
+      voiceSpy.mockRestore();
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['direct URL', 'https://accounts.example.com/oauth'],
@@ -487,6 +570,45 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
       }) as never),
     ).toBeNull();
     expect(params.partition).toBe('cindy-ghost-same-ghost');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:extractGhostPanelSlotAttachMeta(will-attach-webview 阶段入口);
+  //   可观察的是带单活许可 token 的 cindy-ghost:// URL 被提取 token 并就地剥离出 params.src
+  //   (guest 不可见),未申请许可的豁免视图返回 slotToken: undefined 且原样保留 src。
+  // - Bug / 规则依据:makecindy/cindy#14942(PR #14958 review P2:同文件 mainView.multiple 豁免
+  //   guest 不得冒充面板许可的 guest)。
+  // - 现有覆盖缺口:此前 will-attach-webview 只按 URL 推导 scope,不剥离也不校验 lease token。
+  // - 最小失败输入:带/不带 __cindy_panel_slot_token 的 cindy-ghost:// params.src 与空/超长 token。
+  // - tier:unit(纯函数直接验证 params 变更与返回值)。
+  it('extracts and strips the internal lease token from ghost params.src while leaving exempt views untokened', () => {
+    const leasedParams: Record<string, string> = {
+      src: appendGhostPanelSlotToken('cindy-ghost://mivo/panel.html?session=s-1', 'gp-42'),
+    };
+    expect(extractGhostPanelSlotAttachMeta(leasedParams)).toEqual({
+      scope: 'task:s-1',
+      slotToken: 'gp-42',
+    });
+    expect(leasedParams.src).toBe('cindy-ghost://mivo/panel.html?session=s-1');
+    expect(leasedParams.src).not.toContain(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+
+    const exemptParams: Record<string, string> = {
+      src: 'cindy-ghost://mivo/panel.html',
+    };
+    expect(extractGhostPanelSlotAttachMeta(exemptParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(exemptParams.src).toBe('cindy-ghost://mivo/panel.html');
+
+    const emptyTokenParams: Record<string, string> = {
+      src: `cindy-ghost://mivo/panel.html?${GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM}=`,
+    };
+    expect(extractGhostPanelSlotAttachMeta(emptyTokenParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(emptyTokenParams.src).toBe('cindy-ghost://mivo/panel.html');
   });
 });
 
@@ -1428,6 +1550,31 @@ describe('resolveGuestShortcutAction', () => {
         (id) => effective.get(id) ?? [],
       ),
     ).toEqual({ kind: 'command', command: 'close-tab' });
+  });
+
+  it('forwards high-frequency app shortcuts from guest webview while keeping browser/close-tab priority', () => {
+    const macCombos = combosFor('darwin');
+    expect(resolveGuestShortcutAction(key('KeyK', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'command-palette',
+    });
+    expect(resolveGuestShortcutAction(key('KeyE', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'archive-or-complete-task',
+    });
+    expect(resolveGuestShortcutAction(key('Slash', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'shortcut-cheatsheet',
+    });
+    expect(resolveGuestShortcutAction(key('KeyB', { meta: true, shift: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'toggle-right-sidebar',
+    });
+    // close-tab-or-window stays higher priority than forwarded app shortcuts.
+    expect(resolveGuestShortcutAction(key('KeyW', { meta: true }), macCombos)).toEqual({
+      kind: 'command',
+      command: 'close-tab',
+    });
   });
 
   it('returns null for unrelated keys or wrong modifier state', () => {

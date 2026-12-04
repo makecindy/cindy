@@ -1,4 +1,6 @@
 import { encodeInvokeResultTransfer } from '../../packages/device-link/src/invokeTransfer';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '../../packages/device-link/src/providerGroup';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '../../packages/device-link/src/orcaWorkerRoles';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
@@ -13,6 +15,11 @@ import { expect, it, vi } from "vitest";
 import { nodeRelayAuthCrypto } from "../../packages/device-link/src/nodeRelayCrypto";
 import { RelayFrameAuthenticator } from "../../packages/device-link/src/selfHostedRelayAuth";
 import { PLUGIN_SYNC_CHANNEL } from "../../packages/device-link/src/pluginSyncProtocol";
+import { SSH_ACCESS_ANNOUNCE_CHANNEL, SSH_ACCESS_CHANNEL, SSH_ACCESS_EXAMPLES, parseSshAccessStatus } from "../../packages/device-link/src/sshAccess";
+import {
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+  COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL,
+} from "../../packages/device-link/src/companionCloud";
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from "../../packages/device-link/src/nodeCompression";
 import {
   createClient,
@@ -151,6 +158,10 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       const request = { version: 1, kind: "request", id: "12345678-1234-1234-1234-123456789abc", purpose: "Download source", ttlMs: 45_000 };
       host.client.sendPush(controller.client.getSelfDeviceId()!, "device-link:remote-control-consent", request);
       await vi.waitFor(() => expect(consentFrames).toContainEqual({ channel: "device-link:remote-control-consent", payload: request }));
+      // SSH access announcements are link-free too (device-link-ssh-access.md): delivered signed, without a control link.
+      const announce = { version: 1, enabled: true, revision: 42, authorized: false };
+      host.client.sendPush(controller.client.getSelfDeviceId()!, SSH_ACCESS_ANNOUNCE_CHANNEL, announce);
+      await vi.waitFor(() => expect(consentFrames).toContainEqual({ channel: SSH_ACCESS_ANNOUNCE_CHANNEL, payload: announce }));
       await expect(host.client.invoke(controller.client.getSelfDeviceId()!, { channel: "maker:machine:status", args: [] }))
         .rejects.toMatchObject({ code: "REMOTE_DISABLED" });
     } finally { stopConsent(); }
@@ -161,6 +172,43 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       { timeout: 10_000 },
     );
     expect(controller.client.getSelfDeviceId()).not.toBe(hostId);
+    // A new controller can probe a legacy Host through the signed relay.
+    // The legacy refusal is explicit and does not break later invokes.
+    const legacyPreference = await controller.client.invoke(hostId, {
+      channel: ORCA_WORKER_PERMISSION_PREFERENCE, args: [],
+    });
+    expect(legacyPreference).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    // The new business channel still uses the existing signed push envelope.
+    const catalogPushes: unknown[] = [];
+    const stopCatalogPushes = controller.client.onFrame(frame => {
+      const payload = frame.payload as { channel?: string } | undefined;
+      if (frame.kind === 'push' && frame.src === hostId &&
+        (payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL || payload?.channel === 'maker:model-catalog:changed')) {
+        catalogPushes.push(payload);
+      }
+    });
+    try {
+      const channels = [PROVIDER_GROUP_CHANGED_CHANNEL, 'maker:model-catalog:changed'];
+      for (const channel of channels) host.client.sendPush(controller.client.getSelfDeviceId()!, channel, {});
+      await vi.waitFor(() => expect(catalogPushes).toEqual(channels.map(channel => ({ channel, payload: {} }))));
+    } finally { stopCatalogPushes(); }
+    // The signed self-hosted relay must pass both companion capability versions
+    // and the existing Home command arguments and business results unchanged.
+    const moves = [
+      { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [], result: { companionCloud: 2, companionCloudReceive: 4 } },
+      { channel: COMPANION_CLOUD_TARGETS_CHANNEL, args: [], result: [{ deviceId: 'fixture-desktop', name: 'Fixture desktop', online: true }] },
+      { channel: COMPANION_CLOUD_HAND_OVER_CHANNEL, args: ['fixture', 'fixture-desktop', { whenBusy: 'wait' }], result: { ok: false, code: 'BUSY' } },
+      { channel: COMPANION_CLOUD_FLUSH_CHANNEL, args: ['fixture'], result: { ok: true } },
+      { channel: COMPANION_CLOUD_MERGE_CHANNEL, args: ['fixture', ['old-copy']], result: { ok: false, code: 'HOME_OUTDATED' } },
+    ];
+    for (const { channel, args, result } of moves) {
+      await expect(controller.client.invoke(hostId, { channel, args })).resolves.toEqual({ ok: true, result });
+      expect(data.received.some(frame => frame.kind === 'invoke' &&
+        JSON.stringify(frame.payload) === JSON.stringify({ channel, args }))).toBe(true);
+    }
+    // The SSH access invoke and its reply cross the relay untouched (no relay change for the new channel).
+    const sshStatus = await controller.client.invoke(hostId, { channel: SSH_ACCESS_CHANNEL, args: [{ action: "status" }] });
+    expect(sshStatus.ok && parseSshAccessStatus(sshStatus.result)).toEqual(SSH_ACCESS_EXAMPLES.status.valid[0].expected);
     // 链路已建立：较大的事件批走压缩形状，中转原样转发，控制端交给业务前还原。
     const batch = { sessionId: "fixture-session", events: Array.from({ length: 8 }, (_, i) => ({
       sessionId: "fixture-session", event: { type: "text", data: { text: `弱网流式正文 ${i} ✓`, isFinal: false } },

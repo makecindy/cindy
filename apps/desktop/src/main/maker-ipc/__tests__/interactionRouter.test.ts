@@ -122,7 +122,7 @@ describe('session interaction router', () => {
         if (ending === 'release') lease.release();
         if (ending === 'abort') abort.abort();
         if (ending === 'timeout') await vi.advanceTimersByTimeAsync(51);
-        await expect(pending).resolves.toMatchObject({ answers: {} });
+        await expect(pending).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
         expect(cancel).toHaveBeenCalledOnce();
         controls.answer({ kind: 'ask_user_question', answers: { Which: 'late' } });
         expect(decide).not.toHaveBeenCalled();
@@ -132,15 +132,20 @@ describe('session interaction router', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('resolves questions and plan reviews for an unattended scheduled turn instead of opening a card', async () => {
+  it('dismisses blocking questions and plan reviews for an unattended scheduled turn while allowing async questions', async () => {
     const host = makeSession();
-    const desktop = vi.fn<InteractionHandler>(async (): Promise<InteractionDecision> => ({
-      kind: 'permission', behavior: 'allow',
-    }));
+    const onAsyncQuestion = vi.fn();
+    const desktop = vi.fn<InteractionHandler>(async (request): Promise<InteractionDecision> => {
+      if (request.kind === 'ask_user_question') {
+        return { kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } };
+      }
+      return { kind: 'permission', behavior: 'allow' };
+    });
     installDesktopInteractionHandler(host.session, desktop);
-    const release = beginUnattendedTurn(host.session.id);
+    const release = beginUnattendedTurn(host.session.id, { onAsyncQuestion });
     try {
-      await expect(requestHostInteraction(host.session, ask('ask-1'), new AbortController().signal))
+      // Blocking questions still dismiss immediately so the scheduled turn never stalls.
+      await expect(requestHostInteraction(host.session, ask('ask-blocking'), new AbortController().signal))
         .resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       await expect(requestHostInteraction(
         host.session,
@@ -153,10 +158,25 @@ describe('session interaction router', () => {
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(1);
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(0);
       expect(desktop).not.toHaveBeenCalled();
+      expect(onAsyncQuestion).not.toHaveBeenCalled();
+
+      // Non-blocking async questions surface to the user and trigger the run's unsilence hook.
+      const asyncQuestion: InteractionRequest = {
+        kind: 'ask_user_question',
+        requestId: 'ask-async-1',
+        delivery: 'async',
+        questions: [{ question: 'Keep slim bundle?' }],
+      };
+      await expect(requestHostInteraction(host.session, asyncQuestion, new AbortController().signal))
+        .resolves.toEqual({ kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
+
       // Permissions keep their own card and timeout semantics.
       await expect(requestHostInteraction(host.session, permission('perm-1'), new AbortController().signal))
         .resolves.toMatchObject({ kind: 'permission', behavior: 'allow' });
-      expect(desktop).toHaveBeenCalledOnce();
+      expect(desktop).toHaveBeenCalledTimes(2);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
     } finally {
       release();
     }
@@ -415,13 +435,37 @@ describe('session interaction router', () => {
     await expect(decision).resolves.toEqual({
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(onCancel).toHaveBeenCalledWith('ask-1', {
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(states).toEqual(['waiting', 'cancelled']);
     keepPending();
+  });
+
+  // Regression: safeDecision omitted dismissed:true for ask_user_question when no route was
+  // attached or the signal was already aborted, making Claude Code treat empty answers as allow.
+  it('marks ask_user_question safe fallbacks as dismissed when no route is attached or aborted', async () => {
+    const harness = makeSession();
+    await expect(
+      requestHostInteraction(harness.session, ask('no-route'), new AbortController().signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      requestHostInteraction(harness.session, ask('pre-aborted'), aborted.signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
   });
 
   it('notifies lifecycle observer on resolve, timeout, release, and handler throw', async () => {

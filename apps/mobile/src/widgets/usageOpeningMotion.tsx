@@ -3,8 +3,8 @@ import Animated, { Easing, cancelAnimation, useAnimatedProps, useSharedValue, wi
 import { Path } from 'react-native-svg';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
 
-// The Mac menu bar panel's opening, for the drawer usage card (DESIGN.md §14.4 「macOS menu bar
-// quota fill」): the liquid rises, sloshes once it stops, and plain numbers count up. Ported from
+// The Mac menu bar panel's opening, for the drawer usage card (docs/design-rules/macos-menu-bar-quota.md
+// 「Menu bar quota fill motion」): the liquid rises, sloshes once it stops, and plain numbers count up. Ported from
 // TubeView, LiquidSurface and CountUpText in apps/desktop/native/menubar/macos-menubar-helper.swift
 // (the Windows card's port is renderer/quota-tray-tube.tsx). Times are seconds and stay in step
 // with the Swift ones; its lengths are for a 34pt well and scale with the width of ours.

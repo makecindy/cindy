@@ -76,11 +76,14 @@ describe('categorize', () => {
     expect(categorize('x-ai/grok-4.5')).toBe('grok');
   });
 
-  it('gpt-realtime-* 归 realtime,不再落 gpt 聊天组(issue #882)', () => {
+  it('gpt-realtime-* 与 gemini-*-live 归 realtime,不再落聊天组(issue #882)', () => {
     expect(categorize('gpt-realtime-2')).toBe('realtime');
     expect(categorize('gpt-realtime-mini')).toBe('realtime');
     expect(categorize('gpt-realtime-translate')).toBe('realtime');
     expect(categorize('gemini-omni-flash-preview')).toBe('realtime');
+    expect(categorize('gemini-4-live')).toBe('realtime');
+    expect(categorize('gemini-3.8-live')).toBe('realtime');
+    expect(categorize('google/gemini-4-live')).toBe('realtime');
   });
 
   it('gpt-4o-realtime-* 旧一代命名同样归 realtime(2026-07 review 回归:拆分时漏掉了这个前缀)', () => {

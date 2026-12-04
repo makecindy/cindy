@@ -41,14 +41,18 @@ function entryHasAttention(
 export interface SessionEntryListProps {
   sessions: readonly Session[];
   inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  hideInboxActions?: boolean;
   activeSessionId?: string;
+  /** Omitted: same as highlight. null: no chat route is active (for example files). */
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | Promise<void | 'marked-read'>;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | 'handled' | Promise<void | 'marked-read' | 'handled'>;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
@@ -98,7 +102,10 @@ export interface SessionEntryRowsProps extends Omit<
 export function SessionEntryRows({
   entries,
   inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   activeSessionId,
+  navigationActiveSessionId = activeSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -130,7 +137,10 @@ export function SessionEntryRows({
           const commonProps = {
             session: entry.session,
             inboxMode,
+            inboxRemoteRank,
+            hideInboxActions,
             isActive: entry.session.id === activeSessionId,
+            isNavigationActive: entry.session.id === navigationActiveSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
             isAttached: attachedSessionIds.has(entry.session.id),
             hasAttentionNotification: notifications.has(entry.session.id),
@@ -166,7 +176,10 @@ export function SessionEntryRows({
           <AutomationSessionGroupItem
             key={entry.group.id}
             group={entry.group}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}

@@ -92,17 +92,30 @@ describe('apiFetchRaw', () => {
     expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Chat-Actor': 'actor-1', Authorization: 'Bearer tok', 'Content-Type': 'application/json' });
   });
 
-  it('classifies RN offline failures as a typed NETWORK_UNAVAILABLE ApiError (中文文案,可被重试层识别)', async () => {
-    // RN 离线时 fetch 抛 TypeError("Network request failed")——不含 "fetch" 子串,
-    // 历史实现匹配不到,英文原文一路透传到 UI。
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed')));
+  // #4841 (unit): the Expo 58 wrapper extends Error, so the RN case alone
+  // misses Android DNS failures at the real API boundary.
+  it.each([
+    ['RN', new TypeError('Network request failed')],
+    ['Expo Android DNS', new Error('fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname')],
+  ])('classifies %s offline failures as localized NETWORK_UNAVAILABLE', async (_runtime, transportError) => {
+    const log = vi.fn();
+    setMobileDebugSink(log);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(transportError));
 
     const err = await apiFetchRaw('/api/auth/login', { baseUrl: 'https://auth.example.invalid' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe('NETWORK_UNAVAILABLE');
-    expect((err as ApiError).message).toContain('网络连接不可用');
-    // 非 web 环境不追加 CORS 提示
-    expect((err as ApiError).message).not.toContain('CORS');
+    expect((err as ApiError).message).toBe(i18n.t('apiErrors.networkUnavailable', { webHint: '' }));
+    expect(log).toHaveBeenCalledWith('warn', 'network', ['request failed', transportError]);
+  });
+
+  it.each([
+    'fetch failed: javax.net.ssl.SSLHandshakeException: Certificate rejected',
+    'fetch failed: java.lang.SecurityException: Permission denied',
+  ])('preserves other Expo transport rejections (%s)', async (message) => {
+    const error = new Error(message);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(error));
+    await expect(apiFetchRaw('/api/resource', { baseUrl: 'https://api.example.invalid' })).rejects.toBe(error);
   });
 
   it('turns browser fetch failures into an actionable local-dev message', async () => {
@@ -312,6 +325,64 @@ describe('apiFetchRaw', () => {
     } finally {
       dispose();
     }
+  });
+
+  it('parses Retry-After onto ApiError.retryAt for 429 and 503 responses', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00.000Z'));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }),
+      { status: 429, headers: { 'Retry-After': '12' } },
+    )));
+    await expect(apiFetchRaw('/v1/conversations', { baseUrl: 'https://chat.example.invalid' }))
+      .rejects.toMatchObject({
+        code: 'RATE_LIMITED',
+        status: 429,
+        retryAt: Date.parse('2026-11-26T04:00:12.000Z'),
+      });
+  });
+
+  // Foreground send diagnostics (unit): 429/408/5xx HTTP errors previously threw ApiError
+  // silently with zero debug logs. Gap: prior tests verified ApiError fields, not redacted logging.
+  it('logs redacted http error diagnostics for 429 and 503 without leaking ids, queries, or response bodies', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const roomId = '11111111-2222-4333-8444-555555555555';
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'secret-body-429' } }), {
+        status: 429,
+        headers: { 'Retry-After': '4' },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'UPSTREAM_BUSY', message: 'secret-body-503' } }), {
+        status: 503,
+      })));
+
+    await expect(apiFetchRaw(`/v1/conversations/${roomId}/messages?after=99&token=secret-query`, {
+      baseUrl: 'https://chat.example.invalid',
+      method: 'POST',
+    })).rejects.toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+
+    await expect(apiFetchRaw('/v1/items/987654321/send?foo=bar', {
+      baseUrl: 'https://chat.example.invalid',
+      method: 'GET',
+    })).rejects.toMatchObject({ status: 503, code: 'UPSTREAM_BUSY' });
+
+    const joined = logs.join('\n');
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toContain('"level":"warn"');
+    expect(logs[0]).toContain('"scope":"network"');
+    expect(logs[0]).toContain('/v1/conversations/:id/messages');
+    expect(logs[0]).toContain('"status":429');
+    expect(logs[0]).toContain('"retryAfterMs":4000');
+    expect(logs[1]).toContain('/v1/items/:id/send');
+    expect(logs[1]).toContain('"status":503');
+    expect(joined).not.toContain(roomId);
+    expect(joined).not.toContain('987654321');
+    expect(joined).not.toContain('secret-query');
+    expect(joined).not.toContain('secret-body-429');
+    expect(joined).not.toContain('secret-body-503');
   });
 });
 

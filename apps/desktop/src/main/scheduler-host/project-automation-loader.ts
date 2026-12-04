@@ -12,9 +12,12 @@ import type {
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
+import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
@@ -49,16 +52,23 @@ export interface ProjectScheduleConfig {
   manual?: boolean;
   intervalMs?: number;
   expireAt?: number;
-  agentKind?: 'claude-code' | 'codex' | 'pi';
+  agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
   /** 显式模型选择的 Harness；省略时保留旧配置的跟随绑定任务语义。 */
-  modelAgentKind?: 'claude-code' | 'codex' | 'pi';
+  modelAgentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
   modelAgentDeviceId?: string;
+  /** Bot project model inheritance; new supplied tasks opt in, explicit models take precedence. Stored in the project file only. */
+  followTeammateModel?: boolean;
   model?: string;
   /** 可选：显式来源(供应商)id。省略 → 走原生默认来源（与旧配置字节级一致）。详见 Schedule.providerId。 */
   providerId?: string;
   /** Agent 运行位置，相对项目自动化所在电脑；省略 = 本机。 */
   agentDeviceId?: string;
   effort?: string;
+  /**
+   * 模型组(模式)id，每台电脑按自己的 model-groups.json 解析；这台电脑没有这个模式时按上面的具体模型运行。
+   * 详见 Schedule.modelGroup。
+   */
+  modelGroup?: string;
   /** Codex Fast 模式开关，仅 Codex 有意义。详见 Schedule.fastMode。 */
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
@@ -120,6 +130,8 @@ export class ProjectAutomationLoader {
       logger: Logger;
       /** null for ordinary projects; deleted teammate folders must never be imported again. */
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
+      supportsDesktopNotification?: boolean;
+      validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
     },
   ) {}
 
@@ -133,6 +145,15 @@ export class ProjectAutomationLoader {
   async loadProjectSchedules(workingDir: string): Promise<ProjectScheduleConfig[] | null> {
     const result = await this.readProjectAutomations(workingDir);
     return result.kind === 'loaded' ? result.schedules : null;
+  }
+
+  /** Read the opt-in fresh at dispatch; stale/unreadable data must not pick another model. */
+  async followsTeammateModel(workingDir: string, id: string): Promise<boolean> {
+    const read = await this.readProjectAutomationsFromDisk(workingDir);
+    if (read.kind !== 'loaded') throw new Error('schedule route unavailable: project automation config unreadable');
+    const config = read.schedules.find(item => item.id === id);
+    if (!config) throw new Error('schedule route unavailable: project automation was removed');
+    return config.followTeammateModel === true && !config.model?.trim();
   }
 
   computeHash(content: string): string {
@@ -173,7 +194,15 @@ export class ProjectAutomationLoader {
   }
 
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
-    const teammateState = await this.deps.getTeammateProjectState?.(workingDirKey(workingDir));
+    const workingDirSpelling = workingDirStoragePath(workingDir);
+    const workingDirKeyValue = workingDirKey(workingDir);
+    // A managed copy can carry a snapshot of its project's definitions. Skip discovery
+    // and stale confirmations, while leaving explicit editor operations available.
+    if (getManagedWorktreeBasePath(workingDirSpelling)
+      || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir, true))) {
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
+    }
+    const teammateState = await this.deps.getTeammateProjectState?.(workingDirKeyValue);
     // The profile is removed before its directory. A queued discovery must not
     // recreate schedules from a file that cleanup has not removed yet.
     if (teammateState === 'deleted') {
@@ -198,9 +227,7 @@ export class ProjectAutomationLoader {
     const lastReconciledHash = await this.getLastHash(workingDir);
     const hashChanged = lastReconciledHash !== read.configHash;
 
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
+    const existing = await this.projectSchedulesIn(workingDir);
     const byConfigId = new Map(
       existing
         .filter((schedule) => typeof schedule.projectConfigId === 'string')
@@ -211,7 +238,10 @@ export class ProjectAutomationLoader {
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
       const current = byConfigId.get(config.id);
-      return !current || schedulesDiffer(current, config, workingDir);
+      // Same physical folder by construction; compare against the row's own spelling so an
+      // alias path does not look like a config change.
+      return !current || schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification);
     });
     // A teammate's project is Cindy's own folder, not something brought in from elsewhere: sync it
     // directly. Only a real teammate project of this account: a folder that merely looks like one asks.
@@ -232,16 +262,21 @@ export class ProjectAutomationLoader {
     for (const config of read.schedules) {
       const current = byConfigId.get(config.id);
       if (!current) {
-        await this.deps.scheduler.create(
-          scheduleConfigToCreateInput(config, workingDir) as ProjectCreateScheduleInput,
-        );
+        const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+        if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+        await this.deps.scheduler.create(input);
         inserted += 1;
         continue;
       }
-      if (schedulesDiffer(current, config, workingDir)) {
+      if (schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification)) {
+        if (this.deps.validateSchedule) {
+          const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+          await this.deps.validateSchedule(input, config);
+        }
         await this.deps.scheduler.update(
           current.id,
-          scheduleConfigToUpdateInput(config, workingDir) as ProjectUpdateScheduleInput,
+          scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
         );
         updated += 1;
       }
@@ -306,6 +341,12 @@ export class ProjectAutomationLoader {
       throw err;
     }
     const schedules = read.kind === 'loaded' ? read.schedules : [];
+    const previous = schedules.find(item => item.id === config.id);
+    // Editors rebuild the config. Ordinary edits retain the opt-in; selecting a model ends it.
+    config = { ...config, followTeammateModel: config.model?.trim() ? undefined
+      : config.followTeammateModel ?? previous?.followTeammateModel };
+    const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+    if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
     const next: ProjectAutomationsFile = {
       version: 1,
       schedules: [
@@ -315,13 +356,16 @@ export class ProjectAutomationLoader {
     };
     const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
     // The save action approves this one definition, not unrelated repository data.
-    const current = (await this.deps.storage.list()).find((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === config.id);
+    const current = (await this.projectSchedulesIn(workingDir))
+      .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
-    const updated = current && schedulesDiffer(current, config, workingDir) ? 1 : 0;
+    const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
+      this.deps.supportsDesktopNotification) ? 1 : 0;
     try {
-      if (!current) await this.deps.scheduler.create(scheduleConfigToCreateInput(config, workingDir));
-      else if (updated) await this.deps.scheduler.update(current.id, scheduleConfigToUpdateInput(config, workingDir));
+      if (!current) await this.deps.scheduler.create(input);
+      else if (updated) await this.deps.scheduler.update(
+        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
+      );
     } catch (err) {
       // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
       // choice in the project file while the saved automation keeps its old configuration.
@@ -347,8 +391,8 @@ export class ProjectAutomationLoader {
         version: 1, schedules: read.schedules.filter((item) => item.id !== id),
       });
     }
-    const selected = (await this.deps.storage.list()).filter((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === id);
+    const selected = (await this.projectSchedulesIn(workingDir))
+      .filter((s) => s.projectConfigId === id);
     for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
@@ -366,18 +410,23 @@ export class ProjectAutomationLoader {
     }
   }
 
-  async deleteProjectSchedules(workingDir: string): Promise<number> {
-    return this.serializeProjectMutation(workingDir, () => this.deleteProjectSchedulesUnlocked(workingDir));
-  }
-
-  private async deleteProjectSchedulesUnlocked(workingDir: string): Promise<number> {
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
-    for (const schedule of existing) {
-      await this.deps.scheduler.delete(schedule.id);
-    }
-    return existing.length;
+  async deleteProjectSchedules(workingDir: string, cleanup?: {
+    assertCurrent(): void;
+    /** Retire the definition before releasing the same lock used by imports. */
+    finish(): Promise<void>;
+  }): Promise<number> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      cleanup?.assertCurrent();
+      const existing = await this.projectSchedulesIn(workingDir);
+      for (const schedule of existing) {
+        cleanup?.assertCurrent();
+        await this.deps.scheduler.delete(schedule.id);
+      }
+      cleanup?.assertCurrent();
+      await cleanup?.finish();
+      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      return existing.length;
+    });
   }
 
   /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
@@ -514,24 +563,66 @@ export class ProjectAutomationLoader {
     return content;
   }
 
+  /**
+   * Stored project schedules that mean the same physical folder as `workingDir`. One project can
+   * be reached through several spellings (a symlinked or junctioned app-data root), so discovery
+   * and comparisons resolve aliases instead of treating each spelling as its own project (#13669).
+   */
+  private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
+    const target = await physicalWorkingDir(workingDir);
+    const bySpelling = new Map<string, string>();
+    const matches: Schedule[] = [];
+    for (const schedule of await this.deps.storage.list()) {
+      if (schedule.source !== 'project' || !schedule.workingDir) continue;
+      let physical = bySpelling.get(schedule.workingDir);
+      if (physical === undefined) {
+        physical = await physicalWorkingDir(schedule.workingDir);
+        bySpelling.set(schedule.workingDir, physical);
+      }
+      if (physical === target) matches.push(schedule);
+    }
+    return matches;
+  }
+
   private async listKnownWorkingDirs(): Promise<string[]> {
     const found = new Map<string, string>();
-    const add = (workingDir: string | null | undefined) => {
+    const seenSpellings = new Set<string>();
+    const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
-      found.set(path.resolve(workingDir), workingDir);
+      // Keep casing here: a differently cased worktree container can be an
+      // ordinary project on Windows, even when its identity key is the same.
+      const spelling = workingDirStoragePath(workingDir);
+      if (seenSpellings.has(spelling)) return;
+      seenSpellings.add(spelling);
+      const physicalPath = await physicalWorkingDir(workingDir, true);
+      if (getManagedWorktreeBasePath(physicalPath)
+        || getManagedWorktreeBasePath(spelling)) return;
+      const key = process.platform === 'win32' ? physicalPath.toLowerCase() : physicalPath;
+      if (!found.has(key)) found.set(key, workingDir);
     };
 
     const projectSchedules = await this.deps.getDb()
       .select({ workingDir: schedules.workingDir })
       .from(schedules)
       .where(and(eq(schedules.source, 'project'), isNotNull(schedules.workingDir)));
-    for (const row of projectSchedules) add(row.workingDir);
+    for (const row of projectSchedules) await add(row.workingDir);
 
     const projectSessions = await this.deps.getDb()
-      .select({ workingDir: sessions.workingDir })
+      .select({
+        workingDir: sessions.workingDir,
+        projectDir: sessions.projectDir,
+        remoteHostId: sessions.remoteHostId,
+      })
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
-    for (const row of projectSessions) add(row.workingDir);
+    for (const row of projectSessions) {
+      // SSH session paths belong to the remote host; this loader reads only local files.
+      if (row.remoteHostId) continue;
+      await add(row.workingDir);
+      // Migrated sessions may lack projectDir. Resolve their base project with
+      // the same membership fallback used by other project consumers.
+      await add(sessionProjectDirectory(row));
+    }
 
     return [...found.values()];
   }
@@ -558,7 +649,7 @@ export class ProjectAutomationLoader {
   }
 }
 
-type ProjectCreateScheduleInput = CreateScheduleInput & {
+export type ProjectCreateScheduleInput = CreateScheduleInput & {
   source: 'project';
   projectConfigId: string;
 };
@@ -571,6 +662,7 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification = true,
 ): ProjectCreateScheduleInput {
   return {
     name: config.name,
@@ -593,6 +685,8 @@ function scheduleConfigToCreateInput(
     // 恒带 key：配置删掉运行位置时清除已保存的位置。
     agentDeviceId: config.agentDeviceId,
     effort: config.effort,
+    // 恒带 key：配置删掉模式时清除已保存的模式。
+    modelGroup: config.modelGroup?.trim() || undefined,
     fastMode: config.fastMode,
     workspaceKind: 'project',
     workingDir,
@@ -604,15 +698,16 @@ function scheduleConfigToCreateInput(
     preRunHook: config.preRunHook?.command?.trim()
       ? { command: config.preRunHook.command, timeoutMs: config.preRunHook.timeoutMs }
       : undefined,
-    notify: normalizeNotify(config.notify),
+    notify: normalizeNotify(config.notify, supportsDesktopNotification),
   };
 }
 
 function scheduleConfigToUpdateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification?: boolean,
 ): ProjectUpdateScheduleInput {
-  const input = scheduleConfigToCreateInput(config, workingDir);
+  const input = scheduleConfigToCreateInput(config, workingDir, supportsDesktopNotification);
   // Project declarations cannot explicitly bind an existing task. Turning off
   // persistence must clear the runner's saved binding; keeping it enabled must
   // leave that binding intact so subsequent runs reuse the same task.
@@ -623,8 +718,9 @@ export function schedulesDiffer(
   schedule: Schedule,
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification?: boolean,
 ): boolean {
-  const expected = scheduleConfigToUpdateInput(config, workingDir);
+  const expected = scheduleConfigToUpdateInput(config, workingDir, supportsDesktopNotification);
   return (
     schedule.name !== expected.name ||
     schedule.prompt !== expected.prompt ||
@@ -641,6 +737,7 @@ export function schedulesDiffer(
     (schedule.providerId ?? undefined) !== (expected.providerId ?? undefined) ||
     (schedule.agentDeviceId ?? undefined) !== (expected.agentDeviceId ?? undefined) ||
     schedule.effort !== expected.effort ||
+    (schedule.modelGroup ?? undefined) !== (expected.modelGroup ?? undefined) ||
     (schedule.fastMode ?? false) !== (expected.fastMode ?? false) ||
     schedule.workspaceKind !== expected.workspaceKind ||
     !sameWorkingDir(schedule.workingDir, workingDir) ||
@@ -658,9 +755,12 @@ export function schedulesDiffer(
 
 function normalizeNotify(
   notify: ProjectScheduleConfig['notify'] | undefined,
+  supportsDesktopNotification: boolean,
 ): ScheduleNotifyConfig {
   return {
-    desktop: notify?.desktop ?? true,
+    // The project declaration travels unchanged. Only its local execution row
+    // reflects which notification routes this device can deliver.
+    desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
   };
@@ -672,6 +772,27 @@ export const __testing = {
 
 function sameWorkingDir(a: string | undefined, b: string): boolean {
   return !!a && workingDirKey(a) === workingDirKey(b);
+}
+
+/**
+ * The same folder once aliases are resolved. Called once per distinct folder per operation, so
+ * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
+ * Missing folders keep their resolved spelling.
+ */
+async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
+  let physical: string;
+  try {
+    physical = await fs.realpath(workingDir);
+  } catch {
+    // Unreadable or already gone: the resolved spelling is the best identity we have.
+    physical = path.resolve(workingDir);
+  }
+  const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
+  return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
+}
+
+function workingDirStoragePath(workingDir: string): string {
+  return normalizeWorkingDirForStorage(path.resolve(workingDir)) ?? path.resolve(workingDir);
 }
 
 function workingDirKey(workingDir: string): string {
@@ -702,6 +823,7 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     typeof config.prompt === 'string' &&
     typeof config.cronExpr === 'string' &&
     config.cronExpr.trim() !== '' &&
+    optionalBoolean(config.followTeammateModel) &&
     optionalString(config.timezone) &&
     optionalBoolean(config.recurring) &&
     optionalBoolean(config.manual) &&
@@ -709,6 +831,11 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     optionalNumber(config.expireAt) &&
     optionalAgentKind(config.agentKind) &&
     optionalAgentKind(config.modelAgentKind) &&
+    ((config.agentKind !== 'acp' && config.modelAgentKind !== 'acp') || (
+      typeof config.providerId === 'string' &&
+      config.providerId.startsWith('acp-plugin:') &&
+      config.providerId.length > 'acp-plugin:'.length
+    )) &&
     (config.modelAgentDeviceId === undefined || (typeof config.modelAgentDeviceId === 'string' &&
       (config.modelAgentDeviceId === '' || (config.modelAgentDeviceId.trim() !== '' &&
         !!config.modelAgentKind && typeof config.providerId === 'string' && config.providerId.trim() !== '')))) &&
@@ -720,6 +847,7 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
       typeof config.model === 'string' && config.model.trim() !== ''
     )) &&
     optionalString(config.effort) &&
+    (config.modelGroup === undefined || (typeof config.modelGroup === 'string' && config.modelGroup.trim().length <= 64)) &&
     (optionalBoolean(config.fastMode) || config.fastMode === 'ultrafast') &&
     optionalBoolean(config.useWorktree) &&
     optionalBoolean(config.persistentSession) &&
@@ -753,7 +881,7 @@ function optionalNumber(value: unknown): boolean {
 }
 
 function optionalAgentKind(value: unknown): boolean {
-  return value === undefined || value === 'claude-code' || value === 'codex' || value === 'pi';
+  return value === undefined || value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
 function optionalNotify(value: unknown): boolean {

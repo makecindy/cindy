@@ -1,7 +1,7 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { Stack } from "expo-router";
 import { centeredHomeTitleWidth, HomeStackHeader } from "./HomeStackHeader";
-import { homeDisplayAttentionIcon, homeDisplayIcon } from "./homeDisplayIcon";
+import { homeDisplayIcon } from "./homeDisplayIcon";
 import { nativeToolbarMenuItems } from "./nativeToolbarMenuItems";
 import { AnimationVisibilityProvider, useAnimationVisibility } from "@/hooks/useLoopingAnimation";
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
@@ -41,8 +41,8 @@ let lastMenuRight: number | null = null;
 export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   displayA11y,
   displayActions,
-  displayBadge,
   menuA11y,
+  menuAvatar,
   onDisplayAction,
   onOpenDeviceMenu,
   onOpenMenu,
@@ -59,9 +59,8 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
 }: {
   displayA11y: string;
   displayActions: readonly NativePullDownAction[];
-  /** 在看已归档任务时,显示菜单按钮带一个点提醒。 */
-  displayBadge: boolean;
   menuA11y: string;
+  menuAvatar?: { artwork: ReactNode; value: string };
   onDisplayAction(id: string): void;
   onOpenDeviceMenu(): void;
   onOpenMenu(): void;
@@ -77,7 +76,7 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   title: string;
   titleA11y: string;
 }) {
-  const { colors, mode } = useTheme();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const nativeMenus = usesNativePullDownMenu();
   const { width } = useSafeAreaFrame();
@@ -219,7 +218,7 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   );
 
   return (
-    <HomeStackHeader menuA11y={menuA11y} menuTestID="home.chromeMenu" onOpenMenu={onOpenMenu}
+    <HomeStackHeader menuA11y={menuA11y} menuAvatar={menuAvatar} menuTestID="home.chromeMenu" onOpenMenu={onOpenMenu}
       keepMenuTopLeft={keepMenuTopLeft}
       onMenuFrame={sideTitle ? onMenuFrame : undefined}
       title={sideTitle ? null : <View style={[styles.titleFrame, { width: titleWidth }]}>{titleMeasure}{titleNode}</View>}>
@@ -237,8 +236,8 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
           {onOpenRemoteDesktop ? <Stack.Toolbar.Button icon={require("../../../assets/navigation/monitor.png")} iconRenderingMode="template"
             accessibilityLabel={remoteDesktopA11y} onPress={onOpenRemoteDesktop} /> : null}
           <Stack.Toolbar.Menu
-            icon={displayBadge ? homeDisplayAttentionIcon[mode === "dark" ? "dark" : "light"] : homeDisplayIcon}
-            iconRenderingMode={displayBadge ? "original" : "template"}
+            icon={homeDisplayIcon}
+            iconRenderingMode="template"
             accessibilityLabel={displayA11y}
           >
             {nativeToolbarMenuItems(displayActions, onDisplayAction)}

@@ -60,7 +60,7 @@ export function preferenceFits(key: string, json: string) {
 }
 
 /** One preference row, without downloading every other value. */
-export async function readPreference(api: CompanionApi, actorId: string, key: string): Promise<CompanionRow | undefined> {
+export async function readPreference(api: CompanionApi, actorId: string | undefined, key: string): Promise<CompanionRow | undefined> {
   const rows = await api<CompanionRow[]>(`/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId);
   return (Array.isArray(rows) ? rows : []).find(row => row.key === key);
 }

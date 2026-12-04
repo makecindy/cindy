@@ -40,6 +40,8 @@ vi.mock('../../main/authManager.js', () => ({
   getDeviceId: () => 'guest-device',
 }));
 vi.mock('../../main/appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'recipient:1',
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => false,
   getActiveDataOwnerPushStamp: () => ownerStamp,
 }));
@@ -59,7 +61,10 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   getCachedDeviceProviders: () => null,
   isSubscriptionShareCatalogStale: () => false,
 }));
-vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: vi.fn(async () => {}) }));
+vi.mock('@/lib/remoteCatalogSnapshot', () => ({
+  refreshRemoteCatalogSnapshot: vi.fn(async () => {}),
+  wasShareCatalogRecovered: () => false,
+}));
 
 import {
   findReceivedShare, findReceivedShareForExecution, getReceivedSharesSnapshot, leaveProviderShare, refreshReceivedShares, resolveRemoteAgentTarget,

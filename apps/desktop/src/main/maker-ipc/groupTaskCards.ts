@@ -4,6 +4,7 @@ import {
   type BotGroupLiveTaskCardLabels, type BotGroupLiveTaskState, type BotGroupLiveTaskView, type BotGroupQuoteView,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
+import { chatErrorDiagnostic } from './chatServerErrors.js';
 import type { ChatLiveTaskCardRecord } from './chatServerWorkspaces.js';
 
 /**
@@ -50,6 +51,14 @@ export interface GroupTaskCardsDeps {
 const FOLLOW_MS = 7 * 24 * 60 * 60_000;
 /** A new task counts as started for this long before a card without a turn end reads as idle. */
 const STARTING_MS = 120_000;
+/**
+ * A card no turn is running in (idle, failed) is looked at at least this often: a turn its owner starts
+ * in the task, a rename or a newly recorded PR shows within it. Cards inside a turn, or with something
+ * still to post or edit, are looked at every pass; a turn's end looks at all at once, which does not
+ * put off the next minute check (#12011). A heartbeat that comes a moment early still counts.
+ */
+const RESTING_SYNC_MS = 60_000;
+const RESTING_SLACK_MS = 1_000;
 /** A message that could not reach the group is retried with backoff, then dropped. */
 const POST_ATTEMPTS = 8;
 /** Turn ends a card remembers, so the same end seen again posts nothing again. */
@@ -72,8 +81,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     deps.store().save(cards);
   }
 
-  /** Turn ends of tasks whose card is still being posted, noted in order once the card is saved. */
-  const posting = new Map<string, Array<[BotGroupLaneTerminal, boolean]>>();
+  /** Turn ends of the card's task or its opener, noted once the card is saved. */
+  type PendingCard = { openerTaskId: string; turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
+  const posting = new Map<string, PendingCard>();
+  const isRecent = (card: ChatLiveTaskCardRecord) => Date.now() - card.createdAt <= FOLLOW_MS;
 
   /**
    * Posts the card of a task just opened from a group request. `quote` is that request, when it can
@@ -89,8 +100,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current()) return;
     const view: BotGroupLiveTaskView = { taskId: card.taskId, deviceId: card.deviceId ?? deps.deviceId() ?? null, title: card.title,
       state: 'running', requesterName: card.requesterName, botName: card.botName };
-    const ended = posting.get(card.taskId) ?? [];
-    posting.set(card.taskId, ended);
+    const pending: PendingCard = { openerTaskId: card.openerTaskId, turns: [], answers: [] };
+    posting.set(card.taskId, pending);
+    let saved = false;
     try {
       const quote = await card.quote.catch(() => undefined);
       const body = { operationId: `task-card:${card.executionId}:${card.taskId}`.slice(0, 160),
@@ -111,13 +123,15 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       cards[posted.id] = { ...view, roomId: card.roomId, botId: card.botId, threadRootId: card.threadRootId, requesterId: card.requesterId,
         openerTaskId: card.openerTaskId, ...(quote ? { quote } : {}), revision: posted.revision ?? 1, createdAt: Date.now() };
       deps.store().save(cards);
+      saved = true;
       deps.changed(card.roomId);
     } catch (error) {
       warn('Group task card could not be posted')(error);
     } finally {
       // A fast task can end its first turn before its card is saved (an end arriving now still joins the list).
-      for (const [terminal, fromThread] of ended) await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
-      if (posting.get(card.taskId) === ended) posting.delete(card.taskId);
+      for (const [terminal, fromThread] of pending.turns) await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
+      if (posting.get(card.taskId) === pending) posting.delete(card.taskId);
+      if (saved) for (const terminal of pending.answers) await noteAnswer(terminal).catch(warn('Group task answer could not be noted'));
     }
   }
 
@@ -141,7 +155,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current() || !terminal.sessionId) return;
     if (!replay) await noteAnswer(terminal);
     const waiting = replay ? undefined : posting.get(terminal.sessionId);
-    if (waiting) { waiting.push([{ ...terminal }, fromThread]); return; }
+    if (waiting) { waiting.turns.push([{ ...terminal }, fromThread]); return; }
     const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
     if (!cards.length) return;
     const text = await replyOf(terminal);
@@ -164,12 +178,21 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
    * the group hears of the result, where the request was. Saying nothing for the group posts nothing.
    */
   async function noteAnswer(terminal: BotGroupLaneTerminal) {
-    const cards = Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
     const turn = turnOf(terminal);
-    if (!cards.length || !turn || !terminal.activeInputClientId) return;
+    if (!turn || !terminal.activeInputClientId) return;
+    const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
+    const cards = forOpener();
+    const hasPending = [...posting.values()].some(card => card.openerTaskId === terminal.sessionId);
+    if (!cards.length && !hasPending) return;
     const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
-    const answered = cards.filter(([, card]) => card.taskId === sender);
-    if (!answered.length) return;
+    if (!sender || !deps.current()) return;
+    // The card may have arrived while the sender lookup was in flight.
+    const answered = (hasPending ? forOpener() : cards).filter(([, card]) => card.taskId === sender);
+    if (!answered.length) {
+      const pending = posting.get(sender);
+      if (pending?.openerTaskId === terminal.sessionId) pending.answers.push({ ...terminal });
+      return;
+    }
     const text = await replyOf(terminal);
     if (!text) return;
     for (const [messageId] of answered) update(messageId, card => {
@@ -216,57 +239,80 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
 
   let syncing = false;
   let syncAgain = false;
-  /**
-   * One pass over this computer's cards: posts what is waiting and brings each card in step with
-   * its task. `soon`: a turn just ended; if a pass is under way, run another right after it.
-   */
-  async function sync(soon = false) {
-    if (syncing) { if (soon) syncAgain = true; return; }
+  let restingSyncedAt = 0;
+  const followed = (card: ChatLiveTaskCardRecord) => card.state === 'running' || card.state === 'waiting'
+    || !!card.outbox?.length || card.editRetryAt !== undefined;
+  const restingDue = () => Date.now() - restingSyncedAt >= RESTING_SYNC_MS - RESTING_SLACK_MS;
+  /** Posts what is waiting and brings each card in step with its task. */
+  async function syncPass(soon: boolean) {
     if (!deps.current() || !deps.readTask) return;
+    // Only the minute check restarts the minute: a turn end's full pass comes on top of it.
+    const resting = restingDue();
+    if (resting) restingSyncedAt = Date.now();
+    const all = soon || resting;
+    for (const [messageId, card] of Object.entries(deps.store().read())) {
+      if (!deps.current()) return;
+      if (!isRecent(card)) { update(messageId, () => null); continue; }
+      if (!mine(card) || !all && !followed(card)) continue;
+      await postOutbox(messageId);
+      const task = await deps.readTask(card.taskId).catch(() => undefined);
+      if (task === undefined) continue;
+      if (task === null) { update(messageId, () => null); continue; }
+      const latest = deps.store().read()[messageId];
+      if (!latest) continue;
+      const state = task.state ?? (latest.state === 'running' && Date.now() - latest.createdAt > STARTING_MS ? 'idle' : latest.state);
+      const prUrl = task.prUrl ?? latest.prUrl;
+      const next: BotGroupLiveTaskView = { taskId: latest.taskId, deviceId: latest.deviceId, title: task.title || latest.title, state,
+        requesterName: latest.requesterName, botName: latest.botName, ...(prUrl ? { prUrl } : {}),
+        // Where it stopped comes with a turn's end; a running or waiting task is inside a turn.
+        ...((state === 'idle' || state === 'failed') && latest.lastLine ? { summary: latest.lastLine } : {}) };
+      if (next.title === latest.title && next.state === latest.state && next.prUrl === latest.prUrl && next.summary === latest.summary) continue;
+      // A refused edit waits as long as the server asked before the card is edited again.
+      if (Date.now() < (latest.editRetryAt ?? 0)) continue;
+      try {
+        const edited = await deps.edit(latest.roomId, messageId, latest.botId,
+          { operationId: `task-card:${messageId}:${latest.revision}`, expectedRevision: latest.revision, content: [cardBlock(next)] });
+        update(messageId, fresh => ({ ...fresh, title: next.title, state: next.state, prUrl: next.prUrl, summary: next.summary,
+          revision: edited?.revision ?? latest.revision + 1, editRetryAt: undefined }));
+        deps.changed(latest.roomId);
+      } catch (error) {
+        // A deleted card, a teammate that left or a card edited elsewhere is no longer ours to keep.
+        const refusal = deps.refusal(error);
+        if (refusal.gone) update(messageId, () => null);
+        else update(messageId, fresh => ({ ...fresh, editRetryAt: Math.max(Date.now() + 15_000, refusal.retryAt ?? 0) }));
+      }
+    }
+  }
+
+  /** Coalesce a turn end or a due minute check into a follow-up pass while a refresh is in flight. */
+  async function sync(soon = false) {
+    if (syncing) { if (soon || restingDue()) syncAgain = true; return; }
     syncing = true;
     try {
-      for (const [messageId, card] of Object.entries(deps.store().read())) {
-        if (!deps.current()) return;
-        if (Date.now() - card.createdAt > FOLLOW_MS) { update(messageId, () => null); continue; }
-        if (!mine(card)) continue;
-        await postOutbox(messageId);
-        const task = await deps.readTask(card.taskId).catch(() => undefined);
-        if (task === undefined) continue;
-        if (task === null) { update(messageId, () => null); continue; }
-        const latest = deps.store().read()[messageId];
-        if (!latest) continue;
-        const state = task.state ?? (latest.state === 'running' && Date.now() - latest.createdAt > STARTING_MS ? 'idle' : latest.state);
-        const prUrl = task.prUrl ?? latest.prUrl;
-        const next: BotGroupLiveTaskView = { taskId: latest.taskId, deviceId: latest.deviceId, title: task.title || latest.title, state,
-          requesterName: latest.requesterName, botName: latest.botName, ...(prUrl ? { prUrl } : {}),
-          // Where it stopped comes with a turn's end; a running or waiting task is inside a turn.
-          ...((state === 'idle' || state === 'failed') && latest.lastLine ? { summary: latest.lastLine } : {}) };
-        if (next.title === latest.title && next.state === latest.state && next.prUrl === latest.prUrl && next.summary === latest.summary) continue;
-        // A refused edit waits as long as the server asked before the card is edited again.
-        if (Date.now() < (latest.editRetryAt ?? 0)) continue;
+      do {
+        syncAgain = false;
         try {
-          const edited = await deps.edit(latest.roomId, messageId, latest.botId,
-            { operationId: `task-card:${messageId}:${latest.revision}`, expectedRevision: latest.revision, content: [cardBlock(next)] });
-          update(messageId, fresh => ({ ...fresh, title: next.title, state: next.state, prUrl: next.prUrl, summary: next.summary,
-            revision: edited?.revision ?? latest.revision + 1, editRetryAt: undefined }));
-          deps.changed(latest.roomId);
+          await syncPass(soon);
         } catch (error) {
-          // A deleted card, a teammate that left or a card edited elsewhere is no longer ours to keep.
-          const refusal = deps.refusal(error);
-          if (refusal.gone) update(messageId, () => null);
-          else update(messageId, fresh => ({ ...fresh, editRetryAt: Math.max(Date.now() + 15_000, refusal.retryAt ?? 0) }));
+          deps.log?.warn('Group task cards could not be refreshed', { phase: 'task cards', ...chatErrorDiagnostic(error) });
         }
-      }
-    } catch (error) {
-      warn('Group task cards could not be refreshed')(error);
+        soon = true;
+      } while (syncAgain);
     } finally {
       syncing = false;
-      if (syncAgain) { syncAgain = false; void sync(); }
     }
   }
 
   return {
     post, noteTurn, sync, update,
+    hasFollowedCards(): boolean {
+      return deps.current() && Object.values(deps.store().read()).some(card => mine(card) && isRecent(card));
+    },
+    /** The task can return a result to its own opener without inheriting a group lease. */
+    isTaskCardOpener(taskId: string, openerTaskId: string): boolean {
+      return deps.current() && (posting.get(taskId)?.openerTaskId === openerTaskId ||
+        Object.values(deps.store().read()).some(card => card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && isRecent(card)));
+    },
     /** The card a Thread hangs under, when this computer runs its task. */
     ofThread(roomId: string, rootId: string): ChatLiveTaskCardRecord | null {
       const card = deps.store().read()[rootId];
