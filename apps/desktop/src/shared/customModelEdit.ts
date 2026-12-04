@@ -1,4 +1,5 @@
 import {
+  CINDY_RUNTIME_REASONING_EFFORTS,
   PI_REASONING_EFFORTS,
   providerBaseUrlForApi,
   providerWireProtocolForApi,
@@ -48,7 +49,10 @@ export function applyCustomModelEdit(
       return true;
     }
     const efforts = [...new Set(edit.efforts)];
-    if (efforts.some((effort) => !PI_REASONING_EFFORTS.includes(effort))) return false;
+    // Each engine has its own allowlist: Pi accepts `minimal`, the Cindy runtimes do not.
+    const allowed: readonly string[] =
+      agent === 'pi' ? PI_REASONING_EFFORTS : CINDY_RUNTIME_REASONING_EFFORTS;
+    if (efforts.some((effort) => !allowed.includes(effort))) return false;
     model.reasoning = true;
     model.reasoningEfforts = efforts;
     model.reasoningDefaultEffort =

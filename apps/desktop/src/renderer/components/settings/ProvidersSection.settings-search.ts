@@ -119,6 +119,18 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.tabs.providers',
     keywordKeys: ['settings.providers.models.advanced.contextWindow'],
   },
+  modelReasoningEfforts: {
+    id: 'model-reasoning-efforts',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.fields.modelReasoningEfforts',
+    sectionKey: 'settings.tabs.providers',
+    aliases: ['reasoning', 'effort', '推理', '推理强度', '思考档位'],
+    keywordKeys: [
+      'settings.providers.custom.fields.modelReasoningDefault',
+      'settings.providers.custom.fields.modelSupportsReasoningHelp',
+    ],
+  },
   modelCompaction: {
     id: 'model-compaction',
     tab: 'providers',

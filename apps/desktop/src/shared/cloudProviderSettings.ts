@@ -1,3 +1,4 @@
+import { PI_REASONING_EFFORTS } from '@cindy/model-providers';
 import { z } from 'zod';
 
 /**
@@ -90,7 +91,7 @@ export interface CloudProviderSetupSecrets {
 
 const id = z.string().min(1).max(256);
 const agent = z.enum(['claude-code', 'codex', 'pi']);
-const reasoningEffort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const reasoningEffort = z.enum(PI_REASONING_EFFORTS);
 /** One custom-model edit; shared by the single and batch writes. */
 const modelEdit = z.discriminatedUnion('kind', [
   z
@@ -108,7 +109,7 @@ const modelEdit = z.discriminatedUnion('kind', [
   z
     .strictObject({
       kind: z.literal('reasoning-efforts'),
-      efforts: z.array(reasoningEffort).max(16),
+      efforts: z.array(reasoningEffort).max(PI_REASONING_EFFORTS.length),
       defaultEffort: reasoningEffort.nullable(),
     }),
 ]);

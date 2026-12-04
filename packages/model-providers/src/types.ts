@@ -39,6 +39,16 @@ export const PI_REASONING_EFFORTS = [
 ] as const;
 export type PiReasoningEffort = (typeof PI_REASONING_EFFORTS)[number];
 
+/** Tiers the Cindy runtimes (Claude Code / Codex) accept; Pi additionally accepts `minimal`. */
+export const CINDY_RUNTIME_REASONING_EFFORTS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type CindyRuntimeReasoningEffort = (typeof CINDY_RUNTIME_REASONING_EFFORTS)[number];
+
 /**
  * PI models.json understands these native inference APIs. The
  * provider-level wireProtocol remains the default for an endpoint; piApi is a

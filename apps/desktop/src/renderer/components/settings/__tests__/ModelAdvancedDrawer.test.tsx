@@ -581,7 +581,7 @@ describe('model advanced editor', () => {
     expect((screen.getByRole('checkbox', { name: 'effortLevels.max' }) as HTMLInputElement).checked).toBe(false);
   });
 
-  it('keeps unshown stored Pi tiers when saving a changed declaration', async () => {
+  it('keeps stored Pi tiers when saving a changed declaration', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
       return { ok: true };
@@ -598,8 +598,8 @@ describe('model advanced editor', () => {
       const primary = source.models.pi![0]!;
       render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
-      // `minimal` 不在声明 UI 的可见档位里，改动其它档位不能把它丢掉。
-      expect(screen.queryByRole('checkbox', { name: 'effortLevels.minimal' })).toBeNull();
+      // Pi 行的 minimal 是可见档位，勾选状态与已存声明一致。
+      expect((screen.getByRole('checkbox', { name: 'effortLevels.minimal' }) as HTMLInputElement).checked).toBe(true);
       fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
       fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
@@ -607,7 +607,7 @@ describe('model advanced editor', () => {
       expect(config.runtimes.pi!.models[0]).toMatchObject({
         reasoning: true,
         reasoningEfforts: expect.arrayContaining(['minimal', 'low', 'high', 'max']),
-        // 用户没动默认选择器，隐藏的已存默认也不能被悄悄改成第一个可见档位。
+        // 用户没动默认选择器，已存默认不能被悄悄改成第一个可见档位。
         reasoningDefaultEffort: 'minimal',
       });
     } finally {
@@ -615,7 +615,7 @@ describe('model advanced editor', () => {
     }
   });
 
-  it('keeps an inherited hidden Pi tier when saving a changed declaration', async () => {
+  it('keeps an inherited Pi tier when saving a changed declaration', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
       return { ok: true };
@@ -633,6 +633,8 @@ describe('model advanced editor', () => {
       expect(primary.efforts).toEqual(['minimal', 'low', 'high']);
       render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      // 投影里继承来的 minimal 现在也是可见档位。
+      expect((screen.getByRole('checkbox', { name: 'effortLevels.minimal' }) as HTMLInputElement).checked).toBe(true);
       fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
       fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
@@ -721,7 +723,7 @@ describe('model advanced editor', () => {
     }
   });
 
-  it('lets a hidden-only Pi declaration be cleared explicitly', async () => {
+  it('lets a Pi-only tier be cleared explicitly', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
       return { ok: true };
@@ -739,10 +741,9 @@ describe('model advanced editor', () => {
       render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
       const save = screen.getByRole('button', { name: 'settings.providers.custom.save' });
-      // 只有隐藏档位时可见勾选为空，用户勾选再取消即明确清空声明。
+      // minimal 在 Pi 行是可见档位，直接取消即可明确清空声明。
       expect(save.hasAttribute('disabled')).toBe(true);
-      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.low' }));
-      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.low' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.minimal' }));
       expect(save.hasAttribute('disabled')).toBe(false);
       fireEvent.click(save);
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
@@ -752,6 +753,157 @@ describe('model advanced editor', () => {
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }
+  });
+
+  it('does not let a checkbox default fallback rewrite another engine default', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'], reasoningDefaultEffort: 'low',
+      }] },
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'], reasoningDefaultEffort: 'high',
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const piModel = source.models.pi![0]!;
+      const codexModel = source.models.codex![0]!;
+      render(<ModelAdvancedDrawer provider={source}
+        row={{ id: piModel.id, name: piModel.name, avail: ['pi', 'codex'], byAgent: { pi: piModel, codex: codexModel } }}
+        open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      // 取消 Pi 的默认档位会让选择器自动回退，但这不算用户改默认，Codex 应保留 high。
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.low' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0].reasoningDefaultEffort).toBe('medium');
+      expect(config.runtimes.codex!.models[0].reasoningDefaultEffort).toBe('high');
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
+  it('keeps Save disabled when the tiers are only projected', () => {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private',
+        discoveredMetadata: { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      }] },
+    } }), connected: true } as ProviderView;
+    const primary = source.models.codex![0]!;
+    expect(primary.efforts).toEqual(['low', 'medium', 'high']);
+    render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['codex'], byAgent: { codex: primary } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    // 投影档位只是草稿起点，用户没做任何操作时不应可保存。
+    expect(screen.getByRole('button', { name: 'settings.providers.custom.save' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('does not offer Pi-only minimal on a row without a Pi engine', () => {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private',
+        discoveredMetadata: { efforts: ['minimal', 'low', 'high'], defaultEffort: 'minimal' },
+      }] },
+    } }), connected: true } as ProviderView;
+    const primary = source.models.codex![0]!;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['codex'], byAgent: { codex: primary } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    expect(screen.queryByRole('checkbox', { name: 'effortLevels.minimal' })).toBeNull();
+    // 默认选择器也不能显示一个永远写不进去的档位。
+    expect(screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelReasoningDefault' })
+      .textContent).not.toContain('effortLevels.minimal');
+  });
+
+  it('preserves each engine own tiers when the declaration changes', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+      }] },
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], reasoningDefaultEffort: 'high',
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const piModel = source.models.pi![0]!;
+      const codexModel = source.models.codex![0]!;
+      render(<ModelAdvancedDrawer provider={source}
+        row={{ id: piModel.id, name: piModel.name, avail: ['pi', 'codex'], byAgent: { pi: piModel, codex: codexModel } }}
+        open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0].reasoningEfforts).toEqual(expect.arrayContaining(['low', 'high', 'max']));
+      // Codex 自己独有的 medium/xhigh 不能被主引擎的列表覆盖掉。
+      expect(config.runtimes.codex!.models[0].reasoningEfforts).toEqual(
+        expect.arrayContaining(['low', 'medium', 'high', 'xhigh', 'max']),
+      );
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
+  it('sends one batch edit set to a remote instance that supports it', async () => {
+    const editModels = vi.fn(async (
+      _provider: ProviderView,
+      _edits: ReadonlyArray<{ agent: string; modelId: string; edit: { efforts: string[] } }>,
+    ) => true);
+    const remote = {
+      visibilityVersion: 0,
+      isModelEnabled: () => true,
+      isModelVisibilityCustomized: () => false,
+      setModelVisibilities: vi.fn(),
+      resetModelVisibilities: vi.fn(),
+      setModelDisable: vi.fn(async () => ({ ok: true })),
+      getEffort: () => undefined,
+      setEffort: vi.fn(),
+      editModel: vi.fn(async () => true),
+      editModels,
+      maker: {},
+    } as unknown as ModelSettingsSource;
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['minimal', 'low'], reasoningDefaultEffort: 'minimal',
+      }] },
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+      }] },
+    } }), connected: true } as ProviderView;
+    const piModel = source.models.pi![0]!;
+    const codexModel = source.models.codex![0]!;
+    render(
+      <ModelSettingsSourceContext.Provider value={remote}>
+        <ModelAdvancedDrawer provider={source}
+          row={{ id: piModel.id, name: piModel.name, avail: ['pi', 'codex'], byAgent: { pi: piModel, codex: codexModel } }}
+          open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />
+      </ModelSettingsSourceContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(editModels).toHaveBeenCalledOnce());
+    expect(remote.editModel).not.toHaveBeenCalled();
+    const edits = editModels.mock.calls[0]![1];
+    const byAgent = Object.fromEntries(edits.map((entry) => [entry.agent, entry.edit.efforts]));
+    expect(byAgent.pi).toEqual(expect.arrayContaining(['minimal', 'low', 'max']));
+    expect(byAgent.codex).toEqual(expect.arrayContaining(['low', 'high', 'max']));
+    expect(byAgent.codex).not.toContain('minimal');
   });
 
   it('keeps the effective model default when no explicit default is stored', () => {

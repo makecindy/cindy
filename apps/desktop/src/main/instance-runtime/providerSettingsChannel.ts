@@ -176,7 +176,10 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
         : [],
       visibility,
       efforts: await deps.readEfforts(),
-      supportedOps: [...CLOUD_PROVIDER_SETTINGS_OPS],
+      // Advertise only what this assembly can actually apply.
+      supportedOps: CLOUD_PROVIDER_SETTINGS_OPS.filter(
+        (op) => op !== 'model-edit-batch' || Boolean(deps.editModels),
+      ),
       shareActions: [...CLOUD_PROVIDER_SHARE_ACTIONS],
     };
     if (Buffer.byteLength(JSON.stringify(result)) > CLOUD_PROVIDER_SETTINGS_MAX_BYTES)

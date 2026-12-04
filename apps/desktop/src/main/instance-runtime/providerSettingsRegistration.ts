@@ -1,9 +1,8 @@
 import { statfs } from 'node:fs/promises';
 import { app } from 'electron';
-import { storedCustomProviderId, type AgentKind } from '@cindy/model-providers';
+import { storedCustomProviderId } from '@cindy/model-providers';
 import { resolveProviderLogoKind, type ProviderLogoRouting } from '@cindy/model-providers/branding';
-import { applyCustomModelEdit, type CustomModelEdit } from '../../shared/customModelEdit.js';
-import type { ManagementExecution } from '../host-settings/management.js';
+import { createModelEditCommitter } from './providerSettingsModelEdits.js';
 import * as authManager from '../authManager.js';
 import {
   projectRoutingForDisplay,
@@ -51,36 +50,15 @@ export function registerRemoteDeviceSettings(): () => void {
       return owner ? `${owner.dataOwnerId}:${owner.ownerGeneration}` : null;
     },
   });
-  /**
-   * Read-modify-write once for one or several engine edits. The single-edit and batch
-   * channels share it so a batch save cannot leave engines on different declarations.
-   */
-  const commitModelEdits = async (
-    { providerId, edits }: {
-      providerId: string;
-      edits: ReadonlyArray<{ agent: AgentKind; modelId: string; edit: CustomModelEdit }>;
-    },
-    execution: ManagementExecution,
-  ) => {
-    const config = await getCustomProvider(storedCustomProviderId(providerId));
-    execution.assertCurrent();
-    if (!config) throw new Error('[NOT_FOUND] custom provider is gone');
-    for (const { agent, modelId, edit } of edits) {
-      if (!applyCustomModelEdit(config, agent, modelId, edit))
-        throw new Error('[INVALID_PARAMS] model edit does not apply');
-    }
-    const result = (await callCloudManagement(
-      'maker:provider:custom:update',
-      [config, {}, { source: 'manual-settings' }],
-      execution,
-    )) as { ok?: unknown; confirmationRequired?: unknown } | null;
-    if (result?.ok !== true)
-      throw new Error(
-        result?.confirmationRequired
-          ? '[PRECONDITION_FAILED] the change waits for running tasks; retry later'
-          : '[INTERNAL] the provider was not updated',
-      );
-  };
+  const commitModelEdits = createModelEditCommitter({
+    readConfig: (providerId) => getCustomProvider(storedCustomProviderId(providerId)),
+    updateConfig: (config, execution) =>
+      callCloudManagement(
+        'maker:provider:custom:update',
+        [config, {}, { source: 'manual-settings' }],
+        execution,
+      ) as Promise<{ ok?: unknown; confirmationRequired?: unknown } | null>,
+  });
   setDeviceRemoteSettingsRemoteHandler(createDesktopDeviceRemoteSettingsHandler());
   const stopManagement = startCloudManagementMaintenance();
   setCloudPrivateInvokeHandler(

@@ -100,6 +100,34 @@ describe('applyCustomModelEdit', () => {
     expect(projected.efforts).toEqual([]);
     expect(projected.defaultEffort).toBeNull();
   });
+  it('rejects Pi-only tiers on the Cindy runtimes', () => {
+    const value = config();
+    const codexRuntime = {
+      baseUrl: 'https://gateway.example.invalid/v1',
+      models: [{ id: 'm', name: 'M', api: 'openai-responses' }],
+    };
+    value.runtimes.codex = codexRuntime as never;
+    expect(
+      applyCustomModelEdit(value, 'codex', 'm', {
+        kind: 'reasoning-efforts',
+        efforts: ['minimal'],
+        defaultEffort: 'minimal',
+      }),
+    ).toBe(false);
+    expect((codexRuntime.models[0] as { reasoning?: boolean }).reasoning).toBeUndefined();
+    expect(
+      applyCustomModelEdit(value, 'pi', 'm', {
+        kind: 'reasoning-efforts',
+        efforts: ['minimal'],
+        defaultEffort: 'minimal',
+      }),
+    ).toBe(true);
+    expect(value.runtimes.pi!.models[0]).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: ['minimal'],
+      reasoningDefaultEffort: 'minimal',
+    });
+  });
   it('changes nothing for a missing model or an unknown API', () => {
     const value = config();
     const before = JSON.stringify(value);

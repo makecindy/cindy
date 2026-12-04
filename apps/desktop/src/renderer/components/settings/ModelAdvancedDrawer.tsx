@@ -73,6 +73,7 @@ import { useModelSettingsSource } from './modelSettingsSource';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 
 import {
+  CINDY_RUNTIME_REASONING_EFFORTS,
   classifyVisionCapability,
   clampEffortToSupported,
   EFFORT_VALUES,
@@ -115,10 +116,10 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
 const EFFORT_ORDER = EFFORT_VALUES;
 
 /**
- * 自定义模型可声明的档位。只列三个引擎都接受的规范档位；minimal / ultra 的
- * 引擎差异留给目录自动能力，不写进用户声明，避免同一个模型换引擎后档位失效。
+ * 三个 Cindy 引擎都接受的规范档位。Pi 额外支持 minimal，但只在该模型行有 Pi 引擎时
+ * 才作为可勾选档位出现，写回时也只会发给 Pi（ultra 不属于自定义模型的声明范围）。
  */
-const DECLARABLE_EFFORTS: readonly PiReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+const DECLARABLE_EFFORTS: readonly PiReasoningEffort[] = CINDY_RUNTIME_REASONING_EFFORTS;
 
 /**
  * K / M 缩写在真实数据里是**歧义的**:contextWindow 同时存在 1,000,000、1,050,000、
@@ -348,17 +349,15 @@ export function ModelAdvancedDrawer({
    * 写回 provider runtime 配置；全部不勾选 = 不向该模型发送推理强度。
    */
   const explicitReasoning = primaryModel?.userModelConfig?.reasoning === true;
-  // Pi-only tiers (minimal) have no checkbox, but they can still be part of the effective
-  // declaration from the stored config or a projection. Keep them on save, and offer them
-  // as a default choice so the selector shows the value that will actually be written.
-  const hiddenReasoningEfforts = useMemo<PiReasoningEffort[]>(() => {
-    return [...new Set([
-      ...(primaryModel?.userModelConfig?.reasoningEfforts ?? []),
-      ...(primaryModel?.efforts ?? []),
-    ])].filter((effort): effort is PiReasoningEffort =>
-      PI_REASONING_EFFORTS.includes(effort as PiReasoningEffort)
-      && !DECLARABLE_EFFORTS.includes(effort as PiReasoningEffort));
-  }, [primaryModel]);
+  /**
+   * Pi accepts `minimal`; the Cindy runtimes reject it. Offer it only when the row has a
+   * Pi engine, so the user can declare and remove it like any other tier. Writes still
+   * filter it per engine.
+   */
+  const declarableReasoningEfforts = useMemo<readonly PiReasoningEffort[]>(
+    () => (chatAgents.includes('pi') ? ['minimal', ...DECLARABLE_EFFORTS] : DECLARABLE_EFFORTS),
+    [chatAgents],
+  );
   const declaredReasoningEfforts = useMemo<PiReasoningEffort[]>(() => {
     // 显式开启推理但没存列表时，目录/接口/发现的投影档位仍应作为草稿起点；
     // 否则界面显示全未勾选，勾一个再保存会把继承来的整组档位和默认值替换掉。
@@ -367,15 +366,14 @@ export function ModelAdvancedDrawer({
       : primaryModel?.userModelConfig?.reasoning === false
         ? []
         : primaryModel?.efforts;
-    return DECLARABLE_EFFORTS.filter((effort) => configured?.includes(effort));
-  }, [explicitReasoning, primaryModel]);
+    return declarableReasoningEfforts.filter((effort) => configured?.includes(effort));
+  }, [explicitReasoning, primaryModel, declarableReasoningEfforts]);
   const declaredReasoningDefaultCandidate = explicitReasoning
     ? (primaryModel?.userModelConfig?.reasoningDefaultEffort ?? primaryModel?.defaultEffort)
     : primaryModel?.defaultEffort;
   const declaredReasoningDefault =
     declaredReasoningDefaultCandidate
-      && (DECLARABLE_EFFORTS.includes(declaredReasoningDefaultCandidate as PiReasoningEffort)
-        || hiddenReasoningEfforts.includes(declaredReasoningDefaultCandidate as PiReasoningEffort))
+      && declaredReasoningEfforts.includes(declaredReasoningDefaultCandidate as PiReasoningEffort)
       ? declaredReasoningDefaultCandidate as PiReasoningEffort
       : undefined;
   const [reasoningDraft, setReasoningDraft] = useState<PiReasoningEffort[]>([]);
@@ -387,68 +385,74 @@ export function ModelAdvancedDrawer({
    * never be saved, and a later refresh would repopulate the tiers.
    */
   const [reasoningTouched, setReasoningTouched] = useState(false);
+  /**
+   * Whether the user operated the default selector itself. Checkbox edits can also move
+   * the default by fallback, and that must not count as choosing a new default for the
+   * other engines on the row.
+   */
+  const [reasoningDefaultTouched, setReasoningDefaultTouched] = useState(false);
   const [reasoningSaving, setReasoningSaving] = useState(false);
   const declaredReasoningKey = declaredReasoningEfforts.join(',');
-  const hiddenReasoningKey = hiddenReasoningEfforts.join(',');
   const initialReasoningDefault = declaredReasoningDefault
-    && (declaredReasoningEfforts.includes(declaredReasoningDefault) || hiddenReasoningEfforts.includes(declaredReasoningDefault))
+    && declaredReasoningEfforts.includes(declaredReasoningDefault)
     ? declaredReasoningDefault
-    : declaredReasoningEfforts[0] ?? hiddenReasoningEfforts[0] ?? null;
+    : declaredReasoningEfforts[0] ?? null;
   useEffect(() => {
     if (!open) return;
     setReasoningDraft([...declaredReasoningEfforts]);
     setReasoningDefault(initialReasoningDefault);
     setReasoningTouched(false);
-  }, [open, primaryModel?.id, declaredReasoningKey, hiddenReasoningKey, initialReasoningDefault]);
+    setReasoningDefaultTouched(false);
+  }, [open, primaryModel?.id, declaredReasoningKey, initialReasoningDefault]);
   const toggleReasoningEffort = (effort: PiReasoningEffort, enabled: boolean) => {
-    const next = DECLARABLE_EFFORTS.filter((value) =>
+    const next = declarableReasoningEfforts.filter((value) =>
       value === effort ? enabled : reasoningDraft.includes(value));
     setReasoningDraft([...next]);
-    // A hidden default stays valid while its tier is still preserved on save.
     setReasoningDefault((previous) =>
-      previous && (next.includes(previous) || hiddenReasoningEfforts.includes(previous))
-        ? previous
-        : next[0] ?? hiddenReasoningEfforts[0] ?? null);
+      previous && next.includes(previous) ? previous : next[0] ?? null);
     setReasoningTouched(true);
   };
-  const reasoningChoices = [...new Set([...reasoningDraft, ...hiddenReasoningEfforts])];
   const savedReasoningDefault = initialReasoningDefault;
+  /**
+   * Only real edits count: projected/inherited tiers seed the draft but are not an
+   * unsaved change, and an explicit on-then-off action is the only way to declare "none"
+   * when no tier is projected or stored.
+   */
   const reasoningDirty =
     reasoningDraft.join(',') !== declaredReasoningEfforts.join(',') ||
     reasoningDefault !== savedReasoningDefault ||
-    (!explicitReasoning && reasoningDraft.length > 0) ||
-    // No visible tier is projected or stored (hidden-only declarations included): an
-    // explicit on-then-off action makes the empty declaration ("do not send an effort")
-    // dirty enough to save, even for an already-enabled reasoning declaration.
     (reasoningTouched && declaredReasoningEfforts.length === 0 && reasoningDraft.length === 0);
   const saveReasoningEfforts = async () => {
     if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
       || configSaveInFlightRef.current) return;
-    // Hidden Pi-only tiers survive unless the user clears every visible tier ("send none").
     const clearingAll = reasoningTouched && reasoningDraft.length === 0;
-    const hiddenEfforts = clearingAll ? [] : hiddenReasoningEfforts;
-    const efforts = [...new Set([...reasoningDraft, ...hiddenEfforts])];
-    const defaultEffort = reasoningDefault && efforts.includes(reasoningDefault)
-      ? reasoningDefault
-      : efforts[0] ?? null;
+    // Do not rewrite another engine's own tier list from the primary engine's draft:
+    // apply only the tiers this save added or removed to each engine's effective list.
+    const added = reasoningDraft.filter((effort) => !declaredReasoningEfforts.includes(effort));
+    const removed = new Set(declaredReasoningEfforts.filter((effort) => !reasoningDraft.includes(effort)));
     // The default selector is shared, so a tier-only edit must not rewrite another
     // engine's own stored default (Pi minimal vs. Codex high, for example).
-    const defaultWasEdited = reasoningDefault !== initialReasoningDefault;
-    // Pi-only tiers are invalid on the Cindy runtimes: the main-process validator rejects
-    // the whole config, so keep them out of the edits sent to those engines.
+    const defaultWasEdited = reasoningDefaultTouched;
     const edits = chatAgents.flatMap((agent) => {
       const model = row.byAgent[agent];
       if (!model) return [];
-      const agentEfforts = agent === 'pi'
-        ? efforts
-        : efforts.filter((effort) => DECLARABLE_EFFORTS.includes(effort));
+      const validForAgent = (effort: PiReasoningEffort) =>
+        agent === 'pi' || DECLARABLE_EFFORTS.includes(effort);
+      const agentBaseline = (model.efforts ?? []).filter((effort): effort is PiReasoningEffort =>
+        PI_REASONING_EFFORTS.includes(effort as PiReasoningEffort));
+      const agentEfforts = clearingAll
+        ? []
+        : [...new Set([
+            ...agentBaseline.filter((effort) => !removed.has(effort)),
+            ...added,
+          ])].filter(validForAgent);
       const agentSavedDefault = model.userModelConfig?.reasoningDefaultEffort ?? model.defaultEffort;
       const agentDefault = !defaultWasEdited
         && agentSavedDefault
         && agentEfforts.includes(agentSavedDefault as PiReasoningEffort)
         ? agentSavedDefault as PiReasoningEffort
-        : defaultEffort && agentEfforts.includes(defaultEffort)
-          ? defaultEffort
+        : reasoningDefault && agentEfforts.includes(reasoningDefault)
+          ? reasoningDefault
           : agentEfforts[0] ?? null;
       return [{
         agent,
@@ -456,6 +460,9 @@ export function ModelAdvancedDrawer({
         edit: { kind: 'reasoning-efforts' as const, efforts: agentEfforts, defaultEffort: agentDefault },
       }];
     });
+    // A row with no selectable engine has nothing to write (the batch schema also
+    // requires at least one edit).
+    if (!edits.length) return;
     configSaveInFlightRef.current = true;
     setConfigSaving(true);
     setReasoningSaving(true);
@@ -476,6 +483,7 @@ export function ModelAdvancedDrawer({
       // The declaration is now stored (including an explicit empty one), so the empty
       // draft no longer represents an unsaved change.
       setReasoningTouched(false);
+      setReasoningDefaultTouched(false);
     } catch {
       toast.error(t('settings.providers.custom.toast.saveFailed'));
     } finally {
@@ -1451,7 +1459,7 @@ export function ModelAdvancedDrawer({
                       title={t('settings.providers.custom.fields.modelReasoningEfforts')}
                     >
                       <div className="flex flex-col gap-1">
-                        {DECLARABLE_EFFORTS.map((effort) => (
+                        {declarableReasoningEfforts.map((effort) => (
                           <Row key={effort} label={t(`effortLevels.${effort}`)}>
                             <Checkbox
                               data-settings-search-action="Declare whether the custom model supports this reasoning level"
@@ -1469,9 +1477,12 @@ export function ModelAdvancedDrawer({
                             size="compact"
                             width="sm"
                             value={reasoningDefault ?? ''}
-                            disabled={configSaving || !reasoningChoices.length || paymentRequired || !selectionAvailable}
-                            onValueChange={(value) => setReasoningDefault(value as PiReasoningEffort)}
-                            options={reasoningChoices.map((effort) => ({
+                            disabled={configSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
+                            onValueChange={(value) => {
+                              setReasoningDefault(value as PiReasoningEffort);
+                              setReasoningDefaultTouched(true);
+                            }}
+                            options={reasoningDraft.map((effort) => ({
                               value: effort,
                               label: t(`effortLevels.${effort}`),
                             }))}
@@ -1487,7 +1498,7 @@ export function ModelAdvancedDrawer({
                             size="sm"
                             compact
                             loading={reasoningSaving}
-                            disabled={!reasoningDirty || paymentRequired || !selectionAvailable}
+                            disabled={!reasoningDirty || configSaving || paymentRequired || !selectionAvailable}
                             onClick={() => void saveReasoningEfforts()}
                           >
                             {t('settings.providers.custom.save')}

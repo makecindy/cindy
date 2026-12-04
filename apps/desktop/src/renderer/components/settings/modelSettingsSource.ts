@@ -35,7 +35,8 @@ export interface ModelSettingsSource {
   /**
    * Applies several engine edits from one save as a single config write, so a later
    * failure cannot leave the engines with different declarations. Absent on devices
-   * that predate the batch channel; callers then fall back to `editModel` per engine.
+   * that predate the batch channel and the `reasoning-efforts` variant; a caller that
+   * needs that variant must hide its control rather than send it through `editModel`.
    */
   editModels?(
     provider: ProviderView,

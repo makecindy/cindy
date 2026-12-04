@@ -32,6 +32,7 @@ import type {
   ProviderRuntimeModelConfig,
 } from '@cindy/model-providers';
 import {
+  CINDY_RUNTIME_REASONING_EFFORTS,
   effectivePiWireProtocol,
   findReservedOAuthExtraParam,
   isLoopbackProviderUrl,
@@ -84,7 +85,6 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
-const CINDY_RUNTIME_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 function isPiReasoningEffort(value: unknown): value is PiReasoningEffort {
   return typeof value === 'string' && (PI_REASONING_EFFORTS as readonly string[]).includes(value);
