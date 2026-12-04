@@ -213,6 +213,17 @@
     "fromWorkerNamed": "Message from Worker “{{role}}”",
     "fromWorker": "Message from Worker",
     "fromWorkerBatch": "System report: {{count}} Worker results",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker reports",
+      "task": "Another task",
+      "autoDone": "Sent back automatically when the Worker finished",
+      "autoFailed": "Worker stopped with an error · sent back automatically",
+      "openTask": "Open task",
+      "expand": "Show full message",
+      "collapse": "Collapse"
+    },
     "emptyMessageBody": "(Empty message)"
   },
   "contextSheet": {

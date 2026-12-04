@@ -119,6 +119,7 @@ interface Projection {
   durationMs?: number;
   startedAtMs?: number;
   streaming?: boolean;
+  openTail?: number;
   children?: Projection[];
   ids?: string[];
 }
@@ -131,6 +132,7 @@ function desktopProjection(items: readonly RenderItem[]): Projection[] {
         durationMs: item.durationMs,
         startedAtMs: item.startedAtMs,
         streaming: item.isStreaming,
+        openTail: item.openTail,
         children: desktopProjection(item.children),
       };
     if (item.type === 'tool_segment') return { ids: item.toolCalls.map((call) => call.clientId) };
@@ -148,6 +150,7 @@ function sharedProjection(items: readonly MessageRenderItem[]): Projection[] {
         durationMs: item.durationMs,
         startedAtMs: item.startedAtMs,
         streaming: item.isStreaming,
+        openTail: item.openTail,
         children: sharedProjection(item.children),
       };
     if (item.type === 'tool_group') return { ids: item.tools.map((call) => call.source.clientId!) };
@@ -242,10 +245,14 @@ const cases: Array<{ name: string; events: Event[]; streaming?: boolean; expecte
     ],
   },
   {
-    name: 'active text closes a group and only the trailing activity stays live',
+    // P4-2: finished phases fold while the turn runs; the narration and group it is on stay open.
+    name: 'a running turn folds finished phases and keeps the current narration and group open',
     streaming: true,
     events: [user(), thinking('think', 1, 2), answer('progress', 3), tool('read', 4, 5)],
-    expected: [['u'], ['work-think', [['think']]], ['progress'], ['work-read', [['read']]]],
+    expected: [
+      ['u'],
+      ['work-summary-think', [['work-think', [['think']]], ['progress'], ['work-read', [['read']]]]],
+    ],
   },
   {
     name: 'compact closes the preceding live activity',
@@ -308,9 +315,13 @@ const cases: Array<{ name: string; events: Event[]; streaming?: boolean; expecte
     expected: [['u'], ['work-read', [['read']]], ['report'], ['work-next', [['next']]], ['final']],
   },
   {
-    name: 'legacy text followed by more work remains a visible boundary',
+    // P4-2: a turn that stopped without an answer keeps the same fold, with its last phase open.
+    name: 'a turn that stopped without an answer folds earlier phases',
     events: [user(), tool('read', 1, 2), answer('progress', 3), thinking('next', 4)],
-    expected: [['u'], ['work-read', [['read']]], ['progress'], ['work-next', [['next']]]],
+    expected: [
+      ['u'],
+      ['work-summary-read', [['work-read', [['read']]], ['progress'], ['work-next', [['next']]]]],
+    ],
   },
   {
     name: 'delivery prose remains visible before cleanup work',

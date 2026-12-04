@@ -2560,6 +2560,7 @@ interface ElectronAPI {
   getCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisSummary | null>;
   prepareCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisEvidence | null>;
   dismissCrashDiagnosis: () => Promise<void>;
+  consumeStartupResumeInterruptedTasks: () => Promise<boolean>;
   getLogUploadSettings: () => Promise<LogUploadSettingsPayload>;
   setLogUploadCrashAuto: (enabled: boolean) => Promise<LogUploadSettingsPayload>;
   /** 恢复默认:删掉 override,重新跟随当前版本默认的“已有 Git 项目”模式。 */
@@ -7924,6 +7925,11 @@ interface ElectronAPI {
         includeTasks?: boolean;
         forceRefresh?: boolean;
       }) => Promise<import('../main/usage/usageHistory').UsageHistoryPayload>;
+      /** 本机订阅套餐容量估算（只读、非敏感）。 */
+      getSubscriptionCapacity?: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }) => Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]>;
       onTodaySpendChanged: (
         cb: (p: {
           day: string;

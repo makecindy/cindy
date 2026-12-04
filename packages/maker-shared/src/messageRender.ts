@@ -1,8 +1,8 @@
 import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
-import { groupWorkRuns } from './workRunGrouping.js';
+import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { isAnsweredAsyncQuestionClientId } from './interaction.js';
-export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkRunGroupingAdapter } from './workRunGrouping.js';
+export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
@@ -228,6 +228,12 @@ export interface MessageRenderWorkGroupItem<
   isStreaming?: boolean;
   /** Epoch milliseconds of the first real activity, for a live elapsed timer. */
   startedAtMs?: number;
+  /**
+   * Present only on the summary of a turn that has no final answer yet (running or stopped):
+   * how many trailing children stay visible while the summary is closed — the current
+   * narration and the group it runs (or stopped) in.
+   */
+  openTail?: number;
 }
 
 export type MessageRenderItem<
@@ -1587,6 +1593,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       userBoundaryEnd: (item, previousEnd) => maxTimestamp(previousEnd, itemEndTimestamp(item)),
       createGroup: createWorkGroup,
       createCompletedGroup: createCompletedWorkGroup,
+      createProcessFold: createProcessWorkFold,
       activeStandalone: (item, isStreaming) => item.type === 'todo' ? { ...item, isStreaming } : item,
     },
   );
@@ -1827,6 +1834,30 @@ function createCompletedWorkGroup<TMessage extends MessageRenderNormalizedMessag
     key: `work-summary-${workChildKey(firstActivity ?? run[0])}`,
     children,
     isStreaming: false,
+  };
+}
+
+/**
+ * Summary of a turn without a final answer: its children are the activity groups already built
+ * plus the narration between them. Same key as the completed summary, so the remembered
+ * expansion carries over when the turn finishes.
+ */
+function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
+  children: MessageRenderItem<TMessage>[],
+  nextItem: MessageRenderItem<TMessage> | undefined,
+  previousBoundaryMs: number | null,
+  state: WorkProcessFoldState,
+): MessageRenderWorkGroupItem<TMessage> {
+  const groupChildren = children as MessageRenderWorkChildItem<TMessage>[];
+  const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
+  const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  return {
+    ...outer,
+    key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
   };
 }
 

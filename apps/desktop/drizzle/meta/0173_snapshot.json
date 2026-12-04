@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cb7bfd9-3d4c-4beb-81c5-e4dbb6850d88",
+  "id": "4345059d-3158-434e-a2f7-2319b1ac1b61",
   "prevId": "64a89a09-ace4-4716-8a7c-3f340070b245",
   "tables": {
     "account_usage_snapshots": {
@@ -5455,13 +5455,6 @@
           "autoincrement": false,
           "default": false
         },
-        "notify_cindy": {
-          "name": "notify_cindy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -6373,6 +6366,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'desktop'"
+        },
+        "im_channel": {
+          "name": "im_channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "side_chat_promoted": {
           "name": "side_chat_promoted",

@@ -335,7 +335,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0170_subagent_transcript_entries.sql',
         '0171_session_title_source.sql',
         '0172_goal_network_recovery_budget.sql',
-        '0173_schedule_notify_cindy.sql',
+        '0173_session_im_channel.sql',
+        '0174_schedule_notify_cindy.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -570,7 +571,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -750,7 +751,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1268,10 +1269,11 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
+      expect(columnNames(db, 'sessions')).toContain('im_channel');
       expect(columnNames(db, 'schedules')).toContain('notify_cindy');
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
@@ -1336,6 +1338,87 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
+  // Migration tier: replays 0173_session_im_channel.sql + companion backfill on a 0171 database, after the main-branch 0172 migration.
+  // Verifies existing official Slack (desktop + first user message hookSource.im) and IM plugin
+  // tasks (relay.platform / imProject) are backfilled into sessions.im_channel, while desktop
+  // takeovers and deleted tombstones remain untouched, and replaying is idempotent.
+  it('backfills sessions.im_channel in migration 0173 without misclassifying desktop takeovers or tombstones', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`
+        CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL DEFAULT 'desktop',
+          status TEXT NOT NULL DEFAULT 'active'
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          agent_meta TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE plugin_task_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      const insertSession = db.prepare('INSERT INTO sessions (id, source, status) VALUES (?, ?, ?)');
+      const insertMsg = db.prepare('INSERT INTO messages (id, session_id, role, agent_meta, created_at) VALUES (?, ?, ?, ?, ?)');
+      const insertReceipt = db.prepare('INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)');
+
+      insertSession.run('slack-active', 'desktop', 'active');
+      insertMsg.run('m1', 'slack-active', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      insertSession.run('plugin-wechat', 'plugin', 'archived');
+      insertReceipt.run('plugin-wechat', 'create', JSON.stringify({ imProject: 'chat' }));
+      insertMsg.run('m2', 'plugin-wechat', 'user', JSON.stringify({ sourcePlugin: { relay: { platform: 'wechat' } } }), 10);
+
+      insertSession.run('plugin-improject', 'plugin', 'active');
+      insertReceipt.run('plugin-improject', 'create', JSON.stringify({ imProject: '/repo' }));
+
+      insertSession.run('desktop-takeover', 'desktop', 'active');
+      insertMsg.run('m3', 'desktop-takeover', 'user', null, 10);
+      insertMsg.run('m4', 'desktop-takeover', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
+
+      insertSession.run('deleted-slack', 'desktop', 'deleted');
+      insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174]);
+      expect(columnNames(db, 'sessions')).toContain('im_channel');
+
+      const readChannels = () =>
+        Object.fromEntries(
+          (db.prepare('SELECT id, im_channel FROM sessions ORDER BY id').all() as Array<{ id: string; im_channel: string | null }>)
+            .map((r) => [r.id, r.im_channel]),
+        );
+
+      expect(readChannels()).toEqual({
+        'deleted-slack': null,
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-active': 'slack',
+      });
+
+      // Idempotent replay after already at HEAD
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      expect(readChannels()).toEqual({
+        'deleted-slack': null,
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-active': 'slack',
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
   it.each([false, true])('adds nullable schedules.notify_cindy idempotently without modifying existing rows (present=%s)', (alreadyPresent) => {
     const { db, cleanup } = createTempDb();
     try {
@@ -1345,8 +1428,8 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE schedules (id TEXT PRIMARY KEY, notify_desktop INTEGER NOT NULL DEFAULT 1${alreadyPresent ? ', notify_cindy TEXT' : ''});
         INSERT INTO schedules VALUES ('legacy-1', 1${alreadyPresent ? ", 'off'" : ''}), ('legacy-2', 0${alreadyPresent ? ', NULL' : ''});
       `);
-      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 172 });
-      expect(replay.applied.map((m) => m.fileName)).toEqual(['0173_schedule_notify_cindy.sql']);
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 173 });
+      expect(replay.applied.map((m) => m.fileName)).toEqual(['0174_schedule_notify_cindy.sql']);
       expect(columnNames(db, 'schedules')).toContain('notify_cindy');
       expect(db.prepare('SELECT id, notify_desktop, notify_cindy FROM schedules ORDER BY id').all()).toEqual([
         { id: 'legacy-1', notify_desktop: 1, notify_cindy: alreadyPresent ? 'off' : null },

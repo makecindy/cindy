@@ -100,6 +100,9 @@ const h = vi.hoisted(() => {
     setSessionSourceInDb: vi.fn(async (id: string, source: string) => {
       calls.push(`sourceDb:${id}:${source}`);
     }),
+    setSessionImChannelInDb: vi.fn(async (id: string, imChannel: string) => {
+      calls.push(`imChannelDb:${id}:${imChannel}`);
+    }),
     setSessionProvider: vi.fn(),
     hydrateSessionProvider: vi.fn(),
     createSessionRow: vi.fn(async () => undefined),
@@ -249,6 +252,7 @@ vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   setSessionProviderIdInDb: h.setSessionProviderIdInDb,
   setSessionSourceInDb: h.setSessionSourceInDb,
+  setSessionImChannelInDb: h.setSessionImChannelInDb,
   setWorktreePathInDb: vi.fn(async () => undefined),
   touchUserSendInDb: h.touchUserSendInDb,
 }));
@@ -1654,6 +1658,57 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       rawChannelText: 'hello',
     });
     expect(h.setSessionSourceInDb).toHaveBeenCalledWith('sess-new', dbSource);
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
+  });
+
+  // Unit tier: createMakerHookSessionRunner().run() persists sessions.im_channel='slack' for
+  // new official Slack sessions (whose sessions.source remains 'desktop') so DB slimming cannot
+  // drop their IM classification, while desktop takeovers (isNew: false) must not be stamped.
+  it('官方 Slack 新会话落库 im_channel，但不覆盖已有桌面任务的接管会话', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const created = await runner.run(
+      baseReq({
+        source: { im: 'slack', channelName: 'Eng', userText: 'hello' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000100',
+        },
+      }),
+    );
+    expect(created.status).toBe('ok');
+    expect(h.setSessionSourceInDb).not.toHaveBeenCalled();
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const createOnly = await runner.run(
+      baseReq({
+        createOnly: true,
+        source: { im: 'slack', channelName: 'Eng', userText: '' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000200',
+        },
+      }),
+    );
+    expect(createOnly.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const takeover = await runner.run(
+      baseReq({
+        isNew: false,
+        source: { im: 'slack', channelName: 'Eng', userText: 'continue' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000300',
+        },
+      }),
+    );
+    expect(takeover.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
   });
 
   it.each([

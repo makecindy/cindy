@@ -11,6 +11,7 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
  */
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
+import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
 import { getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
@@ -146,6 +147,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  imChannel?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -289,6 +291,8 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
     ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
   const pluginSession = parsePluginSessionSource(pageMetadata);
+  const source = row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source);
+  const imChannel = getImSidebarSessionChannel({ source, imChannel: row.imChannel, companion: row.companion });
   const base: Session = {
     id: row.id,
     ...(pluginSession ? { pluginSession } : {}),
@@ -327,7 +331,8 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     userSendAt: msToIso(row.userSendAt),
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
-    source: row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source),
+    source,
+    ...(imChannel ? { imChannel } : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,
