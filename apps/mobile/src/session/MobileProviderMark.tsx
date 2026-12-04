@@ -47,13 +47,31 @@ const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZ
 const XD_INSET = { x: (MARK_SIZE - XD_WIDTH) / 2, y: (MARK_SIZE - XD_WIDTH * XD_ASPECT) / 2 };
 const MONOGRAM_INSET = { x: 0, y: 0 };
 
-/** 智能路由角标使用桌面 RouteSourceMark 的 Lucide Sparkle 路径。 */
+/**
+ * 智能路由角标：细线空心四角星(Lucide Sparkle 的主星)，右侧带两颗细小星。几何移植自桌面
+ * RouteSourceMark 在 13px 图标上的角标，两端同值。不画实心星：Google Gemini 的品牌图形本身是
+ * 一颗实心四角星，实心角标叠在旁边像第二个 Gemini。
+ */
 const ROUTED_BADGE_SIZE = 9;
+/** 24 单位画布里 1pt 的长度：线宽与小星位置按屏幕 pt 定，再换算进画布。 */
+const ROUTED_BADGE_UNIT = 24 / ROUTED_BADGE_SIZE;
 const ROUTED_BADGE_PATH =
   'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
   + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
   + 'L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964'
   + 'L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z';
+/** 右上、右下各一颗「+」小星，都落在角标自己的方框里：中心到角标右缘、到上(下)缘的距离与臂长，pt。 */
+const ROUTED_BADGE_SPARKS = [
+  { inset: 1.25, edge: 1.75, arm: 1.25, fromBottom: false },
+  { inset: 1.25, edge: 2.25, arm: 0.75, fromBottom: true },
+];
+const ROUTED_BADGE_SPARKS_PATH = ROUTED_BADGE_SPARKS.map(({ inset, edge, arm, fromBottom }) => {
+  const at = (value: number) => Math.round(value * 1000) / 1000;
+  const cx = 24 - inset * ROUTED_BADGE_UNIT;
+  const cy = fromBottom ? 24 - edge * ROUTED_BADGE_UNIT : edge * ROUTED_BADGE_UNIT;
+  const reach = arm * ROUTED_BADGE_UNIT;
+  return `M${at(cx)} ${at(cy - reach)}V${at(cy + reach)}M${at(cx - reach)} ${at(cy)}H${at(cx + reach)}`;
+}).join('');
 
 /** routed → 叠智能路由角标；remote → 叠远程标记(右上角波纹 + 点)；两者互斥，图形本身大小与位置不变。 */
 function withRemote(
@@ -76,18 +94,24 @@ function withRemote(
           style={{
             position: 'absolute',
             right: Math.max(-4, inset.x - 5),
-            top: Math.max(-3, inset.y - 4),
+            top: Math.max(-4, inset.y - 5),
           }}
         >
           <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
-            {/* 描边随 24 单位画布缩放，与桌面实心四角星的几何一致。 */}
+            {/* 线宽是角标自己的图形几何(主星 0.6pt、小星 0.5pt，与桌面同值)，不是阶梯图标描边。 */}
             <Path
               d={ROUTED_BADGE_PATH}
-              fill={color}
+              fill="none"
               stroke={color}
               strokeLinecap="round"
               strokeLinejoin="round"
-              strokeWidth={0.6}
+              strokeWidth={0.6 * ROUTED_BADGE_UNIT}
+            />
+            <Path
+              d={ROUTED_BADGE_SPARKS_PATH}
+              fill="none"
+              stroke={color}
+              strokeWidth={0.5 * ROUTED_BADGE_UNIT}
             />
           </Svg>
         </View>
