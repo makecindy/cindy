@@ -77,8 +77,9 @@ async function collectUnitCandidates(
   item: GhostManualItem,
   unitRoot: string,
   realUnitRoot: string,
+  visitFile?: (logicalPath: string, content: string) => void,
 ): Promise<
-  { status: 'ok' | 'missing'; manual: CindyGhostManualIndexItem[] } | { status: 'unavailable' }
+  { status: 'ok' | 'missing'; manual: CindyGhostManualIndexItem[]; truncated: boolean } | { status: 'unavailable' }
 > {
   const candidates: CindyGhostManualIndexItem[] = [];
   let scannedEntries = 0;
@@ -137,6 +138,10 @@ async function collectUnitCandidates(
       if (logicalPath === null) return 'unavailable';
       const read = await readManualFile(absolutePath, realUnitRoot);
       if (!read.ok) return 'unavailable';
+      if (visitFile) {
+        visitFile(logicalPath, read.content);
+        continue;
+      }
       if (
         !addCandidate({
           name: logicalPath,
@@ -168,7 +173,18 @@ async function collectUnitCandidates(
       candidates.pop();
     }
   }
-  return { status: sawMissing ? 'missing' : 'ok', manual: candidates };
+  return { status: sawMissing ? 'missing' : 'ok', manual: candidates, truncated };
+}
+
+export async function visitInstalledManualUnit(
+  ghost: InstalledGhost,
+  item: GhostManualItem,
+  visitFile: (logicalPath: string, content: string) => void,
+): Promise<boolean> {
+  const entry = await resolveManualEntry(ghost, item);
+  if (!entry.ok) return false;
+  const result = await collectUnitCandidates(item, entry.unitRoot, entry.realUnitRoot, visitFile);
+  return result.status === 'ok' && !result.truncated;
 }
 
 async function resolveUnitRoot(
