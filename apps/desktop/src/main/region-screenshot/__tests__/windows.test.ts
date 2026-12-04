@@ -1293,13 +1293,15 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // Codex P1 on #14401: if the selected X11 client disappears before the first
-  // automatic frame, the first-frame input-owner lookup returns another snapshotted
-  // client; it must not rebind the session and inject wheel events there.
-  // Gap: the Linux test above only covers the owner staying the same.
-  // Minimal failing input: scrollTarget returns handle 600 while handle 500 was selected.
+  // Review on #14401: X11 must bind the real input owner when scroll capture starts.
+  // The rectangle lookup can name a front window whose input shape has a hole over
+  // the selection; the owner behind it is the real target (P2). The lookup must
+  // happen at startLive, not on the first automatic frame, so a window closing in
+  // between cannot rebind wheel input to another app (P1).
+  // Gap: the Linux test above only covers a single window whose rect and owner agree.
+  // Minimal failing input: front rect covers the center, scrollTarget returns back.
   // Tier: unit.
-  it('stops Linux X11 auto scroll instead of rebinding to a different input owner', async () => {
+  it('binds the Linux X11 input owner at scroll start, through input-shape holes', async () => {
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     const display = {
       id: 13,
@@ -1308,10 +1310,10 @@ describe('screenshot window lifecycle', () => {
       scaleFactor: 1,
     } as unknown as Electron.Display;
     mocks.screen.getAllDisplays.mockReturnValue([display]);
-    const selectedWindow = { handle: 500, pid: 1234, rect: [100, 50, 300, 250] as [number, number, number, number] };
-    const otherWindow = { handle: 600, pid: 4321, rect: [0, 0, 800, 600] as [number, number, number, number] };
+    const frontWindow = { handle: 600, pid: 4321, rect: [100, 50, 300, 250] as [number, number, number, number] };
+    const backWindow = { handle: 500, pid: 1234, rect: [0, 0, 800, 600] as [number, number, number, number] };
     const helper = {
-      scrollTarget: vi.fn(async () => otherWindow),
+      scrollTarget: vi.fn(async () => backWindow),
       scroll: vi.fn(async () => true),
       dispose: vi.fn(),
     } as unknown as SnapshotHelper;
@@ -1333,18 +1335,19 @@ describe('screenshot window lifecycle', () => {
         pool,
         captures: [{ display, image: bigImage }],
         helper,
-        windows: [selectedWindow, otherWindow],
+        windows: [frontWindow, backWindow],
         lastRegions: new Map(),
         onClosed: vi.fn(),
         onResult: vi.fn(),
       });
       await session.open();
       expect(session.startLive(contents, contents.mainFrame, session.token, 'scroll', { x: 100, y: 50, width: 200, height: 200 })).not.toBeNull();
+      expect(helper.scrollTarget).toHaveBeenCalledTimes(1);
       expect(session.autoScroll(contents, contents.mainFrame, session.token, true)).toBe(true);
       const frame = await session.liveFrame(contents, contents.mainFrame, session.token, false);
       expect(helper.scrollTarget).toHaveBeenCalledTimes(1);
-      expect(helper.scroll).not.toHaveBeenCalled();
-      expect(frame?.autoScrolling).toBe(false);
+      expect(helper.scroll).toHaveBeenCalledWith(backWindow, 200, 150, -40, [999]);
+      expect(frame?.autoScrolling).toBe(true);
       session.close();
     } finally {
       vi.unstubAllGlobals();

@@ -698,6 +698,12 @@ typedef enum {
  * Unlike snap-candidate enumeration, this NEVER ignores Dock windows, override-redirect
  * popups/menus, or InputOnly blockers — it skips ONLY excluded overlay XIDs (and a
  * reparenting WM frame wrapping an excluded overlay) plus click-through XShape holes.
+ *
+ * An excluded overlay is transparent at its own level: the walk keeps checking the
+ * lower siblings in the same parent, so a virtual root or shared container holding
+ * both the overlay and the source client still reaches the client. A parent is
+ * skipped as a whole only when the overlay was the only thing under the point inside
+ * it (a WM frame dedicated to the overlay); INPUT_HIT_EXCLUDED reports exactly that.
  */
 static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
                                              int px, int py,
@@ -713,6 +719,7 @@ static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
     return INPUT_HIT_NONE;
   }
 
+  bool saw_excluded = false;
   for (unsigned int idx = nchildren; idx > 0; idx--) {
     Window w = children[idx - 1];
     XWindowAttributes attr;
@@ -730,9 +737,8 @@ static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
     if (!window_shape_contains_point(ctx, w, local_x, local_y, &attr)) continue;
 
     if (w <= 0xFFFFFFFFUL && is_excluded_hwnd((uint32_t)w, exclude, exclude_count)) {
-      if (depth == 0) continue;
-      ctx->api.XFree(children);
-      return INPUT_HIT_EXCLUDED;
+      saw_excluded = true;
+      continue;
     }
 
     if (depth < 16) {
@@ -743,9 +749,9 @@ static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
         return INPUT_HIT_WINDOW;
       }
       if (sub == INPUT_HIT_EXCLUDED) {
-        if (depth == 0) continue;
-        ctx->api.XFree(children);
-        return INPUT_HIT_EXCLUDED;
+        /* Only the overlay was under the point inside w: w is its dedicated frame. */
+        saw_excluded = true;
+        continue;
       }
     }
 
@@ -755,7 +761,7 @@ static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
   }
 
   ctx->api.XFree(children);
-  return INPUT_HIT_NONE;
+  return saw_excluded ? INPUT_HIT_EXCLUDED : INPUT_HIT_NONE;
 }
 
 static bool find_input_window_at(X11Context *ctx, int x, int y,

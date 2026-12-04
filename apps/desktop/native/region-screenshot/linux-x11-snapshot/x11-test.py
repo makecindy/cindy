@@ -394,7 +394,36 @@ def main():
                 lib.XDestroyWindow(dpy, w)
             lib.XSync(dpy, 0)
 
-        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame)")
+        # 10. Review (#14401): an excluded overlay is skipped at its own level. Its
+        # dedicated WM frame is skipped as a whole, but a shared container (virtual
+        # root) holding both the overlay and the source client must still reach the
+        # client underneath instead of dropping the whole container.
+        shared = lib.XCreateSimpleWindow(dpy, root, 0, 400, 600, 400, 0, 0, 0)
+        shared_client = lib.XCreateSimpleWindow(dpy, shared, 50, 50, 300, 250, 0, 0, 0)
+        set_ulong_prop(lib, dpy, shared_client, a_wm_pid, XA_CARDINAL, [9901])
+        shared_overlay = lib.XCreateSimpleWindow(dpy, shared, 0, 0, 600, 400, 0, 0, 0)
+        framed_under = lib.XCreateSimpleWindow(dpy, root, 700, 450, 300, 250, 0, 0, 0)
+        set_ulong_prop(lib, dpy, framed_under, a_wm_pid, XA_CARDINAL, [9902])
+        overlay_frame = lib.XCreateSimpleWindow(dpy, root, 650, 400, 500, 380, 0, 0, 0)
+        framed_overlay = lib.XCreateSimpleWindow(dpy, overlay_frame, 0, 0, 500, 380, 0, 0, 0)
+        for w in (shared, shared_client, shared_overlay, framed_under, overlay_frame, framed_overlay):
+            lib.XMapWindow(dpy, w)
+        set_ulong_prop(
+            lib, dpy, root, a_stacking, XA_WINDOW,
+            [back_win, hidden_win, dock_win, front_win, shared_client, framed_under],
+        )
+        lib.XSync(dpy, 0)
+        try:
+            r_shared = send_req(proc, {"id": 25, "op": "scroll-target", "x": 150, "y": 550, "exclude": [shared_overlay]})
+            assert r_shared == {"id": 25, "hwnd": shared_client, "pid": 9901}, r_shared
+            r_framed = send_req(proc, {"id": 26, "op": "scroll-target", "x": 800, "y": 550, "exclude": [framed_overlay]})
+            assert r_framed == {"id": 26, "hwnd": framed_under, "pid": 9902}, r_framed
+        finally:
+            for w in (framed_overlay, overlay_frame, framed_under, shared_overlay, shared_client, shared):
+                lib.XDestroyWindow(dpy, w)
+            lib.XSync(dpy, 0)
+
+        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion)")
         return 0
     finally:
         proc.stdin.close()

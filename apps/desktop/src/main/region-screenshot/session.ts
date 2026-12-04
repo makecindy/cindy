@@ -161,7 +161,7 @@ export class RegionScreenshotSession {
   private audioCapture: RecordingAudioHost | null = null;
   private recordingControls: RegionRect | null = null;
   private draggingControls = false;
-  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; ignoring: boolean; previewHeight: number } | null = null;
+  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
   private scrollPointerTimer: ReturnType<typeof setInterval> | null = null;
   private revealTimer: ReturnType<typeof setTimeout> | null = null;
   private revealed = false;
@@ -475,7 +475,19 @@ export class RegionScreenshotSession {
       autoScroll: mode === 'scroll' && helperReady && Boolean(target),
       keys: mode !== 'scroll' && helperReady,
     };
-    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    if (process.platform === 'linux' && capabilities.autoScroll) {
+      // X11 binds the real input owner (through input-shape holes, excluding our
+      // overlays) when scroll capture starts; later frames only verify it, so a
+      // window that closes or moves in between cannot hand wheel input to another app.
+      const excluded = this.excludedOverlayIds();
+      this.live.targetLookup = this.deps.helper.scrollTarget(
+        this.windows,
+        Math.round(physical.x),
+        Math.round(physical.y),
+        ...(excluded.length > 0 ? [excluded] : []),
+      ).catch(() => null);
+    }
     for (const other of this.members.values()) {
       if (other === member) continue;
       hideScreenshotOverlay(other.overlay.window);
@@ -587,19 +599,16 @@ export class RegionScreenshotSession {
         member.overlay.window.setIgnoreMouseEvents(true, { forward: true });
         live.ignoring = true;
         if (!live.targetResolved) {
-          const target = await this.deps.helper.scrollTarget(
+          const target = await (live.targetLookup ?? this.deps.helper.scrollTarget(
             this.windows,
             Math.round(point.x),
             Math.round(point.y),
             ...(excluded.length > 0 ? [excluded] : []),
-          );
+          ));
           if (this.closed || this.live !== live || live.editing) return null;
-          // X11 has no per-element scroll targets: the input owner must still be the
-          // client selected when scroll capture started. A different owner means the
-          // selected window closed, minimized or was covered, so stop instead of
-          // rebinding wheel input to an app the user did not choose.
-          const selected = live.target;
-          if (target && (process.platform !== 'linux' || (target.handle === selected.handle && target.pid === selected.pid))) {
+          // Linux resolved the owner at startLive; the native scroll op then refuses
+          // to inject once the owner under the point is no longer that window.
+          if (target) {
             live.target = target;
             live.targetResolved = true;
           } else {
