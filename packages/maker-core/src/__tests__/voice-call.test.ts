@@ -428,6 +428,27 @@ describe("realtime voice AI harness helpers", () => {
     expect(sanitizeVoiceCallResultForSpeech("前```ts\n未闭合")).toBe("前```ts\n未闭合");
   });
 
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在长空白行下
+  // 保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为大量制表符组成的非表格行；
+  // 现有报告用例只覆盖正常表格分隔行；tier unit。
+  it("removes GFM table separators without quadratic whitespace matching", () => {
+    const markdown = [
+      "前",
+      "  --- | ---  ",
+      "| --- |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "| --- | extra |",
+      "后",
+    ].join("\n");
+    expect(sanitizeVoiceCallResultForSpeech(markdown)).toBe(
+      "前\n| GPT | $0.15 |\n| --- | extra |\n后",
+    );
+
+    const adversarial = "前" + "\t".repeat(100_000) + "后";
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
   // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在大量反引号
   // 输入下保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为无换行的长围栏前缀；
   // 现有长报告用例只覆盖闭合围栏；tier unit。

@@ -385,6 +385,38 @@ function unwrapSpeechCodeFences(input: string): string {
   }
 }
 
+function isSpeechTableSeparatorLine(line: string): boolean {
+  const content = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const withoutIndent = content.replace(/^[ \t]*/, '');
+  const body = withoutIndent.startsWith('|') ? withoutIndent.slice(1) : withoutIndent;
+  if (!body.includes('|')) return false;
+  const cells = body.split('|');
+  const separator = /^[ \t]*:?-{3,}:?[ \t]*$/;
+  return cells.every(
+    (cell, index) => (index === cells.length - 1 && cell === '') || separator.test(cell),
+  );
+}
+
+function stripSpeechTableSeparators(input: string): string {
+  return input
+    .split('\n')
+    .filter((line) => !isSpeechTableSeparatorLine(line))
+    .join('\n');
+}
+
+function stripTrailingLineWhitespace(input: string): string {
+  const lines = input.split('\n');
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    const line = lines[index]!;
+    let end = line.length;
+    while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) {
+      end -= 1;
+    }
+    lines[index] = line.slice(0, end);
+  }
+  return lines.join('\n');
+}
+
 /**
  * Strip long deep-link URLs and heavy Markdown formatting from a main-task
  * reply before feeding it to the realtime speech model so the model focuses on
@@ -394,14 +426,13 @@ export function sanitizeVoiceCallResultForSpeech(
   raw: string,
   maxChars = 16_000,
 ): string {
-  const cleaned = unwrapSpeechCodeFences(raw ?? '')
-    .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{0,}:?[ \t]*\r?$/gm, '')
-    .replace(/\[([^\[\]\n]{1,200})\]\((?:cindy|https?):\/\/[^()\s]{1,2000}\)/gi, '$1')
-    .replace(/cindy:\/\/\S+/gi, '')
-    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const withoutTrailingSpaces = stripTrailingLineWhitespace(
+    stripSpeechTableSeparators(unwrapSpeechCodeFences(raw ?? ''))
+      .replace(/\[([^\[\]\n]{1,200})\]\((?:cindy|https?):\/\/[^()\s]{1,2000}\)/gi, '$1')
+      .replace(/cindy:\/\/\S+/gi, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1'),
+  );
+  const cleaned = withoutTrailingSpaces.replace(/\n{3,}/g, '\n\n').trim();
   return truncateText(cleaned, maxChars);
 }
 
