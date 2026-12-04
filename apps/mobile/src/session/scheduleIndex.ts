@@ -504,6 +504,26 @@ export function replaceSessionScheduleIndexEntries(
   return scheduleInfoMapsEqual(current, merged) ? current : merged;
 }
 
+export function clearConfirmedScheduleRunReads(
+  current: Map<string, RemoteSessionScheduleInfo>,
+  sessionId: string,
+  markedRunIds: readonly string[],
+): Map<string, RemoteSessionScheduleInfo> {
+  const info = current.get(sessionId);
+  if (!info?.unreadRunIds.length || !markedRunIds.length) return current;
+  const marked = new Set(markedRunIds);
+  const unreadRunIds = info.unreadRunIds.filter((runId) => !marked.has(runId));
+  if (unreadRunIds.length === info.unreadRunIds.length) return current;
+  const next = new Map(current);
+  next.set(sessionId, {
+    ...info,
+    unreadRunIds,
+    unreadCount: unreadRunIds.length,
+    hasUnreadFailedRun: unreadRunIds.length > 0 && info.hasUnreadFailedRun,
+  });
+  return next;
+}
+
 function scheduleInfoMapsEqual(
   a: ReadonlyMap<string, RemoteSessionScheduleInfo>,
   b: ReadonlyMap<string, RemoteSessionScheduleInfo>,

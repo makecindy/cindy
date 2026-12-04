@@ -1230,7 +1230,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(closeRow).not.toHaveBeenCalled();
     expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(false);
     expect(remoteSessionStore.getSessionLiveActivity('pinned-done')).toBeNull();
-    expect(onMarkedRead).toHaveBeenCalledExactlyOnceWith('pinned-done');
+    expect(onMarkedRead).not.toHaveBeenCalled();
 
     // Failure case: preview rolls back and row closes back to 0.
     resolveRead = undefined;
@@ -1306,22 +1306,29 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.getInboxCompletePreviewIds().has('lead-done')).toBe(false);
   });
 
-  it('still invokes onMarkedRead when the attention=false relay echo clears liveActivity before the RPC resolves', async () => {
+  it.each([true, false])('only reports confirmed reads when the relay echo clears liveActivity (run succeeds: %s)', async (runSucceeds) => {
     const autoTask = {
       ...task,
       id: 'auto-echo-done',
       status: 'active',
+      source: 'scheduler',
     } as RemoteSession;
     const onMarkedRead = vi.fn();
     const closeRow = vi.fn();
     let resolveRead: (() => void) | undefined;
-    mocks.invoke.mockImplementation((_host, channel) => {
+    mocks.invoke.mockImplementation((_host, channel, args) => {
       if (channel === 'notification:clear-session-attention') {
         return new Promise<void>((resolve) => {
           resolveRead = resolve;
         });
       }
-      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [
+        { runId: 'report', scheduleId: 'daily', scheduleName: 'Daily', sessionId: autoTask.id, status: 'success', firedAt: 1 },
+        { runId: 'failed-report', scheduleId: 'daily', scheduleName: 'Daily', sessionId: autoTask.id, status: 'failed', firedAt: 2 },
+      ] });
+      if (channel === 'maker:schedule:mark-run-read' && (!runSucceeds || args[0] === 'failed-report')) {
+        return Promise.reject(new Error('read denied'));
+      }
       return Promise.resolve([]);
     });
 
@@ -1361,7 +1368,9 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     await act(async () => {
       resolveRead?.();
     });
-    expect(onMarkedRead).toHaveBeenCalledExactlyOnceWith('auto-echo-done');
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['failed-report'], expect.anything());
+    if (runSucceeds) expect(onMarkedRead).toHaveBeenCalledExactlyOnceWith('auto-echo-done', ['report']);
+    else expect(onMarkedRead).not.toHaveBeenCalled();
     expect(closeRow).not.toHaveBeenCalled();
     expect(remoteSessionStore.getInboxCompletePreviewIds().has('auto-echo-done')).toBe(false);
   });

@@ -368,6 +368,7 @@ import { useStableValue } from '@/utils/useStableValue';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
@@ -928,14 +929,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
         source: session.source,
       }, options) ?? null,
-    onMarkedRead: (sessionId) => {
-      setScheduleIndex((prev) => {
-        const info = prev.get(sessionId);
-        if (!info || info.unreadCount === 0) return prev;
-        const next = new Map(prev);
-        next.set(sessionId, { ...info, unreadCount: 0, unreadRunIds: [] });
-        return next;
-      });
+    onMarkedRead: (sessionId, runIds) => {
+      setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。

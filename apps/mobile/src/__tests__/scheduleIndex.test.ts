@@ -3,6 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
@@ -37,6 +38,19 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('keeps unconfirmed runs unread and clears the failure dot when all remaining runs are confirmed', async () => {
+    const index = await loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs: [
+      { runId: 'success', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'success', firedAt: 1 },
+      { runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'failed', firedAt: 2 },
+    ] }));
+    expect(clearConfirmedScheduleRunReads(index, 'task', [])).toBe(index);
+    const partial = clearConfirmedScheduleRunReads(index, 'task', ['success']);
+    expect(partial.get('task')).toMatchObject({ unreadRunIds: ['failure'], unreadCount: 1, hasUnreadFailedRun: true });
+    expect(clearConfirmedScheduleRunReads(partial, 'task', ['success'])).toBe(partial);
+    const cleared = clearConfirmedScheduleRunReads(partial, 'task', ['failure']).get('task');
+    expect(cleared).toMatchObject({ unreadRunIds: [], unreadCount: 0, hasUnreadFailedRun: false, latestFailedRun: { runId: 'failure' } });
+  });
+
   it.each(['lightweight', 'legacy'] as const)('reconciles recovered failure dots with task details through %s reads', async (source) => {
     const failure = { id: 'failure', runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check',
       scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1, errorMsg: 'provider mismatch' };

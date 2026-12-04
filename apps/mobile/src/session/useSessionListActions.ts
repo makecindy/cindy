@@ -87,7 +87,7 @@ export function useSessionListActions(options?: {
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
   /** Called when explicit mark-read settles while unchanged so caller can drop local unread schedule badges without flicker. */
-  onMarkedRead?: (sessionId: string) => void;
+  onMarkedRead?: (sessionId: string, runIds: readonly string[]) => void;
 }) {
   const animateListChange = options?.animateListChange;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
@@ -819,7 +819,7 @@ export function useSessionListActions(options?: {
         if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
       });
     return Promise.all([scheduleRead, attentionRead]).then(
-      () => {
+      ([markedRunIds]) => {
         if (options?.clearAttentionLocally) {
           const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
           if (remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe) {
@@ -828,8 +828,8 @@ export function useSessionListActions(options?: {
             }
             // The normal `attention=false` relay echo often deletes liveActivity before the RPC
             // resolves; still clear local schedule unread state as long as no newer run/activity started.
-            if (currentActivity === activityAtSwipe || currentActivity === null) {
-              onMarkedReadRef.current?.(session.id);
+            if (markedRunIds?.length && (currentActivity === activityAtSwipe || currentActivity === null)) {
+              onMarkedReadRef.current?.(session.id, markedRunIds);
             }
           }
         }
