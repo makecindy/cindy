@@ -9,6 +9,7 @@ import {
 
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
+import { cutMarkdownPrefix } from "../markdownSplit.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
 import type {
   IMCardActionEvent,
@@ -381,8 +382,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
       const escaped = escapeMarkdownImages(text, markdown);
-      const chunks = escaped.literalFallback ? null : chunkMarkdownText(escaped.text, escaped.text === text ? markdown :
-        analyzeMarkdown(escaped.text, undefined, escaped.atoms));
+      const chunks = escaped.literalFallback ? null : chunkMarkdownText(escaped.text, escaped.analysis);
       if (chunks) {
         for (const chunk of chunks) await api.sendMarkdown(target, chunk);
       } else {
@@ -1016,8 +1016,8 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
     const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - reopening.length - continuationPrefix.length - lazyQuoteLength - escapeLength);
     let splitAt = text.length;
     if (text.length - start > maxSourceLength) {
-      splitAt = text.lastIndexOf("\n", start + maxSourceLength);
-      if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) splitAt = start + maxSourceLength;
+      const cut = cutMarkdownPrefix(text.slice(start), (chunk) => chunk.length <= maxSourceLength, OUTBOUND_CHUNK_SIZE / 2);
+      splitAt = start + (cut?.chunk.length ?? maxSourceLength);
       splitAt = safeMarkdownChunkBoundary(splitAt, start, text, analysis);
     }
 
@@ -1677,11 +1677,15 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
       code.push({ start: line.index, end: line.index + line[0].length, block: true });
     } else {
       const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
+      const closer = html ? new RegExp(`</${html[1]}>`, "i")
+        : /^ {0,3}<!--/.test(content) ? /-->/
+          : /^ {0,3}<\?/.test(content) ? /\?>/
+            : /^ {0,3}<!\[CDATA\[/.test(content) ? /\]\]>/
+              : /^ {0,3}<![A-Z]/.test(content) ? />/ : undefined;
       const opener = content.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
-      if (html) {
-        // The renderer's type-1 HTML block owns its body, including ticks,
-        // until its closing tag or physical container exit. It is not code.
-        const closer = new RegExp(`</${html[1]}>`, "i");
+      if (closer) {
+        // Terminating HTML blocks own their body through the terminator line
+        // or physical container exit; ticks cannot pair across the block.
         boundaries.add(line.index - 1);
         if (closer.test(content)) opaque.push({ start: line.index, end: line.index + line[0].length });
         else rawHtml = { start: line.index, closer, quoteDepth, listDepth: lists.length };
@@ -1689,7 +1693,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
         fence = { start: line.index, marker: opener[1][0], length: opener[1].length,
           quoteDepth, listDepth: lists.length };
       }
-      if (!definitions && !html && !fence) {
+      if (!definitions && !closer && !fence) {
         let column = 0;
         let offset = 0;
         while (column < containerIndent && offset < line[0].length) {
@@ -1989,7 +1993,7 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
-function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; atoms: MarkdownChunkSpan[]; literalFallback: boolean } {
+function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; analysis: ReturnType<typeof analyzeMarkdown>; literalFallback: boolean } {
   const { code, opaque } = analysis;
   const insertions: Array<{ start: number }> = [];
   let codeIndex = 0;
@@ -2002,17 +2006,23 @@ function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeM
     insertions.push({ start: index + 1 });
     return "!\\[";
   });
-  // Reparse changed syntax, but retain original atoms at their new offsets.
-  // Escaping '[' removes image syntax without making its fallback URL splittable.
-  // After escaping an image opener, its URL is ordinary Markdown text.
-  // Paired formatting punctuation cannot be made opaque to the vendor by a
-  // local analysis range; retain the original URL through the text transport.
-  const literalFallback = insertions.length > 0 && opaque.some((range) => range.image &&
-    /([*_`])[^\r\n]*?\1/.test(text.slice(range.start, range.end)));
-  return { text: escaped, literalFallback, atoms: insertions.length ? analysis.links.map((atom) => ({ ...atom,
-    start: atom.start + markdownSpanIndex(insertions, atom.start, true),
-    end: atom.end + markdownSpanIndex(insertions, atom.end),
-  })) : [] };
+  if (!insertions.length) return { text, analysis, literalFallback: false };
+  const remap = <T extends { start: number; end: number }>(span: T): T => ({ ...span,
+    start: span.start + markdownSpanIndex(insertions, span.start, true),
+    end: span.end + markdownSpanIndex(insertions, span.end),
+  });
+  // Reuse the one escaped-text analysis for both chunking and URL preservation.
+  // A new formatting span may close outside the old image destination.
+  const reparsed = analyzeMarkdown(escaped, undefined, analysis.links.map(remap));
+  const images = opaque.filter((range) => range.image).map(remap);
+  const spanKey = (span: { start: number; end: number; opening?: string }) =>
+    `${span.start}:${span.end}:${span.opening ?? "code"}`;
+  const original = new Set([...analysis.code, ...analysis.formatting].map((span) => spanKey(remap(span))));
+  const literalFallback = [...reparsed.code, ...reparsed.formatting].some((span) => {
+    const image = images[markdownSpanIndex(images, span.end) - 1];
+    return image && image.end > span.start && !original.has(spanKey(span));
+  });
+  return { text: escaped, analysis: reparsed, literalFallback };
 }
 
 function safeConnectionError(error: unknown): string {

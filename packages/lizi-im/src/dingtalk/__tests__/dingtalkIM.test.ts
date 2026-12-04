@@ -225,6 +225,32 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14972: escaping an unuploaded image must not turn its destination and
+  // outside suffix into new formatting. Unit tests observe real final JSON;
+  // existing paired-in-URL cases did not cover closers outside the image.
+  it.each([
+    ["`secret", " later`", true],
+    ["*secret", " later*", true],
+    ["_secret", " later_", true],
+    ["ordinary", " later", false],
+    ["`secret", " later", false],
+    ["*secret", " later", false],
+    ["ordinary", " later**", false, "**before "],
+  ] as const)("preserves failed-image URL %s with an outside closer", async (part, tail, literal, before: string = "") => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${before}![alt](https://example.com/${part})${tail}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe(literal ? "sampleText" : "sampleMarkdown");
+      expect(JSON.parse(body.msgParam)[literal ? "content" : "text"]).toBe(literal ? text : text.replace("![alt]", "!\\[alt]"));
+    } finally { await im.dispose(); }
+  });
+
   it.each(["*secret*", "_secret_", "`secret`", "ordinary"])("preserves the literal failed-image URL containing %s", async (part) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -547,6 +573,9 @@ describe("DingTalkIM", () => {
     ["![alt](https://example.com/![preview])", "!\\[alt](https://example.com/!\\[preview])"],
     ["![alt](https://example.com/![preview](https://example.com/image.png))", "!\\[alt](https://example.com/!\\[preview](https://example.com/image.png))"],
     ["lead <![CDATA[`]]> ![alt](https://example.com/image.png) tail`", "lead <![CDATA[`]]> !\\[alt](https://example.com/image.png) tail`"],
+    ["`lead\n<![CDATA[raw]]>\n![alt](https://example.com/image.png) tail`", "`lead\n<![CDATA[raw]]>\n!\\[alt](https://example.com/image.png) tail`"],
+    ["`lead\n<!-- raw\n![inside](https://example.com/inside.png)\n-->\n![alt](https://example.com/image.png) tail`", "`lead\n<!-- raw\n![inside](https://example.com/inside.png)\n-->\n!\\[alt](https://example.com/image.png) tail`"],
+    ["`lead\n<!-- raw\n![inside](https://example.com/inside.png) tail`", "`lead\n<!-- raw\n![inside](https://example.com/inside.png) tail`"],
   ])("preserves image-shaped text owned by %s", async (content, expected) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -1152,15 +1181,15 @@ describe("DingTalkIM", () => {
   it.each([
     ["link URL", "[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["angled link URL", "[docs](<https://example.com/`>) ![alt](https://example.com/image.png) tail`", true],
-    ["image URL", "![first](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
-    ["empty image label", "![](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["image URL", "![first](https://example.com/`) ![alt](https://example.com/image.png) tail`", true, true],
+    ["empty image label", "![](https://example.com/`) ![alt](https://example.com/image.png) tail`", true, true],
     ["empty link label", "[](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["two-tick URL", "[docs](https://example.com/``) ![alt](https://example.com/image.png) tail``", true],
     ["long label", `[${"a".repeat(513)}](https://example.com/\`) ![alt](https://example.com/image.png) tail\``, true],
     ["long URL", `[docs](https://example.com/${"a".repeat(2050)}\`) ![alt](https://example.com/image.png) tail\``, true],
     ["code label then URL", "[a `code` label](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
-    ["image in link label", "[![first](https://example.com/first.png)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
-    ["link in image label", "![a [docs](https://example.com/docs)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["image in link label", "[![first](https://example.com/first.png)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true, true],
+    ["link in image label", "![a [docs](https://example.com/docs)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true, true],
     ["inactive outer link", "[[docs](https://example.com/docs)](https://example.com/`) ![alt](https://example.com/image.png) tail`", false],
     ["double-quoted title", '[docs](https://example.com/ "tip `") ![alt](https://example.com/image.png) tail`', true],
     ["single-quoted title", "[docs](https://example.com/ 'tip `') ![alt](https://example.com/image.png) tail`", true],
@@ -1240,10 +1269,14 @@ describe("DingTalkIM", () => {
     ["HTML comment across a blank block", "lead <!-- `\n\n![alt](https://example.com/image.png)\n--> tail`", true],
     ["HTML comment across a heading", "lead <!-- `\n# cut\n![alt](https://example.com/image.png)\n--> tail`", true],
     ["HTML instruction across a blank block", "lead <?x `\n\n![alt](https://example.com/image.png)\n?> tail`", true],
+    ["terminating comment interrupts code", "`lead\n<!-- raw -->\n![alt](https://example.com/image.png) tail`", true],
+    ["terminating instruction interrupts code", "`lead\n<?raw ?>\n![alt](https://example.com/image.png) tail`", true],
+    ["terminating declaration interrupts code", "`lead\n<!DOCTYPE html>\n![alt](https://example.com/image.png) tail`", true],
+    ["quoted comment exits container", "> <!-- raw\n> `\n![alt](https://example.com/image.png) tail`", true],
     ["HTML soft-line comment", "lead <!-- `\nsoft --> ![alt](https://example.com/image.png) tail`", true],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
-  ])("keeps the image boundary with %s", async (_name, content, escapeImage) => {
+  ])("keeps the image boundary with %s", async (_name, content, escapeImage, literalFallback = false) => {
     for (const fails of [false, true]) {
       const { host } = makeHost();
       const fetchRemoteImage = vi.fn().mockRejectedValue(new Error("unavailable"));
@@ -1261,9 +1294,9 @@ describe("DingTalkIM", () => {
         await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
         const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
         const body = JSON.parse(String(request?.[1]?.body));
-        expect(body.msgKey).toBe("sampleMarkdown");
-        const expected = escapeImage ? text.replace(/!\[/g, "!\\[") : text;
-        expect(JSON.parse(body.msgParam).text).toBe(expected);
+        expect(body.msgKey).toBe(literalFallback ? "sampleText" : "sampleMarkdown");
+        const expected = literalFallback || !escapeImage ? text : text.replace(/!\[/g, "!\\[");
+        expect(JSON.parse(body.msgParam)[literalFallback ? "content" : "text"]).toBe(expected);
         if (fails) expect(fetchRemoteImage).toHaveBeenCalled();
         expect(fetcher.mock.calls.some(([url]) => String(url).includes("/media/upload"))).toBe(false);
       } finally {
