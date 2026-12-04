@@ -803,9 +803,15 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
       意外流 EOF 即使未观察到工具结果也只发续跑指令，避免重投可能已执行的派活。用户停止、明确非可恢复错误（含非路由/非池的账号限额）与重试预算耗尽仍沿用原有处置。
     - **回报里写明可以原地继续**：`bridgeWorkerCompletion` 在异常终止回报正文之后附一段 Host note
       （`buildWorkerFailureRecoveryNote`）：Worker 的对话、工作目录与未提交改动都在，状态为 `error`；
-      继续就向同一个 Worker `send_to_worker`，用量上限或模型不可用时先用 `cindy_orca` 的
-      `set_worker_runtime` 给它换路线（坑点 #6 的发送边界切换，运行设备 Worker 不适用）；归档重建会丢上下文。它是回报正文的一部分（用户在 Lead 对话里也看得到），不进系统提示词。
-      Worker 的用量上限仍不走普通任务的等待续跑（`isUsageLimitAutoResumeEligible`），由 Lead 决定。
+      继续就向同一个 Worker `send_to_worker`。用量上限时保留所选模型，先由它的供应商组换同模型的其他账号；这些账号耗尽后
+      按已配置的模型回退顺序续跑，没有可用候选才回报限额。Lead 主动要换路线时用 `cindy_orca` 的 `set_worker_runtime`
+      （坑点 #6 的发送边界切换，运行设备 Worker 不适用）；归档重建会丢上下文。它是回报正文的一部分（用户在 Lead 对话里也看得到），不进系统提示词。
+      Worker 的用量上限仍不走普通任务的等待续跑（`isUsageLimitAutoResumeEligible`）。已绑定模型组且自动换来源开着的 Worker，
+      组内同模型账号耗尽、且本轮换电脑没改动路线时，由 `accountsExhausted` 把中断的输入交给模型组恢复续跑，不回报 Lead；
+      模型组也没有可用候选时才回报，由 Lead 决定（2026-12-04，PR #11873；规则正文见
+      [供应商组](../product-rules/provider-groups.md) §6.1「组内同模型账号耗尽后按模型组续跑」，依据
+      [模型组](../product-rules/model-groups.md) §4.1「换来源」与 §4.7）。回归见 `orcaTeamService.test.ts` 的恢复说明断言与
+      `provider-group/__tests__/service.test.ts` 的 `offers configured model recovery after exhausting same-model accounts`。
     - **直投派活明确失败时用户可以手动继续（2026-11-24）**：起因是一个 Worker 的直投派活撞上
       5 小时用量上限，错误横幅既没有「重试」也没有「继续」——直投派活不经队列，明确错误（非意外中断）
       落到无 active turn 的收尾，既不留重试记录也不标可续跑。现在同一回执（实例、轮次一致、未被用户停止、
@@ -825,7 +831,8 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
       Lead 用的是自己的 `set_worker_runtime`（按调用方自己团队里的 worker_id / session_id 定位，运行设备 Worker
       回 `REMOTE_WORKER_NOT_SUPPORTED`，属 Orca 写操作、逐次走任务权限；`expected_generation` 可省，省略时以调用时
       的 generation 做并发保护），背后仍是 `sessionControlService.setSessionRuntime`。`send_to_worker` 因订阅账号
-      （上限、需登录、不可用）起不来时仍回 `AGENT_NOT_READY`，正文先说明原因、重置时刻与「换路线或等待」，原错误
+      （上限、需登录、不可用）起不来时仍回 `AGENT_NOT_READY`，正文先说明原因与重置时刻，再提示换账号时保留所选模型、
+      这些账号耗尽后按已配置的模型回退顺序，最后给出「用 `set_worker_runtime` 换来源，或等待」（2026-12-04，PR #11873），原错误
       附在后面（`workerRouteFailureHint`）。Agent 侧的 `get_session_runtime` 也投影用户在面板里登记的选择
       （`pending.source=user`），宿主内部读取不变。回归见 `orcaTeamService.test.ts`、
       `sessionRuntimeHarnessSelection.test.ts`、`orcaModelSelectionIntent.test.ts` 与 lizi-mcps `sessionContext.test.ts`。
