@@ -5,7 +5,7 @@ import { createDesktopRuntimePluginHost } from './runtimePluginHost.desktop.js';
 import { setRuntimePluginDefaultsFrom } from './runtimePluginHostCore.js';
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { setPluginEnabled } from './pluginEnableService.js';
-import { warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { relocateCompanionPayloadPlugins, warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
@@ -415,7 +415,7 @@ import {
 } from '../../shared/pluginIdentity.js';
 import { projectInstalledOperationAttribution } from '../../shared/pluginMarket.js';
 import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
-import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
+import { isValidGhostSourceStateArchiveId, type GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { allocateArchiveInstanceKey, selectMarketPluginIdForInstance } from './pluginInstanceRegistry.js';
 import {
   createNamespaceMigrationHost,
@@ -2033,6 +2033,10 @@ async function relocateIdleGhostUserData(
       },
       workdirPreferences: relocateGhostWorkdirPrefs,
       cindyPreferences: relocateGhostCindyPrefs,
+      companionPayloadPreferences: (from, to) => {
+        const restore = isValidGhostSourceStateArchiveId(from);
+        return relocateCompanionPayloadPlugins(restore ? to : from, restore ? from : to, restore, assertCurrent);
+      },
       errandPreferences: relocateGhostErrandPrefs,
       pickedDirectories: relocateGhostPickedDirs,
       media: ledger.relocateGhostMediaRefs,
@@ -6997,6 +7001,7 @@ export function getGhostCindySlot(): GhostCindySlot {
                 ...(route.providerId ? { providerId: route.providerId } : {}),
                 agentKind: route.agentKind,
                 model: route.model,
+                disableReasoning: true,
               }
             : {}),
         });

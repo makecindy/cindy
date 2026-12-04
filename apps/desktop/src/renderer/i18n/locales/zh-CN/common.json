@@ -5,6 +5,8 @@
     "refresh": "刷新验证二维码"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "主对话插件",
+    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
     "nativeHooksUnsupported": "工具钩子仅支持本机 Claude Code 和 Pi。",

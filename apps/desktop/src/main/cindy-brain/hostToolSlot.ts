@@ -49,12 +49,13 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
  * Unknown, evicted, cross-owner, or out-of-range handles return an empty page with
  * `nextOffset: null` without leaking handle existence across accounts.
  */
-function readRetainedOriginal(
+async function readRetainedOriginal(
   pluginId: string,
   ghost: InstalledGhost,
   tool: string,
   args: Record<string, unknown>,
   ports: PluginHostToolPorts,
+  current: () => boolean,
 ) {
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
   const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
@@ -63,7 +64,9 @@ function readRetainedOriginal(
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
   const store = ports.retainedToolResults?.() ?? getToolResultRetention();
-  const meta = store.meta(token);
+  const companion = store.companionReader(token);
+  const retainedToken = companion?.token ?? token;
+  const meta = store.meta(retainedToken);
   const currentOwnerId = activeOwnerScopeKey();
   if (meta) {
     if (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId) {
@@ -75,10 +78,15 @@ function readRetainedOriginal(
     const isSelected = ports.isControlPointSelected
       ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
         (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
-    if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
+    if (companion) {
+      if (companion.pluginId !== pluginId || !await companion.isCurrent().catch(() => false) || !current()
+        || store.meta(retainedToken) !== meta || store.companionReader(token) !== companion) {
+        return fail('PERMISSION_DENIED');
+      }
+    } else if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
   }
   const page = store.read(
-    token,
+    retainedToken,
     typeof offset === 'number' ? offset : undefined,
     typeof limit === 'number' ? limit : undefined,
     meta?.ownerId !== undefined ? currentOwnerId : undefined,
@@ -154,7 +162,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   // Pure in-memory liveness check for sleep cancellation (zero getGhost disk I/O during 250ms ticks).
   const sleepCurrent = () => pageCurrent() && isOwnerCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
-  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
+  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports, current);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };

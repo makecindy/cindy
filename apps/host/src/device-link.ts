@@ -54,7 +54,16 @@ import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessio
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../../desktop/src/main/device-link/sharedTaskFileAccess.js';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.js';
-import { withoutPhaseOneUsagePushes } from './agent/usage-push-channels.js';
+import { isExecutionDeviceCandidate } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
+import {
+  registerHostUsageAndPluginChannels,
+  type HostComposerPluginsPorts,
+  type HostModelCatalogPorts,
+  type HostModelFavoritesPorts,
+  type HostPluginListPorts,
+  type HostSubscriptionAccountsPorts,
+  type HostUsagePorts,
+} from './device-link-usage-plugins.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -292,8 +301,15 @@ export interface HostDeviceLinkPorts {
     { readModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> };
   mcpApps?: {
     invoke(caller: string, sessionId: string, input: unknown): Promise<unknown>;
+    answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
     releaseCaller(caller: string): Promise<void>;
   };
+  usage?: HostUsagePorts;
+  subscriptionAccounts?: HostSubscriptionAccountsPorts;
+  modelCatalog?: HostModelCatalogPorts;
+  modelFavorites?: HostModelFavoritesPorts;
+  composerPlugins?: HostComposerPluginsPorts;
+  pluginList?: HostPluginListPorts;
   /**
    * Agent-Net (docs/agent-net-session-plan.md 阶段 5): this Host's identity and node on the account's official network.
    * Its 「Agent-Net (Beta)」 setting lives in the same settings file as the Desktop's and is off by default; while it is off
@@ -1404,9 +1420,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
-    // Phase 1: the usage pushes are not forwarded to remote devices (agent/usage-push-channels.ts).
-    setBroadcastTapListener: (listener: Parameters<typeof broadcastTap.setBroadcastTapListener>[0]) =>
-      broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes(listener)),
+    setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
     // A remote plugin authorization writes the plugin's sign-in on this computer: refused while a
     // desktop uses this profile, as the service refuses other writes (the dispatcher handles this
@@ -1567,6 +1581,62 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  const usageAndPlugins = registerHostUsageAndPluginChannels({
+    registry,
+    current,
+    assertCurrent,
+    refuseWhileHeld,
+    isProfileHeld: () => Boolean(deps.profileHold?.()),
+    isControllerAuthorized: controllerAllowed,
+    emitScoped,
+    defaultCatalogLocations: async () => {
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };
+      try {
+        const result = await deps.listAccountDeviceViews();
+        if (!result || !Array.isArray(result.devices)) return { status: 'degraded', locations: [] };
+        const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+        const devices: DeviceLinkDeviceView[] = result.devices.map(device => ({
+          ...device,
+          name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: device.deviceId === client.getSelfDeviceId(),
+        }));
+        const locations = devices
+          .filter(isExecutionDeviceCandidate)
+          .map(device => ({ agentDeviceId: device.deviceId, name: device.name || device.deviceId }));
+        return result.partial === true ? { status: 'degraded', locations } : { status: 'complete', locations };
+      } catch {
+        return { status: 'degraded', locations: [] };
+      }
+    },
+    defaultCatalogInvoke: async (peer, channel, invokeArgs, assertOwner) => {
+      assertOwner();
+      if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId()
+        || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer)) {
+        throwIpcError('PERMISSION_DENIED', 'Model source device is unavailable');
+      }
+      await openReceiptLink(peer);
+      assertOwner();
+      return client.invoke(peer, { channel, args: invokeArgs }, resolveRemoteInvokeTimeoutMs(channel, invokeArgs, 'desktop'), {
+        preSend: assertOwner,
+        background: true,
+      });
+    },
+    usage: deps.usage,
+    subscriptionAccounts: deps.subscriptionAccounts,
+    modelCatalog: deps.modelCatalog,
+    modelFavorites: deps.modelFavorites,
+    composerPlugins: deps.composerPlugins,
+    pluginList: deps.pluginList,
+    answerPluginCall: deps.mcpApps?.answerPluginCall,
+    setRemoteSubscriptionUsageReaders: ({ claude, xai }) => {
+      dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
+      dispatch.setRemoteXaiSubscriptionUsageReader(xai);
+    },
+    setRemoteSubscriptionPoolQuotaReader: reader => {
+      dispatch.setRemoteSubscriptionPoolQuotaReader(reader);
+    },
+  });
   const readSessionMetaForActivity = async (sessionId: string) => {
     if (!current()) return null;
     try {
@@ -2324,6 +2394,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      usageAndPlugins.dispose();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
       offPluginAccess();
