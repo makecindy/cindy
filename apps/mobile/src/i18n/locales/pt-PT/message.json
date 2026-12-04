@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "Fale quando quiser",
-      "muted": "Silenciado — toque no microfone para falar"
+      "muted": "Silenciado — toque no microfone para falar",
+      "tapForMore": "Fale quando quiser · Toque para histórico e definições"
     },
     "actions": {
       "mute": "Silenciar",
       "unmute": "Reativar microfone",
       "interrupt": "Interromper",
+      "stopTask": "Parar tarefa atual",
       "end": "Terminar",
       "reconnect": "Religar",
       "dismiss": "Fechar",
       "showTranscript": "Ver transcrição",
       "hideTranscript": "Ocultar transcrição",
-      "openConversation": "Abrir conversa"
+      "openConversation": "Abrir conversa",
+      "collapse": "Recolher barra de chamada",
+      "expand": "Expandir barra de chamada",
+      "sendUtterance": "Enviar frase agora",
+      "more": "Mais"
     },
     "notice": {
       "reconnecting": "Ligação de voz perdida — a religar ({{attempt}}/{{max}})…",
@@ -66,10 +72,11 @@
       "permission": "É necessária permissão de microfone. Ative-a nas definições do sistema e tente novamente.",
       "microphone": "Não foi possível iniciar o microfone. Verifique o dispositivo de áudio e tente novamente.",
       "busy": "Já existe outra chamada de voz ativa. Termine-a primeiro.",
-      "modelUnavailable": "Nenhum modelo de voz em tempo real está disponível no computador. Verifique as definições de voz no computador.",
+      "modelUnavailable": "Nenhum modelo de voz configurado no computador. Verifique Definições → Voz.",
       "hostOffline": "O computador está offline ou desligado. Restabeleça a ligação e tente novamente.",
       "invalidCompanion": "As chamadas de voz não estão disponíveis nesta conversa.",
-      "connection": "Ligação de voz interrompida. Toque em Religar para tentar novamente."
+      "connection": "Ligação de voz interrompida. Toque em Religar para tentar novamente.",
+      "invalidSession": "Esta tarefa não está disponível ou não suporta chamada de voz."
     },
     "settings": {
       "title": "Definições de chamada de voz",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Voz em tempo real · Cindy AI",
       "cindyPro": "Voz em tempo real Pro · Cindy AI",
-      "cindyStandardHint": "Nível padrão · resposta rápida e menor custo",
-      "cindyProHint": "Nível Pro · compreensão mais forte, tarifa mais elevada cobrada consoante a utilização",
+      "cindyStandardHint": "Nível padrão · cerca de {{price}}/min (resposta rápida, cobrado por uso)",
+      "cindyProHint": "Nível Pro · cerca de {{price}}/min (compreensão mais forte, tarifa mais elevada por uso)",
       "byokBadge": "Chave API própria (BYOK)",
       "modelSection": "Modelo de voz em tempo real",
       "protocolSection": "Protocolo da API em tempo real",
@@ -101,7 +108,19 @@
       "hostUpgrade": "O Cindy em «{{device}}» ainda não suporta definições de voz a partir do telemóvel. Atualize a aplicação de computador.",
       "loadFailed": "Não foi possível carregar as definições de voz. Tente novamente.",
       "saveFailed": "Não foi possível guardar. Tente novamente.",
-      "retry": "Tentar novamente"
+      "retry": "Tentar novamente",
+      "globalCurrentSection": "Definições globais de voz atuais",
+      "editGlobalVoice": "Editar definições globais",
+      "voiceFallbackNotice": "A voz personalizada guardada não é compatível com o modelo global atual e regressou à voz global.",
+      "companionModeSection": "Modo de conversa do amigo",
+      "companionVoiceSection": "Voz do amigo",
+      "followGlobal": "Seguir global",
+      "modeRealtime": "Voz em tempo real",
+      "modeRealtimeShort": "Áudio bidirecional de baixa latência",
+      "modeSpeech": "Síntese de voz",
+      "modeSpeechShort": "Usa o modelo de chat com TTS",
+      "restoreFollowGlobal": "Repor seguir global",
+      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz."
     }
   },
   "piSubagentControl": {
@@ -421,7 +440,7 @@
       "handoffTitleEnglishSource": "Transferência — o resumo do contexto enviado para a próxima etapa desta conversa (não faz parte da transcrição da conversa; apresentado apenas aqui)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} tokens poupados",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Compactação manual",
       "auto": "Compactação automática",
       "aria": "Conversa compactada"

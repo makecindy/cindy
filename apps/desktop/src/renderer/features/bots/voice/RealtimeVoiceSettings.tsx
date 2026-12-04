@@ -21,6 +21,12 @@ import {
 } from '@/../shared/realtimeVoice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
+import {
+  getCindyRealtimeTier,
+  resolveCindyRealtimePerMinuteRange,
+  type CindyRealtimeCurrency,
+} from '@cindy/maker-shared';
+import { BILLING_CURRENCY } from '@/../shared/billingCurrency';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
 export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
@@ -110,7 +116,10 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   for (const model of models) {
     if (model.pickerVisible === false && model !== selectedModel) continue;
     const routeKey = voiceModelKey(model);
-    const optionKey = model.protocol === 'glm-realtime' ? voiceModelKey({ ...model, agent: undefined }) : routeKey;
+    const optionKey =
+      model.protocol === 'glm-realtime' || model.protocol === 'gemini-live'
+        ? voiceModelKey({ ...model, agent: undefined })
+        : routeKey;
     if (!visible.has(optionKey) || (preferred && routeKey === voiceModelKey(preferred))) visible.set(optionKey, model);
   }
   const save = (value: RealtimeVoiceSelection | null) => {
@@ -172,8 +181,22 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       .filter(Boolean)
       .join(' · ');
   };
-  const isProTier =
-    selection?.providerId === 'xd' && selection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
+  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
+  const selectedTier = getCindyRealtimeTier(selection?.providerId, selection?.modelId);
+  const realtimeOptionDescription = (model: RealtimeVoiceModel): string | undefined => {
+    const tier = getCindyRealtimeTier(model.providerId, model.id);
+    if (tier === 'standard') {
+      return t('bots.voiceMode.realtime.standardOptionHint', {
+        price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
+      });
+    }
+    if (tier === 'pro') {
+      return t('bots.voiceMode.realtime.proOptionHint', {
+        price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
+      });
+    }
+    return undefined;
+  };
   const speedRange = selection ? realtimeSpeedRange(selection.protocol) : null;
   const selectedSpeed = speedDraft ?? selection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
   const speedLabel = (value: number) =>
@@ -204,6 +227,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                         ]
                           .filter(Boolean)
                           .join(' · '),
+                  description: realtimeOptionDescription(m),
                 })),
                 ...(selection && !selectedModel
                   ? [{
@@ -242,9 +266,20 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
             />
           )}
         </FormField>
-        {isProTier && (
+        {selectedTier && (
           <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
-            {t('bots.voiceMode.realtime.proCostHint')}
+            {t(
+              selectedTier === 'pro'
+                ? 'bots.voiceMode.realtime.proCostHint'
+                : 'bots.voiceMode.realtime.standardCostHint',
+              {
+                price: resolveCindyRealtimePerMinuteRange(
+                  selectedModel,
+                  selectedTier,
+                  billingCurrency,
+                ),
+              },
+            )}
           </p>
         )}
         {selection && (

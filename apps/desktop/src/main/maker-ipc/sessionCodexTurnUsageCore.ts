@@ -1,6 +1,6 @@
 import { sharedTurnReceipt } from '../remote-agent/sharedTurnValue.js';
 import { companyModelTokens, takeCompanyTurn, type CaptureCompanyUsage } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import { aggregateTurnUsageDetails, buildTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails.js';
@@ -292,12 +292,12 @@ export function recordSessionCodexTurnUsage(
                 ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
                 : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
             recordedAt,
-            attribution: isRemoteCodexSession
+            attribution: session.agentDeviceId
               ? undefined
               : {
-                  ...tokenAttribution(row, turnContext),
+                  ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(row, turnContext)),
                   ...(!(
-                    execution &&
+                    (execution || session.remoteHostId) &&
                     newSegments
                       .filter((segment) => (segment.model ?? turnModel) === row.model)
                       .every((segment) => segment.model && segment.modelConfirmed === true)
@@ -421,6 +421,8 @@ export function recordSessionCodexTurnUsage(
         codexSegmentTotals.outputTokens === completionTokens &&
         codexSegmentTotals.cacheReadTokens === cachedTokens &&
         codexSegmentTotals.cacheCreateTokens === cacheCreationTokens;
+      const useSegmentModels = codexSegmentsReliable &&
+        Boolean(execution || (session.remoteHostId && !session.agentDeviceId));
       const unrecordedSegments = codexSegmentsReliable
         ? codexUsageSegments.filter((segment) =>
             segment.id ? rememberCodexReceiptId(session, segment.id) : true,
@@ -550,7 +552,7 @@ export function recordSessionCodexTurnUsage(
         if (isSubscriptionValue && !billing.providerId) billing.providerId = isCodexXaiProviderRoute ? 'xai' : 'openai';
         const turnUsageDetails = buildTurnUsageDetails({
           ...billing,
-          perModelTokens: execution && codexSegmentsReliable
+          perModelTokens: useSegmentModels
             ? codexUsageSegments.map(segment => ({ ...billing, ...segment, model: segment.model ?? turnModel }))
             : [{ ...billing, model: turnModel, inputTokens: promptTokens, outputTokens: completionTokens, cacheReadTokens: cachedTokens, cacheCreateTokens: cacheCreationTokens }],
           inputTokens: promptTokens,
@@ -568,7 +570,7 @@ export function recordSessionCodexTurnUsage(
           : partialReceiptOverlap
             ? (buildTurnUsageDetails({
                 ...billing,
-                perModelTokens: execution
+                perModelTokens: useSegmentModels
                   ? unrecordedSegments.map(segment => ({ ...billing, ...segment, model: segment.model ?? turnModel }))
                   : [{ ...billing, model: turnModel, inputTokens: ledgerPromptTokens, outputTokens: ledgerCompletionTokens, cacheReadTokens: ledgerCachedTokens, cacheCreateTokens: ledgerCacheCreationTokens }],
                 inputTokens: ledgerPromptTokens,
@@ -585,9 +587,9 @@ export function recordSessionCodexTurnUsage(
             model: isRemoteCodexSession ? normalizeModelIdForPricing(row.model)
               : isSubscriptionValue ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
                 : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
-            recordedAt, attribution: isRemoteCodexSession ? undefined : {
-              ...tokenAttribution(row, turnContext),
-              ...(!(execution && codexSegmentsReliable && ledgerSegmentsForConfirm
+            recordedAt, attribution: session.agentDeviceId ? undefined : {
+              ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(row, turnContext)),
+              ...(!(useSegmentModels && ledgerSegmentsForConfirm
                 .filter(segment => (segment.model ?? turnModel) === row.model)
                 .every(segment => segment.model && segment.modelConfirmed === true))
                 ? { modelUnconfirmed: true } : {}),

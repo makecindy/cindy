@@ -62,6 +62,7 @@ import {
   type RemoteAgentPayload,
   type RemoteAgentPollResult,
   type RemoteAgentReply,
+  type RemoteAgentWalkApproval,
   type RemoteAgentRequest,
   type RemoteAgentReshareBatch,
   type RemoteAgentReshareEntry,
@@ -575,6 +576,7 @@ interface Run {
   activeAt: number;
   /** 控制端最近一次在 poll 里报 hold 的时间(中转时接着报给组内电脑)。 */
   heldAt?: number;
+  relayWalkApproval?: { approval: RemoteAgentWalkApproval; receivedAt: number };
   /** 本轮发出了未答异步用户提问卡的剩余待答计数：温和提前回收绝不打断任意未答提问卡。 */
   asyncQuestionsPending?: number;
   /** 回到某条消息后、下一轮跑完前：Claude Code 要到下一次发送才截断对话，结束进程会丢掉这次回退。 */
@@ -3328,6 +3330,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           relayClosed(reason, error, idleReclaimed);
         },
         // 受邀者那边还有这个任务的工作(它在拉取本机时报的 hold)：接着报给组内电脑，免得那台按闲置收回。
+        walkApproval: () => {
+          const waiting = run.relayWalkApproval;
+          if (!waiting || now() - waiting.receivedAt >= REMOTE_AGENT_READ_WAIT_MS * 3) return undefined;
+          const connId = relayMemberConnId(attempt, waiting.approval.connId);
+          return connId ? { ...waiting.approval, connId } : undefined;
+        },
         holdsRemote: () => run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS,
       }, randomUUID, deps.log);
       run.relay = backend;
@@ -3930,7 +3938,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function poll(
     controller: string,
-    wanted: ReadonlyArray<{ runId: string; cursor: number; hold?: true }>,
+    wanted: Extract<RemoteAgentRequest, { op: 'poll' }>['runs'],
     waitMs: number,
     signal?: AbortSignal,
     /** 控制端按回程速度要的上限（协议里已限在 POLL_MIN–POLL_MAX）；旧控制端不带，按 POLL_MAX。 */
@@ -3938,13 +3946,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   ): Promise<RemoteAgentPollResult> {
     const touch = (updateHold: boolean) => {
       const t = now();
-      for (const { runId, hold } of wanted) {
+      for (const { runId, hold, walkApproval } of wanted) {
         const run = runs.get(key(controller, runId));
         if (!run || !delegatedRunAllowed(run)) continue;
         run.lastReadAt = t;
         // Only apply the snapshot when this request arrives; an older long poll returning later must
         // not clear a newer hold received with a process startup reply.
         if (!updateHold) continue;
+        if (run.relay) run.relayWalkApproval = walkApproval ? { approval: walkApproval, receivedAt: t } : undefined;
+        else if (walkApproval) run.tunnel?.walkApproval?.(walkApproval);
         // 控制端那边还有这个任务的工作在进行：按有活动算，不按闲置收回。
         if (hold) run.activeAt = run.heldAt = t;
         else run.heldAt = undefined;

@@ -19,6 +19,7 @@ import {
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
   REMOTE_AGENT_MAX_PUSH_CHARS,
   REMOTE_AGENT_MAX_PUSH_FRAMES,
+  type RemoteAgentWalkApproval,
   type RemoteAgentPushFrame,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
@@ -48,7 +49,7 @@ export interface ExecServerRelayDeps {
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
   /** 权限上限拦下的操作在本机补问(含供应商分享的受邀者任务里的凭证类操作)；允许后再 authorize 一次即放行。 */
-  confirm?(action: ExecutorAction): Promise<boolean>;
+  confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[]): Promise<void>;
   env?: NodeJS.ProcessEnv;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -85,6 +86,8 @@ interface PendingRead {
 }
 
 interface Connection {
+  abort: AbortController;
+  walkApproval?: RemoteAgentWalkApproval;
   reads: Map<string | number, PendingRead>;
   child: ChildProcessWithoutNullStreams;
   buffer: string;
@@ -411,6 +414,12 @@ export class ExecServerRelay {
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
 
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    for (const connection of this.connections.values()) {
+      if (connection.walkApproval) return connection.walkApproval;
+    }
+  }
+
   stats(): ExecServerRelayStats {
     const { requests, rejected, pushes, pushTotalMs, pushMaxMs, slowPushes } = this.counts;
     return { requests, rejected, pushes, pushMaxMs, pushAvgMs: pushes ? Math.round(pushTotalMs / pushes) : 0, slowPushes };
@@ -483,7 +492,7 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
-    const connection: Connection = { child, buffer: '', closed: false, processes: new Set(), starting: new Map(), overlays: new Map(), reads: new Map() };
+    const connection: Connection = { abort: new AbortController(), child, buffer: '', closed: false, processes: new Set(), starting: new Map(), overlays: new Map(), reads: new Map() };
     this.connections.set(connId, connection);
     // 只记耗时、字节数与退出码(不记输出内容)：首次握手失败时能分清是本机进程起得慢、异常退出，还是链路慢。
     const now = this.deps.now ?? Date.now;
@@ -626,8 +635,19 @@ export class ExecServerRelay {
 
   private async deliver(connId: string, connection: Connection, id: unknown, line: () => string, actions: ExecutorAction[]): Promise<void> {
     for (const action of actions) {
+      if (connection.closed) return;
       let decision = this.deps.authorize(action);
-      if (!decision.ok && this.deps.confirm && await this.deps.confirm(action)) decision = this.deps.authorize(action);
+      if (!decision.ok && this.deps.confirm) {
+        const onPrompt = action.kind === 'read' && action.scope === 'tree'
+          && ((typeof id === 'number' && Number.isSafeInteger(id)) || (typeof id === 'string' && id.length <= 128))
+          ? () => { connection.walkApproval = { connId, requestId: id }; } : undefined;
+        try {
+          const allowed = await this.deps.confirm(action, connection.abort.signal, onPrompt);
+          if (allowed && !connection.closed) decision = this.deps.authorize(action);
+        } finally {
+          connection.walkApproval = undefined;
+        }
+      }
       if (connection.closed) return;
       if (!decision.ok) {
         this.reject(connId, id, decision);
@@ -768,6 +788,7 @@ export class ExecServerRelay {
     for (const read of connection.reads.values()) clearTimeout(read.timer);
     connection.reads.clear();
     connection.closed = true;
+    connection.abort.abort();
     this.connections.delete(connId);
     try {
       connection.child.stdin.end();
