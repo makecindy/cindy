@@ -22,8 +22,16 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  ResidentLeaseAccess,
 } from '../types.js';
-import { normalizePreRunPlugin, SCRIPT_CAPABILITIES } from '../types.js';
+import {
+  normalizePreRunPlugin,
+  normalizeScheduleLifecycle,
+  normalizeScheduleResidentConfig,
+  resolveResidentConfig,
+  residentConfigEquals,
+  SCRIPT_CAPABILITIES,
+} from '../types.js';
 import {
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
@@ -201,12 +209,25 @@ function normalizeScriptConfig(
 const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
 function validateScheduleExecutionShape(
-  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
+  schedule: Pick<Schedule, 'primaryHostKey' | 'lifecycle' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual' | 'preRunHook' | 'preRunPlugin'>,
   opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
 ): void {
   const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
   if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
     throw new Error('Choose a model on the tidy-up host and run it in its own task.');
+  }
+  // 持续运行第一期只支持脚本执行：脚本本来就只在本机项目工作区跑，也不挑模型。
+  // AI 任务的执行体在两次触发之间如何保活，等对话型保温立项后再放开（spec「准入条件」）。
+  if (schedule.lifecycle === 'resident') {
+    if ((schedule.executionMode ?? 'agent') !== 'script') {
+      throw new Error('Resident schedules require script execution mode');
+    }
+    if (schedule.workspaceKind !== undefined && schedule.workspaceKind !== 'project') {
+      throw new Error('Resident schedules must use the project workspace');
+    }
+    if (schedule.preRunHook || schedule.preRunPlugin) {
+      throw new Error('Resident schedules cannot use pre-run checks');
+    }
   }
   // 一次事件就会把定时的一次性任务用完。手动任务的 recurring 不参与调度，不受此限。
   if (schedule.prTrigger && schedule.webhookTrigger) throw new Error('Choose a PR trigger or a Webhook trigger');
@@ -809,6 +830,8 @@ export class Scheduler extends EventEmitter {
   // 被 silenceInflightRuns 标记为"本轮静默"的 runId。仅内存(进程重启丢失 →
   // 通知照发,fail-safe);fireOne/runNow 终态落库后清理对应条目。
   private readonly silencedRuns = new Set<string>();
+  /** 在飞的保活 ensure 控制器，按自动化登记，供暂停/删除/修改/停机路径中止。 */
+  private readonly residentEnsureControllers = new Map<string, AbortController>();
   // 瞬时前置检查故障（限流／超时／DNS）在 24 小时静默期内的 runId：落库生而已读、
   // 不外发通知、不顶任务、归档目标放回已归档；超过 1 天未恢复后不再加入此集合。
   private readonly quietFailedRuns = new Set<string>();
@@ -1025,6 +1048,126 @@ export class Scheduler extends EventEmitter {
     return { ...input, workingDir: undefined, workspaceKind: 'dialogue' };
   }
 
+  // ===== 持续运行（resident lifecycle）====
+
+  /**
+   * 持续运行投递前保证执行体就绪（spec「触发是投递」）。钩子在事件硬上限内
+   * 未返回即抛错，本轮由调用方以失败收尾；中止信号直达钩子。
+   */
+  private async ensureResidentExecutorForFire(schedule: Schedule, outerSignal: AbortSignal, budgetMs?: number): Promise<void> {
+    const ensure = this.runner.ensureResidentExecutor;
+    if (!ensure) {
+      throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
+    }
+    const config = resolveResidentConfig(schedule.residentConfig);
+    const capMs = budgetMs ?? config.eventHardCapMs;
+    // 控制器在本函数登记，fire/quiet 两路共用：暂停/删除/停机经
+    // abortResidentEnsure 能中止任意一路在飞的拉起（review r2 P1-1）。
+    const controller = new AbortController();
+    const { id } = schedule;
+    this.residentEnsureControllers.set(id, controller);
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      if (this.residentEnsureControllers.get(id) === controller) this.residentEnsureControllers.delete(id);
+    };
+    // 外层 signal（投递轮的 run signal / quiet 的哑 signal）转发给控制器；
+    // 已中止的 signal 不会再触发事件，必须先行短路（review r2 P2-5）。
+    if (outerSignal.aborted) controller.abort();
+    else outerSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    // 中止必须能立刻结束等待（review P2-2）：钩子无视 signal 时不配合，
+    // 超时分支同时 abort 控制器，让守约的钩子也停。
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new Error('resident executor ensure aborted')), { once: true });
+    });
+    abortPromise.catch(() => {}); // race 定胜负后吞掉迟到的 reject，避免 unhandled rejection
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // 条目挂在钩子自身的 settle 上而非 race 上：race 超时后钩子还在跑，
+      // 此时编辑/删除仍要能经 abortResidentEnsure 中止它（review r2 P1-2）。
+      const hookPromise = ensure({
+        schedule,
+        config,
+        leases: this.buildResidentLeaseAccess(),
+        signal: controller.signal,
+      });
+      void hookPromise.catch(() => {}).then(settle, settle);
+      return await Promise.race([
+        hookPromise,
+        abortPromise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            try { controller.abort(); } catch { /* 已中止 */ }
+            reject(new Error(`Resident executor is not ready within ${capMs}ms`));
+          }, capMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** 启用/恢复/配置变更后按当前配置拉起执行体；失败只记日志，不阻断调用流程。
+   * 返回已接住失败的 Promise：发射后调用点 fire-and-forget，编辑/恢复等
+   * 用户操作点可 await 以获得确定性的放掉→拉起时序。 */
+  private ensureResidentExecutorQuiet(schedule: Schedule, options?: { budgetMs?: number }): Promise<void> {
+    // 控制器登记/清理在 ensureResidentExecutorForFire 内（fire/quiet 共用）。
+    return this.ensureResidentExecutorForFire(schedule, new AbortController().signal, options?.budgetMs)
+      .catch((err) => {
+        this.logger?.warn?.('scheduler: resident executor ensure failed', {
+          scheduleId: schedule.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+
+  /** 中止在飞的保活 ensure：放掉/停机前先调，防止钩子迟到的拉起复活旧执行体。 */
+  private abortResidentEnsure(scheduleId: string): void {
+    const controller = this.residentEnsureControllers.get(scheduleId);
+    if (!controller) return;
+    this.residentEnsureControllers.delete(scheduleId);
+    try {
+      controller.abort();
+    } catch {
+      // abort 观察者抛错也按已中止处理
+    }
+  }
+
+  /** 持续运行终结（到期/用尽）的统一收口：中止在飞拉起 + 放掉执行体。过期
+   * 悬挂没有监督器兑底——行已不在 activeSchedules，stop() 扫不到，心跳新鲜
+   * 会一直续（review r2 P1-3）。到期放掉本身是 review P1-4 的工程决定，
+   * spec 原文未列。 */
+  private retireResident(row: Schedule | undefined | null): void {
+    if (!row || row.lifecycle !== 'resident' || row.status !== 'expired') return;
+    this.abortResidentEnsure(row.id);
+    void this.releaseResidentExecutorQuiet(row);
+  }
+
+  /** 放掉执行体；失败只记日志。放不掉的由监督器心跳超时兑底（变更 3）。 */
+  private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
+    const release = this.runner.releaseResidentExecutor;
+    if (!release) return Promise.resolve();
+    return release({ schedule, signal: new AbortController().signal }).catch((err) => {
+      this.logger?.warn?.('scheduler: resident executor release failed', {
+        scheduleId: schedule.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+
+  /** 租约读写口：监督器经它登记租约；引擎自身不解释租约语义（spec「执行体租约」）。 */
+  private buildResidentLeaseAccess(): ResidentLeaseAccess {
+    return {
+      upsert: (lease) => this.storage.upsertResidentLease(lease),
+      incrementGeneration: (scheduleId, deviceId, patch) =>
+        this.storage.incrementResidentLeaseGeneration(scheduleId, deviceId, patch),
+      heartbeat: (scheduleId, deviceId, generation, heartbeatAt) =>
+        this.storage.renewResidentLeaseHeartbeat(scheduleId, deviceId, generation, heartbeatAt),
+      list: (scheduleId) => this.storage.listResidentLeases(scheduleId),
+    };
+  }
+
   async start(): Promise<void> {
     if (this.started) return;
     this.stopRequested = false;
@@ -1122,6 +1265,17 @@ export class Scheduler extends EventEmitter {
     } catch (error) {
       this.logger?.warn?.('scheduler: startup notice failed', error);
     }
+    // 启动装载完成后拉起全部活跃持续运行执行体（spec「生命周期」）；失败只记
+    // 日志。被动实例（passive）不走这里 —— start() 已提前返回。
+    for (const schedule of this.activeSchedules.values()) {
+      if (schedule.lifecycle === 'resident') {
+        // 启动序列是用户操作点，等待预算同 create/resume/update 用
+        // startTimeoutMs，不占 eventHardCapMs（review r2 P2-4）。
+        void this.ensureResidentExecutorQuiet(schedule, {
+          budgetMs: resolveResidentConfig(schedule.residentConfig).startTimeoutMs,
+        });
+      }
+    }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
     const tickHandle = setInterval(() => {
@@ -1160,6 +1314,30 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('scheduler.stop: controller.abort threw', err);
       }
     }
+    // 应用关闭：spec「停用与删除时放掉执行体」原文「先中止并等待其结束，再放
+    // 掉」（review P1-5）。在飞等待预算由 abortInflightAndWait 自带上限，退出
+    // 不被拖死。被动实例没有装载任务。
+    const residentStopTargets = [...this.activeSchedules.values()].filter((s) => s.lifecycle === 'resident');
+    for (const schedule of residentStopTargets) this.abortResidentEnsure(schedule.id);
+    await Promise.all(residentStopTargets.map((schedule) => this.abortInflightAndWait(schedule.id, new Set())));
+    // spec「停用与删除时放掉执行体」原文「之后才落库或返回」：放掉也等——每个
+    // 钩子上限 stopGraceMs，超时的钩子留在后台继续跑，退出不被拖死（review r2 P2-1）。
+    await Promise.all(
+      residentStopTargets.map(async (schedule) => {
+        const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            this.releaseResidentExecutorQuiet(schedule),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, capMs);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }),
+    );
     if (options?.interrupted) {
       // A returned runner no longer owns a live turn, but its original terminal
       // writes still own the attempt. Keep those writes (and silence) alive.
@@ -1644,6 +1822,8 @@ export class Scheduler extends EventEmitter {
         if (current.status === 'active') this.activeSchedules.set(current.id, current);
         else {
           this.activeSchedules.delete(schedule.id);
+          // 过期落定：放掉在保执行体；幂等且安静（统一收口见 retireResident）。
+          this.retireResident(current);
           if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
         }
       } else {
@@ -1699,6 +1879,8 @@ export class Scheduler extends EventEmitter {
           if (late.status === 'active') this.activeSchedules.set(late.id, late);
           else {
             this.activeSchedules.delete(late.id);
+            // 迟到收口同样是过期出口：执行体不放掉会孤儿悬挂（review r2 P1-3）。
+            this.retireResident(late);
             if (this.consecutiveDeferrals.delete(late.id)) this.emitRuntimeState();
           }
           this.emitScheduleChanged(late.id, late);
@@ -1724,6 +1906,8 @@ export class Scheduler extends EventEmitter {
             if (current.status === 'active') this.activeSchedules.set(current.id, current);
             else {
               this.activeSchedules.delete(current.id);
+              // CAS 败者回读到 expired：同一收口（review r2 P1-3）。
+              this.retireResident(current);
               if (this.consecutiveDeferrals.delete(current.id)) this.emitRuntimeState();
             }
           },
@@ -2175,6 +2359,7 @@ export class Scheduler extends EventEmitter {
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
     let skipped = false;
+    let residentQuiet = false;
     let preRunCheckSucceeded = false;
     // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
     let knownSessionId: string | undefined;
@@ -2182,6 +2367,18 @@ export class Scheduler extends EventEmitter {
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     try {
       assertAgentContext?.();
+      // 持续运行：到点/手动/唤醒都是「投递事件」。投递前先保证执行体已就绪；
+      // 钩子缺失或未在事件硬上限内就绪 → 本轮以「执行体未就绪」失败收尾
+      // （spec「触发是投递」）。
+      if (schedule.lifecycle === 'resident') {
+        await this.ensureResidentExecutorForFire(schedule, controller.signal);
+        // 等待执行体期间被中止（pause/delete/stop）：本轮直接以 aborted 收尾，
+        // 不再把已中止的 signal 交给 runner——script runner 第一方接 signal，
+        // 拿到已中止的 signal 会让 fire 永不返回，settlement 等待只能耗满超时。
+        if (controller.signal.aborted) {
+          throw new Error('resident executor wait aborted');
+        }
+      }
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
@@ -2206,6 +2403,7 @@ export class Scheduler extends EventEmitter {
       });
       sessionId = result.sessionId;
       resultText = result.resultText;
+      residentQuiet = result.quiet === true;
       deferred = result.deferred ?? false;
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
@@ -2353,15 +2551,17 @@ export class Scheduler extends EventEmitter {
         // FireResult contract); empty string is still treated as success — runner is responsible
         // for throwing if it has no session to report.
         const finalSessionId = sessionId ?? '';
-        // 静默 run(agent 经 silenceInflightRuns 声明"本轮无需关注"):落库时直接
-        // 置 readAt(生而已读)→ 小红点计算(!readAt && 终态)天然排除,运行历史
-        // 仍完整保留。仅 success 生效;failed/aborted 保留未读(异常必须可见)。
+        // 静默 run(agent 经 silenceInflightRuns 声明"本轮无需关注")与持续运行的
+        // 安静结局(runner 以 quiet=true 结束:本轮没有值得打扰用户的发现,spec
+        // 「安静结局」)同样处理:落库生而已读,completed 事件带 silenced;失败与
+        // 人工停止不豁免(异常必须可见)。
+        const quietSuccess = residentQuiet || this.silencedRuns.has(runId);
         await this.storage.updateRun(runId, {
           status: 'success',
           sessionId: finalSessionId,
           finishedAt,
           resultText,
-          ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+          ...(quietSuccess ? { readAt: finishedAt } : {}),
         });
         this.schedulesWithKnownCleanCheck.add(schedule.id);
         this.emitEvent({
@@ -2369,7 +2569,7 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
           runId,
           sessionId: finalSessionId,
-          ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+          ...(quietSuccess ? { silenced: true } : {}),
         });
       }
     } catch (err) {
@@ -2539,7 +2739,12 @@ export class Scheduler extends EventEmitter {
       return patch;
     });
     if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
-    else this.activeSchedules.delete(schedule.id);
+    else {
+      this.activeSchedules.delete(schedule.id);
+      // 到期/用尽而结束的持续运行：放掉执行体（过期悬挂是 review P1-4 的工程
+      // 决定，spec 原文未列；统一收口见 retireResident）。
+      this.retireResident(updated);
+    }
     return updated;
   }
 
@@ -2703,6 +2908,7 @@ export class Scheduler extends EventEmitter {
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
     let skipped = false;
+    let residentQuiet = false;
     let preRunCheckSucceeded = false;
     // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
     let knownSessionId: string | undefined;
@@ -2714,6 +2920,14 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      // 持续运行：手动「立即运行」同样是投递事件（spec「触发是投递」）。
+      if (schedule.lifecycle === 'resident') {
+        await this.ensureResidentExecutorForFire(schedule, controller.signal);
+        // 同 fireOneInner：ensure 等待期间被中止就不再投递。
+        if (controller.signal.aborted) {
+          throw new Error('resident executor wait aborted');
+        }
+      }
       const result = await runner.fire(schedule, {
         runId,
         firedAt,
@@ -2742,6 +2956,7 @@ export class Scheduler extends EventEmitter {
       });
       runSessionId = result.sessionId;
       runResultText = result.resultText;
+      residentQuiet = result.quiet === true;
       deferred = result.deferred ?? false;
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
@@ -2821,6 +3036,9 @@ export class Scheduler extends EventEmitter {
       this.consecutiveDeferrals.delete(schedule.id);
     }
 
+    // 静默汇总在分支链前统一声明：success 分支与函数级 return 都要用（作用域修复）。
+    const quietSuccess = residentQuiet || this.silencedRuns.has(runId);
+
     if (stallAborted) {
       // 语义同 fireOneInner:守卫中断记 failed(可见)而不是 aborted(伪装成用户操作);
       // 通知按 runner 有没有真的投过失败通知补发(判据理由见 fireOneInner 同名分支)。
@@ -2875,13 +3093,15 @@ export class Scheduler extends EventEmitter {
       });
     } else {
       // 静默语义与 fireOne 一致:success 落库带 readAt,失败路径不豁免。
+      // 持续运行的安静结局（result.quiet）同样生效（spec「安静结局」）。
+      // （quietSuccess 声明已上提到分支链前。）
       await this.storage.updateRun(runId, {
         status: 'success',
         ...(recovery ? { errorMsg: undefined } : {}),
         sessionId: runSessionId,
         finishedAt,
         resultText: runResultText,
-        ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+        ...(quietSuccess ? { readAt: finishedAt } : {}),
       });
       this.schedulesWithKnownCleanCheck.add(schedule.id);
       this.emitEvent({
@@ -2889,10 +3109,10 @@ export class Scheduler extends EventEmitter {
         scheduleId: schedule.id,
         runId,
         sessionId: runSessionId ?? '',
-        ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+        ...(quietSuccess ? { silenced: true } : {}),
       });
     }
-    const silenced = this.silencedRuns.has(runId);
+    const silenced = this.silencedRuns.has(runId) || quietSuccess;
     this.silencedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
@@ -3018,6 +3238,8 @@ export class Scheduler extends EventEmitter {
       agentDeviceId: input.agentDeviceId ?? undefined,
       modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
+      lifecycle: normalizeScheduleLifecycle(input.lifecycle),
+      residentConfig: normalizeScheduleResidentConfig(input.residentConfig) ?? null,
       scriptConfig: normalizeScriptConfig(input.scriptConfig),
       manual,
       persistentSession: input.persistentSession ?? false,
@@ -3038,7 +3260,14 @@ export class Scheduler extends EventEmitter {
     await this.validateModelSelection?.(schedule);
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
-    if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
+    if (inserted.status === 'active') {
+      this.activeSchedules.set(id, inserted);
+      if (inserted.lifecycle === 'resident' && this.canManageAutomaticSchedule?.(inserted) !== false) {
+        // 启用即拉起（spec「新建、启用与启动恢复时保证已启动」）；失败只记日志，
+        // 不阻断创建。无保活资格的实例不拉起（spec 同章，review P1-3）。
+        void this.ensureResidentExecutorQuiet(inserted);
+      }
+    }
     this.emitScheduleChanged(id, inserted);
     return inserted;
   }
@@ -3070,7 +3299,12 @@ export class Scheduler extends EventEmitter {
     return { ...plugin, pluginId: this.resolvePreRunPlugin(plugin.pluginId) };
   }
 
-  private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async updateUnlocked(
+    id: string,
+    patch: UpdateScheduleInput,
+    expected?: ScheduleMutationGuard,
+    internal?: { residentReleased?: boolean },
+  ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
     // patch 显式给了真实 workingDir 而未指明 workspaceKind 时,同步翻成 project
@@ -3091,6 +3325,13 @@ export class Scheduler extends EventEmitter {
     if (expiryChanged) updates.expireAt = normalizeExpireAt(patch.expireAt);
     if (Object.prototype.hasOwnProperty.call(patch, 'scriptConfig')) {
       updates.scriptConfig = normalizeScriptConfig(patch.scriptConfig);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'lifecycle')) {
+      updates.lifecycle = normalizeScheduleLifecycle(patch.lifecycle);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'residentConfig')) {
+      // 带 key 的 undefined/null（JSON 边界"清空"）→ null 列；非法值直接拒绝。
+      updates.residentConfig = normalizeScheduleResidentConfig(patch.residentConfig) ?? null;
     }
     // preRunHook 显式传 null(JSON 边界的"清空"表达)→ 归一成 undefined,
     // 但保留 key(storage patch 按 hasOwnProperty 判定,key 在且 undefined = 双列清 NULL)。
@@ -3270,16 +3511,79 @@ export class Scheduler extends EventEmitter {
       updates.nextFireAt = undefined;
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
-    const updated = await this.storage.update(id, updates, existing);
+    // 持续运行：命令、工作目录或阈值任一变化（或退出持续运行）都让在保执行体
+    // 失效 —— 落库前先中止在飞投递并放掉旧执行体（spec「修改与配置变更」）；
+    // 放掉失败不阻断保存，残留执行体由监督器心跳超时兜底（变更 3）。
+    const residentImpacted =
+      existing.lifecycle === 'resident' &&
+      (nextSchedule.lifecycle !== 'resident' ||
+        nextSchedule.executionMode !== existing.executionMode ||
+        (nextSchedule.scriptConfig?.command ?? '') !== (existing.scriptConfig?.command ?? '') ||
+        !scriptCapabilitiesEquals(nextSchedule.scriptConfig?.capabilities, existing.scriptConfig?.capabilities) ||
+        (nextSchedule.workingDir ?? '') !== (existing.workingDir ?? '') ||
+        !residentConfigEquals(
+          resolveResidentConfig(nextSchedule.residentConfig),
+          resolveResidentConfig(existing.residentConfig),
+        ));
+    if (residentImpacted) {
+      // 摘出调度表必须最先做：abortInflightAndWait 最长等 5s，摘出晚了 tick 的
+      // claimDueFire 仍能用旧快照认领并放行（review r2 P2-2）。
+      this.activeSchedules.delete(id);
+      // 先中止在飞 ensure 再放掉：迟到的拉起不得复活旧执行体（review P2-1）。
+      this.abortResidentEnsure(id);
+      await this.abortInflightAndWait(id, new Set());
+      await this.releaseResidentExecutorQuiet(existing);
+    }
+    let updated: Schedule | null | undefined;
+    try {
+      updated = await this.storage.update(id, updates, existing);
+    } catch (err) {
+      // 摘出后写库失败：把旧行放回调度表，否则该任务最长 30s 无执行体也无调度
+      // （review r2 P2-2）。
+      this.activeSchedules.set(id, existing);
+      throw err;
+    }
     // Do not reuse scheduling or validation decisions after a concurrent write.
     // A deleted row or stale approval guard is rejected by the fresh read.
-    if (!updated) return this.updateUnlocked(id, patch, expected);
+    if (!updated) {
+      return this.updateUnlocked(id, patch, expected, {
+        residentReleased: (internal?.residentReleased ?? false) || residentImpacted,
+      });
+    }
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
       this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
     } else {
       this.invalidScheduleIds.delete(id);
       this.activeSchedules.delete(id);
+      // 编辑把截止时间改进过去 → 直接 expired：同样按过期出口收口（review r2 P2-3）。
+      this.retireResident(updated);
+    }
+    if (existing.lifecycle === 'resident' && updated.lifecycle !== 'resident') {
+      // 退出持续运行：清租约历史（一次性不留租约，spec「执行体租约」；review
+      // P2-6）。失败只记日志，不阻断编辑。
+      try {
+        await this.storage.deleteResidentLease?.(id);
+      } catch (err) {
+        this.logger?.warn?.('scheduler: resident lease cleanup failed', {
+          scheduleId: id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    if (
+      updated.status === 'active' && updated.lifecycle === 'resident' &&
+      this.canManageAutomaticSchedule?.(updated) !== false &&
+      (residentImpacted || internal?.residentReleased || existing.lifecycle !== 'resident' || existing.status !== 'active')
+    ) {
+      // 启用/恢复/配置变更后按新配置拉起（spec「修改与配置变更」「生命周期」）；
+      // 未触及这些的普通编辑不重新拉起，避免重启抖动；非归属实例不拉起
+      // （review P1-3）；重试轮按「本轮已放掉过」无条件补拉（review P2-4）。
+      // 用户操作点等待期按 startTimeoutMs 预算，不占 eventHardCapMs（review P2-1）。
+      await this.ensureResidentExecutorQuiet(
+        updated,
+        { budgetMs: resolveResidentConfig(updated.residentConfig).startTimeoutMs },
+      );
     }
     // 用户的编辑只要动到排期字段(排期、cron / interval / 时区 / 截止时间 /
     // recurring / manual / status / lastFiredAt),这一版就不再是任何一次补排写下的
@@ -3347,7 +3651,13 @@ export class Scheduler extends EventEmitter {
     // 数据弄脏)。abort 触发后 fireOne 的 wasAborted 分支会自己把 run 标 'aborted'。
     // exemptRunId(s):调用方自己所在的 run(agent 或插件代调在任务内 pause 自己的 schedule)不 abort,
     // 让它自然跑完 —— 语义与豁免理由见 abortInflightAndWait。
+    // 先中止在飞的拉起（含 create/编辑刚发出的静默 ensure）：迟到的拉起不得
+    // 在暂停后启动执行体——暂停后的任务不在 activeSchedules，stop() 扫不到，
+    // 孤儿执行体只能靠心跳超时兑底（review r2 P1-1）。
+    if (schedule.lifecycle === 'resident') this.abortResidentEnsure(id);
     await this.abortInflightAndWait(id, collectExemptRunIds(opts));
+    // 停用放掉执行体（spec「停用与恢复」）；放不掉的由监督器兑底。
+    if (schedule.lifecycle === 'resident') await this.releaseResidentExecutorQuiet(schedule);
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
@@ -3408,6 +3718,17 @@ export class Scheduler extends EventEmitter {
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
+    if (
+      updated.status === 'active' && updated.lifecycle === 'resident' &&
+      this.canManageAutomaticSchedule?.(updated) !== false
+    ) {
+      // 恢复启用即拉起（spec「停用与恢复」）；非归属实例不拉起。用户操作点
+      // 等待期按 startTimeoutMs 预算，不占 eventHardCapMs（review P2-1）。
+      await this.ensureResidentExecutorQuiet(
+        updated,
+        { budgetMs: resolveResidentConfig(updated.residentConfig).startTimeoutMs },
+      );
+    }
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, updated);
     return updated;
@@ -3475,6 +3796,12 @@ export class Scheduler extends EventEmitter {
     const previousFailure = ownSession
       ? await this.storage.latestClosureFailure?.(id, ownSession).catch(() => undefined)
       : undefined;
+    // 删除顺序 = 中止 → 放掉 → 才落库（spec「生命周期」明文，review P1-2）；
+    // 行级联删除后租约随行消失，无需单独清理。
+    if (schedule.lifecycle === 'resident') {
+      this.abortResidentEnsure(id);
+      await this.releaseResidentExecutorQuiet(schedule);
+    }
     await this.storage.delete(id);
     this.invalidScheduleIds.delete(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
@@ -5434,6 +5761,19 @@ function normalizeExpireAt(value: number | null | undefined): number | undefined
     throw new Error('expireAt must be a valid Unix millisecond timestamp');
   }
   return value;
+}
+
+/** 能力清单按集合比较（顺序无关）；单边缺失视为不同。 */
+function scriptCapabilitiesEquals(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((v, i) => v === sortedB[i]);
 }
 
 function hasExpired(schedule: { expireAt?: number | null }, now: number): boolean {

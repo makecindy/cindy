@@ -1,4 +1,11 @@
-import type { Schedule, ScheduleRun, ScheduleClosureFailure, ListFilter } from '../types.js';
+import type {
+  Schedule,
+  ScheduleRun,
+  ScheduleClosureFailure,
+  ListFilter,
+  ScheduleResidentLease,
+  ResidentLeaseStartPatch,
+} from '../types.js';
 import type { TransientPrecheckOutageState } from '../precheck-transient.js';
 
 export interface ScheduleStorage {
@@ -96,4 +103,31 @@ export interface ScheduleStorage {
     scheduleId: string,
     excludeRunId: string,
   ): Promise<TransientPrecheckOutageState>;
+
+  /**
+   * 持续运行执行体租约（spec「执行体租约」）：按（自动化、设备）一行的生命周期
+   * 记录。引擎自身不解释租约语义，只把读写口递给运行器钩子（变更 3 的监督器
+   * 是写入方）；一次性自动化没有任何租约行。
+   * 多实例共库约束：写入必须按（scheduleId, deviceId）作用域，不得读改写整行
+   * —— 代次递增用原子 UPDATE，避免双开后写低代次覆盖对方。
+   */
+  /** 写入/覆盖整行租约（监督器恢复/手工修复路径用）。 */
+  upsertResidentLease(lease: ScheduleResidentLease): Promise<void>;
+  /** 启动执行体登记：代次原子加一并刷新快照，返回新代次；行不存在时先建（generation 从 0 起）。 */
+  incrementResidentLeaseGeneration(
+    scheduleId: string,
+    deviceId: string,
+    patch: ResidentLeaseStartPatch,
+  ): Promise<number>;
+  /** 心跳续期：按代次守卫（只刷新仍属本代次的行），不触碰其余字段。 */
+  renewResidentLeaseHeartbeat(
+    scheduleId: string,
+    deviceId: string,
+    generation: number,
+    heartbeatAt: number,
+  ): Promise<void>;
+  /** 删除租约行：退出持续运行时清历史；一次性自动化不保留任何租约。 */
+  deleteResidentLease(scheduleId: string, deviceId?: string): Promise<void>;
+  /** 该自动化的全部租约行（跨设备），按 deviceId 排序。 */
+  listResidentLeases(scheduleId: string): Promise<ScheduleResidentLease[]>;
 }

@@ -26,6 +26,8 @@ import type {
   ScheduleStorage,
   ListFilter,
   TransientPrecheckOutageState,
+  ScheduleResidentLease,
+  ResidentLeaseStartPatch,
 } from '@cindy/maker-scheduler';
 import {
   isTransientPrecheckHookFailure,
@@ -39,6 +41,7 @@ import {
   messages,
   schedules,
   scheduleRuns,
+  scheduleLeases,
   scheduleSessionLatestRuns,
   sessions,
 } from '../localDb/schema';
@@ -617,6 +620,125 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     if (!updated) return null;
     this.bumpSidebarIndexCache();
     return scheduleToCamel(updated);
+  }
+
+  // ---------- Resident leases（持续运行执行体租约） ----------
+
+  async upsertResidentLease(lease: ScheduleResidentLease): Promise<void> {
+    const db = this.getDb();
+    await db
+      .insert(scheduleLeases)
+      .values({
+        scheduleId: lease.scheduleId,
+        deviceId: lease.deviceId,
+        status: lease.status,
+        generation: lease.generation,
+        holderKey: lease.holderKey ?? null,
+        pid: lease.pid ?? null,
+        startedAt: lease.startedAt,
+        heartbeatAt: lease.heartbeatAt,
+        restartCount: lease.restartCount,
+        lastError: lease.lastError ?? null,
+      })
+      .onConflictDoUpdate({
+        target: [scheduleLeases.scheduleId, scheduleLeases.deviceId],
+        set: {
+          status: lease.status,
+          generation: lease.generation,
+          holderKey: lease.holderKey ?? null,
+          pid: lease.pid ?? null,
+          startedAt: lease.startedAt,
+          heartbeatAt: lease.heartbeatAt,
+          restartCount: lease.restartCount,
+          lastError: lease.lastError ?? null,
+        },
+      });
+  }
+
+  async incrementResidentLeaseGeneration(
+    scheduleId: string,
+    deviceId: string,
+    patch: ResidentLeaseStartPatch,
+  ): Promise<number> {
+    const db = this.getDb();
+    const [row] = await db
+      .insert(scheduleLeases)
+      .values({
+        scheduleId,
+        deviceId,
+        status: patch.status,
+        generation: 1,
+        holderKey: patch.holderKey ?? null,
+        pid: patch.pid ?? null,
+        startedAt: patch.startedAt,
+        heartbeatAt: patch.heartbeatAt,
+        restartCount: 0,
+        lastError: null,
+      })
+      .onConflictDoUpdate({
+        target: [scheduleLeases.scheduleId, scheduleLeases.deviceId],
+        set: {
+          status: patch.status,
+          // 原子递增：低代次写入不会覆盖已递增的值（spec「修改与配置变更」）
+          generation: sql`${scheduleLeases.generation} + 1`,
+          holderKey: patch.holderKey ?? null,
+          pid: patch.pid ?? null,
+          startedAt: patch.startedAt,
+          heartbeatAt: patch.heartbeatAt,
+          // restartCount / lastError 不在 set 里：代次递增保留既有值，
+          // 由监督器在明确的失败处置时单独更新（变更 3）。
+        },
+      })
+      .returning({ generation: scheduleLeases.generation });
+    return row?.generation ?? 1;
+  }
+
+  async renewResidentLeaseHeartbeat(
+    scheduleId: string,
+    deviceId: string,
+    generation: number,
+    heartbeatAt: number,
+  ): Promise<void> {
+    const db = this.getDb();
+    // 代次守卫：重启换代后旧代次心跳不得续新行（review P2-3）。
+    await db
+      .update(scheduleLeases)
+      .set({ heartbeatAt })
+      .where(
+        and(
+          eq(scheduleLeases.scheduleId, scheduleId),
+          eq(scheduleLeases.deviceId, deviceId),
+          eq(scheduleLeases.generation, generation),
+        ),
+      );
+  }
+
+  async deleteResidentLease(scheduleId: string, deviceId?: string): Promise<void> {
+    const db = this.getDb();
+    const conditions = [eq(scheduleLeases.scheduleId, scheduleId)];
+    if (deviceId !== undefined) conditions.push(eq(scheduleLeases.deviceId, deviceId));
+    await db.delete(scheduleLeases).where(and(...conditions));
+  }
+
+  async listResidentLeases(scheduleId: string): Promise<ScheduleResidentLease[]> {
+    const db = this.getDb();
+    const rows = await db
+      .select()
+      .from(scheduleLeases)
+      .where(eq(scheduleLeases.scheduleId, scheduleId))
+      .orderBy(scheduleLeases.deviceId);
+    return rows.map((row) => ({
+      scheduleId: row.scheduleId,
+      deviceId: row.deviceId,
+      status: row.status as ScheduleResidentLease['status'],
+      generation: row.generation,
+      holderKey: row.holderKey ?? null,
+      pid: row.pid ?? null,
+      startedAt: row.startedAt,
+      heartbeatAt: row.heartbeatAt,
+      restartCount: row.restartCount,
+      lastError: row.lastError ?? null,
+    }));
   }
 
   async latestClosureFailure(scheduleId: string, sessionId: string) {

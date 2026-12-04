@@ -1517,6 +1517,19 @@ export const schedules = sqliteTable(
       .notNull()
       .default('agent'),
     scriptConfig: text('script_config'),
+    /**
+     * 运行方式（@cindy/maker-scheduler Schedule.lifecycle）。'oneshot'（缺省）＝
+     * 到点冷启动跑一轮，既有行为；'resident' ＝ 持续运行：触发变成「给常驻执行体
+     * 投递一个事件」，执行体由宿主监督器保活。第一期仅限脚本执行方式
+     * （spec「准入条件」）。
+     */
+    lifecycle: text('lifecycle', { enum: ['oneshot', 'resident'] }).notNull().default('oneshot'),
+    /**
+     * 持续运行阈值配置 JSON（ScheduleResidentConfig）。NULL/缺省 = 全部用默认值
+     * （RESIDENT_CONFIG_DEFAULTS 是唯一事实来源，缺省值不落盘）。仅 lifecycle
+     * = 'resident' 时有意义。
+     */
+    residentConfig: text('resident_config'),
     /** JSON ScheduleWebhookTrigger；NULL = 未开启。签名密钥不进数据库。 */
     webhookTrigger: text('webhook_trigger'),
     source: text('source').default('user'),
@@ -1830,6 +1843,37 @@ export const scheduleRuns = sqliteTable(
     idxSessionLatest: index('idx_schedule_runs_session_latest')
       .on(t.sessionId, t.firedAt, t.id)
       .where(sql`${t.sessionId} IS NOT NULL`),
+  }),
+);
+
+export const scheduleLeases = sqliteTable(
+  'schedule_leases',
+  {
+    scheduleId: text('schedule_id')
+      .notNull()
+      .references(() => schedules.id, { onDelete: 'cascade' }),
+    /**
+     * 保活设备（schedulerInstanceId 的宿主设备 id）；与 scheduleId 组成主键，
+     * 按设备一行。字段语义见 @cindy/maker-scheduler ScheduleResidentLease。
+     */
+    deviceId: text('device_id').notNull(),
+    status: text('status', { enum: ['starting', 'running', 'stopped'] }).notNull(),
+    /**
+     * 启动代次：每次执行体启动原子加一；低代次的心跳不得复活旧执行体
+     * （spec「执行体租约」）。原子递增在 storage 层用 UPDATE ... SET
+     * generation = generation + 1 实现，禁止读改写。
+     */
+    generation: integer('generation').notNull(),
+    holderKey: text('holder_key'),
+    pid: integer('pid'),
+    startedAt: integer('started_at').notNull(),
+    heartbeatAt: integer('heartbeat_at').notNull(),
+    restartCount: integer('restart_count').notNull().default(0),
+    lastError: text('last_error'),
+  },
+  (t) => ({
+    /** PK(scheduleId, deviceId)：本机调度器只有一个 deviceId（本机），多设备扩展时按设备分行。 */
+    pk: primaryKey({ columns: [t.scheduleId, t.deviceId] }),
   }),
 );
 

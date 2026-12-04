@@ -30,6 +30,8 @@ import type {
   ListFilter,
   Schedule,
   ScheduleRun,
+  ScheduleResidentLease,
+  ResidentLeaseStartPatch,
 } from '@cindy/maker-scheduler';
 import type { ScheduleStorage } from '@cindy/maker-scheduler';
 import type { FireContext, ScheduleRunner } from '@cindy/maker-scheduler';
@@ -51,6 +53,60 @@ import type { HostToolRuntime } from '../host-tool-runtime.js';
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
   runs = new Map<string, ScheduleRun>();
+  residentLeases = new Map<string, ScheduleResidentLease>();
+
+  async upsertResidentLease(lease: ScheduleResidentLease): Promise<void> {
+    this.residentLeases.set(`${lease.scheduleId}:${lease.deviceId}`, { ...lease });
+  }
+
+  async incrementResidentLeaseGeneration(
+    scheduleId: string,
+    deviceId: string,
+    patch: ResidentLeaseStartPatch,
+  ): Promise<number> {
+    const key = `${scheduleId}:${deviceId}`;
+    const existing = this.residentLeases.get(key);
+    const generation = (existing?.generation ?? 0) + 1;
+    this.residentLeases.set(key, {
+      scheduleId,
+      deviceId,
+      status: patch.status,
+      generation,
+      holderKey: patch.holderKey,
+      pid: patch.pid ?? null,
+      startedAt: patch.startedAt,
+      heartbeatAt: patch.heartbeatAt,
+      restartCount: existing?.restartCount ?? 0,
+      lastError: existing?.lastError ?? null,
+    });
+    return generation;
+  }
+
+  async renewResidentLeaseHeartbeat(
+    scheduleId: string,
+    deviceId: string,
+    generation: number,
+    heartbeatAt: number,
+  ): Promise<void> {
+    const existing = this.residentLeases.get(`${scheduleId}:${deviceId}`);
+    if (!existing) throw new Error(`Resident lease not found for ${scheduleId}:${deviceId}`);
+    if (existing.generation !== generation) return; // 旧代次心跳：按守卫语义忽略
+    this.residentLeases.set(`${scheduleId}:${deviceId}`, { ...existing, heartbeatAt });
+  }
+
+  async deleteResidentLease(scheduleId: string, deviceId?: string): Promise<void> {
+    for (const key of [...this.residentLeases.keys()]) {
+      if (!key.startsWith(`${scheduleId}:`)) continue;
+      if (deviceId !== undefined && key !== `${scheduleId}:${deviceId}`) continue;
+      this.residentLeases.delete(key);
+    }
+  }
+
+  async listResidentLeases(scheduleId: string): Promise<ScheduleResidentLease[]> {
+    return [...this.residentLeases.values()]
+      .filter((lease) => lease.scheduleId === scheduleId)
+      .map((lease) => ({ ...lease }));
+  }
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];

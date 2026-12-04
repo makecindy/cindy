@@ -6,13 +6,17 @@ import {
   RUN_HEARTBEAT_STALE_MS,
   RUN_LEGACY_STALE_MS,
 } from '../engine/scheduler.js';
+import { resolveResidentConfig } from '../types.js';
 import type {
   Schedule,
   ScheduleRun,
   SchedulerEvent,
   CreateScheduleInput,
   ListFilter,
+  ScheduleResidentLease,
+  ResidentLeaseStartPatch,
 } from '../types.js';
+import type { ResidentExecutorEnsureInput, ResidentExecutorReleaseInput } from '../interfaces/schedule-runner.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
@@ -27,6 +31,65 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  residentLeases = new Map<string, ScheduleResidentLease>();
+  lastHeartbeat?: { scheduleId: string; deviceId: string; generation: number; heartbeatAt: number };
+  deletedLeases: Array<{ scheduleId: string; deviceId?: string }> = [];
+  deletedScheduleIds: string[] = [];
+
+  async upsertResidentLease(lease: ScheduleResidentLease): Promise<void> {
+    this.residentLeases.set(`${lease.scheduleId}:${lease.deviceId}`, { ...lease });
+  }
+
+  async incrementResidentLeaseGeneration(
+    scheduleId: string,
+    deviceId: string,
+    patch: ResidentLeaseStartPatch,
+  ): Promise<number> {
+    const key = `${scheduleId}:${deviceId}`;
+    const existing = this.residentLeases.get(key);
+    const generation = (existing?.generation ?? 0) + 1;
+    this.residentLeases.set(key, {
+      scheduleId,
+      deviceId,
+      status: patch.status,
+      generation,
+      holderKey: patch.holderKey,
+      pid: patch.pid ?? null,
+      startedAt: patch.startedAt,
+      heartbeatAt: patch.heartbeatAt,
+      restartCount: existing?.restartCount ?? 0,
+      lastError: existing?.lastError ?? null,
+    });
+    return generation;
+  }
+
+  async renewResidentLeaseHeartbeat(
+    scheduleId: string,
+    deviceId: string,
+    generation: number,
+    heartbeatAt: number,
+  ): Promise<void> {
+    this.lastHeartbeat = { scheduleId, deviceId, generation, heartbeatAt };
+    const existing = this.residentLeases.get(`${scheduleId}:${deviceId}`);
+    if (!existing) throw new Error(`Resident lease not found for ${scheduleId}:${deviceId}`);
+    if (existing.generation !== generation) return; // 旧代次心跳按守卫语义忽略
+    this.residentLeases.set(`${scheduleId}:${deviceId}`, { ...existing, heartbeatAt });
+  }
+
+  async deleteResidentLease(scheduleId: string, deviceId?: string): Promise<void> {
+    this.deletedLeases.push({ scheduleId, deviceId });
+    for (const key of [...this.residentLeases.keys()]) {
+      if (!key.startsWith(`${scheduleId}:`)) continue;
+      if (deviceId !== undefined && key !== `${scheduleId}:${deviceId}`) continue;
+      this.residentLeases.delete(key);
+    }
+  }
+
+  async listResidentLeases(scheduleId: string): Promise<ScheduleResidentLease[]> {
+    return [...this.residentLeases.values()]
+      .filter((lease) => lease.scheduleId === scheduleId)
+      .map((lease) => ({ ...lease }));
+  }
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -56,6 +119,7 @@ class InMemoryStorage implements ScheduleStorage {
     return { ...merged };
   }
   async delete(id: string): Promise<void> {
+    this.deletedScheduleIds.push(id);
     this.schedules.delete(id);
   }
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
@@ -724,6 +788,8 @@ interface Harness {
 
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
+  ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
+  releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
   captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
@@ -761,6 +827,8 @@ function makeHarness(opts?: {
       fireCalls.push({ schedule: s, ctx });
       return impl(s, ctx);
     }),
+    ...(opts?.ensureResidentExecutor ? { ensureResidentExecutor: opts.ensureResidentExecutor } : {}),
+    ...(opts?.releaseResidentExecutor ? { releaseResidentExecutor: opts.releaseResidentExecutor } : {}),
   };
   const scheduler = new Scheduler({
     storage,
@@ -10055,5 +10123,886 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
 
     await h.scheduler.stop();
+  });
+});
+
+
+describe('resident lifecycle (持续运行)', () => {
+  const residentInput = {
+    ...baseInput,
+    name: 'resident watch',
+    executionMode: 'script' as const,
+    workspaceKind: 'project' as const,
+    workingDir: '/repo',
+    scriptConfig: { command: 'node watch.js', capabilities: [] },
+    lifecycle: 'resident' as const,
+    residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000 },
+  };
+
+  const tickOnce = async (h: Harness, clock: FakeClock, ms = 60_000) => {
+    clock.advance(ms);
+    await h.scheduler.tick();
+  };
+
+  it('创建持续运行自动化时立即拉起执行体；拉起失败不阻断创建', async () => {
+    const clock = new FakeClock();
+    let calls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { calls += 1; throw new Error('boom'); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    expect(calls).toBe(1);
+    // 名字改动不触及执行体，也不重新拉起。
+    await expect(h.scheduler.update(s.id, { name: 'renamed' })).resolves.toBeTruthy();
+    expect(calls).toBe(1);
+  });
+
+  it('启动装载为全部活跃持续运行拉起执行体，单个失败不阻断其余', async () => {
+    const clock = new FakeClock();
+    const attempted: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ schedule }) => {
+        attempted.push(schedule.id);
+        if (attempted.length === 1) throw new Error('first fails');
+      },
+    });
+    await h.scheduler.start();
+    const first = await h.scheduler.create(residentInput);
+    const second = await h.scheduler.create({ ...residentInput, name: 'resident watch 2' });
+    attempted.length = 0;
+    await h.scheduler.stop();
+    await h.scheduler.start();
+    expect(attempted).toEqual(expect.arrayContaining([first.id, second.id]));
+    expect(attempted).toHaveLength(2);
+  });
+
+  it('投递前先确保执行体就绪，随后才运行脚本', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let sawLeases = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ leases }) => {
+        order.push('ensure');
+        sawLeases = typeof leases.list === 'function';
+      },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => { order.push('run'); return { sessionId: 'sess-r' }; },
+    });
+    await h.scheduler.start();
+    await h.scheduler.create(residentInput);
+    order.length = 0;
+    await tickOnce(h, clock);
+    const runs = [...h.storage.runs.values()];
+    expect(order).toEqual(['ensure', 'run']);
+    expect(sawLeases).toBe(true);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('success');
+  });
+
+  it('执行体未就绪时投递按失败落地，运行体不被调用', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensureCalls += 1; throw new Error('executor not ready'); },
+      runnerImpl: async () => { throw new Error('runner must not be reached'); },
+    });
+    await h.scheduler.start();
+    await h.scheduler.create(residentInput);
+    expect(ensureCalls).toBe(1);
+    await tickOnce(h, clock);
+    const runs = [...h.storage.runs.values()];
+    expect(ensureCalls).toBe(2);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('failed');
+  });
+
+  it('执行体保证超时按事件硬上限判失败', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { await new Promise<void>(() => {}); },
+      runnerImpl: async () => { throw new Error('runner must not be reached'); },
+    });
+    try {
+      await h.scheduler.start();
+      await h.scheduler.create({ ...residentInput, residentConfig: { eventHardCapMs: 5_000, startTimeoutMs: 4_000 } });
+      const pending = tickOnce(h, clock);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending;
+      const runs = [...h.storage.runs.values()];
+      expect(runs).toHaveLength(1);
+      expect(runs[0].status).toBe('failed');
+    } finally {
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('执行体标记 quiet 的成功只静默当次，不再静默后续', async () => {
+    const clock = new FakeClock();
+    let first = true;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => {
+        if (first) { first = false; return { quiet: true, sessionId: 'sess-r' }; }
+        return { sessionId: 'sess-r' };
+      },
+    });
+    await h.scheduler.start();
+    await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    await tickOnce(h, clock);
+    const runs = [...h.storage.runs.values()]
+      .sort((a, b) => a.firedAt - b.firedAt);
+    expect(runs).toHaveLength(2);
+    const silenced = runs.filter((r) => r.readAt !== undefined);
+    expect(silenced).toHaveLength(1);
+    expect(silenced[0].status).toBe('success');
+  });
+
+  it('暂停放掉执行体；暂停期间不再投递', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fired = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => { fired += 1; return { sessionId: 'sess-r' }; },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    await h.scheduler.pause(s.id);
+    expect(order).toEqual(['release']);
+    await tickOnce(h, clock);
+    expect(fired).toBe(0);
+    expect(order).toEqual(['release']);
+  });
+
+  it('恢复启用重新拉起执行体并恢复投递', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fired = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => { fired += 1; return { sessionId: 'sess-r' }; },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.pause(s.id);
+    order.length = 0;
+    await h.scheduler.resume(s.id);
+    expect(order).toEqual(['ensure']);
+    await tickOnce(h, clock);
+    expect(fired).toBe(1);
+  });
+
+  it('修改阈值先放掉旧执行体再按新配置拉起', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let sawHeartbeatMs = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ config }) => {
+        order.push('ensure');
+        sawHeartbeatMs = config.heartbeatIntervalMs;
+      },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    await h.scheduler.update(s.id, { residentConfig: { heartbeatIntervalMs: 20_000 } });
+    expect(order).toEqual(['release', 'ensure']);
+    expect(sawHeartbeatMs).toBe(20_000);
+  });
+
+  it('改回一次性后放掉执行体且不再触碰', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fired = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => { fired += 1; return { sessionId: 'sess-r' }; },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    const updated = await h.scheduler.update(s.id, { lifecycle: 'oneshot' });
+    expect(updated.lifecycle).toBe('oneshot');
+    expect(order).toEqual(['release']);
+    await tickOnce(h, clock);
+    expect(fired).toBe(1);
+    expect(order).toEqual(['release']);
+  });
+
+  it('删除前放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    // 顺序 = 中止 → 放掉 → 才落库（spec :91 原文；review r2 P1-4：只断言
+    // ['release'] 时顺序倒置不会红）。包一层 storage.delete 记录落库时刻。
+    const innerDelete = h.storage.delete.bind(h.storage);
+    (h.storage as unknown as { delete: (id: string) => Promise<void> }).delete = async (id: string) => {
+      order.push('delete');
+      return innerDelete(id);
+    };
+    await h.scheduler.delete(s.id);
+    expect(order).toEqual(['release', 'delete']);
+  });
+
+  it('执行体经租约读写口登记，代次原子递增', async () => {
+    const clock = new FakeClock();
+    let gen = 0;
+    let listed: ScheduleResidentLease[] = [];
+    let armed = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ schedule, leases }) => {
+        if (!armed) return;
+        await leases.upsert({
+          scheduleId: schedule.id, deviceId: 'device-a', status: 'starting', generation: 0,
+          holderKey: 'host-1:pid:4242', pid: 4242,
+          startedAt: clock.now(), heartbeatAt: clock.now(), restartCount: 0, lastError: null,
+        });
+        gen = await leases.incrementGeneration(schedule.id, 'device-a', {
+          status: 'running', holderKey: 'host-1:pid:4242', pid: 4242,
+          startedAt: clock.now(), heartbeatAt: clock.now(),
+        });
+        await leases.heartbeat(schedule.id, 'device-a', gen, clock.now() + 1_000);
+        listed = await leases.list(schedule.id);
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    armed = true;
+    await tickOnce(h, clock);
+    expect(gen).toBe(1);
+    const lease = h.storage.residentLeases.get(`${s.id}:device-a`);
+    expect(lease).toMatchObject({
+      status: 'running', generation: 1, holderKey: 'host-1:pid:4242', pid: 4242,
+    });
+    expect(lease && lease.heartbeatAt > lease.startedAt).toBe(true);
+    expect(listed).toHaveLength(1);
+    expect(h.storage.lastHeartbeat).toMatchObject({ scheduleId: s.id, deviceId: 'device-a', generation: 1 });
+  });
+
+  it('持续运行 1.1 缺省 oneshot；部分阈值补默认；非法范围拒绝并指出字段', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({ clock, runnerImpl: async () => ({ sessionId: 'sess-r' }) });
+    await h.scheduler.start();
+
+    const plain = await h.scheduler.create({ ...baseInput, name: 'plain-agent' });
+    expect(plain.lifecycle ?? 'oneshot').toBe('oneshot');
+    // 一次性自动化的到点运行不产生租约读写（spec「执行体租约」）。
+    clock.advance(90_000);
+    await h.scheduler.tick();
+    expect(h.storage.residentLeases.size).toBe(0);
+
+    const partial = await h.scheduler.create({
+      ...residentInput,
+      name: 'resident-partial',
+      residentConfig: { heartbeatIntervalMs: 20_000 },
+    });
+    expect(partial.lifecycle).toBe('resident');
+    const cfg = resolveResidentConfig(partial.residentConfig);
+    expect(cfg.heartbeatIntervalMs).toBe(20_000);
+    expect(cfg.heartbeatTimeoutMs).toBe(60_000);
+    expect(cfg.eventHardCapMs).toBe(300_000);
+    expect(cfg.maxRestartsPerHour).toBe(5);
+
+    await expect(
+      h.scheduler.update(partial.id, { residentConfig: { heartbeatIntervalMs: 0 } }),
+    ).rejects.toThrow(/heartbeatIntervalMs/);
+
+    // 相互约束：等待就绪预算不得超过事件硬上限（review P2-7）。
+    await expect(
+      h.scheduler.create({
+        ...residentInput,
+        name: 'resident-cap-window',
+        residentConfig: { startTimeoutMs: 600_000, eventHardCapMs: 300_000 },
+      }),
+    ).rejects.toThrow(/eventHardCapMs/);
+  });
+
+  it('持续运行 1.2 准入三拒：AI 任务、非项目工作区、前置检查，原因可读', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({ clock, runnerImpl: async () => ({ sessionId: 'sess-r' }) });
+    await h.scheduler.start();
+
+    await expect(
+      h.scheduler.create({ ...residentInput, executionMode: 'agent' }),
+    ).rejects.toThrow(/script execution mode/);
+    await expect(
+      h.scheduler.create({ ...residentInput, workspaceKind: 'dialogue' }),
+    ).rejects.toThrow(/project workspace/);
+    await expect(
+      h.scheduler.create({ ...residentInput, preRunHook: { command: 'echo hi' } }),
+    ).rejects.toThrow(/pre-run check/);
+  });
+
+  it('持续运行 3.2 等待保证已启动期间被中止：本轮以 aborted 收尾且不再投递', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let ensureReady!: () => void;
+    const ensureStarted = new Promise<void>((resolve) => {
+      ensureReady = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: ({ signal }) =>
+        new Promise<void>((resolve) => {
+          order.push('ensure-start');
+          ensureReady();
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        }),
+      runnerImpl: () => {
+        order.push('fire-start');
+        return new Promise<FireResult>(() => {});
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    // runNow 要等本轮终态才返回，只能先拿 pending；runId 从存储里取
+    const pending = h.scheduler.runNow(s.id);
+    await ensureStarted;
+    const runId = [...h.storage.runs.values()].find(
+      (r) => r.scheduleId === s.id && r.status === 'running',
+    )?.id;
+    expect(runId).toBeTruthy();
+
+    await h.scheduler.pause(s.id);
+    await pending;
+    const runs = await h.scheduler.listRuns(s.id);
+    const run = runs.find((r) => r.id === runId);
+    expect(run?.status).toBe('aborted');
+    expect(order).toContain('ensure-start');
+    // 已中止的 signal 不再交给 runner：不投递、不挂起
+    expect(order).not.toContain('fire-start');
+  });
+
+  it('持续运行 3.3 安静成功广播 silenced 完成事件并标已读；失败照常不静默', async () => {
+    const clock = new FakeClock();
+    const completed: Array<{ silenced?: boolean }> = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => ({ quiet: true, sessionId: 'sess-r' }),
+    });
+    h.scheduler.on('completed', (event) => {
+      completed.push(event as { silenced?: boolean });
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.runNow(s.id);
+
+    const runs = await h.scheduler.listRuns(s.id);
+    expect(runs[0]?.status).toBe('success');
+    expect(typeof runs[0]?.readAt).toBe('number');
+    expect(completed.some((e) => e.silenced === true)).toBe(true);
+
+    const failed: Array<{ silenced?: boolean }> = [];
+    const h2 = makeHarness({
+      clock: new FakeClock(),
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => {
+        throw new Error('script exploded');
+      },
+    });
+    h2.scheduler.on('failed', (event) => {
+      failed.push(event as { silenced?: boolean });
+    });
+    await h2.scheduler.start();
+    const s2 = await h2.scheduler.create(residentInput);
+    await h2.scheduler.runNow(s2.id);
+    const runs2 = await h2.scheduler.listRuns(s2.id);
+    expect(runs2[0]?.status).toBe('failed');
+    expect(runs2[0]?.readAt).toBeUndefined();
+    expect(failed.some((e) => e.silenced === true)).toBe(false);
+  });
+
+  it('持续运行 4.1 暂停：先中止在投递，再放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              order.push('run-aborted');
+              resolve({ sessionId: 'sess-r' });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await fireStartedPromise;
+    await h.scheduler.pause(s.id);
+    await pending;
+
+    expect(order.indexOf('run-aborted')).toBeGreaterThan(order.indexOf('fire-start'));
+    expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-aborted'));
+    expect(await h.scheduler.get(s.id)).toMatchObject({ status: 'paused' });
+  });
+
+  it('持续运行 4.4 应用停止：先中止在飞，再放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              order.push('run-aborted');
+              resolve({ sessionId: 'sess-r' });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await fireStartedPromise;
+    await h.scheduler.stop();
+    await pending;
+
+    expect(order.indexOf('run-aborted')).toBeGreaterThan(order.indexOf('fire-start'));
+    expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-aborted'));
+  });
+
+  it('持续运行 4.5 无保活资格的实例：创建/恢复/编辑/启动都不拉起', async () => {
+    const clock = new FakeClock();
+    let ensures = 0;
+    const h = makeHarness({
+      clock,
+      canManageAutomaticSchedule: () => false,
+      ensureResidentExecutor: async () => {
+        ensures += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    expect(ensures).toBe(0);
+
+    await h.scheduler.pause(s.id);
+    ensures = 0;
+    await h.scheduler.resume(s.id);
+    expect(ensures).toBe(0);
+
+    ensures = 0;
+    await h.scheduler.update(s.id, { name: 'renamed-no-rights' });
+    expect(ensures).toBe(0);
+
+    // impacted 编辑（阈值变更）同样不得拉起：门禁必须拦在拉起条件之前。
+    ensures = 0;
+    await h.scheduler.update(s.id, {
+      residentConfig: { ...s.residentConfig, heartbeatIntervalMs: 15_000 },
+    });
+    expect(ensures).toBe(0);
+
+    ensures = 0;
+    await h.scheduler.stop();
+    await h.scheduler.start();
+    expect(ensures).toBe(0);
+  });
+
+  it('持续运行 4.2 增删能力清单放掉并按新清单拉起；同一清单不重拉', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+
+    await h.scheduler.update(s.id, {
+      scriptConfig: { ...residentInput.scriptConfig, command: 'node watch.js', capabilities: ['github.read'] },
+    });
+    expect(order).toEqual(['release', 'ensure']);
+
+    order.length = 0;
+    await h.scheduler.update(s.id, {
+      scriptConfig: { ...residentInput.scriptConfig, command: 'node watch.js', capabilities: ['github.read'] },
+    });
+    expect(order).toEqual([]);
+
+    // review r2 P2-8：能力清单删除（→ []）同样命中 impacted。
+    order.length = 0;
+    await h.scheduler.update(s.id, {
+      scriptConfig: { ...residentInput.scriptConfig, command: 'node watch.js', capabilities: [] },
+    });
+    expect(order).toEqual(['release', 'ensure']);
+  });
+
+  it('持续运行 review r2 P1-1：慢钩子期间暂停 → 拉起被中止、放掉空放、之后不再触发', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const ensureSignals: AbortSignal[] = [];
+    let fires = 0;
+    let first = true;
+    let releaseEnsure1!: () => void;
+    const pendingEnsure1 = new Promise<void>((resolve) => { releaseEnsure1 = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async (input) => {
+        order.push('ensure');
+        ensureSignals.push(input.signal);
+        if (first) {
+          first = false;
+          // 钩子无视 signal：拉起后挂住不返回，制造「暂停时执行体未就绪」的窗口。
+          await pendingEnsure1;
+        }
+      },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => {
+        fires += 1;
+        return { sessionId: 'sess-r' };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    expect(ensureSignals).toHaveLength(1);
+    expect(ensureSignals[0]!.aborted).toBe(false);
+    order.length = 0;
+    await h.scheduler.pause(s.id);
+    // 拉起钩子收到中止；放掉照常执行（执行体尚未就绪 → 空放）。
+    expect(ensureSignals[0]!.aborted).toBe(true);
+    expect(order).toEqual(['release']);
+    // 迟到的钩子随后完成：执行体启动了，但任务已暂停，不得再触发。
+    releaseEnsure1();
+    await clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(fires).toBe(0);
+    expect(order).toEqual(['release']);
+  });
+
+  it('持续运行 review r2 P1-2：ensure 超时后条目仍在，编辑仍能中止迟到的钩子', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const ensureSignals: AbortSignal[] = [];
+    let calls = 0;
+    let releaseEnsure1!: () => void;
+    const pendingEnsure1 = new Promise<void>((resolve) => { releaseEnsure1 = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async (input) => {
+        calls += 1;
+        order.push('ensure');
+        ensureSignals.push(input.signal);
+        if (calls === 1) await pendingEnsure1;
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    try {
+      await h.scheduler.start();
+    // create 路径的等待预算 = eventHardCapMs：5s 是校验下限，用假时钟推进
+    // 触发硬上限；钩子#1 仍挂着（无视 signal），条目必须保留在
+    // residentEnsureControllers（挂在钩子 settle 而非 race 上），随后编辑
+    // 仍能经 abortResidentEnsure 中止它。
+    const s = await h.scheduler.create({
+      ...residentInput,
+      residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 5000, startTimeoutMs: 5000 },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(ensureSignals[0]!.aborted).toBe(true);
+    expect(calls).toBe(1);
+    // 编辑（impacted）：条目还在 → abortResidentEnsure 能再中止（幂等）；随后
+    // 放掉旧、按新配置重拉。
+    order.length = 0;
+    await h.scheduler.update(s.id, {
+      scriptConfig: { ...residentInput.scriptConfig, command: 'node watch-2.js' },
+    });
+    expect(order).toEqual(['release', 'ensure']);
+    expect(calls).toBe(2);
+    } finally {
+      releaseEnsure1();
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 4.2 在飞时改命令：中止→放掉→落库→拉起', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              order.push('run-aborted');
+              resolve({ sessionId: 'sess-r' });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    const originalUpdate = h.storage.update.bind(h.storage);
+    // 用假件自身的签名（接口 update 还有 mode 第 4 参，假件未实现）。
+    h.storage.update = async (...args: Parameters<InMemoryStorage['update']>) => {
+      order.push('save');
+      return originalUpdate(...args);
+    };
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await fireStartedPromise;
+    await h.scheduler.update(s.id, {
+      scriptConfig: { ...residentInput.scriptConfig, command: 'node two.js', capabilities: [] },
+    });
+    await pending;
+
+    expect(order.indexOf('run-aborted')).toBeGreaterThan(order.indexOf('fire-start'));
+    expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-aborted'));
+    // save/ensure 在本次编辑前已有更早的条目（fireOneInner 落 nextFireAt、创建时
+    // 的拉起），顺序断言取本次编辑产生的最后一次。
+    expect(order.lastIndexOf('save')).toBeGreaterThan(order.indexOf('release'));
+    expect(order.lastIndexOf('ensure')).toBeGreaterThan(order.lastIndexOf('save'));
+    expect(h.storage.deletedScheduleIds).toEqual([]);
+  });
+
+  it('持续运行 4.3 退出持续运行清租约历史', async () => {
+    const clock = new FakeClock();
+    let armed = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ schedule, leases }) => {
+        if (!armed) return;
+        await leases.upsert({
+          scheduleId: schedule.id, deviceId: 'device-a', status: 'running', generation: 1,
+          holderKey: 'host-1:pid:4242', pid: 4242,
+          startedAt: clock.now(), heartbeatAt: clock.now(), restartCount: 0, lastError: null,
+        });
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    armed = true;
+    await tickOnce(h, clock);
+    expect(h.storage.residentLeases.size).toBe(1);
+    await h.scheduler.update(s.id, { lifecycle: 'oneshot' });
+    expect(h.storage.deletedLeases).toEqual([{ scheduleId: s.id, deviceId: undefined }]);
+    expect(h.storage.residentLeases.size).toBe(0);
+  });
+
+  it('持续运行 4.4 应用停止等待在飞结算后才放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              queueMicrotask(() => {
+                order.push('run-settled');
+                resolve({ sessionId: 'sess-r' });
+              });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await fireStartedPromise;
+    await h.scheduler.stop();
+    await pending;
+    expect(order.indexOf('run-settled')).toBeGreaterThan(order.indexOf('fire-start'));
+    expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-settled'));
+  });
+
+  it('持续运行 4.4 只改名称不中止在飞运行', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              order.push('run-aborted');
+              resolve({ sessionId: 'sess-r' });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await fireStartedPromise;
+    await h.scheduler.update(s.id, { name: 'rename-only' });
+    expect(order).not.toContain('run-aborted');
+
+    await h.scheduler.pause(s.id);
+    await pending;
+    expect(order).toContain('run-aborted');
+  });
+
+  it('持续运行 到期放掉：expireAt 截止后放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({
+      ...residentInput,
+      recurring: true,
+      expireAt: clock.now() + 10_000,
+    });
+    order.length = 0;
+    await tickOnce(h, clock);
+    expect((await h.scheduler.get(s.id))?.status).toBe('expired');
+    expect(order).toContain('release');
+  });
+
+  it('持续运行 用尽放掉：非 recurring 完成一轮即放掉执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, recurring: false });
+    order.length = 0;
+    await tickOnce(h, clock);
+    expect((await h.scheduler.get(s.id))?.status).toBe('expired');
+    expect(order).toContain('release');
+  });
+
+  it('持续运行 runNow 返回值携带 silenced：安静成功为真，普通成功为假', async () => {
+    const clock = new FakeClock();
+    let quiet = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r', quiet }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const normal = (await h.scheduler.runNow(s.id)) as { silenced?: boolean } | null;
+    expect(normal?.silenced ?? false).toBe(false);
+    quiet = true;
+    const silencedRun = (await h.scheduler.runNow(s.id)) as { silenced?: boolean } | null;
+    expect(silencedRun?.silenced ?? false).toBe(true);
   });
 });
