@@ -197,6 +197,16 @@ export function startsWithSessionCommand(text: string, names?: readonly string[]
 }
 
 /**
+ * 消息形态层面的命令判定：只有正文在第一块、其余块都是 mention 元数据时才算命令轮，
+ * 带图片 / 文件的消息一律不算（与派发侧 `shouldPrependMobileClientPromptNote` 同一规则）。
+ * 重放侧与派发侧共用，避免一边加说明、另一边跳过。
+ */
+export function isSessionCommandMessage(message: unknown, names?: readonly string[]): boolean {
+  const text = singleTextContent(message);
+  return text !== null && startsWithSessionCommand(text, names);
+}
+
+/**
  * 在 IPC 边界给队列项盖上手机来源(返回新对象,不原地改入参)。
  *
  * **必须无条件覆盖**:`item` 来自 wire,客户端可以自己填 `fromMobileClient: true`。

@@ -2895,6 +2895,30 @@ describe('withReplaySourceNotes', () => {
     expect(JSON.stringify(withReplaySourceNotes('/compactness', meta, undefined, ['subtask-fork'])))
       .toContain('[客户端说明]');
   });
+
+  // Review (Greptile P2): 带图片 / 文件的消息不是命令轮 —— 派发侧明确让它照旧加说明，
+  // 重放侧若用「抽取纯文本」判定就会跳过说明，模型收到的上下文与首次发送不同。
+  it('still notes a command-shaped replay that carries attachments', () => {
+    const meta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const wire = {
+      type: 'user' as const,
+      content: [
+        { type: 'text', text: '/subtask-fork ping' },
+        { type: 'image', path: '/tmp/a.png' },
+      ],
+    };
+    expect(JSON.stringify(withReplaySourceNotes(wire, meta, undefined, ['subtask-fork'])))
+      .toContain('[客户端说明]');
+    // mention 是元数据，命令仍在开头 —— 这一种仍不加说明。
+    const withMention = {
+      type: 'user' as const,
+      content: [
+        { type: 'text', text: '/subtask-fork @"docs/spec.md"' },
+        { type: 'mention', path: 'docs/spec.md' },
+      ],
+    };
+    expect(withReplaySourceNotes(withMention, meta, undefined, ['subtask-fork'])).toBe(withMention);
+  });
 });
 
 it.each([undefined, { instanceId: 'i1', generation: 1 }])('keeps ordinary errors visible during recovery without starting a second claim: %j', identity => {
