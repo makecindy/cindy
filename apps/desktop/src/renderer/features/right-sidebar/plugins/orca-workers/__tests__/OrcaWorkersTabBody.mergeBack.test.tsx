@@ -86,12 +86,19 @@ describe('OrcaWorkersTabBody', () => {
   let setDetached: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    const held = new Set<string>();
+    const held = new Map<string, Promise<void>>();
     Object.defineProperty(navigator, 'locks', { configurable: true, value: {
       request: async (name: string, options: LockOptions, run: (lock: unknown) => Promise<void>) => {
-        if (held.has(name) && options.ifAvailable) return run(null);
-        held.add(name);
-        try { await run({ name }); } finally { held.delete(name); }
+        while (held.has(name)) {
+          if (options.ifAvailable) return run(null);
+          await held.get(name);
+        }
+        const released = deferred<void>();
+        held.set(name, released.promise);
+        try { await run({ name }); } finally {
+          held.delete(name);
+          released.resolve();
+        }
       },
     } });
     _resetStore();
@@ -191,6 +198,43 @@ describe('OrcaWorkersTabBody', () => {
       enabled.resolve();
       await opening;
     }
+  });
+
+  // Unit: the real tab close path must preserve the newly revealed Buddy tab while
+  // enable owns the lifecycle lock (#14955). Reconcile coverage never clicks Close.
+  it('keeps the Buddy tab when closed during first Worker creation', async () => {
+    mocks.sessions = [];
+    mocks.getSession.mockResolvedValue({ id: ctx.sessionId, source: 'bot', orcaRole: null });
+    const enabled = deferred<void>();
+    const revealed = deferred<void>();
+    const opening = withOrcaTabLifecycle(ctx.sessionId, 'enable', async () => {
+      await revealOrcaWorkersTab(ctx.sessionId);
+      revealed.resolve();
+      await enabled.promise;
+    });
+    await revealed.promise;
+    const tabId = getBucket(ctx.sessionId).activeTabId!;
+    const revealContext = {
+      ...ctx,
+      tabId,
+      setCloseInterceptor: (interceptor: Parameters<typeof setTabCloseInterceptor>[1]) =>
+        setTabCloseInterceptor(tabId, interceptor),
+    };
+    mocks.requestStop.mockResolvedValue(false);
+    render(<OrcaWorkersTabBody ctx={revealContext} state={{}} active />);
+    const closing = closeTab(ctx.sessionId, tabId);
+    try {
+      await act(async () => {});
+      expect(getBucket(ctx.sessionId).activeTabId).toBe(tabId);
+      expect(mocks.requestStop).not.toHaveBeenCalled();
+    } finally {
+      mocks.getSession.mockResolvedValue({ id: ctx.sessionId, source: 'bot', orcaRole: 'lead' });
+      enabled.resolve();
+      await opening;
+      await act(() => closing);
+    }
+    expect(mocks.requestStop).toHaveBeenCalledOnce();
+    expect(getBucket(ctx.sessionId).activeTabId).toBe(tabId);
   });
 
   it('keeps the tab if the lead role was enabled after the list snapshot', async () => {

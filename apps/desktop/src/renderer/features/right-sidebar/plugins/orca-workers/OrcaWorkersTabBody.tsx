@@ -107,14 +107,19 @@ export function OrcaWorkersTabBody({
       const owner = getDataOwnerGeneration();
       closing = true;
       try {
-        const session = await getLocalSession(ctx.sessionId);
-        if (
-          disposed || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(ctx.sessionId) !== undefined ||
-          session?.id !== ctx.sessionId || session.source !== 'bot' || session.status === 'deleted'
-        ) return false;
+        // Wait until first Worker creation settles before reading the role. An optimistic tab can
+        // be visible before the lead role has been saved.
+        const result: { decision?: ReturnType<typeof getOrcaWorkersCloseDecision> } = {};
+        await withOrcaTabLifecycle(ctx.sessionId, 'close', async () => {
+          const session = await getLocalSession(ctx.sessionId);
+          if (
+            disposed || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(ctx.sessionId) !== undefined ||
+            session?.id !== ctx.sessionId || session.source !== 'bot' || session.status === 'deleted'
+          ) return;
 
-        const decision = getOrcaWorkersCloseDecision({ isLoading: false, leadSession: session });
-        return decision === 'stop-team' ? await requestStop() : decision === 'close';
+          result.decision = getOrcaWorkersCloseDecision({ isLoading: false, leadSession: session });
+        });
+        return result.decision === 'stop-team' ? await requestStop() : result.decision === 'close';
       } finally {
         closing = false;
       }
