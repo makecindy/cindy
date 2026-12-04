@@ -225,6 +225,66 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14742: real final requests must stay proportional to source length;
+  // pathological balancing uses the existing whole-reply text fallback.
+  it.each([[1749, 1000, true], [1700, 5000, true], [100, 5000, false]] as const)(
+    "bounds balancing fanout for %s delimiters and %s body characters", async (width, size, fallback) => {
+      const { host } = makeHost();
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      const text = "*".repeat(width) + "x".repeat(size) + "*".repeat(width);
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+        const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+          .map(([, init]) => JSON.parse(String(init?.body)));
+        expect(bodies.length).toBeLessThanOrEqual(Math.max(2, Math.ceil(text.length / 3500) * 2));
+        expect(bodies.every((body) => body.msgKey === (fallback ? "sampleText" : "sampleMarkdown"))).toBe(true);
+        const chunks = bodies.map((body) => JSON.parse(body.msgParam)[fallback ? "content" : "text"] as string);
+        expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+        if (fallback) expect(chunks.join("")).toBe(text);
+        expect(chunks.join("").replace(/\*/g, "")).toBe("x".repeat(size));
+      } finally { await im.dispose(); }
+    },
+  );
+
+  it.each(["#", "-", ">", "```", "* * *", "2.", "    plain"])(
+    "keeps the mid-line %s marker literal after a hard split", async (marker) => {
+      const { host } = makeHost();
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      const text = `# Result\n${"a".repeat(3490)} ${marker} literal`;
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+        const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+          .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+        expect(chunks).toHaveLength(2);
+        expect(chunks[1].startsWith("a " + marker + " literal")).toBe(true);
+        expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+        expect(chunks.join("")).toBe(text);
+      } finally { await im.dispose(); }
+    },
+  );
+
+  it.each([
+    ['[docs](../guide.md "*note*")', false], ["[docs](mailto:reader@example.com '_note_')", false],
+    ['[docs](../*part*)', false], ['[*docs*](../guide.md "*note*")', true],
+    ['*[docs](../guide.md "*note*")*', true], ['[docs](../guide.md "\\*note\\*")', false],
+  ] as const)("only detects visible emphasis in %s", async (text, markdown) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe(markdown ? "sampleMarkdown" : "sampleText");
+      expect(JSON.parse(body.msgParam)[markdown ? "text" : "content"]).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
   it("keeps non-HTTP links on the existing text transport", async () => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

@@ -995,6 +995,9 @@ interface MarkdownBlocks {
 function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): string[] | null {
   const { blocks, formatting } = analysis;
   const chunks: string[] = [];
+  // Atomic links and normal balancing may need an extra message, but must not
+  // multiply requests without bound relative to the existing text transport.
+  const maxChunks = Math.max(2, Math.ceil(text.length / OUTBOUND_CHUNK_SIZE) * 2);
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
   let continuationPrefix = "";
@@ -1057,7 +1060,7 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
     const rawChunk = text.slice(start, splitAt);
     const chunk = formatMarkdownChunk(rawChunk, reopening, boundary.closing, continuationPrefix,
       sourcePrefix);
-    if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
+    if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE || chunks.length >= maxChunks) return null;
     chunks.push(chunk);
     activeFormatting = boundary.spans.filter((span) => span.end > splitAt);
     start = splitAt;
@@ -1218,6 +1221,21 @@ function safeMarkdownChunkBoundary(
       continue;
     }
 
+    const lineStart = text.lastIndexOf("\n", result - 1) + 1;
+    if (result < text.length && lineStart < result && text[result] !== "\n") {
+      const nextLine = text.slice(result, result + OUTBOUND_CHUNK_SIZE).split(/\r?\n/, 1)[0];
+      const exposed = nextLine.trimStart();
+      if (startsMarkdownBlock(exposed) || markdownListPrefix(exposed) || exposed.startsWith(">") ||
+        /^(?: {4}| {0,3}\t)/.test(nextLine)) {
+        let previous = result - 1;
+        while (previous > chunkStart && /[ \t]/.test(text[previous])) previous -= 1;
+        if (previous >= lineStart) {
+          if (previous <= chunkStart) return chunkStart;
+          result = previous;
+          continue;
+        }
+      }
+    }
     const before = text.charCodeAt(result - 1);
     const after = text.charCodeAt(result);
     if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
@@ -1238,7 +1256,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   delimiterRuns: Array<{ start: number; end: number }>;
   delimiters: Map<number, MarkdownChunkSpan>;
 } {
-  const { code, links: linksFound } = scanMarkdownInline(text, blocks);
+  const { code, links: linksFound, opaque } = scanMarkdownInline(text, blocks);
   const blockBoundaries = blocks.boundaries;
   const syntax = maskMarkdownCode(text, code);
 
@@ -1253,12 +1271,18 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   };
   let linkIndex = 0;
   let codeIndex = 0;
+  let opaqueIndex = 0;
   for (let index = 0; index < text.length; index += 1) {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
     if (code[codeIndex] && code[codeIndex].start <= index) {
       if (code[codeIndex].block) active.clear();
       index = code[codeIndex].end - 1;
       codeIndex += 1;
+      continue;
+    }
+    while (opaque[opaqueIndex] && opaque[opaqueIndex].end <= index) opaqueIndex += 1;
+    if (opaque[opaqueIndex] && opaque[opaqueIndex].start <= index) {
+      index = opaque[opaqueIndex++].end - 1;
       continue;
     }
     const link = linksFound[linkIndex];
@@ -1414,20 +1438,23 @@ function expandMarkdownTabs(line: string): string {
   });
 }
 
+function isMarkdownThematicBreak(content: string): boolean {
+  return /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content);
+}
+
+function startsMarkdownBlock(content: string, setext = false): boolean {
+  const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+  return /^ {0,3}#{1,6}(?:[ \t]+|$)/.test(content) ||
+    (setext && /^ {0,3}(?:=+|-+)[ \t]*$/.test(content)) ||
+    isMarkdownThematicBreak(content) ||
+    Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
+}
+
 function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const boundaries = new Set<number>();
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
-  const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
-  const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
-  const startsBlock = (content: string, setext = false) => {
-    const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    return heading.test(content) ||
-      (setext && /^ {0,3}(?:=+|-+)[ \t]*$/.test(content)) ||
-      thematicBreak.test(content) ||
-      Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
-  };
   let previous: { content: string; quoteDepth: number; listDepth: number; indentedCode: boolean; block: boolean } | undefined;
   const lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number; quoteColumn: number }> = [];
   let lastListPrefix: { tail: (typeof lists)[number]; quoteDepth: number; heading: string; value: string } | undefined;
@@ -1519,7 +1546,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       }
     }
     if (previous && content.trim() && (!previous.content.trim() ||
-      previous.block || startsBlock(content))) {
+      previous.block || startsMarkdownBlock(content))) {
       lists.length = matchedListCount(contentColumn, physical.depth);
     }
     // List continuation indentation is a container, not an indented code
@@ -1537,7 +1564,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
         containerIndent = nested.base;
         quoteDepth = nested.depth;
       }
-      if (thematicBreak.test(content)) break;
+      if (isMarkdownThematicBreak(content)) break;
       const item = markdownListPrefix(content);
       if (!item) break;
       const marker = item.marker;
@@ -1571,7 +1598,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     }
     // A Setext underline must belong to an existing paragraph in the same
     // physical quote/list containers; an isolated '=' is ordinary text.
-    const block = startsBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
+    const block = startsMarkdownBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
       !previous.block && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
       previous.listDepth === matchedListCount(contentColumn, quoteDepth)));
     // Missing quote markers can be lazy paragraph continuation, including
@@ -1611,7 +1638,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     if (!indentedCode && /^ {4}/.test(content)) {
       const exposed = content.trimStart();
       literalMarker = markdownListPrefix(exposed)?.marker ??
-        (startsBlock(exposed) || exposed.startsWith(">") ? exposed.match(/^([`*~_-])\1*/)?.[0] ?? exposed[0] : undefined);
+        (startsMarkdownBlock(exposed) || exposed.startsWith(">") ? exposed.match(/^([`*~_-])\1*/)?.[0] ?? exposed[0] : undefined);
     }
     if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation || literalMarker) {
       const prefixColumns = containerIndent + headingPrefix.length;
@@ -1648,6 +1675,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
 function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   code: Array<{ start: number; end: number; block?: boolean }>;
   links: MarkdownChunkSpan[];
+  opaque: Array<{ start: number; end: number }>;
 } {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
   const blockBoundaries = blockContext.boundaries;
@@ -1677,6 +1705,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   // owns its contents, but ticks in an already recognized URL cannot open code.
   const syntax = maskMarkdownCode(text, blocks);
   const linksFound: MarkdownChunkSpan[] = [];
+  const opaque: Array<{ start: number; end: number }> = [];
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
   const parens: Array<{ start: number }> = [];
@@ -1751,6 +1780,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const tail = text.slice(afterDestination).match(/^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/);
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
+    opaque.push({ start: index + 1, end: linkEnd });
     if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048 &&
       /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push({
       start,
@@ -1764,7 +1794,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     index = linkEnd - 1;
   }
 
-  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound };
+  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound, opaque };
 }
 
 function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: number }>): string {
