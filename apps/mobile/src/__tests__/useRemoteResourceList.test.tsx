@@ -381,3 +381,16 @@ it('refreshes immediately after a hidden subscription gap even inside the reuse 
   await render(false); h.link.getSubscriptionIdentity.mockReturnValue(2);
   await render(); expect(h.list).toHaveBeenCalledTimes(6);
 });
+
+it('refreshes only the changed computer on a single-host resource-changed push', async () => {
+  let listener: ((deviceId: string, payload: { collectionId: string }) => void) | undefined;
+  h.link.onRemoteResourceChanged.mockImplementation((cb) => { listener = cb; return () => { listener = undefined; }; });
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-v1`)] }));
+  await render();
+  expect(h.list).toHaveBeenCalledTimes(2);
+  const before = h.list.mock.calls.length;
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-v2`)] }));
+  await act(async () => { listener?.('pc', { collectionId: 'teammates' }); });
+  expect(h.list.mock.calls.slice(before).map(([, host]) => host.deviceId)).toEqual(['pc']);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-v1', 'pc-v2']);
+});

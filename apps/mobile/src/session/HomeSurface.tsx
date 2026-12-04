@@ -2825,18 +2825,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   // 「筛选 › 项目」的候选:设备范围内的项目全集,不受搜索与任务状态影响——否则已选中的项目
   // 会因搜索没命中或当前状态下没有任务而从菜单里消失,用户无法单独取消它。
+  // 候选列表只消费项目归属、会话计数与 harness 集合，不依赖 scheduleIndex；省略它可避免每次
+  // schedule 推送都重复跑一整遍全量排序与分组。
   const projectFilterUniverse = useMemo(
     () => buildMobileHomePresentation({
       inboxMode: taskListMode === 'inbox',
       projectAliases,
       devices: deviceModels,
-      scheduleIndex,
       selectedDeviceId,
       sessions: homeSessions,
       statusFilter: 'all',
       unnamedLabel: t('session.menu.unnamedTitle'),
     }),
-    [deviceModels, scheduleIndex, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
+    [deviceModels, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const hasDeviceGroups = home.deviceFilters.some(device => device.deviceId && canBrowseMobileHomeDevice(device));
   const groupByDevice = taskListMode === 'tasks' && groupDevice && hasDeviceGroups;
@@ -2848,7 +2849,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // refresh icons even when the page-local device list has not changed.
     [home, groupByDevice, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
   );
-  const runningSessionIds = useMemo(() => {
+  const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
       if (remoteSessionStore.isSessionRunning(session.id)) ids.add(session.id);
@@ -2857,6 +2858,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
+  const runningSessionIds = useStableValue(
+    runningSessionIdsRaw,
+    (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  );
   const homePriorityItems = useMemo(
     () => mobileHomeSessionItems(taskListMode === 'inbox' && inboxHome ? inboxHome : home),
     [home, inboxHome, taskListMode],

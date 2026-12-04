@@ -27,10 +27,11 @@ export const TEAMMATE_COLLECTION_ID = 'teammates';
 export function useTeammateRoster(enabled = true) {
   const { user, accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
-  const { readDeviceList, invoke, openLink, connectionEpoch, status, presenceVersion } = useDeviceLink();
+  const { readDeviceList, invoke, openLink, connectionEpoch, status, presenceVersion, availabilityVersion } = useDeviceLink();
+  const discoveryPresenceVersion = availabilityVersion ?? presenceVersion;
   const revoked = useRevokedDevices();
   const binding = `${user?.id ?? ''}:${accountGeneration}`;
-  const discoveryKey = JSON.stringify([binding, connectionEpoch, presenceVersion, status, i18n.language, [...revoked]]);
+  const discoveryKey = JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, i18n.language, [...revoked]]);
   const validatedDiscovery = useRef<string | null>(null);
   const validatedAt = useRef(0);
   useEffect(() => {
@@ -182,7 +183,7 @@ export function useTeammateRoster(enabled = true) {
     }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [binding, discovery.binding, discovery.ready, discovery.settled, enabled, status, t]);
-  const requestDiscover = useRemoteSyncCoordinator(discover, JSON.stringify([binding, connectionEpoch, presenceVersion, status, enabled]));
+  const requestDiscover = useRemoteSyncCoordinator(discover, JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, enabled]));
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
@@ -197,7 +198,7 @@ export function useTeammateRoster(enabled = true) {
     start();
     const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
-  }, [connectionEpoch, discover, discoveryKey, enabled, presenceVersion, requestDiscover, status]));
+  }, [connectionEpoch, discover, discoveryKey, discoveryPresenceVersion, enabled, requestDiscover, status]));
   const ready = discovery.binding === binding && discovery.ready;
   const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && ready);
   // Discover refreshes targets too: newly online hosts and newly created rosters are not stranded.
