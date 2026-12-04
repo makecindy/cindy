@@ -27,14 +27,21 @@ import { executeRenderer, rendererFunction, rendererSource } from './fixtures/me
 // §3.2: actual component bodies, React hooks and shared folding memory protect
 // lazy work-detail reads, retained pending lines and generic tool input fallback.
 // The prior source/geometry scans never exercised these visible transitions.
-function View({ children, testID, onPress, disabled, accessibilityValue, onLayout }: any) {
+function View({ children, testID, onPress, disabled, accessibilityValue, onLayout, style }: any) {
   // A laid-out box reports a width, which the live step's beam needs before it starts.
-  const ref = onLayout ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
-  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled, 'aria-valuetext': accessibilityValue?.text, ref }, children);
+  const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
+  const flatten = (value: any): Record<string, unknown> => Array.isArray(value)
+    ? Object.assign({}, ...value.map(flatten))
+    : value && typeof value === 'object' ? value : {};
+  const flattened = flatten(style);
+  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled,
+    'aria-valuetext': accessibilityValue?.text, ref,
+    style: Object.keys(flattened).length > 0 ? flattened : undefined }, children);
 }
 const motion = vi.hoisted(() => ({
   reduced: true, listeners: new Set<(reduced: boolean) => void>(),
   start: vi.fn(), stop: vi.fn(), land: vi.fn(),
+  layout: true,
 }));
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
@@ -69,9 +76,9 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
   'button', { 'data-testid': 'process-media', 'data-url': media.url, onClick: onOpen }, 'Open image',
 ));
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard };', {
+const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
+  useCallback: React.useCallback, useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
   readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
@@ -106,8 +113,28 @@ function setReducedMotion(reduced: boolean) {
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __test_internals.reset(); child.mockClear(); mediaPreview.mockClear();
-  setReducedMotion(true); motion.start.mockClear(); motion.stop.mockClear(); motion.land.mockClear();
+  setReducedMotion(true); motion.layout = true;
+  motion.start.mockClear(); motion.stop.mockClear(); motion.land.mockClear();
   await i18n.changeLanguage('zh-CN');
+});
+
+// Basis: the live step's text darkens to leave room for the beam once motion is allowed.
+// Gap: width arrives after the first render, so keying the tone off it flashed textPrimary.
+// Minimum: motion enabled, live text, layout held back → textSecondary and no beam. Tier: unit.
+it('keeps a live step on its motion tone before layout starts the beam', () => {
+  setReducedMotion(false);
+  motion.layout = false;
+  const secondary = document.createElement('div'), primary = document.createElement('div');
+  secondary.style.color = lightColors.textSecondary;
+  primary.style.color = lightColors.textPrimary;
+  const h = mount('WorkStepText', { live: true, style: { fontSize: 14 }, children: 'Reading' });
+  try {
+    const text = Array.from(h.host.querySelectorAll('div'))
+      .find((element) => element.textContent === 'Reading' && element.children.length === 0)!;
+    expect(getComputedStyle(text).color).toBe(getComputedStyle(secondary).color);
+    expect(getComputedStyle(text).color).not.toBe(getComputedStyle(primary).color);
+    expect(h.host.textContent).toBe('Reading');
+  } finally { h.unmount(); }
 });
 const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 /** A Read call whose saved history result carries one desktop-held image. */

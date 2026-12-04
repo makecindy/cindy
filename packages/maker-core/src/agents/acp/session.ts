@@ -1500,6 +1500,9 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+    }
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
@@ -1855,13 +1858,20 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  /** Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`). */
+  /**
+   * Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`).
+   * For Cindy's `auto` mode, an agent that does not declare its own `auto` mode falls back to its
+   * `default`/`ask` mode so it leaves `plan`/`acceptEdits` and delegates permission checks to Cindy Auto-Review.
+   */
   private async applyAgentMode(mode: PermissionMode): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
     const mapped = mappedModes.find((entry) => entry.mode === mode)
       ?? (mode === 'ask' ? mappedModes.find((entry) => entry.mode === 'default') : undefined)
-      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined);
+      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined)
+      ?? (mode === 'auto'
+        ? mappedModes.find((entry) => entry.mode === 'default') ?? mappedModes.find((entry) => entry.mode === 'ask')
+        : undefined);
     if (!option || !mapped || option.currentValue === mapped.value) return;
     if (mode === 'plan') this.rememberNonPlanMode();
     await this.setConfigValue(option.id, mapped.value);
@@ -1905,7 +1915,9 @@ export class AcpSession {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
       }
     }
-    if (permissionMode) {
+    if (permissionMode === 'auto') {
+      await this.setPermissionMode(permissionMode);
+    } else if (permissionMode) {
       try {
         await this.applyAgentMode(permissionMode);
       } catch (error) {

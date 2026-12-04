@@ -91,9 +91,11 @@ function labels(entries: MainListEntry[]): string[] {
             ? 'cindy-make-group'
             : entry.kind === 'automations-group'
               ? `automations:${entry.sessions.map((session) => session.title).join(',')}`
-              : entry.kind === 'plugin-group'
-                ? 'plugin-group'
-                : `s:${entry.session.title}`,
+              : entry.kind === 'im-group'
+                ? `im:${entry.sessions.map((session) => session.title).join(',')}`
+                : entry.kind === 'plugin-group'
+                  ? 'plugin-group'
+                  : `s:${entry.session.title}`,
   );
 }
 
@@ -1751,5 +1753,71 @@ describe('properties from fix history', () => {
       }),
       { seed: 0x9a05, numRuns: 200 },
     );
+  });
+});
+
+// Unit: groupIm partitions built-in IM, official X/Slack, companion IM channels, and IM plugin tasks into a
+// dedicated im-group across projects/dialogues, splits per device, and excludes them from dialogue batch actions.
+describe('IM sidebar group (groupIm)', () => {
+  it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
+    const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
+    const officialX = session({ id: 'im-x', title: 'X mention', source: 'x', updatedAt: '2026-12-03T09:00:00Z' });
+    const officialSlack = session({ id: 'im-slack', title: 'Slack thread', source: 'desktop', imChannel: 'slack', updatedAt: '2026-12-03T08:00:00Z' });
+    const companionIm = session({ id: 'im-bot', title: 'Bot Telegram', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' }, updatedAt: '2026-12-03T07:00:00Z' });
+    const botGroup = session({ id: 'bot-group', title: 'Internal group', source: 'bot', companion: { id: 'b1', role: 'group' }, updatedAt: '2026-12-03T06:00:00Z' });
+    const ordinaryPlugin = session({ id: 'plugin-plain', title: 'Plain plugin', source: 'plugin', updatedAt: '2026-12-03T05:00:00Z' });
+    const desktopTask = session({ id: 'desktop', title: 'Desktop task', source: 'desktop', updatedAt: '2026-12-03T04:00:00Z' });
+
+    const imOnlyProject = project('ImOnly', [wechatPlugin]);
+    const persistentImOnlyProject = { ...project('Saved', [officialSlack]), isPersistentLocal: true };
+    const mixedProject = project('Mixed', [desktopTask, ordinaryPlugin, botGroup]);
+
+    const entries = buildMainListEntries({
+      projects: [imOnlyProject, persistentImOnlyProject, mixedProject],
+      dialogues: [officialX, companionIm],
+      groupBy: 'project',
+      groupDialogue: true,
+      groupIm: true,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+    });
+
+    expect(labels(entries)).toEqual([
+      'im:WeChat group,X mention,Slack thread,Bot Telegram',
+      'p:Mixed',
+      'p:Saved',
+    ]);
+    expect(dialogueGroupActionSessions([officialX, companionIm, desktopTask], { groupIm: true }).map((s) => s.id)).toEqual(['desktop']);
+    expect(dialogueGroupActionSessions([officialX, companionIm, desktopTask], { groupIm: false }).map((s) => s.id)).toEqual([
+      'im-x',
+      'im-bot',
+      'desktop',
+    ]);
+  });
+
+  it('splits im-group sessions by device when device grouping is active', () => {
+    const localIm = session({ id: 'local-im', title: 'Local IM', source: 'feishu', updatedAt: '2026-12-03T10:00:00Z' });
+    const remoteIm = session({
+      id: 'remote-im',
+      title: 'Remote IM',
+      source: 'plugin',
+      imChannel: 'wechat',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-03T09:00:00Z',
+    });
+    const entries = buildMainListEntries({
+      projects: [],
+      dialogues: [localIm, remoteIm],
+      groupBy: 'project',
+      groupDialogue: true,
+      groupIm: true,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+    });
+    const sections = splitEntriesByDevice(entries, ['studio']);
+    expect(sections.map((section) => [section.deviceId, labels(section.entries)])).toEqual([
+      [null, ['im:Local IM']],
+      ['studio', ['im:Remote IM']],
+    ]);
   });
 });
