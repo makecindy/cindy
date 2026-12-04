@@ -435,6 +435,24 @@ export function scanIpcRegistrations(program, service, sources) {
     || ((type.isUnion() || type.isIntersection()) && type.types.some((member) => isOpenObjectType(member))),
   );
 
+  /**
+   * Enumerate all static property names of a closed object (or union of closed objects).
+   * Returns `null` when the type (or any union member) is open/dynamic so callers fail closed.
+   */
+  const closedObjectPropertyNames = (type) => {
+    if (isOpenObjectType(type)) return null;
+    if (type.isUnion()) {
+      const names = new Set();
+      for (const member of type.types) {
+        const memberNames = closedObjectPropertyNames(member);
+        if (memberNames === null) return null;
+        for (const name of memberNames) names.add(name);
+      }
+      return [...names];
+    }
+    return checker.getPropertiesOfType(type).map((p) => p.getName());
+  };
+
   /** Property names of an object literal, including string/computed keys and closed spread objects. */
   const objectLiteralKeys = (obj) => {
     const keys = [];
@@ -442,11 +460,9 @@ export function scanIpcRegistrations(program, service, sources) {
     for (const property of obj.properties) {
       if (ts.isSpreadAssignment(property)) {
         const spreadType = checker.getTypeAtLocation(property.expression);
-        const spreadNames = isOpenObjectType(spreadType)
-          ? []
-          : checker.getPropertiesOfType(spreadType).map((p) => p.getName());
-        if (spreadNames.length) keys.push(...spreadNames);
-        else complete = false;
+        const spreadNames = closedObjectPropertyNames(spreadType);
+        if (spreadNames === null) complete = false;
+        else if (spreadNames.length) keys.push(...spreadNames);
         continue;
       }
       const name = property.name;
@@ -477,8 +493,8 @@ export function scanIpcRegistrations(program, service, sources) {
     const target = source.arguments[0];
     if (!target) return null;
     const targetType = checker.getTypeAtLocation(target);
-    const names = isOpenObjectType(targetType) ? [] : checker.getPropertiesOfType(targetType).map((p) => p.getName());
-    return names.length ? names : declaredObjectKeys(target);
+    const names = closedObjectPropertyNames(targetType);
+    return names?.length ? names : declaredObjectKeys(target);
   };
 
   /** Keys of `x` when `const x: Record<string, …> = { … }` or `const x = makeHandlers()` hides literal keys behind an index signature. */
@@ -756,10 +772,13 @@ export function collectInventory() {
   const checker = program.getTypeChecker();
   const { registrations, unresolved, adapters, constValues } = scanIpcRegistrations(program, service, sources);
   const bootstrap = program.getSourceFile(path.join(mainRoot, 'bootstrap-electron.ts'));
+  const clientRegistrars = [...clientModeRegistrars(bootstrap)].sort();
+  const embeddedRegistrars = [...embeddedOnlyRegistrars(bootstrap, new Set(clientRegistrars))].sort();
   return {
     registrations, unresolved, adapters,
     contract: readContract(program, checker, constValues),
-    clientRegistrars: [...clientModeRegistrars(bootstrap)].sort(),
+    clientRegistrars,
+    embeddedRegistrars,
   };
 }
 
@@ -876,6 +895,58 @@ export function clientModeRegistrars(sf) {
   visit(sf);
   if (!found) throw new Error('client-mode branch (`if (hostClientMode)`) of registerMakerIpcsAfterSplash not found');
   return names;
+}
+
+/**
+ * Registrar functions called only on embedded-only paths in `bootstrap-electron.ts`
+ * (the post-return body of `registerMakerIpcsAfterSplash` or `if (!hostClientMode)`
+ * blocks) and never on shared or client-mode paths. Used by `--check` to catch live
+ * source regressions where a window-class channel is moved out of client mode or
+ * newly added on an embedded-only path even if committed snapshots are older.
+ */
+export function embeddedOnlyRegistrars(sf, clientRegistrars = clientModeRegistrars(sf)) {
+  const embedded = new Set();
+  const reachable = new Set(clientRegistrars);
+  const collectCalls = (node, target) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) target.add(node.expression.text);
+    ts.forEachChild(node, (child) => collectCalls(child, target));
+  };
+  const isNegatedHostClientMode = (expr) => ts.isPrefixUnaryExpression(expr)
+    && expr.operator === ts.SyntaxKind.ExclamationToken
+    && ts.isIdentifier(expr.operand)
+    && expr.operand.text === 'hostClientMode';
+  const walk = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+      && node.name.text === 'registerMakerIpcsAfterSplash' && node.initializer
+      && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+      && ts.isBlock(node.initializer.body)) {
+      let afterClientReturn = false;
+      for (const stmt of node.initializer.body.statements) {
+        if (!afterClientReturn && ts.isIfStatement(stmt) && ts.isIdentifier(stmt.expression)
+          && stmt.expression.text === 'hostClientMode') {
+          collectCalls(stmt.thenStatement, reachable);
+          if (stmt.elseStatement) collectCalls(stmt.elseStatement, embedded);
+          afterClientReturn = true;
+          continue;
+        }
+        collectCalls(stmt, afterClientReturn ? embedded : reachable);
+      }
+      return;
+    }
+    if (ts.isIfStatement(node) && isNegatedHostClientMode(node.expression)) {
+      collectCalls(node.thenStatement, embedded);
+      if (node.elseStatement) walk(node.elseStatement);
+      return;
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) reachable.add(node.expression.text);
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  const onlyEmbedded = new Set(['registerMakerIpcsAfterSplash']);
+  for (const name of embedded) {
+    if (!reachable.has(name)) onlyEmbedded.add(name);
+  }
+  return onlyEmbedded;
 }
 
 /** Channels the client proxies to cindy-host, read from the same sources the client uses. */
@@ -1083,8 +1154,9 @@ export function hostFamilies(hostRows, usage) {
     .sort((a, b) => (b.calls ?? 0) - (a.calls ?? 0) || b.total - a.total || a.domain.localeCompare(b.domain));
 }
 
-export function summarize({ registrations, unresolved, adapters = [], contract, clientRegistrars = [] }, usage, clientUsage = null) {
+export function summarize({ registrations, unresolved, adapters = [], contract, clientRegistrars = [], embeddedRegistrars = [] }, usage, clientUsage = null) {
   const registrars = new Set(clientRegistrars);
+  const embeddedOnly = new Set(embeddedRegistrars);
   const channels = new Map();
   for (const registration of registrations) {
     const key = `${registration.kind}:${registration.channel}`;
@@ -1126,7 +1198,10 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
   const counts = usageCounts(usage);
   for (const row of rows) {
     row.used = counts.get(channelKey(row.kind, row.channel)) ?? 0;
-    if (isWindowClass(row)) row.clientBehavior = clientBehavior(row, clientUsage, usage, registrars);
+    if (isWindowClass(row)) {
+      row.skippedInClientSource = Boolean(!row.perWebContents && row.enclosing && embeddedOnly.has(row.enclosing) && !registrars.has(row.enclosing));
+      row.clientBehavior = clientBehavior(row, clientUsage, usage, registrars);
+    }
   }
   let usedTotals = null;
   if (usage) {
@@ -1365,8 +1440,14 @@ export function checkCoverageInvariants(summary) {
     const sites = summary.unresolved.map((e) => `${e.file}:${e.line} ${e.expression}`).join('\n  ');
     issues.push(`unresolved IPC channel registrations (${summary.unresolved.length}):\n  ${sites}`);
   }
+  const skippedInSource = (summary.rows ?? [])
+    .filter((row) => isWindowClass(row) && row.skippedInClientSource)
+    .map((row) => `${row.kind}:${row.channel} (embedded-only registrar: ${row.enclosing})`);
+  if (skippedInSource.length > 0) {
+    issues.push(`window-class IPC channels skipped on client-mode source path (${skippedInSource.length}): ${skippedInSource.join(', ')}`);
+  }
   const rejectedWindow = (summary.rows ?? [])
-    .filter((row) => isWindowClass(row) && REJECTED.has(row.clientBehavior))
+    .filter((row) => isWindowClass(row) && !row.skippedInClientSource && REJECTED.has(row.clientBehavior))
     .map((row) => `${row.kind}:${row.channel} (${row.clientBehavior})`);
   if (rejectedWindow.length > 0) {
     issues.push(`window-class IPC channels rejected in client mode (${rejectedWindow.length}): ${rejectedWindow.join(', ')}`);
