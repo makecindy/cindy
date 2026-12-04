@@ -54,6 +54,10 @@ export interface PeerAppUpdateStatus {
   targetVersion?: string;
   /** True when restarting would interrupt running tasks or background work. */
   busy?: boolean;
+  /** Number of currently running agent tasks (turns) on the target device. */
+  activeTaskCount?: number;
+  /** True when non-resumable background work (background Bash, generation, scheduler, subagents) is active. */
+  hasNonResumableBackgroundWork?: boolean;
   /** Target OS platform (`darwin` / `win32` / `linux`) for confirmation hints. */
   platform?: string;
   /** Present when state === 'failed' or a recent remote install failed. */
@@ -213,6 +217,14 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
     currentVersion: root.currentVersion.trim(),
     ...(targetVersion ? { targetVersion } : {}),
     ...(typeof root.busy === 'boolean' ? { busy: root.busy } : {}),
+    ...(typeof root.activeTaskCount === 'number'
+      && Number.isInteger(root.activeTaskCount)
+      && root.activeTaskCount >= 0
+      ? { activeTaskCount: root.activeTaskCount }
+      : {}),
+    ...(typeof root.hasNonResumableBackgroundWork === 'boolean'
+      ? { hasNonResumableBackgroundWork: root.hasNonResumableBackgroundWork }
+      : {}),
     ...(typeof root.platform === 'string' && root.platform.trim() ? { platform: root.platform.trim() } : {}),
     ...(typeof root.errorCode === 'string' && root.errorCode.trim() ? { errorCode: root.errorCode.trim() } : {}),
     ...(typeof root.lastErrorCode === 'string' && root.lastErrorCode.trim() ? { lastErrorCode: root.lastErrorCode.trim() } : {}),

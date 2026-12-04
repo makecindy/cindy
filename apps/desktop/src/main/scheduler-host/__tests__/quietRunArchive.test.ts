@@ -9,7 +9,7 @@
  * - tier：unit（fake runner，无调度器与数据库；用户活动与运行中判定在 desktop 写入口内重查）。
  */
 import { expect, it, vi } from 'vitest';
-import type { FireContext, FireResult, Schedule } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type Schedule } from '@cindy/maker-scheduler';
 
 import { withQuietRunArchive } from '../quietRunArchive.js';
 
@@ -24,15 +24,17 @@ function setup(
   archivedAt: number | null = null,
 ) {
   const archiveIfUntouched = vi.fn(async () => {});
+  const deleteUnusedIfUntouched = vi.fn(async () => {});
   const warn = vi.fn();
   const wrapped = withQuietRunArchive({ fire: vi.fn(async () => result) }, {
     targetStatus: async () => status,
     targetArchivedAt: async () => archivedAt,
     isRunSilenced: () => silenced,
     archiveIfUntouched,
+    deleteUnusedIfUntouched,
     warn,
   });
-  return { wrapped, archiveIfUntouched, warn };
+  return { wrapped, archiveIfUntouched, deleteUnusedIfUntouched, warn };
 }
 
 it('returns an archived target to archived only after a skipped or silenced round', async () => {
@@ -98,4 +100,75 @@ it('archives the task a quiet round of an unbound automation created, but keeps 
   const noTask = setup(null, { sessionId: '', skipped: true });
   await noTask.wrapped.fire(unbound, ctx());
   for (const s of [notified, persistent, noTask]) expect(s.archiveIfUntouched).not.toHaveBeenCalled();
+});
+
+// Bug 2026-12-04: an unbound per-round run deferred or aborted before dispatch left a
+// zero-message orphan session active in Task Inbox Pending.
+it('discards an unused per-round session when deferred or aborted, but preserves bound, persistent and usage-limit-wait sessions', async () => {
+  const unbound = { id: 's2' } as unknown as Schedule;
+  const deferred = setup(null, { sessionId: 'orphan-1', deferred: true, deferRetryMs: 90_000, deferReason: 'queue-wait-timeout' });
+  expect(await deferred.wrapped.fire(unbound, ctx())).toMatchObject({ sessionId: 'orphan-1', deferred: true });
+  expect(deferred.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-1', 1000);
+  expect(deferred.archiveIfUntouched).not.toHaveBeenCalled();
+
+  const abortedReturn = setup(null, { sessionId: 'orphan-2' });
+  await abortedReturn.wrapped.fire(unbound, ctx({ signal: AbortSignal.abort() }));
+  expect(abortedReturn.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-2', 1000);
+
+  const deleteUnusedOnAbortThrow = vi.fn(async () => {});
+  const onSessionBound = vi.fn(async () => {});
+  const abortController = new AbortController();
+  const abortThrowing = withQuietRunArchive({
+    fire: async (_schedule, runCtx) => {
+      await runCtx.onSessionBound?.('orphan-3');
+      abortController.abort();
+      throw new Error('aborted');
+    },
+  }, {
+    targetStatus: async () => null,
+    isRunSilenced: () => false,
+    archiveIfUntouched: vi.fn(async () => {}),
+    deleteUnusedIfUntouched: deleteUnusedOnAbortThrow,
+    warn: vi.fn(),
+  });
+  await expect(abortThrowing.fire(unbound, ctx({ signal: abortController.signal, onSessionBound }))).rejects.toThrow('aborted');
+  expect(onSessionBound).toHaveBeenCalledWith('orphan-3');
+  expect(deleteUnusedOnAbortThrow).toHaveBeenCalledWith('orphan-3', 1000);
+
+  // ScheduleQueueInterruptedError (dropped before dispatch without signal abort) also discards the orphan.
+  const deleteUnusedOnQueueInterrupt = vi.fn(async () => {});
+  const queueInterrupted = withQuietRunArchive({
+    fire: async (_schedule, runCtx) => {
+      await runCtx.onSessionBound?.('orphan-interrupted');
+      throw new ScheduleQueueInterruptedError('dropped before dispatch');
+    },
+  }, {
+    targetStatus: async () => null,
+    isRunSilenced: () => false,
+    archiveIfUntouched: vi.fn(async () => {}),
+    deleteUnusedIfUntouched: deleteUnusedOnQueueInterrupt,
+    warn: vi.fn(),
+  });
+  await expect(queueInterrupted.fire(unbound, ctx())).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
+  expect(deleteUnusedOnQueueInterrupt).toHaveBeenCalledWith('orphan-interrupted', 1000);
+
+  // Cleanup failures stay non-fatal and preserve the original deferred result.
+  const warnDeferred = setup(null, { sessionId: 'orphan-4', deferred: true, deferRetryMs: 1 });
+  warnDeferred.deleteUnusedIfUntouched.mockRejectedValueOnce(new Error('db busy'));
+  expect(await warnDeferred.wrapped.fire(unbound, ctx())).toMatchObject({ sessionId: 'orphan-4', deferred: true });
+  expect(warnDeferred.warn).toHaveBeenCalledOnce();
+
+  // Never touch usage-limit-wait (earlier waiting run), profile-held (shared DB held), bound, persistent or resumed tasks.
+  for (const [sched, result, runCtx] of [
+    [unbound, { sessionId: 'earlier-quota-session', deferred: true, deferRetryMs: 90_000, deferReason: 'usage-limit-wait' }, ctx()],
+    [unbound, { sessionId: 'held-session', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' }, ctx()],
+    [schedule, { sessionId: 'task', deferred: true, deferRetryMs: 90_000 }, ctx()],
+    [{ id: 's3', persistentSession: true } as unknown as Schedule, { sessionId: 'home', deferred: true, deferRetryMs: 90_000 }, ctx()],
+    [unbound, { sessionId: 'resumed', deferred: true, deferRetryMs: 90_000 }, ctx({ resumeSessionId: 'resumed' })],
+    [unbound, { sessionId: '', deferred: true, deferRetryMs: 90_000 }, ctx()],
+  ] as const) {
+    const s = setup('archived', result as FireResult);
+    await s.wrapped.fire(sched, runCtx);
+    expect(s.deleteUnusedIfUntouched).not.toHaveBeenCalled();
+  }
 });

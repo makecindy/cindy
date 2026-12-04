@@ -26,7 +26,7 @@ import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { rightSidebarOwnsRailChromeActions as resolveRightSidebarRailChromeActionsOwner } from '@/components/layout/railChromeActions';
 import { FadeSwitcher } from '@/components/layout/FadeSwitcher';
 import { RightSidebar, type RightSidebarHandle } from '@/components/layout/RightSidebar';
-import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
+import { RightSidebarToggleWithOrcaAttention } from '@/components/layout/RightSidebarToggleWithOrcaAttention';
 import { Sidebar } from '@/components/sidebar/Sidebar';
 import { companionChatTarget } from '@/features/bots/companionChatTarget';
 import { getSplitSessionIds, useSplitGroup } from '@/features/cc-agent/splitGroupStore';
@@ -2439,16 +2439,16 @@ export function MainLayout() {
                         </>
                       )}
                       {showWindowsRightSidebarTrigger && (
-                        <RightSidebarToggle
+                        <RightSidebarToggleWithOrcaAttention
                           action="toggle"
                           collapsed={rsbDetached ? !rsbWindow.open : isRightSidebarCollapsed}
                           onToggle={handleToggleRightSidebar}
+                          sessionId={rightSidebarSessionId}
                           side={rightSidebarSide}
                         />
                       )}
                     </div>
                   )}
-                  <VoiceCallFloatingSlot />
                   <FadeSwitcher key={contentFeatureKey}>
                     <Outlet context={outletContext} />
                   </FadeSwitcher>
@@ -2460,10 +2460,11 @@ export function MainLayout() {
                     className="absolute right-0 top-0 z-float flex h-[46px] items-center pr-2"
                     style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
                   >
-                    <RightSidebarToggle
+                    <RightSidebarToggleWithOrcaAttention
                       action="toggle"
                       collapsed={rsbDetached ? !rsbWindow.open : isRightSidebarCollapsed}
                       onToggle={handleToggleRightSidebar}
+                      sessionId={rightSidebarSessionId}
                       side={rightSidebarSide}
                     />
                   </div>
@@ -2571,6 +2572,8 @@ export function MainLayout() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {/* 语音悬浮条挂在窗口级浮层，不参与 <main> 文档流，进入设置或切路由不引起布局下移。 */}
+      <VoiceCallFloatingSlot />
       {/* Update notice dialog -- mounted inside FeatureSidebarSlotProvider (ThemeProvider scope) */}
       {releaseNotes && (
         <UpdateNoticeDialog

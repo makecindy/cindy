@@ -201,11 +201,40 @@ export function DeviceUpdateDialog({
     }
   }, [entry, submittingInstall, t, target]);
 
-  if (!target) return null;
-
   const isCheckingStatus = checking || !entry || entry.kind === 'checking';
   const isUpdating = entry?.kind === 'updating';
   const canInstallNow = !isHost && entry?.kind === 'available';
+
+  const activityNotice = useMemo(() => {
+    if (!target || !canInstallNow) return null;
+    if (!entry.busy) {
+      return {
+        tone: 'idle' as const,
+        text: t('settings.devices.updateDialog.activityIdle'),
+      };
+    }
+    const count = entry.activeTaskCount;
+    if (count !== undefined && count > 0) {
+      return {
+        tone: 'busy' as const,
+        text: entry.hasNonResumableBackgroundWork
+          ? t('settings.devices.updateDialog.activityTasksAndBackground', { count })
+          : t('settings.devices.updateDialog.activityTasksOnly', { count }),
+      };
+    }
+    if (count === 0 && entry.hasNonResumableBackgroundWork === true) {
+      return {
+        tone: 'busy' as const,
+        text: t('settings.devices.updateDialog.activityBackgroundOnly'),
+      };
+    }
+    return {
+      tone: 'busy' as const,
+      text: t('settings.devices.updateDialog.busyHint'),
+    };
+  }, [canInstallNow, entry, t, target]);
+
+  if (!target) return null;
 
   return (
     <>
@@ -317,10 +346,25 @@ export function DeviceUpdateDialog({
                           target: entry.targetVersion,
                         })}
                       </p>
-                      {entry.busy && (
-                        <div className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
-                          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--warning-accent)]" aria-hidden />
-                          <span>{t('settings.devices.updateDialog.busyHint')}</span>
+                      {activityNotice && (
+                        <div
+                          data-testid="update-dialog-activity-notice"
+                          className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-2 text-12 text-[var(--text-secondary)]"
+                        >
+                          {activityNotice.tone === 'idle' ? (
+                            <CheckCircle2
+                              size={14}
+                              className="mt-0.5 shrink-0 text-[var(--status-success)]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <AlertTriangle
+                              size={14}
+                              className="mt-0.5 shrink-0 text-[var(--warning-accent)]"
+                              aria-hidden
+                            />
+                          )}
+                          <span>{activityNotice.text}</span>
                         </div>
                       )}
                     </div>
@@ -448,7 +492,9 @@ export function DeviceUpdateDialog({
                   from: entry.currentVersion,
                   to: entry.targetVersion,
                 }),
-                entry.busy ? t('settings.remoteControl.v2.peerUpdate.confirm.busyWarning') : '',
+                entry.busy
+                  ? (activityNotice?.text ?? t('settings.remoteControl.v2.peerUpdate.confirm.busyWarning'))
+                  : '',
                 targetPlatform === 'linux'
                   ? t('settings.remoteControl.v2.peerUpdate.confirm.linuxPermissionHint')
                   : targetPlatform === 'win32'

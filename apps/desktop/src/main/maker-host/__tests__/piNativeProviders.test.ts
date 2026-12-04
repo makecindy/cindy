@@ -918,7 +918,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
       expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
         minimal: 'low',
-        xhigh: 'max',
+        xhigh: 'xhigh',
         max: 'max',
       });
     },

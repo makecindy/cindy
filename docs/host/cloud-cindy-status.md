@@ -1,6 +1,6 @@
 # 云端 Cindy：验收结果与剩余缺口
 
-截至 2026-12-03。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
+截至 2026-12-04。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
 另一台电脑连接。推进顺序和各阶段的完成条件见[分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)。
 
 ## 阶段 1：自用实例验收
@@ -52,7 +52,7 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 2026-12-03 在 Debian 13 ARM64 来宾上，用包含 [#14452](https://github.com/makecindy/cindy/pull/14452)
 的源码 `5dc12185975` 验证了 Chromium 156 原生沙箱。普通用户通过
 [Host 的 Chromium 探针](../../apps/host/src/plugins/chromium-readiness.ts)。
-[签名控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
+[签名 Agent-Net 控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
 覆盖插件包上传、发起控制端批准以及拒绝其他控制端代批。
 
 沿用[已安装插件夹具](../../apps/host/scripts/plugins-installed.e2e.mjs)，在同一测试资料目录中分两个
@@ -67,7 +67,15 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 `cindy_helper.list_projects`，两次均返回同一个测试项目。首轮写入插件 KV，重启后只读并取得同一值。
 登录服务和模型响应均由本地协议夹具提供，Chromium 沙箱和系统钥匙环为来宾原生运行环境。
 
-**待实机验收。** 用专用账号登录，沿同一流程安装、批准并由真实模型调用插件，再验证完整重启后的复调。
+2026-12-04（UTC）在专用账号登录的 CN Linux x64 Host 发布包上完成实网验收。实体 Mac 经
+Device Link 连接，通过 WebRTC 上传专用测试插件包，并在正式安装界面批准插件声明的 `control` 权限。
+上传前为切换到管理员保护目录中的 Chromium 做过一次准备重启。
+
+同一个普通聊天任务使用 Host 本机 XD Gateway 的 Codex（GPT-5.6 Luna），重启前后各实际调用一次
+插件工具 `verify_projects`，两次均经任务权限卡单次批准。首轮读取测试项目并写入插件 KV。
+控制端断开后，有序停止 Host 服务并以新进程打开原资料，再从 Mac 复连并打开原任务。次轮只读取得
+同一项目和首轮 KV 标记，原插件实例、安装批准和启用状态均保留。该账号的 Claude 请求因网关策略被拒，
+未进入插件调用。
 
 ### IM 代码审查后的状态与后续项
 
@@ -90,13 +98,14 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 - P2-10、P2-11 已同步到六份验收文档和实测指南，包含前置配置、自动取消替换、区域端点和安全录入步骤。
 
 - P3 个人飞书／Lark 的应用令牌提前失效时，已确认支持应用身份的历史列表接口收到 HTTP 200 或 HTTP 401 中的 `99991663` 后，丢弃本次用到的缓存令牌并最多补读一次。发送消息或回复收到同类拒绝只使后续独立请求换取新令牌。这一改动不重发写操作。SDK HTTP 替身已覆盖两品牌、普通和 Host 脱敏装配，厂商实网仍待验。飞书的 [公共错误码](https://open.feishu.cn/document/server-docs/api-call-guide/generic-error-code.md) 也将 `99991663` 用于接口不支持应用身份，`99991668` 则属于用户令牌异常。
+- P3 个人 Discord Gateway 的短时代理故障、停用和首次登录已在 [#15031](https://github.com/makecindy/cindy/pull/15031) 验证。约 2.2 秒的故障窗内，Host 和 Desktop 各有 4 次代理 CONNECT 拒绝，Gateway 收到 0 次 IDENTIFY 和 0 次 RESUME。恢复后两端各 RESUME 一次，Host 的测试任务和回复各执行一次，Desktop 验至传输分发和回复。显式停用停止安排新的恢复，并取消尚未结算的首次登录。Host 收到 Gateway READY 后，可在仍等群资料时保存绑定并提示只在一处启用，此时列表仍显示 `connecting`。
+- P3 Host 个人 Discord 的正式 REST 发送已用合成机器人、本地 HTTP CONNECT 代理和 TLS 平台替身验证。代理正常及短暂拒绝后的下一次发送各产生一次平台写入。已选代理拒绝 CONNECT 时，发送失败并记录脱敏告警，无平台写入或直连尝试，仍在线的 Gateway 保持 `connected`。代理解析失败和无法使用的代理配置均保留共享出站模块的直连和告警语义。
 
 以下 P3 保留在后续工作中：
 
 - 飞书事件去重从当前进程内 10 分钟窗口扩展为可评估的持久边界。
 - Telegram 评估长轮询客户端超时和更细的出站网络预算。
-- Discord 评估代理故障时固定 500ms 重连造成的日志和 IDENTIFY 频率压力，以及等待 READY 后再返回 connect 结果。
-- Host Discord 的代理失败路径与 REST 告警的直连回落口径继续统一。
+- 个人 Discord 本轮按代码与隔离回环验收。真实 Discord 和公网代理未测，本轮免验。持续故障下的长期重连、日志与 Gateway 登录帧频率，以及多分片同时恢复尚未验证。
 - 飞书个人应用和 Discord 个人机器人增加跨桌面／云端单实例租约，避免同一应用或机器人同时启用时平台随机分发消息。
 
 测试时直接 @ Discord 机器人的用户消息才会触发；托管角色的 @ 不触发，详见[实测指南](im-cloud-acceptance-guide.md#个人-discord)。

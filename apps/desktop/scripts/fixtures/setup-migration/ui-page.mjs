@@ -127,7 +127,15 @@ const applyResponse = {
   handledKeys: ['provider:openrouter', 'mcp:docs'],
 };
 
-const waitForSource = { planId: 'fixture-plan', key: 'secrets', phase: 'running', completed: 7, total: 10, confirmCode: '482913' };
+const waitForSource = {
+  planId: 'fixture-plan',
+  key: 'secrets',
+  phase: 'running',
+  completed: 7,
+  total: 10,
+  confirmCode: '482913',
+  confirmDeadlineAt: Date.now() + 95_000,
+};
 
 const tools = [{ id: 'browser', name: 'Browser' }];
 
@@ -171,14 +179,24 @@ export default {
   notCovered: 'Main-side snapshot, plan, plugin/skill installers, settings writes, key copy and SSH authorization (unit-tested in src/main/setup-migration and src/main/remote-ssh), the confirmation dialog on the other computer (native), device-link transport, login behavior and two real computers',
   cases: {
     'settings-entry': {
-      about: 'Opening Settings stays quiet; the explicit migration action opens an unselected source list',
+      about: 'Opening Settings stays quiet; the explicit migration action opens with the single available source preselected',
       data: { surface: 'settings', sources, plan, applyResponse, tools, state: { lastRun: null } },
     },
     'same-name': {
-      about: 'Same-name development devices are distinguishable without a default selection',
-      data: { surface: 'dialog', sources: sources.map((source) => ({ ...source, name: 'Development Mac' })), plan, applyResponse, tools },
+      about: 'Multiple available same-name devices are distinguishable without a default selection',
+      data: {
+        surface: 'dialog',
+        sources: [
+          { deviceId: 'mbp', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'studio', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'old', name: 'Development Mac', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+        ],
+        plan,
+        applyResponse,
+        tools,
+      },
     },
-    source: { about: 'Pick a computer; offline and remote-control-off computers explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
+    source: { about: 'Pick a computer; single available computer is preselected while offline/remote-control-off ones explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     default: { about: 'Review what moves: plugins, skills, settings, providers/MCP, access switches and the one-time checklist', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     permissions: { about: 'One confirmation for the permissions of all selected market plugins', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     done: { about: 'Result with a failed item and what is left to do on this computer', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
@@ -207,14 +225,15 @@ export default {
       assert.equal(await page.getByRole('dialog').count(), 0);
       await page.getByRole('button', { name: await ui.t('setupMigration.settings.start'), exact: true }).click();
       await page.getByRole('radio').first().waitFor();
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     if (ui.case === 'same-name') {
       await page.getByText('Development Mac (1)', { exact: true }).waitFor();
       await page.getByText('Development Mac (2)', { exact: true }).waitFor();
       assert.equal(await page.getByRole('radio').first().isChecked(), false);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
       return;
     }
     if (ui.case === 'settings') {
@@ -233,8 +252,8 @@ export default {
     }
     await page.getByText('MacBook Pro', { exact: true }).waitFor();
     if (ui.case === 'source') {
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     await next(page, ui);

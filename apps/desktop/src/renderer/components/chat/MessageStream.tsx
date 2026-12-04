@@ -1605,6 +1605,7 @@ export function collectTaskImageGallery(
   ghostCards?: GhostCardSnapshot,
 ): GalleryImage[] {
   const gallery: GalleryImage[] = [];
+  const liveReplyIds = new Set<string>();
   for (const item of items) {
     // A finished work timeline renders its children in order (replies and the
     // cards replacing them), so the row lists them in that order too.
@@ -1613,6 +1614,9 @@ export function collectTaskImageGallery(
       if (node.type === 'work_group') {
         for (const child of node.children) visit(child);
         return;
+      }
+      if (node.type === 'message' && node.message.role === 'assistant') {
+        liveReplyIds.add(node.message.clientId);
       }
       row.push(...structuredImages(node));
       row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
@@ -1630,6 +1634,13 @@ export function collectTaskImageGallery(
         scope: item.key,
         ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
       });
+    }
+  }
+  // Evict cached entries only when their message leaves the loaded window so
+  // scrolling back through >256 image replies never thrashes an LRU cap.
+  if (replyOptions.cache.size > 0) {
+    for (const key of replyOptions.cache.keys()) {
+      if (!liveReplyIds.has(key)) replyOptions.cache.delete(key);
     }
   }
   return gallery;
@@ -1792,6 +1803,8 @@ export function buildRenderItems(
     historyArtifacts?: readonly import('@cindy/maker-shared/message-window').HistoryFileArtifact[];
     /** Bot-owned Session: show newly created files as deliverables, not an engineering diff card. */
     botSessionId?: string;
+    /** Shared-task guest view: suppress private host send_to_session task links. */
+    suppressStartedTasks?: boolean;
     activeVoiceCallId?: string | null;
     /** Reuse image Markdown extraction for completed assistant messages across stream batches. */
     markdownImageTargetCache?: MarkdownImageTargetCache;
@@ -2216,7 +2229,7 @@ export function buildRenderItems(
     }
 
     const slice = originalTurnSlice(lo, hi);
-    if (opts?.botSessionId) {
+    if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
       if (startedTasks.length > 0) {
         items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
@@ -2751,6 +2764,7 @@ export function buildCachedRenderItems(
     opts?.turnChangeSets,
     opts?.workingDir,
     opts?.botSessionId,
+    opts?.suppressStartedTasks,
     opts?.activeVoiceCallId,
     opts?.subagentRunStatuses,
     opts?.historyArtifacts,
@@ -2875,6 +2889,7 @@ export function buildMessageStreamRenderProjection({
         keys.add(item.key);
         return true;
       });
+      pruneMarkdownImageTargetCache(unique, renderOptions?.markdownImageTargetCache);
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
@@ -2918,10 +2933,32 @@ export function buildMessageStreamRenderProjection({
     );
   }
   const built = buildRaw();
+  pruneMarkdownImageTargetCache(built.items, renderOptions?.markdownImageTargetCache);
   return {
     items: reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
     singleResultMap: built.singleResultMap,
   };
+}
+
+function pruneMarkdownImageTargetCache(
+  items: readonly RenderItem[],
+  cache: MarkdownImageTargetCache | undefined,
+): void {
+  if (!cache || cache.size === 0) return;
+  const liveIds = new Set<string>();
+  const collect = (node: RenderItem | WorkGroupChildItem) => {
+    if (node.type === 'work_group') {
+      for (const child of node.children) collect(child);
+      return;
+    }
+    if (node.type === 'message' && node.message.role === 'assistant') {
+      liveIds.add(node.message.clientId);
+    }
+  };
+  for (const item of items) collect(item);
+  for (const key of cache.keys()) {
+    if (!liveIds.has(key)) cache.delete(key);
+  }
 }
 
 type GeneratedFilesRenderItemRef = Extract<RenderItem, { type: 'generated_files' }>;
@@ -3684,24 +3721,34 @@ export function MessageStream({
 
   // A plain text-only stream update replaces its row in the previous projection.
   // Every structural/metadata change still runs the complete history rules below.
-  const generatedFilesItemCacheRef = useRef(
-    new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
+  const generatedFilesItemCache = useMemo(
+    () => new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
+    [sessionId],
   );
   // Completed assistant bodies are immutable for the rest of a turn, while
   // the active tail keeps changing on every stream batch. Keep this cache at
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
-  const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
+  const markdownImageTargetCache = useMemo<MarkdownImageTargetCache>(
+    () => new Map(),
+    [sessionId],
+  );
+  const replyGalleryTargetCache = useMemo<ReplyImageCache>(
+    () => new Map(),
+    [sessionId],
+  );
+  const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
-    generatedFilesItemCache: generatedFilesItemCacheRef.current,
+    generatedFilesItemCache,
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
+      suppressStartedTasks: sharedGuest,
       activeVoiceCallId,
-      markdownImageTargetCache: markdownImageTargetCacheRef.current,
+      markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
     },
     buildRaw: () => streamProjection(
@@ -3717,6 +3764,7 @@ export function MessageStream({
         turnChangeSets,
         workingDir,
         simplifiedBotConversation,
+        sharedGuest,
         activeVoiceCallId,
         sessionId,
         cindyMakeSessionId,
@@ -3732,8 +3780,9 @@ export function MessageStream({
           turnChangeSets,
           workingDir,
           botSessionId: simplifiedBotConversation ? sessionId : undefined,
+          suppressStartedTasks: sharedGuest,
           activeVoiceCallId,
-          markdownImageTargetCache: markdownImageTargetCacheRef.current,
+          markdownImageTargetCache,
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
@@ -3759,9 +3808,12 @@ export function MessageStream({
     turnChangeSets,
     workingDir,
     simplifiedBotConversation,
+    sharedGuest,
     sessionId,
     streamProjection,
     historyProjection,
+    generatedFilesItemCache,
+    markdownImageTargetCache,
   ]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
@@ -3806,9 +3858,11 @@ export function MessageStream({
       forkOrigin,
     );
     return appendPendingQueueItems(
-      simplifiedBotConversation
-        ? attachBotStartedTasks(botProcessItems(grouped, isSessionStreaming, botTailReplyIds))
-        : grouped,
+      attachBotStartedTasks(
+        simplifiedBotConversation
+          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+          : grouped,
+      ),
       pendingMessages ?? [],
       messages,
     );
@@ -4553,14 +4607,13 @@ export function MessageStream({
   // Task image gallery: every image in the loaded history, across turns, in render
   // order. Reply images use the renderer's own parse and address derivation; the
   // per-message cache keeps rebuilds to messages whose content changed.
-  const replyGalleryTargetCacheRef = useRef<ReplyImageCache>(new Map());
   const sessionImageGallery = useMemo(() => {
     // Desktop tasks only: companion chats keep each message's own collection
     // (docs/product-rules/attachment-preview.md).
     if (simplifiedBotConversation) return null;
     const localConfirmed = sessionFileValue.localConfirmed === true;
     const replyOptions: ReplyGalleryOptions = {
-      cache: replyGalleryTargetCacheRef.current,
+      cache: replyGalleryTargetCache,
       workingDir,
       allowPrivilegedLinks: true,
       remoteMediaOrigin: sessionId ? galleryMediaOrigin : undefined,
@@ -4587,6 +4640,7 @@ export function MessageStream({
     sessionId,
     ghostCardSnapshot,
     simplifiedBotConversation,
+    replyGalleryTargetCache,
   ]);
 
   const messageAttachmentCollections = useMemo(
@@ -7755,6 +7809,7 @@ const MessageItem = memo(function MessageItem({
         data={message.systemCardData}
         sessionId={sessionId}
         workingDir={workingDir}
+        voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
         // 「这条自愈记录此刻真的在飞吗」：main 持有 vendor-turn owner，只有旧端缺省该字段时
         // 才回落到兼容启发式；supported / unknown 不再依赖 Renderer 的 sticky memory。
         autoResumeInFlight={isAutoResumeRowInFlight({
@@ -7832,6 +7887,7 @@ const MessageItem = memo(function MessageItem({
             data={message.systemCardData}
             sessionId={sessionId}
             workingDir={workingDir}
+            voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
           />
         );
         return simplifiedBotConversation && (message.systemCardType === 'bot-session-task'
