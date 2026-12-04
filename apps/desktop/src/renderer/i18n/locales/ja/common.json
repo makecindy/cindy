@@ -25804,7 +25804,19 @@
       "dispatch_margin_not_met": "委任の節約が小さく、引き継ぎと検証の費用に届きません。",
       "previous_route_failed": "前の経路が失敗しました。別の経路に切り替えます。",
       "user_selected_route": "経路が明示指定されたため、しきい値より優先します。",
-      "front_desk_infeasible": "フロントの経路がここでは使えません（モデルまたは推論段の不一致）。委任のみ可能です。"
+      "front_desk_infeasible": "フロントの経路がここでは使えません（モデルまたは推論段の不一致）。委任のみ可能です。",
+      "no_feasible_route": "制限内でこのタスクを実行できる経路がありません。",
+      "preferred_route_ineligible": "選んだ経路はこのタスクに使えません。",
+      "preferred_route_missing": "選んだ経路がローカルカタログにありません。",
+      "missing_failure_evidence": "失敗情報が不完全なため、経路を切り替えられません。",
+      "route_not_in_cindy_catalog": "この経路はローカルカタログにありません。",
+      "effort_not_in_cindy_catalog": "この推論段はローカルで提供されていません。",
+      "route_unavailable": "この経路は現在利用できません。",
+      "missing_capability": "この経路にはタスクに必要な能力がありません。",
+      "no_comparable_task_score": "このタスク種別と段の比較可能なスコアがありません。",
+      "outside_budget_or_unknown_cost": "コストが不明か予算を超えています。",
+      "outside_allowance_budget_or_unknown_usage": "残り枠が不明か不足しています。",
+      "outside_deadline_or_unknown_duration": "制限時間が不明か不足しています。"
     },
     "trialTaskType": "タスク種別",
     "taskType": {

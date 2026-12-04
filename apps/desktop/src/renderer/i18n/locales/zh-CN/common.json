@@ -25654,7 +25654,19 @@
       "dispatch_margin_not_met": "派单省得不够多，不值得多一轮交接和验收。",
       "previous_route_failed": "上一条路线失败了，换一条接手。",
       "user_selected_route": "用户显式指定了路线，优先于阈值。",
-      "front_desk_infeasible": "前台这条路线在目录里不可用（模型或推理档对不上），只能派单。"
+      "front_desk_infeasible": "前台这条路线在目录里不可用（模型或推理档对不上），只能派单。",
+      "no_feasible_route": "没有路线能在限定条件下跑完这个任务。",
+      "preferred_route_ineligible": "你选的路线这条任务用不了。",
+      "preferred_route_missing": "你选的路线不在本机目录里。",
+      "missing_failure_evidence": "失败信息不完整，无法据此换路线。",
+      "route_not_in_cindy_catalog": "这条路线不在本机目录里。",
+      "effort_not_in_cindy_catalog": "本机不提供这个推理档。",
+      "route_unavailable": "这条路线当前不可用。",
+      "missing_capability": "这条路线缺少任务需要的能力。",
+      "no_comparable_task_score": "这个任务类型和档位没有可比成绩。",
+      "outside_budget_or_unknown_cost": "成本未知或超出预算。",
+      "outside_allowance_budget_or_unknown_usage": "额度剩余未知或不够。",
+      "outside_deadline_or_unknown_duration": "时限未知或不够。"
     },
     "trialTaskType": "任务类型",
     "taskType": {

@@ -25804,7 +25804,19 @@
       "dispatch_margin_not_met": "위임으로 아끼는 양이 인계와 검수 비용에 못 미칩니다.",
       "previous_route_failed": "이전 경로가 실패했습니다. 다른 경로로 바꿉니다.",
       "user_selected_route": "경로를 직접 지정했으므로 기준보다 우선합니다.",
-      "front_desk_infeasible": "프런트 경로를 여기서 쓸 수 없습니다(모델 또는 추론 단계 불일치). 위임만 가능합니다."
+      "front_desk_infeasible": "프런트 경로를 여기서 쓸 수 없습니다(모델 또는 추론 단계 불일치). 위임만 가능합니다.",
+      "no_feasible_route": "제한 안에서 이 작업을 실행할 경로가 없습니다.",
+      "preferred_route_ineligible": "선택한 경로는 이 작업에 쓸 수 없습니다.",
+      "preferred_route_missing": "선택한 경로가 로컬 카탈로그에 없습니다.",
+      "missing_failure_evidence": "실패 정보가 불완전하여 경로를 바꿀 수 없습니다.",
+      "route_not_in_cindy_catalog": "이 경로는 로컬 카탈로그에 없습니다.",
+      "effort_not_in_cindy_catalog": "이 추론 단계는 로컬에서 제공되지 않습니다.",
+      "route_unavailable": "이 경로는 지금 사용할 수 없습니다.",
+      "missing_capability": "이 경로에 작업에 필요한 능력이 없습니다.",
+      "no_comparable_task_score": "이 작업 유형과 단계에 비교 가능한 점수가 없습니다.",
+      "outside_budget_or_unknown_cost": "비용을 알 수 없거나 예산을 넘습니다.",
+      "outside_allowance_budget_or_unknown_usage": "남은 한도를 알 수 없거나 부족합니다.",
+      "outside_deadline_or_unknown_duration": "제한 시간을 알 수 없거나 부족합니다."
     },
     "trialTaskType": "작업 유형",
     "taskType": {

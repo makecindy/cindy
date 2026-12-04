@@ -25918,7 +25918,19 @@
       "dispatch_margin_not_met": "Delegieren spart zu wenig für Übergabe und Prüfung.",
       "previous_route_failed": "Die vorherige Route ist fehlgeschlagen; wechsle die Route.",
       "user_selected_route": "Eine Route wurde ausdrücklich gewählt; das schlägt die Schwelle.",
-      "front_desk_infeasible": "Die Front-Route ist hier nicht nutzbar (Modell oder Stufe passt nicht), daher nur Delegieren."
+      "front_desk_infeasible": "Die Front-Route ist hier nicht nutzbar (Modell oder Stufe passt nicht), daher nur Delegieren.",
+      "no_feasible_route": "Keine Route kann diese Aufgabe innerhalb der Grenzen ausführen.",
+      "preferred_route_ineligible": "Die gewählte Route ist für diese Aufgabe nicht nutzbar.",
+      "preferred_route_missing": "Die gewählte Route fehlt im lokalen Katalog.",
+      "missing_failure_evidence": "Die Fehlerangaben sind unvollständig, daher kein Routenwechsel.",
+      "route_not_in_cindy_catalog": "Diese Route fehlt im lokalen Katalog.",
+      "effort_not_in_cindy_catalog": "Diese Stufe wird lokal nicht angeboten.",
+      "route_unavailable": "Diese Route ist derzeit nicht verfügbar.",
+      "missing_capability": "Dieser Route fehlt eine Fähigkeit, die die Aufgabe braucht.",
+      "no_comparable_task_score": "Kein vergleichbarer Wert für diese Aufgabenart und Stufe.",
+      "outside_budget_or_unknown_cost": "Kosten unbekannt oder über dem Budget.",
+      "outside_allowance_budget_or_unknown_usage": "Restkontingent unbekannt oder zu klein.",
+      "outside_deadline_or_unknown_duration": "Zeitlimit unbekannt oder zu kurz."
     },
     "trialTaskType": "Aufgabentyp",
     "taskType": {

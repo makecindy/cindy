@@ -25913,7 +25913,19 @@
       "dispatch_margin_not_met": "Delegasi terlalu sedikit menghemat untuk biaya serah terima dan verifikasi.",
       "previous_route_failed": "Rute sebelumnya gagal; ganti ke rute lain.",
       "user_selected_route": "Rute dipilih secara eksplisit, sehingga mengalahkan ambang.",
-      "front_desk_infeasible": "Rute meja depan tidak bisa dipakai di sini (model atau tingkat tidak cocok), jadi hanya bisa delegasi."
+      "front_desk_infeasible": "Rute meja depan tidak bisa dipakai di sini (model atau tingkat tidak cocok), jadi hanya bisa delegasi.",
+      "no_feasible_route": "Tidak ada rute yang bisa menjalankan tugas ini dalam batas.",
+      "preferred_route_ineligible": "Rute yang dipilih tidak bisa dipakai untuk tugas ini.",
+      "preferred_route_missing": "Rute yang dipilih tidak ada di katalog lokal.",
+      "missing_failure_evidence": "Informasi kegagalan tidak lengkap, rute tidak bisa diganti.",
+      "route_not_in_cindy_catalog": "Rute ini tidak ada di katalog lokal.",
+      "effort_not_in_cindy_catalog": "Tingkat ini tidak tersedia secara lokal.",
+      "route_unavailable": "Rute ini sedang tidak tersedia.",
+      "missing_capability": "Rute ini tidak punya kemampuan yang dibutuhkan tugas.",
+      "no_comparable_task_score": "Tidak ada skor sebanding untuk jenis tugas dan tingkat ini.",
+      "outside_budget_or_unknown_cost": "Biaya tidak diketahui atau melebihi anggaran.",
+      "outside_allowance_budget_or_unknown_usage": "Sisa kuota tidak diketahui atau kurang.",
+      "outside_deadline_or_unknown_duration": "Batas waktu tidak diketahui atau terlalu pendek."
     },
     "trialTaskType": "Jenis tugas",
     "taskType": {

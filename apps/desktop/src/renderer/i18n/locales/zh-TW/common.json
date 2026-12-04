@@ -25799,7 +25799,19 @@
       "dispatch_margin_not_met": "派單省得不夠多，不值得多一輪交接與驗收。",
       "previous_route_failed": "上一條路線失敗了，換一條接手。",
       "user_selected_route": "使用者明確指定了路線，優先於門檻。",
-      "front_desk_infeasible": "前台這條路線在目錄裡不可用（模型或推理檔位對不上），只能派單。"
+      "front_desk_infeasible": "前台這條路線在目錄裡不可用（模型或推理檔位對不上），只能派單。",
+      "no_feasible_route": "沒有路線能在限制條件下跑完這個任務。",
+      "preferred_route_ineligible": "你選的路線這條任務用不了。",
+      "preferred_route_missing": "你選的路線不在本機目錄裡。",
+      "missing_failure_evidence": "失敗資訊不完整，無法據此換路線。",
+      "route_not_in_cindy_catalog": "這條路線不在本機目錄裡。",
+      "effort_not_in_cindy_catalog": "本機不提供這個推理檔位。",
+      "route_unavailable": "這條路線目前不可用。",
+      "missing_capability": "這條路線缺少任務需要的能力。",
+      "no_comparable_task_score": "這個任務類型與檔位沒有可比成績。",
+      "outside_budget_or_unknown_cost": "成本未知或超出預算。",
+      "outside_allowance_budget_or_unknown_usage": "額度剩餘未知或不夠。",
+      "outside_deadline_or_unknown_duration": "時限未知或不夠。"
     },
     "trialTaskType": "任務類型",
     "taskType": {

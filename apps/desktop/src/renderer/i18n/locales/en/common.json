@@ -25771,7 +25771,19 @@
       "dispatch_margin_not_met": "Dispatch saves too little to pay for handoff and verification.",
       "previous_route_failed": "The previous route failed; switch to another one.",
       "user_selected_route": "A route was chosen explicitly, which overrides the threshold.",
-      "front_desk_infeasible": "The front desk route is not usable here (model or effort mismatch), so dispatch is the only option."
+      "front_desk_infeasible": "The front desk route is not usable here (model or effort mismatch), so dispatch is the only option.",
+      "no_feasible_route": "No route can run this task within the limits.",
+      "preferred_route_ineligible": "The chosen route is not usable for this task.",
+      "preferred_route_missing": "The chosen route is not in the local catalog.",
+      "missing_failure_evidence": "The failure report is incomplete, so no switch can be planned.",
+      "route_not_in_cindy_catalog": "The route is not in the local catalog.",
+      "effort_not_in_cindy_catalog": "This effort tier is not offered locally.",
+      "route_unavailable": "The route is not available right now.",
+      "missing_capability": "The route lacks a capability this task needs.",
+      "no_comparable_task_score": "No comparable score for this task type and tier.",
+      "outside_budget_or_unknown_cost": "The cost is unknown or above the budget.",
+      "outside_allowance_budget_or_unknown_usage": "The allowance left is unknown or too small.",
+      "outside_deadline_or_unknown_duration": "The time limit is unknown or too short."
     },
     "trialTaskType": "Task type",
     "taskType": {

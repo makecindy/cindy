@@ -26189,7 +26189,19 @@
       "dispatch_margin_not_met": "Delegar ahorra demasiado poco para pagar el traspaso y la verificación.",
       "previous_route_failed": "La ruta anterior falló; se cambia a otra.",
       "user_selected_route": "Se eligió una ruta explícitamente, lo que prevalece sobre el umbral.",
-      "front_desk_infeasible": "La ruta de recepción no sirve aquí (modelo o nivel incompatible); solo queda delegar."
+      "front_desk_infeasible": "La ruta de recepción no sirve aquí (modelo o nivel incompatible); solo queda delegar.",
+      "no_feasible_route": "Ninguna ruta puede ejecutar esta tarea dentro de los límites.",
+      "preferred_route_ineligible": "La ruta elegida no sirve para esta tarea.",
+      "preferred_route_missing": "La ruta elegida no está en el catálogo local.",
+      "missing_failure_evidence": "Los datos del fallo están incompletos; no se puede cambiar de ruta.",
+      "route_not_in_cindy_catalog": "Esta ruta no está en el catálogo local.",
+      "effort_not_in_cindy_catalog": "Este nivel no se ofrece localmente.",
+      "route_unavailable": "Esta ruta no está disponible ahora.",
+      "missing_capability": "A esta ruta le falta una capacidad que la tarea necesita.",
+      "no_comparable_task_score": "No hay puntuación comparable para este tipo de tarea y nivel.",
+      "outside_budget_or_unknown_cost": "Coste desconocido o por encima del presupuesto.",
+      "outside_allowance_budget_or_unknown_usage": "Cuota restante desconocida o insuficiente.",
+      "outside_deadline_or_unknown_duration": "Plazo desconocido o demasiado corto."
     },
     "trialTaskType": "Tipo de tarea",
     "taskType": {

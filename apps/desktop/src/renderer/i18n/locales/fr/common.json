@@ -26189,7 +26189,19 @@
       "dispatch_margin_not_met": "Déléguer économise trop peu pour payer le relais et la vérification.",
       "previous_route_failed": "La route précédente a échoué ; on en change.",
       "user_selected_route": "Une route a été choisie explicitement, ce qui prime sur le seuil.",
-      "front_desk_infeasible": "La route d'accueil est inutilisable ici (modèle ou palier incompatible) : seule la délégation reste."
+      "front_desk_infeasible": "La route d'accueil est inutilisable ici (modèle ou palier incompatible) : seule la délégation reste.",
+      "no_feasible_route": "Aucune route ne peut exécuter cette tâche dans les limites.",
+      "preferred_route_ineligible": "La route choisie n'est pas utilisable pour cette tâche.",
+      "preferred_route_missing": "La route choisie est absente du catalogue local.",
+      "missing_failure_evidence": "Les informations d'échec sont incomplètes : pas de changement de route.",
+      "route_not_in_cindy_catalog": "Cette route est absente du catalogue local.",
+      "effort_not_in_cindy_catalog": "Ce palier n'est pas proposé localement.",
+      "route_unavailable": "Cette route n'est pas disponible pour l'instant.",
+      "missing_capability": "Cette route manque une capacité requise par la tâche.",
+      "no_comparable_task_score": "Aucun score comparable pour ce type de tâche et ce palier.",
+      "outside_budget_or_unknown_cost": "Coût inconnu ou au-delà du budget.",
+      "outside_allowance_budget_or_unknown_usage": "Quota restant inconnu ou insuffisant.",
+      "outside_deadline_or_unknown_duration": "Délai inconnu ou trop court."
     },
     "trialTaskType": "Type de tâche",
     "taskType": {
