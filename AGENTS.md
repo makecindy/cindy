@@ -1,12 +1,13 @@
 # Cindy 客户端仓：Agent 入口
 
-本仓负责 `apps/desktop`、`apps/mobile`、`apps/host` 与共享 `packages/*`（服务端在独立仓库，未要求勿跨仓改）。
+本仓负责 `apps/desktop`、`apps/mobile`、`apps/host`、`apps/cindy-headless`、`apps/remote-daemon` 与共享 `packages/*`（服务端在独立仓库，未要求勿跨仓改；模块与关键入口速查见 [repo-map.md](docs/dev-rules/repo-map.md)）。
 
 ## 自动化门禁（优先以代码与 CI 为准，不凭文档记忆）
 
-- 架构/Electron 安全/IPC/SVG 动效/跨平台 inode：`pnpm check:engineering-guards`
+- 架构/Electron 安全/IPC/SVG 动效/跨平台 inode/Memo 比较器：`pnpm check:engineering-guards`
 - 单测卫生与性能基线：`pnpm check:test-hygiene`
 - SQLite 迁移完整性、CJS、冻结、无 UDF、零注释：`pnpm --filter desktop db:validate`
+- Host 通道与设计盘点：`pnpm check:host-channels`、`pnpm check:design-inventory`
 - i18n 与术语：`pnpm check:i18n`、`pnpm check:i18n-glossary`、`pnpm check:brand-terminology`
 - 改路径前查剩余领域判断：`pnpm rules:for <路径…>`（索引：[rule-index.md](docs/dev-rules/rule-index.md)）
 - 定向验证与类型检查：`pnpm test:unit:related`、`pnpm --filter <包名> typecheck`、`pnpm check:dev-docs`

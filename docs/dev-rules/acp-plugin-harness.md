@@ -1,7 +1,7 @@
 # ACP 插件执行引擎与插件模型不可约简契约
 
 > **读取时机**：修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前
-> **适用路径**：`packages/maker-core/src/agents/acp/**`、`packages/maker-core/src/types/common.ts`、`packages/device-link/src/modelFavorites.ts`、`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`、`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts`
+> **适用路径**：`packages/maker-core/src/agents/acp/**`、`packages/maker-core/src/types/common.ts`、`packages/device-link/src/modelFavorites.ts`、`apps/desktop/src/main/cindy-brain/pluginHarnesses.ts`、`apps/desktop/src/main/plugin-engine-accounts/**`、`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`、`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts`
 
 - **四引擎穷举**：`EngineKind = AgentKind | 'acp'`。所有引擎分发使用 `matchEngineKind` / `assertNeverEngineKind`，严禁 `else → 'claude-code'` 隐式回落；不支持的入口双向 fail-closed。
 - **`acp` 必配 `providerId` 与单账号后缀**：格式为 `acp-plugin:<instance>:<engine>` 或带独立单账号后缀 `~<8 位小写字母数字>`。查基础引擎注册项用 `acpHarnessKeyFromProviderId`（剥离后缀），查独立账号供应商设置用 `pluginEngineKeyFromProviderId`（保留后缀）；缺合法 `acp-plugin:` 前缀必须在准入层拒绝。

@@ -1,10 +1,14 @@
 # 架构原则与不变量
 
-> **读取时机**：修改主界面布局树或桌面/Node Host 共用主体端口装配之前
-> **适用路径**：`apps/host/**`、`apps/desktop/src/main/**/*.desktop.ts`、`apps/desktop/src/main/**/*Core.ts`、`apps/desktop/src/main/layout/**`、`apps/desktop/src/shared/layoutTree.ts`、`apps/desktop/src/renderer/panels/registry.ts`
+> **读取时机**：修改主界面布局树、双启动器端口装配、Orca 注意力状态、跨端 Inbox 分组或自定义 `React.memo` 比较器之前
+> **适用路径**：`apps/host/**`、`apps/desktop/src/main/**/*.desktop.ts`、`apps/desktop/src/main/**/*Core.ts`、`apps/desktop/src/main/maker-ipc/**`、`apps/desktop/src/main/layout/**`、`apps/desktop/src/shared/layoutTree.ts`、`apps/desktop/src/renderer/panels/registry.ts`、`apps/desktop/src/renderer/features/cc-agent/**`、`apps/mobile/src/session/HomeSurface.tsx`、`packages/maker-shared/src/liveTaskPriority.ts`
 
-（包解耦、Main 禁动态 `import()`、`*Core.ts` 禁 import Electron/`*.desktop` 已由 `pnpm check:engineering-guards` 机械门禁。）
+（包解耦、Main 禁动态 `import()`、`*Core.ts` 禁 import Electron/`*.desktop`、自定义 `React.memo` comparator 漏比较 prop 均已由 `pnpm check:engineering-guards` 机械门禁。）
 
 - **布局树**：面板身份是 `panelKind` 而非左/右位置；`chat-main` 唯一、不可关闭/折叠、最小宽 400px；含 webview 的边组离页时只能 `setPanelKindParked` 停放不可卸载（否则重载 webContents，#8081），停放前后保持同 key 同类型。
-- **双启动器共用主体**：给 `*Core.ts` 新增端口/依赖时，Desktop（`*.desktop.ts`）与 Node Host（`apps/host`）必须同步接入，并运行 `pnpm --filter @cindy/host test && pnpm --filter @cindy/host typecheck`；端口使用转调闭包，不在模块加载时固化函数引用。
+- **双启动器共用主体**：给 `*Core.ts` 或共享服务（如 `sessionControlService.ts`）新增端口/依赖时，Desktop（`*.desktop.ts` / `apps/desktop/src/main/maker-ipc/register.ts`）与 Node Host（`apps/host/src/agent/session-control.ts`）必须同步接入必填类型依赖（禁给静默默认回退），并运行 `pnpm --filter @cindy/host test && pnpm --filter @cindy/host typecheck`；端口使用转调闭包，不在模块加载时固化函数引用。
+- **子系统状态真源**：
+  - **Orca Worker 注意力**：已读/待关注红点唯一真源是 `apps/desktop/src/renderer/features/cc-agent/lib/workerAttentionStore.ts` 的确认状态，禁止与 `worker.status === 'done'` 等运行态做 `||` 拼接。
+  - **Inbox / Home 分组**：Desktop 与 Mobile 的待处理/工作中分组共用 `packages/maker-shared/src/liveTaskPriority.ts`（`taskInboxSection` / `liveTaskPriorityRank`）与 `packages/maker-shared/src/mobileHome.ts`，不要在单端另写并行分组规则。
+  - **自定义 `React.memo` 比较器**：给带自定义 comparator 的组件（如 `HomeSessionRowInner`、`HomeListRowInner`）新增解构 prop 时必须同步更新 comparator，避免静默不重渲染。
 - **测试目录替身**：测 `os.homedir()` 时注入替身，不要只改 `process.env.HOME`（threads 池下 libuv 不读线程 env）。

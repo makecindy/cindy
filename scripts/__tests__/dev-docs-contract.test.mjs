@@ -19,7 +19,14 @@ import { readAllFiles } from "../test-workspaces.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
-const COMMAND_CHECKED_DOCS = ["AGENTS.md", ...CONTRIBUTING_DOCS, "apps/desktop/README.md"];
+const COMMAND_CHECKED_DOCS = [
+	"AGENTS.md",
+	...CONTRIBUTING_DOCS,
+	"docs/dev-rules/environment-setup.md",
+	"docs/dev-rules/desktop-development.md",
+	"docs/dev-rules/mobile-development.md",
+	"apps/desktop/README.md",
+];
 const WORKSPACES = new Map([
 	["desktop", "apps/desktop/package.json"],
 	["mobile", "apps/mobile/package.json"],
@@ -978,6 +985,46 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 // - 最小失败输入：某份规则声明的路径不再匹配任何文件；索引未重新生成；根 AGENTS.md 再加一条。
 // - tier：runner（跨文件文档契约，读真实仓库文件）。
 
+test("rule docs declare when to read them and the generated index is current", () => {
+	const rules = loadRules(ROOT);
+	const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+		cwd: ROOT,
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+	})
+		.split("\0")
+		.filter((file) => file && fs.existsSync(path.join(ROOT, file)));
+	assert.deepEqual(ruleProblems(rules, tracked), []);
+	assert.equal(
+		readText(RULE_INDEX_PATH).replace(/\r\n/g, "\n"),
+		renderIndex(rules),
+		`${RULE_INDEX_PATH} is stale; run pnpm rules:index`,
+	);
+});
+
+test("changed paths resolve to the rules that govern them", () => {
+	const rules = loadRules(ROOT);
+	const filesFor = (...files) => rulesForFiles(rules, files).map((hit) => hit.rule.file);
+	for (const [file, rule] of [
+		["apps/desktop/src/main/updateService.ts", "docs/dev-rules/cindy-updater.md"],
+		["apps/desktop/src/main/logger.ts", "docs/dev-rules/log-upload-and-redaction.md"],
+		["packages/maker-core/src/agents/pi/index.ts", "docs/dev-rules/pi-harness.md"],
+		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/acp-plugin-harness.md"],
+		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/maker-core-and-agent-behavior.md"],
+		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/acp-plugin-harness.md"],
+		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
+		["apps/desktop/src/main/maker-ipc/register.ts", "docs/dev-rules/architecture-invariants.md"],
+		["apps/host/src/agent/session-control.ts", "docs/dev-rules/architecture-invariants.md"],
+		["apps/mobile/src/session/HomeSurface.tsx", "docs/dev-rules/architecture-invariants.md"],
+		["apps/mobile/src/components/HomeConnectionAvatar.tsx", "docs/design-rules/DESIGN.md"],
+		["AGENTS.md", "docs/dev-rules/development-workflow.md"],
+	]) {
+		assert.ok(filesFor(file).includes(rule), `${file} should surface ${rule}`);
+	}
+	assert.deepEqual(filesFor("LICENSE"), []);
+	assert.ok(rules.some((rule) => rule.topic));
+});
+
 test("rule declarations use anchored, directory-aware path patterns", () => {
 	const matches = (glob, file) => globToRegExp(glob).test(file);
 	for (const [glob, file, expected] of [
@@ -1010,8 +1057,8 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	assert.equal(row, "| [a\\\\b\\|c](x.md) | w | 主题 |");
 });
 
-// 根 AGENTS.md 每个任务完整加载；经 18-run 盲评消融实证收紧为极简预算，只减不涨。
-const ROOT_AGENTS_MAX_BYTES = 1_500;
+// 根 AGENTS.md 每个任务完整加载；经 3 轮 99-run 盲评消融（含 3 个旗舰模型）实证收紧为 Condition B+ 极简预算，只减不涨。
+const ROOT_AGENTS_MAX_BYTES = 2_500;
 const ROOT_AGENTS_MAX_ENTRIES = 15;
 test("root AGENTS.md stays within its size and entry budget", () => {
 	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");

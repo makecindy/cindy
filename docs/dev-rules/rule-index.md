@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
-| [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树或桌面/Node Host 共用主体端口装配之前 | 路径 |
+| [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | 修改 `apps/desktop/src/main/localDb/`、schema 或 Drizzle migration 之前 | 路径 |
@@ -32,6 +32,7 @@
 | [跨端协议兼容](protocol-compatibility.md) | 修改 `packages/{device-link*,*-protocol}/**` 或跨端 wire payload / allowlist 之前 | 路径 |
 | [托管听写润色提示词兼容](protocol-compatibility/voice-refinement-prompt.md) | 修改默认听写润色正文或 `scripts/check-voice-refinement-compat.mjs` 之前 | 路径 |
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
+| [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增/调整产品功能、权衡复杂度归属或设计人机交互之前 | 主题 |
 
@@ -40,8 +41,8 @@
 | 规则 | 适用路径 |
 | --- | --- |
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | `apps/desktop/src/renderer/**`<br>`apps/mobile/app/**`<br>`apps/mobile/src/**/*.tsx`<br>`apps/mobile/src/theme/**`<br>`packages/design-tokens/**` |
-| [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | `packages/maker-core/src/agents/acp/**`<br>`packages/maker-core/src/types/common.ts`<br>`packages/device-link/src/modelFavorites.ts`<br>`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`<br>`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts` |
-| [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts` |
+| [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | `packages/maker-core/src/agents/acp/**`<br>`packages/maker-core/src/types/common.ts`<br>`packages/device-link/src/modelFavorites.ts`<br>`apps/desktop/src/main/cindy-brain/pluginHarnesses.ts`<br>`apps/desktop/src/main/plugin-engine-accounts/**`<br>`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`<br>`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts` |
+| [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/maker-ipc/**`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts`<br>`apps/desktop/src/renderer/features/cc-agent/**`<br>`apps/mobile/src/session/HomeSurface.tsx`<br>`packages/maker-shared/src/liveTaskPriority.ts` |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | `apps/desktop/src/main/localDb/**`<br>`apps/desktop/drizzle/**`<br>`apps/desktop/drizzle.config.ts` |
