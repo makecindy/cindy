@@ -36,6 +36,8 @@ import {
   readPluginEngineCapacityEstimates,
   readSubscriptionCapacityForTarget,
   recordSubscriptionCapacityTurn,
+  markLocalCapacityTurnInFlight,
+  clearLocalCapacityTurnInFlight,
 } from '../subscriptionCapacityRuntime.js';
 
 describe('SubscriptionCapacityStore & runtime extraction', () => {
@@ -254,6 +256,42 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now + 2_000,
       windows: [{ kind: 'session', usedPercent: 30, resetsAtMs, windowMinutes: 300 }],
     }, now + 3_000, restarted)).toEqual([]);
+  });
+
+  it('holds a pool baseline while a turn of the same family is still in flight', () => {
+    const fileFor = () => path.join(tmpDir, 'in-flight-pools.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const providerId = 'xai';
+    const sessionId = 'in-flight-xai-session';
+    const now = Date.UTC(2026, 11, 3, 9);
+    const resetsAt = now + 4 * 86_400_000;
+    const snapshot = { creditUsagePercent: 0, resetsAt: resetsAt / 1000, updatedAt: now };
+    const usedPercentAt = (percent: number, atMs: number) => ({ ...snapshot, creditUsagePercent: percent, updatedAt: atMs });
+    const active = () => store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.active;
+
+    observeXaiCapacityQuota(providerId, snapshot, now, store);
+    markLocalCapacityTurnInFlight(sessionId, providerId);
+    // The turn's own consumption reaches the quota endpoint before its usage settles.
+    observeXaiCapacityQuota(providerId, usedPercentAt(6, now + 1_000), now + 1_000, store);
+    expect(active()?.baselineUsedPercent).toBe(0);
+    expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples).toHaveLength(0);
+
+    expect(recordSubscriptionCapacityTurn({
+      sessionId, agentKind: 'pi', providerId, model: 'grok', billingRoute: 'subscription', atMs: now + 2_000,
+      money: { amount: 40, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 240_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observeXaiCapacityQuota(providerId, usedPercentAt(8, now + 3_000), now + 3_000, store);
+    expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples)
+      .toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
+
+    // Still in flight: the next rise keeps holding instead of moving the baseline.
+    observeXaiCapacityQuota(providerId, usedPercentAt(11, now + 4_000), now + 4_000, store);
+    expect(active()?.baselineUsedPercent).toBe(8);
+
+    clearLocalCapacityTurnInFlight(sessionId);
+    observeXaiCapacityQuota(providerId, usedPercentAt(12, now + 5_000), now + 5_000, store);
+    expect(active()?.baselineUsedPercent).toBe(12);
   });
 
   it('reads the native Grok estimate and discards it durably when the signed-in account changes', () => {

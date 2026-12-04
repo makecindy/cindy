@@ -142,6 +142,11 @@ vi.mock('../../usageBroadcaster.js', () => ({
 vi.mock('../schedule.js', () => ({
   broadcastSchedulerChanged: effects.fn('broadcastSchedulerChanged'),
 }));
+vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
+  clearLocalCapacityTurnInFlight: effects.fn('clearLocalCapacityTurnInFlight'),
+}));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
   setSessionProvider: vi.fn(),
@@ -595,6 +600,16 @@ describe('production Session event pipeline', () => {
         sessionTurnGeneration: current.session.getTurnGeneration(),
       }));
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 45_000);
+    } finally { await current.dispose(); }
+  });
+
+  it('holds the capacity baseline while a foreground turn is in flight and releases it when the turn settles', async () => {
+    const current = harness();
+    try {
+      current.emit(event('status', { isRunning: true }));
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model');
+      current.emit(event('done'));
+      expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
     } finally { await current.dispose(); }
   });
 

@@ -40,6 +40,30 @@ describe('subscriptionCapacity', () => {
     expect(afterTurn).toBeUndefined();
   });
 
+  it('holds the baseline for a quota reading taken mid-turn so the turn pairs with its full delta', () => {
+    const pool = { accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 0, atMs: BASE_MS }).record;
+    const midTurn = observeCapacityQuota(start, {
+      ...quota,
+      usedPercent: 6,
+      atMs: BASE_MS + 10,
+      localTurnInFlight: true,
+    });
+    expect(midTurn.sampleEmitted).toBe(false);
+    expect(midTurn.record?.active?.baselineUsedPercent).toBe(0);
+
+    const settled = recordCapacityTurn(midTurn.record, { ...pool, usd: 40, tokens: 3_000, atMs: BASE_MS + 20 });
+    const closing = observeCapacityQuota(settled, { ...quota, usedPercent: 8, atMs: BASE_MS + 30 });
+    expect(closing.record.samples).toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
+
+    // Without a local turn in flight the same rise is external usage and advances the baseline.
+    const otherStart = observeCapacityQuota(undefined, { ...quota, usedPercent: 0, atMs: BASE_MS }).record;
+    const external = observeCapacityQuota(otherStart, { ...quota, usedPercent: 6, atMs: BASE_MS + 10 });
+    expect(external.sampleEmitted).toBe(false);
+    expect(external.record?.active?.baselineUsedPercent).toBe(6);
+  });
+
   it('does not pair late-settled spend with a later percentage segment', () => {
     const pool = { accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY };
     const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };

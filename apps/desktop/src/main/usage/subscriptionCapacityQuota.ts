@@ -31,6 +31,7 @@ import {
 } from '@cindy/maker-shared/subscription-usage';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { CHATGPT_MODEL_PREFIX, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
@@ -77,6 +78,72 @@ const defaultStore = new SubscriptionCapacityStore();
 
 let cachedPluginWindowsOwner = '';
 const latestPluginWindowsByAccount = new Map<string, readonly PluginQuotaWindow[]>();
+
+/** Local foreground turns per quota family. Quota snapshots that arrive mid-turn must not treat the
+ * turn's own consumption as external usage; they hold the baseline until the turn is recorded. */
+const CAPACITY_TURN_IN_FLIGHT_TTL_MS = 4 * 60 * 60_000;
+let inFlightTurnsOwner = '';
+const inFlightTurnBySession = new Map<string, { family: string; startedAtMs: number }>();
+
+function capacityTurnFamily(
+  providerId: string | null | undefined,
+  model: string | null | undefined,
+): string | null {
+  const id = providerId?.trim();
+  if (id) {
+    const pluginRef = parsePluginEngineProviderId(id);
+    if (pluginRef) return `plugin:${pluginRef.engineKey}`;
+    if (isXaiSubscriptionProviderId(id)) return 'xai';
+    if (isClaudeSubscriptionProviderId(id)) return 'claude';
+    const poolRef = resolveSubscriptionPoolProvider(id);
+    if (poolRef) return poolRef.kind === 'anthropic' ? 'claude' : 'codex';
+    if (id === 'openai') return 'codex';
+  }
+  // Cindy 托管轮次(providerId 缺省或 xd)按订阅直连前缀归桶,与记轮次的解析保持一致。
+  if (id && id !== 'xd') return null;
+  const modelId = model?.trim() ?? '';
+  if (modelId.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
+  if (modelId.startsWith(XAI_MODEL_PREFIX)) return 'xai';
+  return null;
+}
+
+function currentInFlightTurns(nowMs = Date.now()): Map<string, { family: string; startedAtMs: number }> {
+  const owner = activeOwnerScopeKey();
+  if (owner !== inFlightTurnsOwner) {
+    inFlightTurnsOwner = owner;
+    inFlightTurnBySession.clear();
+  }
+  // A turn whose end event was missed must not hold the baseline forever.
+  for (const [sessionId, turn] of inFlightTurnBySession) {
+    if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS) inFlightTurnBySession.delete(sessionId);
+  }
+  return inFlightTurnBySession;
+}
+
+/** A foreground local turn started for this session's provider. */
+export function markLocalCapacityTurnInFlight(
+  sessionId: string | null | undefined,
+  providerId: string | null | undefined,
+  model?: string | null,
+): void {
+  const family = capacityTurnFamily(providerId, model);
+  if (!family || !sessionId) return;
+  currentInFlightTurns().set(sessionId, { family, startedAtMs: Date.now() });
+}
+
+/** That turn settled (done, terminal error, stop or session close). */
+export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
+  if (!sessionId) return;
+  currentInFlightTurns().delete(sessionId);
+}
+
+function isLocalCapacityTurnInFlight(family: string | null): boolean {
+  if (!family) return false;
+  for (const turn of currentInFlightTurns().values()) {
+    if (turn.family === family) return true;
+  }
+  return false;
+}
 
 function ensurePluginWindowsOwner(): void {
   const owner = activeOwnerScopeKey();
@@ -345,8 +412,10 @@ function observeLiveWindows(
   windows: readonly LiveCapacityWindow[],
   atMs: number,
   store: SubscriptionCapacityStore = defaultStore,
+  family: string | null = null,
 ): void {
   if (isAppSessionBoundaryPending() || windows.length === 0) return;
+  const localTurnInFlight = isLocalCapacityTurnInFlight(family);
   for (const w of windows) {
     store.observeQuota({
       accountScopeKey,
@@ -356,6 +425,7 @@ function observeLiveWindows(
       resetsAtMs: w.resetsAtMs,
       windowMinutes: w.windowMinutes,
       atMs,
+      ...(localTurnInFlight ? { localTurnInFlight } : {}),
     });
   }
 }
@@ -366,7 +436,7 @@ export function observeClaudeCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
-  observeLiveWindows(claudeCapacityAccountKey(accountId), extractClaudeCapacityWindows(snapshot, nowMs), nowMs, store);
+  observeLiveWindows(claudeCapacityAccountKey(accountId), extractClaudeCapacityWindows(snapshot, nowMs), nowMs, store, 'claude');
 }
 
 export function observeCodexCapacityQuota(
@@ -375,7 +445,7 @@ export function observeCodexCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
-  observeLiveWindows(codexCapacityAccountKey(accountId), extractCodexCapacityWindows(codex, nowMs), nowMs, store);
+  observeLiveWindows(codexCapacityAccountKey(accountId), extractCodexCapacityWindows(codex, nowMs), nowMs, store, 'codex');
 }
 
 export function observeCodexProviderCapacityQuota(
@@ -427,7 +497,7 @@ export function observePluginEngineCapacityQuota(
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
   }
-  observeLiveWindows(scopeKey, extractPluginCapacityWindows(usage, nowMs), nowMs, store);
+  observeLiveWindows(scopeKey, extractPluginCapacityWindows(usage, nowMs), nowMs, store, `plugin:${baseEngineKey}`);
 }
 
 export function observeXaiCapacityQuota(
@@ -436,7 +506,7 @@ export function observeXaiCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
-  observeLiveWindows(xaiCapacityAccountKey(providerId), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store);
+  observeLiveWindows(xaiCapacityAccountKey(providerId), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store, 'xai');
 }
 
 export function readCapacityEstimatesForWindows(

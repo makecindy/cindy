@@ -51,6 +51,7 @@ describe('maker:event hot path ordering', () => {
       pendingSessionContextWindowBudgetReconciles,
       lastReportedCostUsdBySession: new Map(), lastReportedModelUsageBySession: new Map(),
       turnModelPromiseBySession: new Map(), turnUsageContextBySession: new Map(),
+      clearLocalCapacityTurnInFlight: vi.fn(),
       productTurnWallClockTracker: { clear: cleared }, productTurnUsageTargetTracker: { clear: vi.fn() },
       claudeOutputLagTimingGuard: { clear: vi.fn() }, clearClaudeSessionBackgroundActivity: vi.fn(),
       clearSessionPersistState: vi.fn(), clearSubagentObservationRewindState: () => true,
@@ -65,6 +66,8 @@ describe('maker:event hot path ordering', () => {
     expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
     expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
     expect(deps.clearSessionPersistState).toHaveBeenCalledWith('departing-task');
+    // A closed session must not keep holding a capacity baseline for a turn that will never record.
+    expect(deps.clearLocalCapacityTurnInFlight).toHaveBeenCalledWith('departing-task');
     // 原文托管也要随强制清理一起丢，否则关掉的任务会把大结果留在磁盘上。
     expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
