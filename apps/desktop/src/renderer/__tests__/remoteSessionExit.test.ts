@@ -16,7 +16,7 @@ describe('decideRemoteSessionExit', () => {
         hasOrigin: true,
         wasRemote: true,
         reconnecting: false,
-        deviceStillOnline: true,
+        sessionConfirmedMissing: false,
         deviceExplicitlyRemoved: false,
       }),
     ).toEqual({ exit: false, toastOffline: false });
@@ -28,7 +28,7 @@ describe('decideRemoteSessionExit', () => {
         hasOrigin: false,
         wasRemote: false,
         reconnecting: false,
-        deviceStillOnline: false,
+        sessionConfirmedMissing: false,
         deviceExplicitlyRemoved: false,
       }),
     ).toEqual({ exit: false, toastOffline: false });
@@ -41,19 +41,19 @@ describe('decideRemoteSessionExit', () => {
         hasOrigin: false,
         wasRemote: true,
         reconnecting: true,
-        deviceStillOnline: false,
+        sessionConfirmedMissing: false,
         deviceExplicitlyRemoved: false,
       }),
     ).toEqual({ exit: false, toastOffline: false });
   });
 
-  it('relay 在线 + 会话被删/移出(设备分片仍在)→ 静默退回(不提示离线)', () => {
+  it('权威数据确认会话被删/移出 → 静默退回(不提示离线)', () => {
     expect(
       decideRemoteSessionExit({
         hasOrigin: false,
         wasRemote: true,
         reconnecting: false,
-        deviceStillOnline: true,
+        sessionConfirmedMissing: true,
         deviceExplicitlyRemoved: false,
       }),
     ).toEqual({ exit: true, toastOffline: false });
@@ -65,7 +65,7 @@ describe('decideRemoteSessionExit', () => {
         hasOrigin: false,
         wasRemote: true,
         reconnecting: false,
-        deviceStillOnline: false,
+        sessionConfirmedMissing: false,
         deviceExplicitlyRemoved: false,
       }),
     ).toEqual({ exit: false, toastOffline: false });
@@ -77,7 +77,7 @@ describe('decideRemoteSessionExit', () => {
         hasOrigin: false,
         wasRemote: true,
         reconnecting: false,
-        deviceStillOnline: false,
+        sessionConfirmedMissing: false,
         deviceExplicitlyRemoved: true,
       }),
     ).toEqual({ exit: true, toastOffline: true });

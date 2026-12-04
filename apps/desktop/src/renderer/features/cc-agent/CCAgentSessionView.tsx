@@ -1561,6 +1561,7 @@ function CCAgentSessionContent({
     sessionId,
     storeRemoteDeviceId,
     remoteDeviceId,
+    mirroredSession: sessionFromList,
     remoteConn,
     ownsWindowRoute,
     onToastEnded: () => {

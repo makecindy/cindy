@@ -47,13 +47,14 @@ interface HarnessProps {
 
 function useExitHarness(props: HarnessProps) {
   // 与 CCAgentSessionView 同一条订阅链:从真实 remoteProjectsStore 与 stickySessionOrigin 派生。
-  useRemoteProjectSessions();
+  const mirroredSession = useRemoteProjectSessions().find((session) => session.id === props.sessionId);
   const storeRemoteDeviceId = props.sessionId ? getSessionDeviceId(props.sessionId) : undefined;
   const remoteDeviceId = props.sessionId ? getStickySessionDeviceId(props.sessionId) : undefined;
   useRemoteSessionExit({
     sessionId: props.sessionId,
     storeRemoteDeviceId,
     remoteDeviceId,
+    mirroredSession,
     remoteConn: props.remoteConn,
     ownsWindowRoute: props.ownsWindowRoute,
     onExit: props.onExit,
@@ -279,6 +280,40 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['active', 'archived'] as const)('clear() 后不完整的缓存和列表不会退出仍存在的 %s 会话', (status) => {
+    const devId = 'dev-cache';
+    const sessionId = 'sess-outside-cache';
+    const current = makeSession(sessionId, status);
+    const other = makeSession('sess-other', status);
+    remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [current], status);
+
+    const onExit = vi.fn();
+    const onToastEnded = vi.fn();
+    renderHook(() => useExitHarness({
+      sessionId, remoteConn: 'host-offline', ownsWindowRoute: true, onExit, onToastEnded,
+    }));
+
+    act(() => remoteProjectsStore.clear());
+    act(() => remoteProjectsStore.hydrateFromCache([
+      { deviceId: devId, deviceName: 'Mac Studio', sessions: [other] },
+    ]));
+    expect(onExit).not.toHaveBeenCalled();
+
+    if (status === 'archived') {
+      act(() => remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', []));
+      expect(onExit).not.toHaveBeenCalled();
+    }
+    act(() => remoteProjectsStore.mergeDeviceSessions(devId, 'Mac Studio', [other], status));
+    expect(onExit).not.toHaveBeenCalled();
+    act(() => remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [other], status, false));
+    expect(onExit).not.toHaveBeenCalled();
+
+    act(() => remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [current, other], status));
+    expect(getSessionDeviceId(sessionId)).toBe(devId);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(onToastEnded).not.toHaveBeenCalled();
+  });
+
   it('clear() 之后设备恢复上线但该会话已被删除 → 静默退回、不弹远端结束 toast', () => {
     const devId = 'dev-clear-then-deleted';
     const sessionId = 'sess-gone';
@@ -302,6 +337,8 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     });
     expect(onExit).not.toHaveBeenCalled();
 
+    act(() => remoteProjectsStore.mergeDeviceSessions(devId, 'Mac Studio', [makeSession('sess-other')]));
+    expect(onExit).not.toHaveBeenCalled();
     act(() => {
       remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [makeSession('sess-other')]);
     });
@@ -312,7 +349,9 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
   it('设备处于断连缓存态时该会话被 deleted patch 删除 → 静默退回，不误报远端结束连接', () => {
     const devId = 'dev-disconnected-delete';
     const sessionId = 'sess-deleted-offline';
-    remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [makeSession(sessionId)]);
+    remoteProjectsStore.hydrateFromCache([
+      { deviceId: devId, deviceName: 'Mac Studio', sessions: [makeSession(sessionId)] },
+    ]);
 
     const onExit = vi.fn();
     const onToastEnded = vi.fn();

@@ -2,7 +2,7 @@
  * useRemoteSessionExit —— 正在查看的远程会话 origin 从 remoteProjectsStore 消失时的退出处理。
  * ---------------------------------------------------------------------------
  * 仅在以下真实场景退回 /cc-agent:
- *   - 设备分片仍在镜像里,但该会话消失(被删除/移出)→ 静默退回。
+ *   - 完整会话快照确认任务不在原状态桶，或收到明确删除推送 → 静默退回。
  *   - 设备经 removeDevice() 被明确移出镜像(撤销访问/关被控/停用控制/删设备/共享结束)→
  *     仅在 ownsWindowRoute 时提示(共享任务弹 SharedTaskEndedNotice,其余弹 toast)并退回。
  *
@@ -12,11 +12,11 @@
  *   - 非路由宿主视图(!ownsWindowRoute,如右侧栏内嵌会话或非焦点分屏窗格)。
  */
 
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, type RemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { notifySharedTaskEnded } from '@/features/device-link/SharedTaskEndedNotice';
-import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import type { Session } from '@/lib/ccAgent.types';
 
 import { decideRemoteSessionExit } from '../remoteSessionExit';
 import type { RemoteConnectionStatus } from './useRemoteSessionConnection';
@@ -25,6 +25,7 @@ export interface UseRemoteSessionExitOptions {
   sessionId: string | undefined;
   storeRemoteDeviceId: string | undefined;
   remoteDeviceId: string | undefined;
+  mirroredSession: Session | null | undefined;
   remoteConn: RemoteConnectionStatus;
   ownsWindowRoute: boolean;
   onExit(): void;
@@ -33,20 +34,11 @@ export interface UseRemoteSessionExitOptions {
   onIgnoredByEmbeddedView?: (sessionId: string) => void;
 }
 
-function isDeviceInStore(deviceId: string | undefined): boolean {
-  if (!deviceId) return false;
-  return remoteProjectsStore.hasDevice?.(deviceId) ?? remoteProjectsStore.getDeviceIds().includes(deviceId);
-}
-
-function isDeviceExplicitlyRemoved(deviceId: string | undefined): boolean {
-  if (!deviceId) return false;
-  return remoteProjectsStore.wasDeviceExplicitlyRemoved?.(deviceId) ?? false;
-}
-
 export function useRemoteSessionExit({
   sessionId,
   storeRemoteDeviceId,
   remoteDeviceId,
+  mirroredSession,
   remoteConn,
   ownsWindowRoute,
   onExit,
@@ -56,23 +48,45 @@ export function useRemoteSessionExit({
 }: UseRemoteSessionExitOptions): void {
   const wasRemoteSessionRef = useRef(false);
   const lastRemoteSessionIdRef = useRef<string | undefined>(undefined);
+  const lastBucket = useRef<{ deviceId: string; status: RemoteSessionStatus } | undefined>(undefined);
+  const [deletedSession, setDeletedSession] = useState<{ deviceId: string; sessionId: string } | null>(null);
   // 切会话:在 render 阶段同步重置"曾是远程会话"标记(不靠 effect,避免新会话首帧误判)。
   if (lastRemoteSessionIdRef.current !== sessionId) {
     lastRemoteSessionIdRef.current = sessionId;
     wasRemoteSessionRef.current = false;
+    lastBucket.current = undefined;
   }
 
-  // 订阅目标设备分片存在性与显式移除态(均返回布尔值,不引入无关重渲染):
-  // 若镜像先被 clear() 清空,随后重新拉回分片(发现会话已删)或收到 removeDevice(dev0),
-  // 都能重新触发退出判定,不会卡在空状态。
-  const remoteDeviceStillInStore = useSyncExternalStore(
+  const bucket = lastBucket.current;
+  const completeSnapshot = useSyncExternalStore(
     remoteProjectsStore.subscribe,
-    () => isDeviceInStore(remoteDeviceId),
+    () => !!bucket && bucket.deviceId === remoteDeviceId
+      && (remoteProjectsStore.hasCompleteSessionSnapshot?.(bucket.deviceId, bucket.status) ?? false),
   );
   const remoteDeviceExplicitlyRemoved = useSyncExternalStore(
     remoteProjectsStore.subscribe,
-    () => isDeviceExplicitlyRemoved(remoteDeviceId),
+    () => !!remoteDeviceId && (remoteProjectsStore.wasDeviceExplicitlyRemoved?.(remoteDeviceId) ?? false),
   );
+  const matchingDeletion = deletedSession !== null
+    && deletedSession.deviceId === remoteDeviceId && deletedSession.sessionId === sessionId;
+
+  useEffect(() => {
+    if (!sessionId || !remoteDeviceId) return;
+    return remoteProjectsStore.subscribePatches?.((deviceId, patchedId, patch) => {
+      if (deviceId === remoteDeviceId && patchedId === sessionId && patch.status === 'deleted') {
+        setDeletedSession({ deviceId, sessionId });
+      }
+    });
+  }, [sessionId, remoteDeviceId]);
+
+  useEffect(() => {
+    if (!mirroredSession || mirroredSession.deviceLinkDeviceId !== remoteDeviceId || !remoteDeviceId) return;
+    const { status, source } = mirroredSession;
+    lastBucket.current = (status === 'active' || status === 'archived') && source !== 'bot' && source !== 'side-chat'
+      ? { deviceId: remoteDeviceId, status }
+      : undefined;
+    if (matchingDeletion) setDeletedSession(null);
+  }, [mirroredSession, remoteDeviceId, matchingDeletion]);
 
   const callbacksRef = useRef({
     onExit,
@@ -89,17 +103,14 @@ export function useRemoteSessionExit({
 
   useEffect(() => {
     if (!sessionId) return;
-    if (storeRemoteDeviceId !== undefined) {
-      wasRemoteSessionRef.current = true;
-      return;
-    }
-    const dev0 = getStickySessionDeviceId(sessionId);
+    const hasOrigin = storeRemoteDeviceId !== undefined;
+    if (hasOrigin) wasRemoteSessionRef.current = true;
     const decision = decideRemoteSessionExit({
-      hasOrigin: false,
+      hasOrigin,
       wasRemote: wasRemoteSessionRef.current,
       reconnecting: remoteConn === 'reconnecting',
-      deviceStillOnline: isDeviceInStore(dev0),
-      deviceExplicitlyRemoved: isDeviceExplicitlyRemoved(dev0),
+      sessionConfirmedMissing: matchingDeletion || completeSnapshot,
+      deviceExplicitlyRemoved: remoteDeviceExplicitlyRemoved,
     });
     if (!decision.exit) return;
     wasRemoteSessionRef.current = false;
@@ -107,7 +118,7 @@ export function useRemoteSessionExit({
       callbacksRef.current.onIgnoredByEmbeddedView?.(sessionId);
       return;
     }
-    const sharedTaskEnded = callbacksRef.current.onNotifySharedTaskEnded(dev0);
+    const sharedTaskEnded = callbacksRef.current.onNotifySharedTaskEnded(remoteDeviceId);
     if (decision.toastOffline && !sharedTaskEnded) {
       callbacksRef.current.onToastEnded();
     }
@@ -115,8 +126,10 @@ export function useRemoteSessionExit({
   }, [
     sessionId,
     storeRemoteDeviceId,
+    remoteDeviceId,
     remoteConn,
-    remoteDeviceStillInStore,
+    matchingDeletion,
+    completeSnapshot,
     remoteDeviceExplicitlyRemoved,
     ownsWindowRoute,
   ]);

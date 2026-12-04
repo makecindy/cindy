@@ -66,6 +66,7 @@ interface DeviceShard {
   sessions: Session[];
   /** 已拿到过权威列表的状态桶；空数组同样需要被记住，避免每次渲染都重复拉取。 */
   loadedStatuses: Set<RemoteSessionStatus>;
+  completeStatuses: Set<RemoteSessionStatus>;
   scheduleIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   scheduleBindings?: ReadonlyMap<string, ScheduleBinding[]>;
 }
@@ -951,6 +952,7 @@ const actions = {
     deviceName: string,
     rawSessions: readonly Session[],
     status: RemoteSessionStatus = 'active',
+    complete = true,
   ): void {
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const connectionStatus: DeviceLinkConnectionStatus = 'connected';
@@ -976,6 +978,10 @@ const actions = {
     const failedStateCleared =
       status === 'active' ? false : setSessionStatusFailed(deviceId, 'archived', false);
     const statusWasLoaded = existing?.loadedStatuses.has(status) ?? false;
+    const completenessChanged = (existing?.completeStatuses.has(status) ?? false) !== complete;
+    const completeStatuses = existing?.completeStatuses ?? new Set<RemoteSessionStatus>();
+    if (complete) completeStatuses.add(status);
+    else completeStatuses.delete(status);
     // 写库确认之后才发出的列表(epoch 越过栅栏)落地 = 状态迁移叠加层的权威确认。
     const pendingStatusSettled = settlePendingStatuses(deviceId, status, stamped);
     const incomingIds = new Set(stamped.map((session) => session.id));
@@ -1013,7 +1019,7 @@ const actions = {
       }
       if (pendingStatusSettled) {
         recompute();
-      } else if (explicitRemovalCleared || loadingStateCleared || failedStateCleared || !statusWasLoaded) {
+      } else if (completenessChanged || explicitRemovalCleared || loadingStateCleared || failedStateCleared || !statusWasLoaded) {
         subs.forEach((fn) => fn());
       }
       return;
@@ -1038,6 +1044,7 @@ const actions = {
       scheduleIndex: existing?.scheduleIndex,
       scheduleBindings: existing?.scheduleBindings,
       loadedStatuses,
+      completeStatuses,
     });
     recompute();
   },
@@ -1076,6 +1083,7 @@ const actions = {
         sessions: cachedSessions.map((s) => stamp(s, deviceId, deviceName, 'connecting')),
         // 冷缓存只用于首屏，不是本轮权威结果；重连后 active / archived 仍要分别校准。
         loadedStatuses: new Set(),
+        completeStatuses: new Set(),
       });
       changed = true;
     }
@@ -1119,7 +1127,7 @@ const actions = {
   ): void {
     const existing = shards.get(deviceId);
     if (!existing) {
-      actions.setDeviceSessions(deviceId, deviceName, rawSessions, status);
+      actions.setDeviceSessions(deviceId, deviceName, rawSessions, status, false);
       return;
     }
     const incomingIds = new Set(rawSessions.map((session) => session.id));
@@ -1136,6 +1144,7 @@ const actions = {
         ),
       ],
       status,
+      false,
     );
   },
 
@@ -1542,7 +1551,8 @@ const actions = {
   addSessionDetail(deviceId: string, row: Session): void {
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const shard = shards.get(deviceId) ?? {
-      deviceId, deviceName: '', connectionStatus: 'connected', sessions: [], loadedStatuses: new Set<RemoteSessionStatus>(),
+      deviceId, deviceName: '', connectionStatus: 'connected', sessions: [],
+      loadedStatuses: new Set<RemoteSessionStatus>(), completeStatuses: new Set<RemoteSessionStatus>(),
     };
     if (shard.sessions.some(session => session.id === row.id)) {
       if (explicitRemovalCleared) subs.forEach((fn) => fn());
@@ -1603,6 +1613,10 @@ const actions = {
   /** 该设备的指定状态桶是否已成功拿到过权威列表（权威空数组也算）。 */
   hasLoadedSessionStatus(deviceId: string, status: RemoteSessionStatus): boolean {
     return shards.get(deviceId)?.loadedStatuses.has(status) ?? false;
+  },
+
+  hasCompleteSessionSnapshot(deviceId: string, status: RemoteSessionStatus): boolean {
+    return shards.get(deviceId)?.completeStatuses.has(status) ?? false;
   },
 
   /** 按需状态桶开始读取；重复调用保持幂等。 */
