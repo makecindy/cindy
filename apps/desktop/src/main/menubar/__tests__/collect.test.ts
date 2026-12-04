@@ -320,9 +320,10 @@ describe('collectMenubarInputs', () => {
     const engines = result.usage.scopes.all.breakdowns!.engines['30'];
     const today = engines.tokens.at(-1)!;
     const plugin = String(rawMainString('menubar.harness.acp', 'en'));
-    expect(Object.fromEntries(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]]))).toEqual({
-      'Antigravity': 61, [plugin]: 514, 'Old Engine': 384, 'Gone': 64,
-    });
+    // Plugin engines rank by tokens, one slice each.
+    expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
+      [plugin, 514], ['Old Engine', 384], ['Gone', 64], ['Antigravity', 61],
+    ]);
     expect(result.usage.scopes.all.models['30'].filter(model => model.engineName === 'Old Engine').map(model => model.tokens)).toEqual([384]);
   });
 
