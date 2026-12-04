@@ -406,7 +406,15 @@ export function ModelAdvancedDrawer({
   const saveReasoningEfforts = async () => {
     if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
       || configSaveInFlightRef.current) return;
-    const efforts = [...reasoningDraft];
+    // Stored tiers this editor does not show (Pi's `minimal`) must survive a save the
+    // user made for other tiers. Clearing every visible tier still means "send none",
+    // which is an explicit action and does drop them.
+    const clearingAll = reasoningTouched && reasoningDraft.length === 0;
+    const hiddenStoredEfforts = clearingAll || !explicitReasoning
+      ? []
+      : (primaryModel?.userModelConfig?.reasoningEfforts ?? [])
+          .filter((effort) => !DECLARABLE_EFFORTS.includes(effort));
+    const efforts = [...new Set([...reasoningDraft, ...hiddenStoredEfforts])];
     const defaultEffort =
       reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null;
     const edit: CustomModelEdit = { kind: 'reasoning-efforts', efforts, defaultEffort };
