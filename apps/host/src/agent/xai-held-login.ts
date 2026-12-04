@@ -5,9 +5,10 @@
  * The login is one JSON blob in the profile's safe-storage (provider secret `xai`, or the generic
  * OAuth slot of an added xAI account; grok-oauth-login.ts readBlob), the same file the desktop reads
  * and writes, and its binding is in the same profile. Two things write it: renewing a token about to
- * expire (getGrokAccessToken → refreshIfNeeded), and the forced renewal after an upstream rejection,
- * which signs out and unbinds when it cannot renew (recoverGrokAuthAfterRejection → logoutGrok). Two
- * processes renewing one login rotate each other's refresh token out.
+ * expire (getGrokAccessToken → refreshBlob), and the forced renewal after an upstream rejection
+ * (recoverGrokAuthAfterRejection); either signs out and unbinds when xAI rejects the refresh token
+ * (invalidateCredential → logoutGrok). Two processes renewing one login rotate each other's refresh
+ * token out.
  *
  * While held, this wrapper of the Host's one Grok service (provider-config.ts; the subscription
  * bridge, the Codex proxy's xAI observer, provider OAuth token reads and auto-review all use it):

@@ -26,6 +26,7 @@ import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import type { PreRunHookRunResult, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
+import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import os from 'node:os';
@@ -91,9 +92,13 @@ export interface PreRunHookInput {
  */
 const XDT_NODE_PREFIX = /^xdt-node\s+/;
 
+export function usesLegacyNode(command: string): boolean {
+  return XDT_NODE_PREFIX.test(command.trim());
+}
+
 /** 解析 xdt-node 前缀(纯函数,可测)。普通命令原样返回。 */
 function resolveHookCommand(command: string): string {
-  if (XDT_NODE_PREFIX.test(command.trim())) {
+  if (usesLegacyNode(command)) {
     const rest = command.trim().replace(XDT_NODE_PREFIX, '');
     const runner = process.platform === 'win32' ? '"%CINDY_HOOK_NODE%"' : '"$CINDY_HOOK_NODE"';
     return `${runner} ${rest}`;
@@ -102,7 +107,7 @@ function resolveHookCommand(command: string): string {
 }
 
 /** Resolve legacy commands against the host PATH, never the schedule's cwd. */
-async function legacyNodeExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+export async function legacyNodeExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   if (!process.versions.electron) return process.execPath;
   for (const entry of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
     const directory = entry.replace(/^"|"$/g, '');
@@ -294,7 +299,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
   const resolved = resolveHookCommand(input.command);
   const env = input.env ?? process.env;
-  const legacy = XDT_NODE_PREFIX.test(input.command.trim());
+  const legacy = usesLegacyNode(input.command);
   // A literal script path, never a shell expression or Node CLI option. This is separate
   // from legacy xdt-node, whose Electron Node-mode behavior is unsuitable for shipped fuses.
   const nodeScript = NODE_SCRIPT_COMMAND.exec(input.command.trim());
@@ -364,7 +369,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
             ? 'failed'
             : exitCode === 0
               ? 'passed'
-              : exitCode === 2
+              : exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
                 ? 'skipped'
                 : 'failed';
       const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;

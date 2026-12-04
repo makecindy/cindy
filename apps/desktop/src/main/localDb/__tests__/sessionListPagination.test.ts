@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import { expect, it } from 'vitest';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles } from '../schema';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
@@ -14,7 +14,7 @@ it.each([
 ])('previews the last real message of an imported task (stored=$stored)', async ({ stored, storedRole, role, content, preview }) => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -36,7 +36,7 @@ it('pages the actual list query across tied timestamps without skipping or repea
   const sqlite = new Database(':memory:');
   try {
     // Derive columns from production schema; no account DB or migrations are touched.
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(
         `CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
           .map((column) => `"${column.name}" ${column.getSQLType()}`)
@@ -85,7 +85,7 @@ it('pages the actual list query across tied timestamps without skipping or repea
 it('lists existing group lanes in their companion project including private digests without moving execution', async () => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }

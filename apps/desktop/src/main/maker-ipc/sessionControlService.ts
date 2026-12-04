@@ -74,6 +74,7 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
@@ -99,6 +100,7 @@ export type SessionRuntimeSetResult =
       effectiveProfile: SessionRuntimeProfile;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
 
@@ -152,6 +154,11 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
+  /**
+   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
+   * Required so both launchers (Desktop and Node Host) wire it.
+   */
+  isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -166,6 +173,7 @@ export interface SessionControlServiceDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -584,6 +592,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
@@ -593,6 +602,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
+      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
+      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      }
       if (params.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',

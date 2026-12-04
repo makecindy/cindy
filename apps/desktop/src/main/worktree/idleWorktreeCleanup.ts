@@ -48,7 +48,7 @@ import {
   loadLiveSessionPathKeys,
   type LiveSessionPathKeys,
 } from './liveSessionRefs';
-import { buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
+import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
 import { listRecycleRecords } from './recycleJournal';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasKeepSentinel } from './safety';
@@ -846,7 +846,7 @@ async function cleanupWorktrees(
           }
           try {
             if (useMultibox) {
-              await exec(buildMultiboxRemoveArgs(fresh.path, { force: false }), physicalRepo);
+              await exec(buildMultiboxRemoveArgs(fresh.path, { force: false }), physicalRepo, { extraEnv: buildMultiboxGitEnv() });
             } else {
               await exec(['worktree', 'remove', fresh.path], physicalRepo);
             }

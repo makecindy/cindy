@@ -1,6 +1,6 @@
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -31,9 +31,7 @@ import {
   Pressable,
   StyleSheet,
   Switch,
-  useWindowDimensions,
   View,
-  type ViewInstance,
 } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -73,7 +71,6 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
-import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 
@@ -386,32 +383,25 @@ function CardControls({
   // undefined: nothing reported yet. Every mount reports once, even `false`, so a cancellation kept from an earlier visit
   // is forgotten when the host no longer allows auto-archive.
   const armedRef = useRef<boolean | undefined>(undefined);
+  const unmergedArchivePr = useRef<{ card: string; keys: Set<string> } | null>(null);
   useEffect(() => {
+    const card = JSON.stringify([sessionId, callId]);
+    if (unmergedArchivePr.current?.card !== card) unmergedArchivePr.current = { card, keys: new Set() };
+    const { keys } = unmergedArchivePr.current;
+    for (const { key, status } of prStatus) {
+      if (status?.status === "open" || status?.status === "draft") keys.add(key);
+      else if (status?.status === "closed") keys.delete(key);
+    }
     if (armedRef.current === autoArchive) return;
     armedRef.current = autoArchive;
-    taskAutoArchive.setArmed(sessionId, callId, autoArchive);
-  }, [sessionId, callId, autoArchive]);
+    const observedMerge = autoArchive && prStatus.some(({ key, status }) => status?.status === "merged" && keys.has(key));
+    if (autoArchive) keys.clear();
+    taskAutoArchive.setArmed(sessionId, callId, autoArchive, observedMerge);
+  }, [sessionId, callId, autoArchive, prStatus]);
   const autoArchiveState = useSyncExternalStore(
     taskAutoArchive.onChange,
     () => taskAutoArchive.getState(sessionId),
   );
-  // "Seen": this armed card was on screen in the focused task page with the app in front, not merely mounted.
-  // The message row is only the first gate (a row can hold several cards and passes at 5%): the notice itself must be
-  // inside the window. A frame that cannot be measured does not count, and neither does one that scrolled into view later
-  // inside a tall row (no event reports it); both only mean no auto-archive, never an archive nobody saw.
-  const viewable = useContext(MessageListItemViewableContext) ?? true;
-  const { height: windowHeight } = useWindowDimensions();
-  const noticeRef = useRef<ViewInstance>(null);
-  const seenGate = useRef({ pending: false, viewable, focused, foreground });
-  seenGate.current = { pending: autoArchive && autoArchiveState === "pending", viewable, focused, foreground };
-  const checkNoticeSeen = useCallback(() => {
-    const gate = seenGate.current;
-    if (!gate.pending || !gate.viewable || !gate.focused || !gate.foreground) return;
-    noticeRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (Number.isFinite(y) && height > 0 && y + height > 0 && y < windowHeight) taskAutoArchive.markSeen(sessionId);
-    });
-  }, [sessionId, windowHeight]);
-  useEffect(checkNoticeSeen, [checkNoticeSeen, autoArchive, autoArchiveState, viewable, focused, foreground]);
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
@@ -1260,7 +1250,7 @@ function CardControls({
           <Text key={index} style={styles.note}>{note}</Text>
         )) : null}
         </View> : null}
-        {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
+        {archiveHint ? <View style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
           {archiveHint === "pending" ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.cancel")}
             hitSlop={{ top: spacing.xs, bottom: spacing.xs }}

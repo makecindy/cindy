@@ -28,6 +28,7 @@ export interface HomeFilterSelection {
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
 }
 export const DEFAULT_HOME_FILTERS: HomeFilterSelection = {
@@ -69,6 +70,7 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface HomeContentFilters {
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   projects: HomeProjectFilter;
   teammates?: HomeTeammateFilter;
@@ -207,11 +209,12 @@ export function activeNarrowFilterCount(filters: HomeContentFilters): number {
     + (filters.lastActivity !== 'all' ? 1 : 0);
 }
 
-/** 「隐藏」一级行生效项数:自动化任务 / 由其他任务创建的任务 / 伙伴的任务(teammates === 'none')。 */
+/** 「隐藏」一级行生效项数:自动化任务 / IM 任务 / 由其他任务创建的任务 / 伙伴的任务(teammates === 'none')。 */
 export function activeHideCount(
-  filters: Pick<HomeContentFilters, 'hideAutomations' | 'hideTaskCreated' | 'teammates'>,
+  filters: Pick<HomeContentFilters, 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'teammates'>,
 ): number {
   return (filters.hideAutomations ? 1 : 0)
+    + (filters.hideIm ? 1 : 0)
     + (filters.hideTaskCreated ? 1 : 0)
     + (filters.teammates === 'none' ? 1 : 0);
 }

@@ -22,6 +22,7 @@ const defaultPrefs = {
   groupByProject: true,
   groupDialogue: false,
   groupAutomation: false,
+  groupIm: false,
   selectedDevice: null,
   sortBy: 'recency',
   statusFilter: 'active',

@@ -45,6 +45,8 @@ export type PeerUpdateEntry =
       currentVersion: string;
       targetVersion: string;
       busy: boolean;
+      activeTaskCount?: number;
+      hasNonResumableBackgroundWork?: boolean;
       platform?: string;
       ready: boolean;
       policy?: PeerUpdatePolicyMeta;
@@ -204,6 +206,10 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         currentVersion: status.currentVersion,
         targetVersion: status.targetVersion,
         busy: status.busy === true,
+        ...(status.activeTaskCount !== undefined ? { activeTaskCount: status.activeTaskCount } : {}),
+        ...(status.hasNonResumableBackgroundWork !== undefined
+          ? { hasNonResumableBackgroundWork: status.hasNonResumableBackgroundWork }
+          : {}),
         platform: status.platform,
         ready: status.state === 'ready',
         ...(policy ? { policy } : {}),
