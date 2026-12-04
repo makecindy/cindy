@@ -183,18 +183,29 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     connect: (agentDeviceId) => deps.connect(agentDeviceId),
 
+    isMemberAllowed(providerId, memberKey) {
+      const config = deps.readGroup(providerId);
+      // 组已被删除时，分享回到本机普通分享语义：只有本机自身可继续，曾被中转出去的旧成员一律拦截。
+      if (!config) return memberKey === 'local';
+      return config.members.some((m) => m.key === memberKey && !m.paused);
+    },
+
     noteStartFailure(providerId, member: GroupRelayMember, error, model) {
       const config = deps.readGroup(providerId);
-      if (!config?.members.some((m) => m.key === member.memberKey)) return false;
+      if (!config) return false;
+      // 历史中转会话的原成员可能已移出组：续接先回到原电脑保留原生历史，若该电脑在启动阶段因自身不可用
+      // (如关闭远程调用、离线、鉴权失效)失败，只要组仍在且开启自动换电脑，仍允许签发换电脑凭证迁移到
+      // 组内其他可用电脑(与直连历史恢复 provider-sharing-direct-execution.md 同口径)，但不向组状态写入已移出成员。
+      const inGroup = config.members.some((m) => m.key === member.memberKey);
       const message = errorText(error);
-      if (isRemoteRunLimitError(error)) {
+      if (inGroup && isRemoteRunLimitError(error)) {
         full.set(member.agentDeviceId, { providerId, until: deps.now() + PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
           isCurrent: deps.scope().isCurrent });
       }
       // 同账号那台太旧、还不能按受邀者隔离：不冷却它(本机自己的任务照常分过去)，只是一阵子不再给它受邀者的任务。
       // 分享来的电脑本来就把本机当受邀者隔离，不会因为这个原因接不下(真接不下时按下面的判定换下一台)。
       if (member.sameAccount && /REMOTE_AGENT_PEER_TOO_OLD|REMOTE_AGENT_UNSUPPORTED/.test(message)) {
-        incapable.set(member.agentDeviceId, deps.now() + PROVIDER_GROUP_GUEST_INCAPABLE_MS);
+        if (inGroup) incapable.set(member.agentDeviceId, deps.now() + PROVIDER_GROUP_GUEST_INCAPABLE_MS);
         return config.autoSwitch;
       }
       // 与本机自己的任务同一个判定(failurePolicy)：换到哪台都一样的不换，那台账号的问题记进组的状态；
@@ -206,36 +217,42 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         phase: 'start',
         relay: true,
         member: member.memberKey,
+        ...(inGroup ? {} : { inGroup: false }),
         ...describeProviderGroupFailure(signals, decision),
       });
       if (decision.action !== 'switch') return false;
-      if (decision.cool) {
+      if (inGroup && decision.cool) {
         const now = deps.now();
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(
           providerId,
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
-          decision.cause === 'usage-limit' ? model : undefined,
+          scopedModel,
         );
       }
-      // 账号问题仍冷却，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
+      // 账号问题仍冷却(仅当前组成员)，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
       return config.autoSwitch;
     },
 
     noteRunFailure(providerId, member: GroupRelayMember, failure, model) {
-      // 没有组，或那台已被移出组：已经在它上面的任务成为普通的远程 Agent 任务，不再自动换电脑(§9 #4)。
+      // 没有组则不触发组内换机。若成员刚被暂停或移出组，只要组仍在且开启自动换电脑，
+      // 仍允许签发换机凭证将已有受邀者任务无缝迁往组内其他可用成员（不污染已移除/暂停成员的冷却表）。
       const config = deps.readGroup(providerId);
-      if (!config?.members.some((m) => m.key === member.memberKey)) return false;
+      if (!config) return false;
+      const current = config.members.find((m) => m.key === member.memberKey);
+      const inGroupActive = !!current && !current.paused;
       const decision = decideProviderGroupFailure(failure, 'run');
       deps.log.info?.('provider group: failure decision', {
         phase: 'run',
         relay: true,
         member: member.memberKey,
+        ...(inGroupActive ? {} : { memberActive: false }),
         ...describeProviderGroupFailure(failure, decision),
       });
       if (decision.action !== 'switch') return false;
-      // 只记那台账号的问题(用量上限、登录失效、服务繁忙)；连不上、起不来不记，照常换一台。
-      if (decision.cool) {
+      // 只记仍在组内且未暂停的成员账号问题(用量上限、登录失效、服务繁忙)；连不上、起不来不记，照常换一台。
+      if (inGroupActive && decision.cool) {
         const now = deps.now();
         // 组内电脑报来的重置时刻按那台的口径取(readResetAt 不采用不带时区的钟点)，最多信 8 天。
         const resetAt = decision.cause === 'usage-limit' ? deps.readResetAt?.(failure) ?? null : null;
@@ -244,7 +261,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
               ? Math.min(resetAt, now + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS)
               : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
-        const scopedModel = decision.cause === 'usage-limit' ? model : undefined;
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
           scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
       }

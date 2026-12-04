@@ -90,7 +90,7 @@ export function BotGroupPendingInteraction({
         pending={light.pendingAskUser}
         pendingQuestions={light.pendingAskUserQueue}
         onSelectQuestion={(requestId) => makerChatStore.selectAskUserQuestion(sessionId, requestId)}
-        onAnswer={(requestId, answers) => makerChatStore.answerUserQuestion(sessionId, requestId, answers)}
+        onAnswer={(requestId, answers, options) => makerChatStore.answerUserQuestion(sessionId, requestId, answers, options)}
         viewerState={light.askUserViewerState}
         onViewerStateChange={(next) => makerChatStore.setAskUserViewerState(sessionId, next)}
         draft={light.askUserDraft}

@@ -3,13 +3,16 @@ import {
   buildQueuePanelSummary,
   buildQueueRowPresentation,
   isAutoSentQueueItem,
+  isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  mapVisibleQueueTargetIndex,
   queueItemVisibleText,
   queueMoveTargetIndex,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
 } from '../syntheticTrigger.js';
 
@@ -332,6 +335,25 @@ describe('shared queue presentation model', () => {
     expect(isAutoSentQueueItem({ origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe(false);
     expect(isAutoSentQueueItem({})).toBe(false);
   });
+
+  it('disables only steer when projection.steerUnsupported is true', () => {
+    const row = buildQueueRowPresentation({
+      item: { ...queued('q-1'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [],
+        steerUnsupported: true,
+      },
+    });
+    expect(row.actions.steer.disabled).toBe(true);
+    expect(row.actions.steer.disabledReason).toContain('不支持插话');
+    expect(row.actions.edit.disabled).toBe(false);
+    expect(row.actions.moveDown.disabled).toBe(false);
+    expect(row.actions.remove.disabled).toBe(false);
+  });
 });
 
 describe('queueItemVisibleText', () => {
@@ -383,5 +405,72 @@ describe('queueItemVisibleText', () => {
   it('keeps the agent text for composer and Orca items', () => {
     expect(queueItemVisibleText({ text: 'hello', persistedContent: 'other' })).toBe('hello');
     expect(queueItemVisibleText({ text: 'wire', persistedContent: '{}', origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe('wire');
+  });
+});
+
+// Unit: cindy_exec background-command wakeups queue under remote-exec-bg: and
+// must stay invisible in queue UIs without breaking reorder math for visible items.
+describe('hidden pending queue items and reorder index mapping', () => {
+  it('marks remote-exec background wakeups and answered card replies as hidden', () => {
+    expect(isHiddenPendingQueueClientId(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}batch-1`)).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:answered:req-1')).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:req-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId('user-msg-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId(null)).toBe(false);
+  });
+
+  it('maps visible insertion indices back to the full queue across hidden entries and preserves move semantics', () => {
+    const h1 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`);
+    const h2 = queued('question-reply:answered:req-1');
+    const h3 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}2`);
+    const a = queued('a');
+    const b = queued('b');
+    const c = queued('c');
+
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], -1)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([], [], 0)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([h1], [], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 2)).toBe(3);
+    expect(mapVisibleQueueTargetIndex([a, b, h3], [a, b], 2)).toBe(2);
+
+    // End-to-end check against pre-removal insertion semantics across [H1, A, H2, B, H3, C].
+    const applyVisibleMoveRaw = (full: { clientId: string }[], id: string, visibleTarget: number) => {
+      const visible = full.filter((item) => !isHiddenPendingQueueClientId(item.clientId));
+      const rawTarget = mapVisibleQueueTargetIndex(full, visible, visibleTarget);
+      const from = full.findIndex((item) => item.clientId === id);
+      const next = full.filter((item) => item.clientId !== id);
+      next.splice(rawTarget > from ? rawTarget - 1 : rawTarget, 0, full[from]);
+      return next.map((item) => item.clientId);
+    };
+    const applyVisibleMove = (full: { clientId: string }[], id: string, visibleTarget: number) =>
+      applyVisibleMoveRaw(full, id, visibleTarget).filter((id) => !isHiddenPendingQueueClientId(id));
+    const full = [h1, a, h2, b, h3, c];
+    expect(applyVisibleMove(full, 'a', 2)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'a', 3)).toEqual(['b', 'c', 'a']);
+    expect(applyVisibleMove(full, 'b', 0)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'b', 3)).toEqual(['a', 'c', 'b']);
+    expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
+    // Trailing hidden wakeup stays after the visible tail when moving a visible row to the end.
+    expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
+  });
+
+  it('excludes hidden entries from buildQueuePanelSummary counts', () => {
+    const summary = buildQueuePanelSummary({
+      error: null,
+      errorRetryText: null,
+      pendingQueue: [
+        queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`),
+        queued('a'),
+        queued('question-reply:answered:req-1'),
+      ],
+      queueAbortPending: false,
+      queueExpanded: false,
+      queuePaused: false,
+    });
+    expect(summary.visibleCount).toBe(1);
+    expect(summary.hiddenCount).toBe(0);
+    expect(summary.detail).toContain('1 条消息');
   });
 });

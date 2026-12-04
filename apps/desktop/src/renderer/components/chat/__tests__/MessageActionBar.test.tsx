@@ -54,7 +54,7 @@ vi.mock('@/lib/toast', () => ({
 import { MessageActionBar } from '../MessageActionBar';
 import * as usageTooltip from '@/lib/turnUsageTooltip';
 import { PluginUiProvider, usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
-import { ChatMessageActions } from '@/features/bots/ChatServerControls';
+import { GroupReactionFixture } from '@/features/bots/__tests__/GroupReactionFixture';
 import type { GhostMcpApps } from '@cindy/plugin-protocol';
 import { MessageReadAloudContext, type MessageReadAloud } from '../MessageReadAloudContext';
 
@@ -81,7 +81,7 @@ describe('plugin entries in the message More menu', () => {
   };
   const Bar = ({ group = false }: { group?: boolean }) => {
     const pluginUi = usePluginUiMessageCandidates(group ? undefined : 'task-a');
-    return group ? <ChatMessageActions pluginUi={pluginUi} shareScope="group:fixture" message={{ id: 'group-message', content: 'body' } as import('../../../../shared/botGroupChat').BotGroupMessageView} onChanged={vi.fn()} />
+    return group ? <GroupReactionFixture pluginUi={pluginUi} shareScope="group:fixture" message={{ id: 'group-message', content: 'body' } as import('../../../../shared/botGroupChat').BotGroupMessageView} onChanged={vi.fn()} />
       : <MessageActionBar pluginUi={pluginUi} copyText="body" align="left" hovered sessionId="task-a" clientId="message-a" />;
   };
   const renderBar = () => render(<PluginUiProvider><Bar /></PluginUiProvider>);
@@ -480,7 +480,7 @@ describe('MessageActionBar', () => {
     });
   });
 
-  it('keeps the fork tooltip and bar visible after hover leaves once the fork is confirmed', async () => {
+  it('keeps the busy fork bar visible without a tooltip covering recovery dialogs', async () => {
     let confirmFork!: () => void;
     let resolveFork!: () => void;
     const onFork = vi.fn(async (options?: { onConfirmed?: () => void }) => {
@@ -505,16 +505,17 @@ describe('MessageActionBar', () => {
     await act(async () => {
       confirmFork();
     });
-    expect(screen.getByRole('tooltip').textContent).toBe('chat.messageActionBar.fork');
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // 鼠标移出整条消息并越过淡出防抖：转圈期间提示与操作栏都不应消失。
+    // Pending creation/recovery keeps the action reachable after hover ends,
+    // while its tooltip stays dismissed so it cannot cover the next dialog.
     vi.useFakeTimers();
     try {
       rerender(bar(false));
       act(() => {
         vi.advanceTimersByTime(1000);
       });
-      expect(screen.getByRole('tooltip')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
       expect((container.firstElementChild as HTMLElement).classList.contains('opacity-100')).toBe(true);
     } finally {
       vi.useRealTimers();

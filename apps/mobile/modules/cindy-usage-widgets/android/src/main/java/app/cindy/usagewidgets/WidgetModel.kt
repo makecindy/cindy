@@ -13,16 +13,24 @@ import java.util.Locale
 // widget model. The app writes the store into the app's files directory; the providers read it.
 
 private val antigravitySourceId = Regex(
-  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$",
+  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$",
   RegexOption.IGNORE_CASE,
 )
 
-private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$", RegexOption.IGNORE_CASE)
+private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?(?::account:[^:]+)?$", RegexOption.IGNORE_CASE)
+
+private fun isLegacyGoogleGeminiPluginName(raw: String?): Boolean {
+  val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+  return normalized == "antigravity" ||
+    normalized.startsWith("antigravity · ") ||
+    normalized == "google gemini" ||
+    normalized.startsWith("google gemini · ")
+}
 
 fun widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = null): String? {
-  val legacy = (name.trim().equals("antigravity", ignoreCase = true) ||
-    detailTitle?.trim().equals("antigravity", ignoreCase = true)) && pluginSourceId.containsMatchIn(id)
-  return if (antigravitySourceId.containsMatchIn(id) || legacy) "antigravity" else logo
+  val legacy = (isLegacyGoogleGeminiPluginName(name) || isLegacyGoogleGeminiPluginName(detailTitle)) &&
+    pluginSourceId.containsMatchIn(id)
+  return if (antigravitySourceId.containsMatchIn(id) || legacy) "google" else logo
 }
 
 class WidgetSource(json: JSONObject) {
@@ -78,7 +86,10 @@ class WidgetDay(json: JSONObject) {
   val models: List<Double>? = json.optJSONArray("models")?.doubles()
   /** Tokens per `WidgetUsage.models` entry, then everything else. */
   val modelTokens: List<Double>? = json.optJSONArray("modelTokens")?.doubles()
-  val total: Double get() = money.sum()
+  val acpEstimate = (json.opt("acpEstimate") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
+  val hasMissingEstimate = json.opt("acpMissingPrice") as? Boolean
+    ?: (acpEstimate == null && (tokens.getOrNull(4) ?: 0.0) > 0)
+  val total: Double get() = money.sum() + (acpEstimate ?: 0.0)
   val totalTokens: Double get() = tokens.sum()
 }
 
@@ -315,6 +326,7 @@ object WidgetText {
       id.startsWith("es") -> "es"
       id.startsWith("fr") -> "fr"
       id.startsWith("pt") -> if (id.endsWith("PT")) "pt-PT" else "pt-BR"
+      id.startsWith("id") -> "id"
       else -> "en"
     }
   }
@@ -339,6 +351,15 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
   }
 
   fun text(key: String): String = WidgetText.text(context, key, locale)
+
+  fun referenceValue(value: Double, missing: Boolean, hasQuote: Boolean): String {
+    val formatted = if (value > 0 && value < 0.01) "<" + money(0.01) else money(value)
+    return when {
+      !missing -> formatted
+      value > 0 || hasQuote -> "$formatted · ${text("partialEstimate")}"
+      else -> text("estimateUnavailable")
+    }
+  }
 
   fun money(value: Double): String {
     val symbol = snapshot?.moneySymbol ?: "$"

@@ -139,7 +139,7 @@ afterEach(() => {
 });
 
 describe('production reader to v2 coverage seam', () => {
-  it.each(['darwin', 'win32', 'linux'] as const)('reads all 471 native leaves and projects the 453 v2 leaves on %s without placeholder fill', platform => {
+  it.each(['darwin', 'win32', 'linux'] as const)('reads all 472 native leaves and projects the 453 v2 leaves on %s without placeholder fill', platform => {
     state.platform = platform;
     const { parts, inspection, report } = noWrites(() => read());
     assertCoverage(parts);
@@ -166,9 +166,39 @@ describe('production reader to v2 coverage seam', () => {
         'im.imessage.agents.pi.providerId',
         'im.imessage.groupPermissionMode',
         'im.imessage.permissionMode',
+        'shortcuts.archive-or-complete-task',
+        'shortcuts.command-palette',
+        'shortcuts.command-palette-commands',
+        'shortcuts.copy-conversation-markdown',
+        'shortcuts.copy-session-link',
+        'shortcuts.decrease-reasoning-effort',
+        'shortcuts.delete-task',
+        'shortcuts.edit-task-tags',
+        'shortcuts.focus-composer',
+        'shortcuts.fork-task',
+        'shortcuts.increase-reasoning-effort',
+        'shortcuts.open-browser-tab',
+        'shortcuts.open-file-browser',
+        'shortcuts.open-model-picker',
+        'shortcuts.open-task-new-window',
         'shortcuts.region-screenshot',
+        'shortcuts.rename-task',
+        'shortcuts.search-tasks',
         'shortcuts.session-history-back',
         'shortcuts.session-history-forward',
+        'shortcuts.session-next',
+        'shortcuts.session-next-attention',
+        'shortcuts.session-prev',
+        'shortcuts.shortcut-cheatsheet',
+        'shortcuts.snooze-task',
+        'shortcuts.switch-split-pane',
+        'shortcuts.toggle-fast-mode',
+        'shortcuts.toggle-inbox',
+        'shortcuts.toggle-plan-mode',
+        'shortcuts.toggle-review-tab',
+        'shortcuts.toggle-right-sidebar',
+        'shortcuts.toggle-task-mute',
+        'shortcuts.toggle-task-pin',
         'voice.composerLongPressEnabled',
       ]);
     // 所有旧版 wire 字段保留真实读取状态，新版字段仍必须有本地读取接线。

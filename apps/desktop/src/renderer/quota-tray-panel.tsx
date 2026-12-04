@@ -6,7 +6,7 @@ import type { MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
 import { Chart, Logo, Manage, Detail, Usage, money, relative } from './quota-tray-pages';
-import { CountUp, SourceValue, Tube } from './quota-tray-tube';
+import { SourceValue, Tube } from './quota-tray-tube';
 import './styles/quota-tray.css';
 
 declare global { interface Window { quotaTray: QuotaTrayBridge } }
@@ -56,7 +56,13 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     const timer = setTimeout(() => setLeaving(null), PAGE_SLIDE_MS);
     return () => clearTimeout(timer);
   }, [leaving, page]);
-  const measure = () => window.quotaTray.resize((inner.current?.offsetHeight ?? 0) + (header.current?.offsetHeight ?? 0) + (footer.current?.offsetHeight ?? 0));
+  // Ask for whole pixels at or above the exact content height. `offsetHeight` rounds each part to
+  // the nearest pixel, so a request could fall a fraction short: the overflow showed a scrollbar,
+  // which on Windows and Linux narrows the page, wraps a line more, asks for more, hides the
+  // scrollbar again and asks for less, so the card jumped up and down nonstop (2026-11-26). The
+  // parts have no vertical transforms (pages only slide sideways), so their boxes are their layout.
+  const measure = () => window.quotaTray.resize(Math.ceil([inner.current, header.current, footer.current]
+    .reduce((height, element) => height + (element?.getBoundingClientRect().height ?? 0), 0)));
   useLayoutEffect(() => {
     // Each page is its own element, so the observer follows the page on screen.
     const observer = new ResizeObserver(measure);
@@ -135,9 +141,9 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
         {rows.length > limit && <button className="more" onClick={() => setExpanded(!expanded)}>
           <span>{s[expanded ? 'collapseTasks' : 'allTasks']}</span><span>{rows.length}<ChevronRight size={14}/></span></button>}
       </section>
-      <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage}>
+      <button className="usage tile" onClick={() => go('usage')} title={s.expandUsage}>
         <span><small>{s[view.settings.scope === 'all' ? 'monthScopeAll' : 'monthScopeLocal']}</small>
-          <b className="metric"><CountUp text={money(view, daily.reduce((sum, day) => sum + day.money.reduce((a, b) => a + b, 0), 0))} locale={view.locale} visible={!hidden} delay={0.2}/></b></span>
+          {view.usage.scopes[view.settings.scope].monthSummary?.map(line => <strong key={line}>{line}</strong>)}</span>
         <Chart daily={daily}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
       </button>
     </>}

@@ -77,6 +77,24 @@ describe('Claude quota percentage authority', () => {
     expect(merge(view, { ...headers, updatedAt: now + 3000 }).sevenDay?.utilization).toBe(74);
   });
 
+  // Unit, 2026-11-24: CLI 2.1.321 moved the percentages out of the event's top level into
+  // `unifiedWindows` (measured), so an account whose endpoint can no longer be read (a long-lived
+  // token after its ordinary sign-in ended) showed no usage at all. The older single-window shape
+  // above stays covered; minimal failing input: an event with only `unifiedWindows`.
+  it('reads both windows of an event that reports them under unifiedWindows', () => {
+    expect(parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
+      unifiedWindows: {
+        five_hour: { utilization: 0.27, resetsAt: reset, status: 'allowed' },
+        seven_day: { utilization: 0.24, resetsAt: reset + 86_400, status: 'allowed' },
+      },
+    }, now)).toMatchObject({
+      fiveHour: { utilization: 27, resetsAt: reset },
+      sevenDay: { utilization: 24, resetsAt: reset + 86_400 },
+      rateLimitStatus: 'allowed', source: 'unified-headers',
+    });
+  });
+
   it('tracks authority separately when only one window resets', () => {
     const nextReset = reset + 18000;
     let view = merge(endpoint, { ...headers, fiveHour: { utilization: 1, resetsAt: nextReset } });
@@ -122,5 +140,46 @@ describe('Claude rejection claim belongs to its status event', () => {
     const partial = merge(shared, { source: 'unified-headers', fiveHour: { utilization: 26 } });
     expect(claudeAccountUsageLimit(partial, 'claude-opus', now)?.limited).toBe(true);
     expect(partial.representativeClaim).toBe('seven_day');
+  });
+});
+
+// Unit, 2026-12-04 incident (subscription-account-pools.md): Claude accounts with Extra Usage
+// keep status='allowed' after hitting 100% or report isUsingOverage/overageInUse without HTTP 429.
+// Existing merge tests only checked <100% oscillation and status='rejected'.
+describe('Claude Extra Usage / 100% plan exhaustion', () => {
+  it('does not suppress a live 100% allowed SDK event with an older <100% oauth-endpoint reading', () => {
+    const exhausted = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 1, resetsAt: reset,
+    }, now + 2000)!);
+    expect(exhausted.fiveHour?.utilization).toBe(100);
+    expect(claudeAccountUsageLimit(exhausted, 'claude-sonnet', now + 2000)).toEqual({
+      limited: true, resetAtMs: reset * 1000,
+    });
+  });
+
+  it.each([
+    ['isUsingOverage', { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset, isUsingOverage: true }],
+    ['overageInUse', { status: 'allowed', rateLimitType: 'seven_day', resetsAt: reset, overageInUse: true }],
+    ['rateLimitType=overage', { status: 'allowed', rateLimitType: 'overage', resetsAt: reset }],
+    ['rejected with overageStatus', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset, overageStatus: 'allowed' }],
+  ] as const)('marks active overage (%s) as limited and clears it on full endpoint recovery', (_label, raw) => {
+    const parsed = parseClaudeSdkRateLimitInfo(raw, now + 2000);
+    expect(parsed?.usingOverage).toBe(true);
+    const merged = merge(endpoint, parsed!);
+    expect(claudeAccountUsageLimit(merged, 'claude-opus', now + 2000)?.limited).toBe(true);
+    // Full oauth-endpoint refresh with remaining plan quota clears stale transient overage flag.
+    const recovered = merge(merged, { ...endpoint, updatedAt: now + 4000 });
+    expect(recovered.usingOverage).toBeUndefined();
+    expect(claudeAccountUsageLimit(recovered, 'claude-opus', now + 4000)?.limited).toBe(false);
+  });
+
+  it('does not carry an expired overage signal into a replacement SDK window', () => {
+    const overage = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', status: 'allowed', isUsingOverage: true,
+    }, now + 1000)!);
+    const recovered = merge(overage, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', utilization: 0.1, resetsAt: reset + 18_000,
+    }, reset * 1000)!);
+    expect(claudeAccountUsageLimit(recovered, 'claude-sonnet', reset * 1000)?.limited).toBe(false);
   });
 });

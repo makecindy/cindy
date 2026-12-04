@@ -3,7 +3,8 @@ import { createLogger } from '../logger';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { isWorktreeRecycleRetrySuspended } from './recycleMaintenance';
-import { recyclePolicy } from './recyclePolicy';
+import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
+import { isReferenceWaitReason, recyclePolicy } from './recyclePolicy';
 import { withWorktreeResourceLock, physicalWorktreeKey } from './resourceLock';
 import { notifyWorktreeRecycleOpportunity } from './recycleEvents';
 import * as store from './worktreeStore';
@@ -15,21 +16,34 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason.includes('changed')) return 'changed';
   if (reason === 'keep-sentinel' || reason === 'user-kept') return 'kept';
   if (reason === 'archive-integrity') return 'integrity';
+  if (reason === 'unmerged-conflict') return 'conflict';
+  if (reason === 'submodule-unsupported') return 'submodule';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
-  if (['directory-replaced', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
+  if (['directory-replaced', 'legacy-identity-unprovable', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
   return 'failed';
 }
 
 async function listWorktreeRecycleStatusInner(): Promise<WorktreeRecycleStatus[]> {
-  return (await listRecycleRecords()).filter((record) => {
+  const records = (await listRecycleRecords()).filter((record) => {
     if (['removed', 'restoring', 'restored'].includes(record.phase) || record.meta.ephemeral) return false;
     const current = store.get(record.meta.sessionId);
     return !current || worktreeGeneration(current) === record.generation;
-  }).map((record) => ({
-    id: record.id, generation: record.generation, name: record.meta.name, path: record.meta.path,
-    state: recyclePolicy(record).state === 'retrying' && isWorktreeRecycleRetrySuspended(record) ? 'paused' : recyclePolicy(record).state, failures: recyclePolicy(record).failures,
-    reason: isWorktreeRecycleRetrySuspended(record) && !record.reason ? 'failed' : visibleReason(record.reason),
-  }));
+  });
+  const diagnostics = records.some((record) => isReferenceWaitReason(record.reason))
+    ? await loadWorktreeReferenceDiagnostics() : null;
+  const statuses: WorktreeRecycleStatus[] = [];
+  for (const record of records) {
+    const reason = isReferenceWaitReason(record.reason) && diagnostics?.hasPiReferences
+      ? (await diagnostics.inspect(record.meta, true)).retentionReason ?? 'in-use'
+      : isWorktreeRecycleRetrySuspended(record) && !record.reason ? 'failed' : visibleReason(record.reason);
+    const policy = recyclePolicy(record);
+    statuses.push({
+      id: record.id, generation: record.generation, name: record.meta.name, path: record.meta.path,
+      state: policy.state === 'retrying' && isWorktreeRecycleRetrySuspended(record) ? 'paused' : policy.state,
+      failures: policy.failures, reason,
+    });
+  }
+  return statuses;
 }
 
 /** Changes scheduling only. Actual recycling still revalidates live references and recovery evidence. */

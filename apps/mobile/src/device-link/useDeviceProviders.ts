@@ -8,7 +8,8 @@
  * React 接线。优雅回退:被控端为旧版(allowlist 无 `maker:provider:list`)→ listProviders
  * reject → 暴露 unsupported,调用方才回退到基于 capabilities 的扁平模型列表。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { subscribeColdStart } from '@/session/mobileColdStartCache';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import type { ProviderPickerModel } from '@cindy/device-link';
@@ -86,12 +87,15 @@ export function useDeviceProviders(
   // 拉取,不再永久停在 ready=false 的空目录。
   const { connectionEpoch, status, recoveringDeviceIds } = useDeviceLink(deviceId);
   const recovering = !!deviceId && recoveringDeviceIds.has(deviceId);
+  const canRereadOnEviction = useRef(true);
+  canRereadOnEviction.current = status === 'online' && !recovering;
   const [payload, setPayload] = useState<DeviceProvidersPayload>(
-    deviceId ? getCachedDeviceProviders(deviceId) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
+    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDeviceId, setErrorDeviceId] = useState<string | null>(null);
+  const [staleDeviceId, setStaleDeviceId] = useState<string | null>(null);
   const [catalogGeneration, setCatalogGeneration] = useState(() => deviceId ? getDeviceProvidersGen(deviceId) : 0);
   // ready 的判定载体:payload 已确认属于哪个设备 + 置位时的缓存代际。仅在缓存命中 /
   // 拉取完成(订阅回调)时置位;切设备 cache-miss 立即清 null。首渲染即按
@@ -125,11 +129,17 @@ export function useDeviceProviders(
     if (!deviceId) {
       setPayload(EMPTY_PAYLOAD);
       setError(null);
+      setStaleDeviceId(null);
       setLoading(false);
       setReadyFor(null);
       return;
     }
     let cancelled = false;
+    const stopDisk = subscribeColdStart(() => {
+      if (!cancelled && !getCachedDeviceProviders(deviceId)) {
+        setPayload(getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD);
+      }
+    });
     const unsubscribeError = subscribeDeviceProvidersError(deviceId, (error) => {
       if (cancelled) return;
       // 瞬时故障可继续显示有界快照；明确撤权、移除、旧端不支持或无效目录
@@ -139,6 +149,7 @@ export function useDeviceProviders(
       }
       setReadyFor(null);
       setLoading(false);
+      setStaleDeviceId(null);
       setError(formatRemoteError(error));
       setErrorDeviceId(deviceId);
     });
@@ -146,6 +157,7 @@ export function useDeviceProviders(
       if (cancelled) return;
       setPayload(next);
       setError(null);
+      setStaleDeviceId(null);
       setLoading(false);
       setReadyFor(deviceId);
       setReadyGen(getDeviceProvidersGen(deviceId));
@@ -155,7 +167,7 @@ export function useDeviceProviders(
       // 旧代际 → 下次 effect 重跑仍判定 reconnected → 重试 fresh。
       markDeviceFetchEpoch(deviceId, connectionEpoch);
     });
-    // 代际变更(evict/clearAll/fresh 作废)主动推送:模块级 Map 变化不触发渲染,
+    // 代际变更(evict/clearAll/fresh 作废/stale)主动推送:模块级 Map 变化不触发渲染,
     // 光靠渲染期代际比对,ready 失效要等下一次碰巧渲染(codex review P2)——收到
     // 通知立即失效,重拉完成经上面的 payload 订阅恢复。
     // 区分失效原因(greptile/codex review P1/P2):
@@ -164,16 +176,29 @@ export function useDeviceProviders(
     //   且 [deviceId, maker] effect 不因重新登录重跑,需显式重拉新账号目录;
     // - 'fresh-invalidate'(fresh 内部作废普通在途):**不得**启动替代普通请求——
     //   fresh 自身会写缓存并经 payload 订阅恢复;hook 重拉会与 fresh 竞争,普通
-    //   响应较晚返回仍通过 isCurrent() 把 fresh 的新目录覆盖回旧目录。
+    //   响应较晚返回仍通过 isCurrent() 把 fresh 的新目录覆盖回旧目录;
+    // - 'stale'(瞬时离线标旧):保留有界展示快照与未就绪态，不立即对离线设备发起请求，
+    //   等恢复在线或打开选择器时再后台重读。
     const unsubscribeGen = subscribeDeviceProvidersGen(deviceId, (reason) => {
       if (cancelled) return;
       // Restart recovery even when React batches invalidation and an identical error.
       setCatalogGeneration(getDeviceProvidersGen(deviceId));
       setReadyFor(null);
-      if (reason === 'fresh-invalidate') return;
+      if (reason === 'fresh-invalidate') {
+        setStaleDeviceId(null);
+        return;
+      }
+      if (reason === 'stale') {
+        setStaleDeviceId(deviceId);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      setStaleDeviceId(null);
       setPayload(EMPTY_PAYLOAD);
-      setLoading(true);
       setError(null);
+      setLoading(canRereadOnEviction.current);
+      if (!canRereadOnEviction.current) return;
       const refreshGen = getDeviceProvidersGen(deviceId);
       const isCurrentRefresh = () => !cancelled && getDeviceProvidersGen(deviceId) === refreshGen;
       void fetchDeviceProviders(deviceId, () => maker.listProviders())
@@ -193,6 +218,7 @@ export function useDeviceProviders(
     if (cached && !reconnected) {
       setPayload(cached);
       setError(null);
+      setStaleDeviceId(null);
       // Reset loading on the cache-hit path too: if a prior device's fetch is still in flight
       // (loading=true) when we switch to a cached device, its cancelled `finally` won't clear it,
       // so the cache-hit return must, or the UI stays stuck "loading" over fully-populated data.
@@ -208,12 +234,14 @@ export function useDeviceProviders(
         unsubscribe();
         unsubscribeGen();
         unsubscribeError();
+        stopDisk();
       };
     }
     if (cached && reconnected) {
       // 重连 + 缓存命中:旧目录先展示,但保持未就绪并强制 fresh 刷新拿工作站
       // 当前真相;成功经 payload 订阅恢复 ready(与 cache-miss 分支同恢复路径)。
       setPayload(cached);
+      setStaleDeviceId(null);
       setLoading(true);
       setReadyFor(null);
       const requestGen = getDeviceProvidersGen(deviceId);
@@ -227,12 +255,15 @@ export function useDeviceProviders(
         unsubscribe();
         unsubscribeGen();
         unsubscribeError();
+        stopDisk();
       };
     }
-    // cache miss:先清空,避免 fetch 解析前(失败则永远)残留上一设备的供应商。
-    setPayload(EMPTY_PAYLOAD);
+    const retained = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true });
+    // cache miss:若有同设备的有界展示快照则先继续显示、后台重拉，绝不残留上一设备的供应商。
+    setPayload(retained ?? EMPTY_PAYLOAD);
     setLoading(true);
     setError(null);
+    setStaleDeviceId(null);
     setReadyFor(null);
     const requestGen = getDeviceProvidersGen(deviceId);
     fetchDeviceProviders(deviceId, () => maker.listProviders())
@@ -245,6 +276,7 @@ export function useDeviceProviders(
       unsubscribe();
       unsubscribeGen();
       unsubscribeError();
+      stopDisk();
     };
   }, [connectionEpoch, deviceId, maker]);
 
@@ -296,6 +328,21 @@ export function useDeviceProviders(
       subscription.remove();
     };
   }, [catalogGeneration, connectionEpoch, deviceId, needsRecovery, maker, pickerOpen, recovering, status]);
+
+  // Opening the picker while displaying a stale offline snapshot triggers one quiet
+  // background re-read without clearing the cached models.
+  useEffect(() => {
+    if (!deviceId || staleDeviceId !== deviceId || !pickerOpen || status !== 'online' || recovering) return;
+    let cancelled = false;
+    const requestGen = getDeviceProvidersGen(deviceId);
+    setLoading(true);
+    void fetchDeviceProviders(deviceId, () => maker.listProviders())
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled && getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
 
   const ready = deviceId !== undefined && readyFor === deviceId && readyGen === getDeviceProvidersGen(deviceId);
   const retained = useRetainedProviderModel(deviceId, maker, ready ? payload : undefined, retainedModel, pickerOpen);

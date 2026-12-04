@@ -16,12 +16,12 @@ const compiled = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
-function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
+function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
     // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
     // 指纹计算用的 createHash 必须由宿主注入。
-    setTimeout, clearTimeout, createHash,
+    Date, setTimeout, clearTimeout, createHash,
     guestToolGate: null, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ mode: permissionMode }),
     FILE_WRITE_BUILTINS: new Set(), READONLY_BUILTINS: new Set(),
@@ -33,7 +33,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
   runInNewContext(compiled, context);
   // These unit cases inject fetch to verify response and cancellation semantics
   // on the HTTPS path. Loopback uses a direct socket and is covered by real Pi integration.
-  const client = new context.Client({ name: 'cindy', url: 'https://example.test/mcp' }, 'fake-token');
+  const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');
   client.finishStartup();
   const gateway = new context.Gateway();
   gateway.add('cindy', client, [{ name: 'ghost_call', inputSchema: {
@@ -62,7 +62,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
     approve: () => approvalHook({ toolName: 'cindy_mcp_call_tool', toolCallId: 'call',
       input: { server: 'cindy', tool: 'ghost_call', args: { ghost_id: 'demo' } } },
       { ui: { input: async () => 'allow' } }),
-    connect: (server: { name: string; displayName?: string; url: string } = {
+    connect: (server: { name: string; displayName?: string; url: string; remote?: { startupTimeoutMs: number; requestTimeoutMs: number } } = {
       name: 'cindy', url: 'https://example.test/mcp',
     }) => context.connect(server, 'fake-token'),
     resultHook: (event: unknown) => resultHooks[0]?.(event),
@@ -92,6 +92,7 @@ describe('Pi native plugin hook opt-in', () => {
       process: { env: { CINDY_PI_TOOL_LIFECYCLE: points } },
       pi: { on }, guestToolGate: guest, currentPermissionState: permission,
       JSON: { stringify, parse: JSON.parse },
+      retainBridgeOriginal: () => undefined,
     });
     expect(on.mock.calls.map(([event]) => event)).toEqual(events);
     expect(stringify).not.toHaveBeenCalled();
@@ -115,6 +116,7 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
     process: { env: { CINDY_PI_TOOL_LIFECYCLE: 'call' } }, guestToolGate: null,
     currentPermissionState: () => ({ reviewOnly: false }),
     pi: { on: (_event: string, handler: typeof callback) => { callback = handler; } },
+    retainBridgeOriginal: () => undefined,
   });
   const input: Record<string, unknown> = { path: '/fixture/safe.txt' };
   const prototype = Object.getPrototypeOf(input);
@@ -127,6 +129,63 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
 });
 
 describe('Pi MCP request lifecycle', () => {
+  // #8053, unit: connectServer used to discard the handshake phase on abort.
+  // A shorter request limit distinguishes measured elapsed time from the startup budget.
+  it.each(['initialize', 'tools/list'])('diagnoses a stalled custom HTTP %s at startup', async phase => {
+    vi.useFakeTimers();
+    const h = gatewayWithFetch(async (_url, options) => {
+      const { method } = JSON.parse(String(options?.body));
+      if (method === phase) {
+        return new Promise<Response>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('fixture-secret')));
+        });
+      }
+      if (method === 'initialize') await new Promise(resolve => setTimeout(resolve, 10));
+      return Response.json({ result: {} });
+    });
+    const elapsed = phase === 'initialize' ? 25 : 35;
+    const result = expect(h.connect({
+      name: 'custom_fixture', url: 'https://example.test/mcp?key=fixture-secret',
+      remote: { startupTimeoutMs: 50, requestTimeoutMs: 25 },
+    })).rejects.toMatchObject({
+      message: 'startup timed out during ' + phase + ' after ' + elapsed + 'ms (startup budget 50ms, request limit 25ms)',
+    });
+    await vi.advanceTimersByTimeAsync(elapsed);
+    await result;
+  });
+
+  // #14295, unit: connectServer used to blame an unsent tools/list when
+  // notifications/initialized consumed the remaining startup budget.
+  it.each([30, 50])('handles a stalled initialized notification with a %ims startup budget', async startupTimeoutMs => {
+    vi.useFakeTimers();
+    const methods: string[] = [];
+    const h = gatewayWithFetch(async (_url, options) => {
+      const { method } = JSON.parse(String(options?.body));
+      methods.push(method);
+      if (method === 'initialize') await new Promise(resolve => setTimeout(resolve, 10));
+      if (method === 'notifications/initialized') {
+        return new Promise<Response>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('fixture-secret')));
+        });
+      }
+      return Response.json({ result: {} });
+    });
+    const connection = h.connect({
+      name: 'custom_fixture', url: 'https://example.test/mcp',
+      remote: { startupTimeoutMs, requestTimeoutMs: 25 },
+    });
+    const exhausted = startupTimeoutMs === 30;
+    const result = exhausted
+      ? expect(connection).rejects.toMatchObject({
+        message: 'startup timed out during notifications/initialized after 30ms (startup budget 30ms, request limit 25ms)',
+      })
+      : expect(connection).resolves.toMatchObject({ tools: [] });
+    await Promise.all([result, vi.advanceTimersByTimeAsync(startupTimeoutMs)]);
+    expect(methods).toEqual(exhausted
+      ? ['initialize', 'notifications/initialized']
+      : ['initialize', 'notifications/initialized', 'tools/list']);
+  });
+
   // #10691: the registered gateway and real approval hook must reject missing
   // ghost_id, including an extra args wrapper, before approval/HTTP. Previously
   // only generic call_tool envelopes were checked. Unit tier, injected fetch.
@@ -630,6 +689,25 @@ describe('Pi MCP request lifecycle', () => {
     await expect(result).resolves.toMatchObject({ content: [{ text: 'clicked' }] });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // #15184: exercise the generated Pi client's actual request timer. Only
+  // the local repository import needs to outlive the normal ten-minute wait.
+  it.each([['https://example.test/repo.git', 62], [undefined, 10]] as const)(
+    'bounds create_project with repository URL %s at %i minutes', async (repository_url, minutes) => {
+      vi.useFakeTimers();
+      const fetchImpl = vi.fn(async (_url, options) => {
+        if (JSON.parse(options.body).method === 'notifications/cancelled') return new Response(null, { status: 202 });
+        return new Promise<Response>((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      });
+      const { client } = gatewayWithFetch(fetchImpl, 'ask', 'cindy_helper');
+      const result = client.request('tools/call', { name: 'call_tool', arguments: { name: 'create_project', args: { repository_url } } });
+      const expected = expect(result).rejects.toThrow('request timed out');
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expected;
+    },
+  );
 
   it.each(['cancel', 'timeout'] as const)('aborts an in-flight response on %s without blaming its arguments', async (action) => {
     vi.useFakeTimers();

@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createProviderShareUsageStore, providerShareUsageRangeStart } from '../providerShareUsageStore';
+import { createProviderShareUsageStore, flushProviderShareUsageStore, installProviderShareUsageStore, providerShareUsageRangeStart } from '../providerShareUsageStore';
 
 const sample = (model: string, input: number, output: number, turns = 1) => ({
   model, turns, inputTokens: input, outputTokens: output, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0,
@@ -124,12 +124,17 @@ describe('provider share usage store', () => {
     await initial.registerDirectReceiptRoute(route);
     await initial.commitDirectReceiptRoute(route);
     const originalRead = fs.readFileSync.bind(fs);
+    const originalReadAsync = fsp.readFile.bind(fsp);
     const saved = originalRead(file, 'utf8');
     let unreadable = true;
     const read = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
       if (unreadable && String(args[0]) === file) throw Object.assign(new Error('fixture read failure'), { code });
       return originalRead(...args);
     });
+    const readAsync = vi.spyOn(fsp, 'readFile').mockImplementation(((...args: Parameters<typeof fsp.readFile>) => {
+      if (unreadable && String(args[0]) === file) return Promise.reject(Object.assign(new Error('fixture read failure'), { code }));
+      return originalReadAsync(...args);
+    }) as typeof fsp.readFile);
     const restarted = createProviderShareUsageStore(file);
     const renewed = { ...route, memberJoinedAt: 'g2', generation: '22222222-2222-4222-8222-222222222222' };
     expect(() => restarted.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
@@ -154,6 +159,7 @@ describe('provider share usage store', () => {
     await restarted.registerDirectReceiptRoute(renewed);
     await restarted.commitDirectReceiptRoute(renewed);
     read.mockRestore();
+    readAsync.mockRestore();
   });
 
   it.each(['memberGenerations', 'directReceiptRoutes', 'directCleanupTargets', 'directTaskLocations', 'recentUsageIds'])
@@ -344,8 +350,10 @@ describe('provider share usage store', () => {
     rename.mockRejectedValueOnce(new Error('replacement denied'));
     // Another queued write must never serialize the failed commit's tentative location.
     const failed = expect(store.commitDirectReceiptRoute(renewed)).rejects.toThrow('replacement denied');
+    const receipt = store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId,
+      { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 1, 0)] });
     const revoked = store.markDirectReceiptRouteRevoked(route);
-    await Promise.all([failed, revoked]);
+    await Promise.all([failed, receipt, revoked]);
     expect(store.findDirectTaskLocation(route)).toMatchObject({ generation: route.generation, model: 'gpt' });
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route))
       .toMatchObject({ generation: route.generation, model: 'gpt' });
@@ -515,7 +523,112 @@ describe('provider share usage store', () => {
   });
 
   // Regression: O may restart, switch M, or let a lease expire while M retries a completed turn's receipt.
-  // This exercises the production ledger entry, its durable acknowledgement, and authenticated M binding (unit tier).
+  // These unit tests exercise memory receipt acceptance, checkpoint/reload and authenticated M binding.
+  // The metadata incident exposed a full write per ACK; older tests did not distinguish acceptance
+  // from checkpointing. Minimal inputs: two receipts, a replay and a failed concurrent transaction.
+  it('keeps a concurrent receipt when a standby usage transaction rolls back', async () => {
+    const file = path.join(dir, 'rollback-usage.json');
+    const now = new Date(2026, 9, 27, 12).getTime();
+    const route = directRoute(now);
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    await store.registerDirectReceiptRoute(route); await store.commitDirectReceiptRoute(route);
+    let entered!: () => void; let release!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async () => { entered(); await hold; throw new Error('standby denied'); });
+    const imported = expect(store.importStandbyTotal(route.shareId, { ...route, id: '1'.repeat(64), sequence: 1,
+      day: '2026-10-27', memberId: route.memberId, kind: route.agentKind, providerId: route.providerId,
+      model: 'gpt', totals: sample('gpt', 100, 0), memberKey: 'local' })).rejects.toThrow('standby denied');
+    await ready;
+    const received = store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId,
+      { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 7, 3)] });
+    release();
+    await imported; expect(await received).toBe(true);
+    await store.flush();
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(saved.rows[0]?.inputTokens).toBe(7);
+    expect(saved.standbyTotals).toEqual([]);
+  });
+
+  it('accepts receipts in memory and checkpoints once per minute without extending the deadline', async () => {
+    vi.useFakeTimers();
+    const file = path.join(dir, 'usage.json');
+    const now = Date.now();
+    const route = directRoute(now);
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    await store.registerDirectReceiptRoute(route);
+    await store.commitDirectReceiptRoute(route);
+    const receipt = { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 7, 3)] };
+    const record = (value = receipt) => store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId, value);
+    const rename = vi.spyOn(fsp, 'rename');
+    try {
+      expect(await Promise.all([record(), record({ ...receipt, usageId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }), record()]))
+        .toEqual([true, true, false]);
+      expect(rename).not.toHaveBeenCalled();
+      expect(store.query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(14);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).rows).toEqual([]);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(await record({ ...receipt, usageId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' })).toBe(true);
+      expect(rename).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await store.flush();
+      expect(rename).toHaveBeenCalledTimes(1);
+      const restarted = createProviderShareUsageStore(file, { now: () => now });
+      expect(await restarted.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId, receipt)).toBe(false);
+      expect(restarted.query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(21);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await store.flush();
+      expect(rename).toHaveBeenCalledTimes(1); // No dirty state, no idle checkpoint.
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  // Unit: the shared entry awaited by Desktop quit. One accepted
+  // receipt held at rename proves shutdown cannot finish before the real checkpoint.
+  it('awaits the shared shutdown checkpoint and propagates failure without losing accepted usage', async () => {
+    await flushProviderShareUsageStore(); // Partial startup need not have installed a ledger.
+    const store = installProviderShareUsageStore(dir);
+    const file = path.join(dir, 'remote-agent', 'provider-share-usage.json');
+    const route = directRoute(Date.now());
+    await store.registerDirectReceiptRoute(route); await store.commitDirectReceiptRoute(route);
+    const receipt = { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 7, 3)] };
+    const record = (value = receipt) => store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId, value);
+    expect(await record()).toBe(true);
+    let entered!: () => void; let release!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const realRename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { entered(); await hold; return realRename(...args); });
+    let finished = false;
+    const pending = flushProviderShareUsageStore().then(() => { finished = true; });
+    try { await ready; expect(finished).toBe(false); }
+    finally { release(); await pending; }
+    expect(createProviderShareUsageStore(file).query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(7);
+    await record({ ...receipt, usageId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('quit checkpoint denied'));
+    await expect(flushProviderShareUsageStore()).rejects.toThrow('quit checkpoint denied');
+    expect(store.query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(14);
+    await flushProviderShareUsageStore();
+  });
+
+  // Unit: memory ACK is explicitly not a disk promise. A failed checkpoint must retain
+  // both counters and retry IDs; previous immediate-ACK tests did not cover this contract.
+  it('retains acknowledged counters after checkpoint failure and retries without recounting', async () => {
+    const file = path.join(dir, 'usage.json');
+    const route = directRoute(Date.now());
+    const store = createProviderShareUsageStore(file);
+    await store.registerDirectReceiptRoute(route); await store.commitDirectReceiptRoute(route);
+    const receipt = { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 7, 3)] };
+    const record = () => store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId, receipt);
+    const rename = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('checkpoint denied'));
+    expect(await record()).toBe(true);
+    await expect(store.flush()).rejects.toThrow('checkpoint denied');
+    expect(await record()).toBe(false);
+    expect(store.query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(7);
+    await store.flush();
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(createProviderShareUsageStore(file).query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(7);
+  });
+
   it('accepts historical direct receipts after restart or route switch, but only from their assigned executor', async () => {
     const file = path.join(dir, 'usage.json');
     let now = new Date(2026, 9, 27, 12).getTime();
@@ -568,6 +681,7 @@ describe('provider share usage store', () => {
     const renewed = { ...receipt, generation: '33333333-3333-4333-8333-333333333333',
       usageId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', samples: [sample('gpt', 2, 1)] };
     expect(await restarted.recordDirectReceipt('global:owner-1', 'owner-pc', 'member-pc-1', renewed)).toBe(true);
+    await restarted.flush(); // Memory acceptance becomes restart-safe at the explicit checkpoint.
     const afterAck = createProviderShareUsageStore(file, { now: () => now });
     expect(await afterAck.recordDirectReceipt('global:owner-1', 'owner-pc', 'member-pc-1', receipt)).toBe(false);
     expect(afterAck.query(new Set(['share-1']), 'all')[0]?.models.map((row) => [row.memberKey, row.inputTokens]))
@@ -802,5 +916,517 @@ describe('provider share usage store', () => {
     expect(providerShareUsageRangeStart('all', now)).toBeNull();
     expect(providerShareUsageRangeStart('month', now)).toBe('2026-10-01');
     expect(providerShareUsageRangeStart('7d', now)).toBe('2026-10-01');
+  });
+
+  // Unit, production ledger entry: large ledgers must persist hot route/location/usage mutations
+  // through a tiny atomic delta overlay instead of re-serializing the full multi-MB base snapshot,
+  // while preserving restart recovery, compaction on threshold/flush, and legacy v1 format.
+  // Minimal input: 120 seeded base locations + 40 rows, then hot route/cleanup/usage mutations.
+  it('persists large-ledger hot mutations via atomic delta overlay and compacts on threshold and flush', async () => {
+    const now = new Date(2026, 9, 27, 12).getTime();
+    const file = path.join(dir, 'large-ledger.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 120 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-task-${i}`,
+      committedAt: now - 60_000,
+    }));
+    const seedRows = Array.from({ length: 40 }, (_, i) => ({
+      day: '2026-10-27',
+      shareId: 'share-1',
+      memberId: `seed-member-${i}`,
+      kind: 'codex',
+      providerId: 'openai',
+      model: 'gpt',
+      turns: 2,
+      inputTokens: 20,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0.01,
+      lastAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      rows: seedRows,
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+    const baseBytes = fs.statSync(file).size;
+    expect(baseBytes).toBeGreaterThan(20_000);
+
+    const store = createProviderShareUsageStore(file, { now: () => now, maxDeltaEntries: 6 });
+    const writeFileSpy = vi.spyOn(fsp, 'writeFile');
+
+    // First write on a legacy base without snapshotId stamps snapshotId once onto base.
+    const route1 = { ...baseRoute, sessionId: 'hot-1', generation: '11111111-1111-4111-8111-111111111112' };
+    await store.registerDirectReceiptRoute(route1);
+    const firstWriteBytes = Buffer.byteLength(String(writeFileSpy.mock.calls[0]?.[1] ?? ''), 'utf8');
+    expect(firstWriteBytes).toBeGreaterThan(Math.floor(baseBytes * 0.8));
+    writeFileSpy.mockClear();
+
+    // Subsequent hot writes must hit the tiny atomic delta overlay, never rewriting the full base.
+    await store.commitDirectReceiptRoute(route1);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    expect(writeFileSpy).toHaveBeenCalledTimes(1);
+    const deltaWritePath = String(writeFileSpy.mock.calls[0]?.[0] ?? '');
+    const deltaWriteBytes = Buffer.byteLength(String(writeFileSpy.mock.calls[0]?.[1] ?? ''), 'utf8');
+    expect(deltaWritePath).toContain(`${path.basename(deltaFile)}.`);
+    expect(deltaWriteBytes).toBeLessThan(Math.floor(firstWriteBytes / 8));
+
+    // Record usage + revoke route in delta mode and verify full state survives restart WITHOUT flush.
+    expect(await store.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
+      ...route1,
+      usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      samples: [sample('gpt', 17, 9)],
+    })).toBe(true);
+    await store.markDirectReceiptRouteRevoked(route1);
+
+    const restarted = createProviderShareUsageStore(file, { now: () => now, maxDeltaEntries: 6 });
+    expect(restarted.findDirectTaskLocation(route1)).toMatchObject({ sessionId: 'hot-1', executorDeviceId: 'member-pc-1' });
+    expect(restarted.findDirectTaskLocation({ ...baseRoute, sessionId: 'seed-task-119' })).not.toBeNull();
+    expect(restarted.listActiveDirectReceiptRoutes(route1.ownerScope)).toEqual([]);
+    expect(restarted.query(new Set(['share-1']), 'all').find((m) => m.memberId === route1.memberId)?.models[0])
+      .toMatchObject({ inputTokens: 17, outputTokens: 9 });
+    // Deduplication ID persisted in delta must reject replays after restart.
+    expect(await restarted.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
+      ...route1,
+      usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      samples: [sample('gpt', 17, 9)],
+    })).toBe(false);
+
+    // Exceeding maxDeltaEntries compacts back into the base file and removes the delta file.
+    const baseSnapshotBefore = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
+    for (let i = 2; i <= 5; i++) {
+      const next = {
+        ...baseRoute,
+        sessionId: `hot-${i}`,
+        generation: `11111111-1111-4111-8111-11111111111${i}`,
+      };
+      await restarted.registerDirectReceiptRoute(next);
+      await restarted.commitDirectReceiptRoute(next);
+    }
+    const baseSnapshotAfter = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
+    expect(baseSnapshotAfter).not.toBe(baseSnapshotBefore);
+
+    // Explicit flush compacts any remaining delta and leaves a single clean v1 base file.
+    await restarted.flush();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    const finalDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(finalDisk.version).toBe(1);
+    expect(finalDisk.directTaskLocations).toHaveLength(125);
+  });
+
+  // Unit, production ledger entry: delta mode must preserve rollback atomicity, fail closed on
+  // corrupt/orphan/ambiguous-downgrade deltas, recover cleanupPersistenceFailed, and ignore
+  // provably superseded deltas left by a crash between base compaction rename and delta unlink.
+  it('preserves rollback, fail-closed safety, and crash/downgrade compatibility in delta mode', async () => {
+    const now = new Date(2026, 9, 27, 12).getTime();
+    const file = path.join(dir, 'delta-safety.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 80 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      rows: [],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    const route = { ...baseRoute, sessionId: 'delta-tx', generation: '22222222-2222-4222-8222-222222222221' };
+    await store.registerDirectReceiptRoute(route); // stamps snapshotId on base
+
+    // 1. Failed delta rename during commit must neither publish in memory nor corrupt delta or lose dirty usage.
+    store.record('share-1', 'guest-1', { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 5, 2)] });
+    const renameSpy = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta rename denied'));
+    await expect(store.commitDirectReceiptRoute(route)).rejects.toThrow('delta rename denied');
+    expect(store.findDirectTaskLocation(route)).toBeNull();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    await store.commitDirectReceiptRoute(route);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    expect(createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')[0]?.models[0])
+      .toMatchObject({ inputTokens: 5, outputTokens: 2 });
+
+    // 2. Failed delta cleanup write sets cleanupPersistenceFailed; retry forces full base persistence.
+    renameSpy.mockRejectedValueOnce(new Error('delta cleanup denied'));
+    await expect(store.enqueueDirectCleanup(route.ownerScope, (t) => t.memberId === route.memberId)).rejects.toThrow('delta cleanup denied');
+    expect(store.findDirectTaskLocation(route)).toBeNull();
+    await store.enqueueDirectCleanup(route.ownerScope, (t) => t.memberId === route.memberId);
+    expect(fs.existsSync(deltaFile)).toBe(false);
+    const afterCleanup = createProviderShareUsageStore(file, { now: () => now });
+    expect(afterCleanup.findDirectTaskLocation(route)).toBeNull();
+    expect(afterCleanup.listPendingDirectCleanup(route.ownerScope)).toHaveLength(1);
+
+    // 3. Corrupt delta fails closed without overwriting disk and recovers on the same store once repaired.
+    fs.writeFileSync(deltaFile, '{corrupt-delta');
+    const guarded = createProviderShareUsageStore(file, { now: () => now });
+    expect(() => guarded.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
+    await expect(guarded.flush()).rejects.toThrow('ledger');
+    expect(fs.readFileSync(deltaFile, 'utf8')).toBe('{corrupt-delta');
+
+    // 4. Superseded delta (crash between base rename and delta unlink) is ignored safely.
+    fs.writeFileSync(deltaFile, JSON.stringify({
+      version: 1,
+      baseSnapshotId: '99999999-9999-4999-8999-999999999999',
+      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+    }));
+    expect(guarded.findDirectTaskLocation(route)).toBeNull();
+    await guarded.flush();
+    expect(fs.existsSync(deltaFile)).toBe(false);
+
+    // 5. Downgrade rewrite with an uncompacted revocation/cleanup delta must fail closed so
+    // an older v1 base rewrite without snapshotId can never discard the delta and revive a route.
+    const downgradeFile = path.join(dir, 'downgrade-revocation-delta.json');
+    const downgradeDeltaFile = `${downgradeFile}.delta.json`;
+    const activeRoute = {
+      ...baseRoute,
+      sessionId: 'active-before-downgrade',
+      generation: '33333333-3333-4333-8333-333333333331',
+      committedAt: now,
+    };
+    const cleanupRoute = {
+      ...baseRoute,
+      memberId: 'member-cleaned',
+      guestDeviceId: 'guest-cleaned',
+      sessionId: 'cleaned-before-downgrade',
+      generation: '33333333-3333-4333-8333-333333333332',
+      committedAt: now,
+    };
+    fs.writeFileSync(downgradeFile, JSON.stringify({
+      version: 1,
+      snapshotId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+      rows: [],
+      directReceiptRoutes: [activeRoute, cleanupRoute],
+      directTaskLocations: [...seedLocations, activeRoute, cleanupRoute],
+      directCleanupTargets: [
+        { ...activeRoute, cleanupEpoch: 1 },
+        { ...cleanupRoute, cleanupEpoch: 1 },
+      ],
+    }));
+    const liveBeforeCrash = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    await liveBeforeCrash.markDirectReceiptRouteRevoked(activeRoute);
+    await liveBeforeCrash.enqueueDirectCleanup(cleanupRoute.ownerScope, (t) => t.memberId === cleanupRoute.memberId);
+    expect(fs.existsSync(downgradeDeltaFile)).toBe(true);
+    // Simulate crash before compaction followed by an older v1 client rewriting the base without snapshotId.
+    const oldClientBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
+    delete oldClientBase.snapshotId;
+    fs.writeFileSync(downgradeFile, JSON.stringify(oldClientBase));
+    const deltaSnapshotBeforeReload = fs.readFileSync(downgradeDeltaFile, 'utf8');
+
+    const afterDowngradeCrash = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    expect(() => afterDowngradeCrash.listActiveDirectReceiptRoutes(activeRoute.ownerScope)).toThrow('ledger');
+    expect(() => afterDowngradeCrash.findDirectTaskLocation(cleanupRoute)).toThrow('ledger');
+    expect(() => afterDowngradeCrash.listPendingDirectCleanup(cleanupRoute.ownerScope)).toThrow('ledger');
+    expect(afterDowngradeCrash.memberTokenSnapshot(new Set([activeRoute.shareId]), activeRoute.providerId, activeRoute.memberId, now).available).toBe(false);
+    await expect(afterDowngradeCrash.flush()).rejects.toThrow('ledger');
+    expect(fs.readFileSync(downgradeDeltaFile, 'utf8')).toBe(deltaSnapshotBeforeReload);
+
+    // By contrast, a clean shutdown flush compacts base and removes the sidecar, so a subsequent
+    // old-client v1 rewrite without snapshotId reloads cleanly with revocation & cleanup preserved.
+    await liveBeforeCrash.flush();
+    expect(fs.existsSync(downgradeDeltaFile)).toBe(false);
+    const cleanDowngradedBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
+    delete cleanDowngradedBase.snapshotId;
+    fs.writeFileSync(downgradeFile, JSON.stringify(cleanDowngradedBase));
+    const afterCleanDowngrade = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    expect(afterCleanDowngrade.listActiveDirectReceiptRoutes(activeRoute.ownerScope)).toEqual([]);
+    expect(afterCleanDowngrade.findDirectTaskLocation(cleanupRoute)).toBeNull();
+    expect(afterCleanDowngrade.listPendingDirectCleanup(cleanupRoute.ownerScope)).toHaveLength(1);
+
+    // 6. Orphan delta without base file fails closed rather than silently starting empty.
+    fs.writeFileSync(deltaFile, JSON.stringify({
+      version: 1,
+      baseSnapshotId: '99999999-9999-4999-8999-999999999999',
+      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+    }));
+    fs.rmSync(file, { force: true });
+    expect(() => createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')).toThrow('ledger');
+  });
+
+  // Unit, production ledger entry: crash leftovers (<file>.<pid>.<ts>.tmp / delta tmp) must be
+  // swept asynchronously on write/flush without touching disk on read-only paths or active tmps.
+  it('cleans stale tmp leftovers on write/flush without deleting fresh in-flight tmps', async () => {
+    const file = path.join(dir, 'tmp-sweep.json');
+    const store = createProviderShareUsageStore(file);
+    const deadLegacyTmp = `${file}.999999.1700000000000.tmp`;
+    const deadDeltaTmp = `${file}.delta.json.999999.11111111-1111-4111-8111-111111111111.tmp`;
+    const agedSamePidTmp = `${file}.${process.pid}.22222222-2222-4222-8222-222222222222.tmp`;
+    const freshSamePidTmp = `${file}.${process.pid}.33333333-3333-4333-8333-333333333333.tmp`;
+    for (const p of [deadLegacyTmp, deadDeltaTmp, agedSamePidTmp, freshSamePidTmp]) {
+      fs.writeFileSync(p, 'partial');
+    }
+    const oldTime = new Date(Date.now() - 15 * 60_000);
+    fs.utimesSync(agedSamePidTmp, oldTime, oldTime);
+
+    // Read-only query must not touch disk.
+    expect(store.query(new Set(['s']), 'all')).toEqual([]);
+    expect(fs.existsSync(deadLegacyTmp)).toBe(true);
+
+    store.record('s', 'm', { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 1, 1)] });
+    await store.flush();
+
+    expect(fs.existsSync(deadLegacyTmp)).toBe(false);
+    expect(fs.existsSync(deadDeltaTmp)).toBe(false);
+    expect(fs.existsSync(agedSamePidTmp)).toBe(false);
+    expect(fs.existsSync(freshSamePidTmp)).toBe(true);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  // Unit, production ledger entry: Greptile PR #14833 P2 regression — pruned expired rows/standby
+  // watermarks must not reappear after a failed delta write + same-day retry, and a standby row
+  // evicted by MAX_ROWS pruning must never be resurrected into the delta file.
+  it('retains pruned deletions across failed delta retries and never resurrects capacity-evicted standby rows', async () => {
+    let now = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'prune-delta.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseRoute = directRoute(now);
+    const expiredDay = '2025-01-01';
+    const expiredStandbyId = 'b'.repeat(64);
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...baseRoute,
+      sessionId: `seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      rows: [{
+        day: expiredDay, shareId: 'share-1', memberId: 'old-member', kind: 'codex',
+        providerId: 'openai', model: 'gpt', turns: 1, inputTokens: 10, outputTokens: 5,
+        cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: Date.parse(expiredDay),
+      }],
+      standbyTotals: [{
+        id: expiredStandbyId, memberId: 'old-member', guestDeviceId: 'guest-pc', sessionId: 'old-task',
+        generation: 'grant', executorDeviceId: 'standby', providerId: 'openai', kind: 'codex',
+        day: expiredDay, model: 'gpt', sequence: 1,
+        totals: { turns: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+      }],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...baseRoute, cleanupEpoch: 1 }],
+    }));
+
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    const route = { ...baseRoute, sessionId: 'retry-prune', generation: '44444444-4444-4444-8444-444444444444' };
+    // First write on this day prunes expired row + standby watermark, then fails on rename.
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta prune failed'));
+    await expect(store.registerDirectReceiptRoute(route)).rejects.toThrow('delta prune failed');
+    // Same-day retry skips prune() (lastPrunedDay === today) yet must still persist the pruned deletions.
+    await store.registerDirectReceiptRoute(route);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    const restarted = createProviderShareUsageStore(file, { now: () => now });
+    expect(restarted.query(new Set(['share-1']), 'all')).toEqual([]);
+
+    // Part 2: At MAX_ROWS (20,000), importing an older standby row evicted by prune() must not appear in delta.
+    const capFile = path.join(dir, 'prune-cap-delta.json');
+    const capDeltaFile = `${capFile}.delta.json`;
+    const newerRows = Array.from({ length: 20_000 }, (_, i) => ({
+      day: '2026-11-08', shareId: 'share-cap', memberId: `m-${i}`, kind: 'codex',
+      providerId: 'openai', model: 'gpt', turns: 1, inputTokens: 1, outputTokens: 1,
+      cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: now + 10_000 + i,
+    }));
+    fs.writeFileSync(capFile, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+      rows: newerRows,
+    }));
+    const capStore = createProviderShareUsageStore(capFile, { now: () => now });
+    await capStore.importStandbyTotal('share-cap', {
+      id: 'c'.repeat(64), memberId: 'evicted-member', guestDeviceId: 'guest-pc', sessionId: 'old-standby',
+      generation: 'grant', executorDeviceId: 'standby', providerId: 'openai', kind: 'codex',
+      day: '2026-10-01', model: 'gpt', sequence: 1,
+      totals: { turns: 1, inputTokens: 99, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+    });
+    expect(fs.existsSync(capDeltaFile)).toBe(true);
+    const capRestarted = createProviderShareUsageStore(capFile, { now: () => now });
+    expect(capRestarted.query(new Set(['share-cap']), 'all').find((m) => m.memberId === 'evicted-member')).toBeUndefined();
+    expect(capRestarted.query(new Set(['share-cap']), 'all')).toHaveLength(20_000);
+
+    // Part 3 (Codex P1): Revoked route in delta whose overlay expires after a forward clock jump
+    // must leave a tombstone in routesDel so correcting the clock back before restart never revives
+    // the older unrevoked copy stored in the base snapshot.
+    let skewNow = new Date('2026-11-08T12:00:00Z').getTime();
+    const skewFile = path.join(dir, 'route-tombstone.json');
+    const skewDeltaFile = `${skewFile}.delta.json`;
+    const baseUnrevokedRoute = { ...directRoute(skewNow), sessionId: 'revoked-session', committedAt: skewNow };
+    fs.writeFileSync(skewFile, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+      rows: [],
+      directReceiptRoutes: [baseUnrevokedRoute],
+      directTaskLocations: Array.from({ length: 70 }, (_, i) => ({
+        ...directRoute(skewNow),
+        sessionId: `skew-seed-${i}`,
+        committedAt: skewNow - 60_000,
+      })),
+      directCleanupTargets: [{ ...baseUnrevokedRoute, cleanupEpoch: 1 }],
+    }));
+    const skewStore = createProviderShareUsageStore(skewFile, { now: () => skewNow });
+    await skewStore.markDirectReceiptRouteRevoked(baseUnrevokedRoute);
+    expect(fs.existsSync(skewDeltaFile)).toBe(true);
+    // Wall clock jumps forward past lease + grace; next delta write prunes the expired route.
+    skewNow = baseUnrevokedRoute.expiresAt + 31 * 60_000;
+    await skewStore.registerDirectReceiptRoute({
+      ...directRoute(skewNow),
+      sessionId: 'newer-session',
+      generation: '55555555-5555-4555-8555-555555555555',
+    });
+    // Wall clock is corrected backward before restart: the revoked base route must stay tombstoned.
+    const correctedNow = baseUnrevokedRoute.expiresAt - 10 * 60_000;
+    const afterClockCorrection = createProviderShareUsageStore(skewFile, { now: () => correctedNow });
+    expect(afterClockCorrection.listActiveDirectReceiptRoutes(baseUnrevokedRoute.ownerScope)
+      .some((r) => r.sessionId === 'revoked-session')).toBe(false);
+  });
+
+  // Unit, production ledger entry (Codex PR #14833 P1 + symmetric load-discard audit):
+  // Previous test only covered overlay routes expiring after an in-process write. Base-only
+  // routes discarded as expired during load() and base-only locations discarded due to a
+  // cleaned target must also emit delta tombstones (surviving a failed delta retry) so neither
+  // can resurrect on restart after a backward clock correction or a later cleanup-epoch reset.
+  it('tombstones base-only routes and cleanup-cleared locations discarded during load across delta writes and retries', async () => {
+    const baseTime = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'load-discard-tombstones.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseExpiredRoute = {
+      ...directRoute(baseTime),
+      sessionId: 'base-expired-on-load',
+      generation: '66666666-6666-4666-8666-666666666666',
+      committedAt: baseTime,
+    };
+    const cleanedGuestRoute = {
+      ...directRoute(baseTime),
+      memberId: 'cleaned-member',
+      guestDeviceId: 'cleaned-guest',
+      sessionId: 'stale-cleaned-location',
+      generation: '77777777-7777-4777-8777-777777777777',
+      committedAt: baseTime,
+    };
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...directRoute(baseTime),
+      sessionId: `load-seed-${i}`,
+      committedAt: baseTime - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+      rows: [],
+      directReceiptRoutes: [baseExpiredRoute],
+      directTaskLocations: [...seedLocations, cleanedGuestRoute],
+      directCleanupTargets: [
+        { ...baseExpiredRoute, cleanupEpoch: 1 },
+        { ...cleanedGuestRoute, cleanupEpoch: 1, cleaned: true },
+      ],
+    }));
+
+    // Load under a forward clock jump past baseExpiredRoute's lease + grace so load() discards
+    // both the base-only expired route and the cleaned guest's stale base location.
+    let jumpedNow = baseExpiredRoute.expiresAt + 31 * 60_000;
+    const store = createProviderShareUsageStore(file, { now: () => jumpedNow });
+    expect(store.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)).toEqual([]);
+    expect(store.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
+
+    // Register a new route for the previously cleaned guest (which clears `cleaned` on its
+    // cleanup target via delta): fail the first rename once to verify load-time tombstones
+    // survive write rollback and are still emitted on the retry.
+    const nextRouteForCleanedGuest = {
+      ...directRoute(jumpedNow),
+      memberId: cleanedGuestRoute.memberId,
+      guestDeviceId: cleanedGuestRoute.guestDeviceId,
+      sessionId: 'fresh-task-after-cleanup',
+      generation: '88888888-8888-4888-8888-888888888888',
+    };
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('load tombstone delta failed'));
+    await expect(store.registerDirectReceiptRoute(nextRouteForCleanedGuest)).rejects.toThrow('load tombstone delta failed');
+    await store.registerDirectReceiptRoute(nextRouteForCleanedGuest);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+
+    // Process restarts after wall clock is corrected backward before baseExpiredRoute.expiresAt:
+    // neither the load-discarded base route nor the pre-cleanup base location may resurrect.
+    const correctedNow = baseExpiredRoute.expiresAt - 10 * 60_000;
+    const restarted = createProviderShareUsageStore(file, { now: () => correctedNow });
+    expect(restarted.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)
+      .some((r) => r.sessionId === 'base-expired-on-load')).toBe(false);
+    expect(restarted.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
+  });
+
+  // Unit, production ledger entry (MagicLizi PR #14833 P1 / engineering-conventions.md §8.5):
+  // Cold-start device-link receipt handling (`recordDirectReceipt`) and startup `preload()` must
+  // load both base snapshot and matching delta sidecar asynchronously off Electron's main thread,
+  // never invoking `fs.readFileSync` on the request path.
+  it('loads base and delta sidecar asynchronously on cold-start recordDirectReceipt and preload without fs.readFileSync', async () => {
+    const now = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'cold-start-async-delta.json');
+    const deltaFile = `${file}.delta.json`;
+    const seedRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...seedRoute,
+      sessionId: `async-seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+      rows: [],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...seedRoute, cleanupEpoch: 1 }],
+    }));
+
+    // Write a committed route into the delta sidecar (without compacting into base).
+    const writer = createProviderShareUsageStore(file, { now: () => now });
+    const deltaRoute = {
+      ...seedRoute,
+      sessionId: 'delta-cold-receipt-task',
+      generation: '99999999-9999-4999-8999-999999999991',
+    };
+    await writer.registerDirectReceiptRoute(deltaRoute);
+    await writer.commitDirectReceiptRoute(deltaRoute);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+
+    // 1. Cold-start `recordDirectReceipt` (called directly by service.ts device-link usage handler)
+    // must load base + delta asynchronously with zero `fs.readFileSync` calls.
+    const coldReceiptStore = createProviderShareUsageStore(file, { now: () => now });
+    const readSyncSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      const accepted = await coldReceiptStore.recordDirectReceipt(
+        deltaRoute.ownerScope,
+        deltaRoute.ownerDeviceId,
+        deltaRoute.executorDeviceId,
+        {
+          usageId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+          shareId: deltaRoute.shareId,
+          memberId: deltaRoute.memberId,
+          guestDeviceId: deltaRoute.guestDeviceId,
+          sessionId: deltaRoute.sessionId,
+          generation: deltaRoute.generation,
+          agentKind: deltaRoute.agentKind,
+          samples: [sample('gpt', 19, 11)],
+        },
+      );
+      expect(accepted).toBe(true);
+      expect(readSyncSpy).not.toHaveBeenCalled();
+      expect(coldReceiptStore.query(new Set([deltaRoute.shareId]), 'all')[0]?.models[0])
+        .toMatchObject({ inputTokens: 19, outputTokens: 11 });
+      expect(readSyncSpy).not.toHaveBeenCalled();
+
+      // 2. Cold-start `preload()` warms base + delta asynchronously so subsequent synchronous
+      // getters execute with zero `fs.readFileSync` calls.
+      const preloadedStore = createProviderShareUsageStore(file, { now: () => now });
+      await preloadedStore.preload();
+      expect(readSyncSpy).not.toHaveBeenCalled();
+      expect(preloadedStore.listActiveDirectReceiptRoutes(deltaRoute.ownerScope)
+        .some((r) => r.sessionId === deltaRoute.sessionId)).toBe(true);
+      expect(preloadedStore.findDirectTaskLocation(deltaRoute)?.sessionId).toBe(deltaRoute.sessionId);
+      expect(preloadedStore.memberTokenSnapshot(
+        new Set([deltaRoute.shareId]), deltaRoute.providerId, deltaRoute.memberId, now,
+      ).available).toBe(true);
+      expect(readSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      readSyncSpy.mockRestore();
+    }
   });
 });

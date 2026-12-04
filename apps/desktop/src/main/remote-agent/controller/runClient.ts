@@ -15,13 +15,16 @@ import { gzip } from 'node:zlib';
 import {
   DeviceLinkError,
   REMOTE_AGENT_CHANNEL,
+  REMOTE_AGENT_INVOKE_TIMEOUT_MS,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_MAX_UPLOAD_CHUNKS,
+  REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
   parseRemoteAgentCaps,
   parseRemoteAgentStreamItem,
   shortDeviceRef,
+  type RemoteAgentWalkApproval,
   type RemoteAgentCaps,
   type RemoteAgentErrorInfo,
   type RemoteAgentEngineKind,
@@ -116,12 +119,40 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
+  walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
-  recoverAuthorization?(): Promise<void>;
+  recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
+  canRecoverAuthorization?(): boolean;
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isInvokeResultTimeout(error: unknown): error is Error {
+  if (!(error instanceof Error) || error.name === 'AbortError') return false;
+  const transport = error instanceof DeviceLinkError ? error : error.cause;
+  if (transport instanceof DeviceLinkError && transport.inFlight === false) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === 'INVOKE_TIMEOUT'
+    || ((code === undefined || code === 'IPC_ERROR')
+      && /^(?:\[REMOTE_AGENT_TIMEOUT\] )?\[INVOKE_TIMEOUT\]/.test(error.message));
+}
+
+/** One more poll response may carry the business result independently of the missing receipt. */
+async function waitForStreamResult<T>(result: Promise<T>, timeout: Error, signal?: AbortSignal): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  // Cancellation stops waiting. The original timeout retains the unknown delivery outcome.
+  const stopWaiting = () => deadline.reject(timeout);
+  const timer = setTimeout(stopWaiting, REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+  if (signal?.aborted) stopWaiting();
+  else signal?.addEventListener('abort', stopWaiting, { once: true });
+  try {
+    return await Promise.race([result, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stopWaiting);
+  }
 }
 
 export class RemoteAgentRunClient implements PolledRun {
@@ -137,7 +168,11 @@ export class RemoteAgentRunClient implements PolledRun {
   /** 正在回答的反向请求(从收到到回包交付完)。 */
   private answering = 0;
   private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
-  private started: { resolve(handle: Record<string, unknown>): void; reject(error: Error): void } | null = null;
+  private started: {
+    resolve(handle: Record<string, unknown>): void;
+    reject(error: Error): void;
+    replied?: Map<string, AbortController>;
+  } | null = null;
   private readonly splitter = new LineSplitter(MAX_LINE_BYTES);
   private readonly inflight = new Map<string, AbortController>();
   private readonly deliveryAbort = new AbortController();
@@ -164,8 +199,12 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async recoverAuthorization(): Promise<void> {
-    if (!this.closed) await this.handlers.recoverAuthorization?.();
+  async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
+    if (!this.closed) await this.handlers.recoverAuthorization?.(options);
+  }
+
+  canRecoverAuthorization(): boolean {
+    return !this.closed && (this.handlers.canRecoverAuthorization?.() ?? Boolean(this.handlers.recoverAuthorization));
   }
 
   static async caps(invoke: RemoteAgentInvoke): Promise<RemoteAgentCaps> {
@@ -289,7 +328,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       requireActive?.();
       const started = new Promise<Record<string, unknown>>((resolve, reject) => {
-        this.started = { resolve, reject };
+        this.started = {
+          resolve,
+          reject,
+          ...(agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? { replied: new Map() } : {}),
+        };
       });
       try {
         await timing.measure('open-request', () => {
@@ -303,7 +346,9 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed) {
         // 打开途中本机关掉了这个任务：对方可能先收到关闭(那时还没有这个任务)再收到打开，补发一次关闭。
         void started.catch(() => undefined);
-        void this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);
+        // Do not settle the abandoned open before its compensating close returns.
+        // Callers can then observe completed cleanup even on a slow remote host.
+        await this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       }
       this.registered = true;
@@ -353,12 +398,18 @@ export class RemoteAgentRunClient implements PolledRun {
         },
       });
       if (method === 'send') this.handlers.onSend?.();
-      await delivery;
-    } catch (error) {
+      try {
+        await delivery;
+      } catch (error) {
+        if (!isInvokeResultTimeout(error)) throw error;
+        // The peer may have handled this call already. Keep its callId attached
+        // to the existing poll stream, including a result received before the timeout.
+        return await waitForStreamResult(result, error, signal);
+      }
+      return await result;
+    } finally {
       this.pendingCalls.delete(callId);
-      throw error;
     }
-    return result;
   }
 
   /**
@@ -419,6 +470,10 @@ export class RemoteAgentRunClient implements PolledRun {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    return this.closed ? undefined : this.handlers.walkApproval?.();
   }
 
   holdsRemote(): boolean {
@@ -505,8 +560,9 @@ export class RemoteAgentRunClient implements PolledRun {
         void this.answer(item.requestId, item.request);
         return;
       case 'cancel':
-        this.inflight.get(item.requestId)?.abort();
+        (this.inflight.get(item.requestId) ?? this.started?.replied?.get(item.requestId))?.abort();
         this.inflight.delete(item.requestId);
+        this.started?.replied?.delete(item.requestId);
         return;
       case 'ws':
         this.handlers.onWs(item);
@@ -531,7 +587,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed || abort.signal.aborted) return;
       await this.deliverReply(requestId, reply, abort.signal);
     } finally {
-      if (this.inflight.get(requestId) === abort) this.inflight.delete(requestId);
+      if (this.inflight.get(requestId) === abort) {
+        this.inflight.delete(requestId);
+        // 已取消的回包也会收到 RPC 回执。启动结果之前仍须认领事件流中后到的 cancel。
+        if (!abort.signal.aborted) this.started?.replied?.set(requestId, abort);
+      }
       this.answering -= 1;
     }
   }
@@ -568,7 +628,10 @@ export class RemoteAgentRunClient implements PolledRun {
           attempt,
           error: String(error),
         });
-        if (!retryable) return;
+        if (!retryable) {
+          this.inflight.get(requestId)?.abort();
+          return;
+        }
         if (!isDeliveryBackpressure(error)) await sleep(delay);
         delay = Math.min(delay * 2, 5_000);
       }

@@ -21,7 +21,12 @@ import { cn } from '@/lib/utils';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { isOneTimeModelRebuildFailure, isScheduleActionExpired, scheduleFailureDetails } from '@cindy/maker-shared/schedule-model';
+import {
+  isOneTimeModelRebuildFailure,
+  isScheduleActionExpired,
+  isScheduleModelOverloaded,
+  scheduleFailureDetails,
+} from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import type { SessionReference } from '../../../../shared/sessionReference';
@@ -43,6 +48,24 @@ import { isUnreadScheduleRun } from '../lib/runUnread';
 import { markScheduleRunReadAndSync } from '../lib/scheduleRunReadSync';
 
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
+
+const AUTOMATION_HOST_REFUSAL_KEYS = new Map([
+  ['HOST_NOT_SELECTED', 'scheduler.runs.automationHost.notSelected'],
+  ['HOST_MISMATCH', 'scheduler.runs.automationHost.mismatch'],
+  ['HOST_LEASE_DENIED', 'scheduler.runs.automationHost.leaseDenied'],
+  ['HOST_UNAVAILABLE', 'scheduler.runs.automationHost.unavailable'],
+  ['HOST_EXECUTION_TARGET_INVALID', 'scheduler.runs.automationHost.targetInvalid'],
+  ['HOST_CONTEXT_CHANGED', 'scheduler.runs.automationHost.contextChanged'],
+]);
+
+// The Runner appends these reasons to the persisted refusal. Older or unknown
+// reasons do not establish which setting blocked this run.
+const PLUGIN_ENGINE_RECOVERY_KEYS = new Map([
+  ['SSH automation targets must keep their current Harness.', 'scheduler.runs.boundPluginEngineSshRecovery'],
+  ['This plugin engine location cannot be used for scheduled tasks.', 'scheduler.runs.boundPluginEngineSelectionLocationRecovery'],
+  ['This plugin engine task location cannot be used for scheduled tasks.', 'scheduler.runs.boundPluginEngineTaskLocationRecovery'],
+  ["An automation linked to a plugin engine task uses the task's own model; remove the model choice from the automation.", 'scheduler.runs.boundPluginEngineModelRecovery'],
+]);
 
 function StatusChip({ status }: { status: RunStatus }) {
   const { t } = useTranslation();
@@ -151,18 +174,42 @@ export function RunHistoryCard({
   const { t, i18n } = useTranslation();
   const errorDetail = run.errorMsg?.replace(/^scheduled task auto-resume failed: /, '');
   const errorCode = errorDetail ? parseAgentErrorCode(errorDetail)?.code : undefined;
-  // Match the persisted refusal with or without the recovery sentence added to new runs.
-  const boundPluginEngineRefusal = run.status === 'failed' &&
-    /^Scheduled tasks is not available for tasks running on a plugin engine(?:\.|$)/.test(errorDetail ?? '');
+  const boundPluginEngineRefusal = run.status === 'failed'
+    ? /^Scheduled tasks is not available for tasks running on a plugin engine(?:\.|$)/.exec(errorDetail ?? '')
+    : null;
+  const pluginEngineRecoveryKey = boundPluginEngineRefusal && errorDetail
+    ? PLUGIN_ENGINE_RECOVERY_KEYS.get(errorDetail.slice(boundPluginEngineRefusal[0].length).trim())
+    : undefined;
   const errorKey = boundPluginEngineRefusal
-    ? 'scheduler.runs.boundPluginEngineRecovery'
+    ? pluginEngineRecoveryKey ?? 'scheduler.runs.boundPluginEngineRecovery'
     : run.status === 'failed' && isOneTimeModelRebuildFailure(run.errorMsg)
     ? 'chat.unreadFailedScheduleBanner.modelRebuildRetry'
     : isScheduleActionExpired(run.errorMsg)
     ? `chat.unreadFailedScheduleBanner.${run.failureRecovered ? 'actionRecovered' : 'actionExpired'}`
-    : errorCode ? `chat.remoteError.${errorCode}` : undefined;
+    : errorCode ? `chat.remoteError.${errorCode}`
+    : run.status === 'failed' && isScheduleModelOverloaded(run.errorMsg)
+    ? 'chat.unreadFailedScheduleBanner.modelOverloaded'
+    : undefined;
+  const errorMessage = errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text');
+  // The specific reasons come from the bound-task check. The run identifies
+  // the task, and its reference can supply a title,
+  // but its current device cannot establish where this historical run failed.
+  const boundTask = pluginEngineRecoveryKey && run.sessionId
+    ? (sessionReference?.sessionId === run.sessionId ? sessionReference.title?.trim() : undefined) || run.sessionId
+    : undefined;
+  const failureMessage = boundTask
+    ? `${errorMessage} ${t('scheduler.presentation.destination.boundSession', { id: boundTask })}`
+    : errorMessage;
   const navigate = useNavigate();
   const isLegacySessionRun = run.id.startsWith(LEGACY_SESSION_RUN_ID_PREFIX);
+  const host = run.status === 'skipped' && run.preRunHookResult?.automationHost?.hostOnly
+    ? run.preRunHookResult.automationHost : undefined;
+  const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
+  const skippedResultText = host ? [
+    hostReasonKey ? t(hostReasonKey) : run.resultText,
+    host.selectedDeviceName && t('scheduler.runs.automationHost.selectedDevice', { name: host.selectedDeviceName }),
+    host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
+  ].filter(Boolean).join(' · ') : run.resultText;
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
@@ -374,13 +421,13 @@ export function RunHistoryCard({
 
       {showError && (run.status === 'failed' ? (
         <ErrorNotice
-          message={errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text')}
+          message={failureMessage}
           details={run.errorMsg!}
           onDiagnose={() => {
             // 当前自动化可能已切换或重新绑定；只信任这次运行记录保存的任务归属。
             prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
               run.sessionId ? buildSessionDeepLink(run.sessionId) : null, {
-                message: errorKey && i18n.exists(errorKey) ? t(errorKey) : t('chat.unreadFailedScheduleBanner.text'),
+                message: errorMessage,
                 details: scheduleFailureDetails({ ...run, runId: run.id }),
               }));
             navigate('/cc-agent/new');
@@ -401,21 +448,21 @@ export function RunHistoryCard({
 
       {/* skipped:展示前置检查摘要(exit code / 耗时 / stdout 首行),灰阶弱化 —— 让
           "为什么这轮没跑"在历史里可追溯,与调度器故障区分。 */}
-      {run.preRunHookResult && <PreRunHookResultDetails result={run.preRunHookResult} />}
+      {run.preRunHookResult && !run.preRunHookResult.automationHost?.hostOnly && <PreRunHookResultDetails result={run.preRunHookResult} />}
 
-      {run.status === 'skipped' && run.preRunHookResult?.status !== 'skipped' && run.resultText && (
+      {run.status === 'skipped' && (run.preRunHookResult?.status !== 'skipped' || run.preRunHookResult.automationHost?.hostOnly) && skippedResultText && (
         <p
           className={cn(
             'rounded-lg px-2 py-1.5 font-mono text-11 break-words',
             'bg-[hsl(var(--content-area))] text-[var(--cmd-palette-item-meta)]',
           )}
         >
-          {run.resultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
+          {skippedResultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
             <span className="mb-1 block font-sans">
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
             </span>
           )}
-          {run.resultText}
+          {skippedResultText}
         </p>
       )}
     </article>

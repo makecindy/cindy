@@ -39,7 +39,7 @@ vi.mock('../../hooks/useProjectLabel', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }),
+  useTranslation: () => ({ t: (key: string, options?: { id?: string; name?: string }) => options?.id || options?.name ? `${key} ${options.id ?? options.name}` : key, i18n: { exists: () => true } }),
 }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
@@ -55,6 +55,29 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
     </MemoryRouter>,
   );
 }
+
+// Unit regression: persisted host diagnoses must distinguish refusals even when
+// resultText is identical; the old card hid them with the absent script output.
+describe('RunHistoryCard automation host refusals', () => {
+  it.each([
+    ['HOST_NOT_SELECTED', 'notSelected', null], ['HOST_MISMATCH', 'mismatch', 'Selected computer'],
+    ['HOST_LEASE_DENIED', 'leaseDenied', 'Selected computer'], ['HOST_UNAVAILABLE', 'unavailable', null],
+    ['HOST_EXECUTION_TARGET_INVALID', 'targetInvalid', null], ['HOST_CONTEXT_CHANGED', 'contextChanged', null],
+  ] as const)('shows the saved %s diagnosis without script details', (reason, key, selectedDeviceName) => {
+    const { container } = renderRun({
+      id: 'host-refusal', scheduleId: 'schedule-1', status: 'skipped', firedAt: 1, finishedAt: 2, readAt: 2,
+      resultText: 'Only the selected primary computer can start this automation.',
+      preRunHookResult: { status: 'skipped', decision: 'skip', exitCode: null, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        automationHost: { reason, attemptedDeviceId: 'test-executor', selectedDeviceName, hostOnly: true } },
+    });
+    expect(screen.getByText(`scheduler.runs.automationHost.${key}`, { exact: false })).toBeTruthy();
+    if (selectedDeviceName) expect(screen.getByText(`scheduler.runs.automationHost.selectedDevice ${selectedDeviceName}`, { exact: false })).toBeTruthy();
+    else expect(screen.queryByText('scheduler.runs.automationHost.selectedDevice', { exact: false })).toBeNull();
+    expect(screen.getByText('scheduler.runs.automationHost.attemptedDevice test-executor', { exact: false })).toBeTruthy();
+    expect(container.querySelector('details')).toBeNull();
+  });
+});
 
 describe('RunHistoryPane diagnosis ownership', () => {
   const actions = { onRunNow: vi.fn(), onTogglePause: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() };
@@ -124,6 +147,43 @@ describe('RunHistoryCard 会话引用状态', () => {
 
     expect(screen.getByText('scheduler.runs.sessionDeleted')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'scheduler.runs.openSession' })).toBeNull();
+  });
+});
+
+describe('RunHistoryCard plugin engine refusals', () => {
+  // Issue 13572: feed the current Runner's persisted error output into the real card.
+  const prefix = 'Scheduled tasks is not available for tasks running on a plugin engine';
+  const failedRun: ScheduleRun = {
+    id: 'plugin-refusal', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, status: 'failed',
+  };
+
+  it.each([
+    ['. SSH automation targets must keep their current Harness.', 'boundPluginEngineSshRecovery'],
+    ['. This plugin engine location cannot be used for scheduled tasks.', 'boundPluginEngineSelectionLocationRecovery'],
+    ['. This plugin engine task location cannot be used for scheduled tasks.', 'boundPluginEngineTaskLocationRecovery'],
+    [". An automation linked to a plugin engine task uses the task's own model; remove the model choice from the automation.", 'boundPluginEngineModelRecovery'],
+    ['', 'boundPluginEngineRecovery'],
+    ['. The linked task must run on this computer.', 'boundPluginEngineRecovery'],
+  ])('shows the supported recovery for persisted error suffix %s', (suffix, key) => {
+    const errorMsg = prefix + suffix;
+    renderRun({ ...failedRun, errorMsg });
+    expect(screen.getByText(`scheduler.runs.${key}`)).toBeTruthy();
+    expect(screen.queryByText(/scheduler.*boundSession/)).toBeNull();
+    expect(screen.queryByText(errorMsg)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(errorMsg)).toBeTruthy();
+  });
+
+  it.each([
+    ['recorded-task', 'Synthetic task'],
+    ['another-task', 'recorded-task'],
+  ])('labels the recorded task with reference %s', (referenceId, expectedLabel) => {
+    renderRun({ ...failedRun, errorMsg: prefix + '. SSH automation targets must keep their current Harness.',
+      sessionId: 'recorded-task' }, {
+      sessionId: referenceId, state: 'available', title: 'Synthetic task', agentDeviceId: 'current-device',
+    });
+    expect(screen.getByText(`scheduler.runs.boundPluginEngineSshRecovery scheduler.presentation.destination.boundSession ${expectedLabel}`)).toBeTruthy();
+    expect(screen.queryByText(/current-device/)).toBeNull();
   });
 });
 
@@ -309,5 +369,22 @@ describe('RunHistoryCard 费用展示', () => {
     });
 
     expect(screen.getByText('scheduler.runs.runCost')).toBeTruthy();
+  });
+
+  it.each([
+    ['auto-resume english', 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.'],
+    ['structured envelope', '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.'],
+    ['legacy localized IM prose', '⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。（在桌面端点「重试」也能继续任务，但结果不会回到这条消息里。）'],
+  ])('将模型满载失败（%s）展示为专门的过载提示而非笼统运行失败', (_label, errorMsg) => {
+    renderRun({
+      id: 'run-model-overloaded',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'failed',
+      errorMsg,
+    });
+
+    expect(screen.getByText('chat.unreadFailedScheduleBanner.modelOverloaded')).toBeTruthy();
   });
 });

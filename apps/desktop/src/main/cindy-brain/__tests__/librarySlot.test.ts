@@ -139,6 +139,71 @@ describe('GhostLibrarySlot', () => {
     await fs.promises.rm(tmp, { recursive: true, force: true });
   });
 
+  it('bounds installed plugin lookups for read and write on an existing default session', async () => {
+    const lookup = vi.fn(getGhost);
+    getGhost = lookup;
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    await fs.promises.writeFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'before');
+
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'read', path: 'one.txt' }))
+      .resolves.toMatchObject({ ok: true, content: 'before' });
+    const readLookups = lookup.mock.calls.length;
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'one.txt', content: 'after' }))
+      .resolves.toMatchObject({ ok: true, bytes: 5 });
+    expect(await fs.promises.readFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'utf8')).toBe('after');
+    expect({ read: readLookups, write: lookup.mock.calls.length }).toEqual({ read: 5, write: 6 });
+  });
+
+  it('rejects an uninstall during host preparation before writing', async () => {
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({
+      ...slotDeps,
+      prepareRequest: () => Promise.resolve().then(() => { ghosts.delete(GHOST_ID); }),
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_DECLARED', reason: 'PERMISSION_DENIED' });
+    expect(resolveLibraryRoot).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+  });
+
+  it('does not reuse the pre-queue lookup when a plugin is disabled before writing', async () => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' });
+    ghosts.set(GHOST_ID, { ...ghost, enabled: false });
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
+  });
+
+  it.each([
+    { boundary: 'binding resolution', microtasks: 1, change: 'revision' },
+    { boundary: 'default root confirmation', microtasks: 2, change: 'relocation' },
+    { boundary: 'session acquisition', microtasks: 3, change: 'owner' },
+  ])('rejects a changed $change while awaiting $boundary before writing', async ({ microtasks, change }) => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const resolve = LibraryBindingStore.prototype.resolveLibraryRoot.bind(bindingStore);
+    resolveLibraryRoot.mockImplementationOnce(async (id: string) => {
+      const root = await resolve(id);
+      const changeTarget = (remaining: number): void => {
+        if (remaining > 0) {
+          queueMicrotask(() => changeTarget(remaining - 1));
+        } else if (change === 'revision') {
+          ghosts.set(GHOST_ID, { ...ghost, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' } });
+        } else if (change === 'relocation') {
+          slot.setRelocating(GHOST_ID, true);
+        } else {
+          scopeKey = 'local:owner-b:2';
+        }
+      };
+      changeTarget(microtasks);
+      return root;
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
+  });
+
   it('Desktop 异步退出等待已打开的作品库收尾，不新建会话', async () => {
     const root = path.join(defaultRootBase, GHOST_ID);
     const register = vi.fn<(name: string, disposer: () => Promise<void>, phase: 'async') => void>();

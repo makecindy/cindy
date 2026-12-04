@@ -39,17 +39,24 @@ import { installedGhostStoragePart } from '../shared/pluginIdentity';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
   matchesElectronInput,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
 } from '../shared/appShortcuts';
 import { getAppShortcutStore } from './app-shortcuts/index.js';
+import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
+  attachGhostPanelGuestWebContents,
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
   noteGhostUserGesture,
   resolveGhostWebviewAttach,
   attachGhostPageModelPicker,
 } from './cindy-brain/index.js';
+import {
+  ghostPanelSlotScopeFromUrl,
+  stripGhostPanelSlotTokenFromUrl,
+} from '../shared/pluginIdentity.js';
 import { classifyGhostPanelNavigation } from './cindy-brain/previewGate.js';
 import { ghostMediaHandoverDragScript, ghostMediaHandoverTargetTracker } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { registerGhostWebContents } from './cindy-brain/runtime/electronSandboxAdapter.js';
@@ -176,6 +183,28 @@ export function applyGhostWebviewHardening(
 }
 
 type GhostWebviewAttachResolver = typeof resolveGhostWebviewAttach;
+
+/**
+ * 在 will-attach-webview 阶段从 `params.src` 提取并剥离内部单活许可 token,再计算槽位作用域:
+ * 剥离发生在 authorizeGhostWebviewAttach 与 guest.loadURL(params.src) 之前,guest 不可见该 token;
+ * 未申请许可的豁免视图(如 mainView.multiple: true 或设置页)不带 token,返回 `slotToken: undefined`。
+ */
+export function extractGhostPanelSlotAttachMeta(params: Record<string, string>): {
+  scope: string | undefined;
+  slotToken: string | undefined;
+} {
+  if (typeof params.src !== 'string') {
+    return { scope: undefined, slotToken: undefined };
+  }
+  const { cleanUrl, token } = stripGhostPanelSlotTokenFromUrl(params.src);
+  if (cleanUrl !== params.src) {
+    params.src = cleanUrl;
+  }
+  return {
+    scope: ghostPanelSlotScopeFromUrl(params.src),
+    slotToken: token,
+  };
+}
 
 /**
  * 把 Renderer 的 ghost-only claim 换成 Main 已核准的 owner partition，并同步
@@ -366,12 +395,14 @@ export type RsbBrowserCommand =
   | 'reload'
   | 'close-tab'
   | 'right-tab-prev'
-  | 'right-tab-next';
+  | 'right-tab-next'
+  | 'app-shortcut';
 
 /** guest before-input-event 命中后的动作。 */
 export type RsbGuestShortcutAction =
   | { kind: 'focus-url-bar' }
-  | { kind: 'command'; command: RsbBrowserCommand };
+  | { kind: 'command'; command: Exclude<RsbBrowserCommand, 'app-shortcut'> }
+  | { kind: 'app-shortcut'; shortcutId: AppShortcutId };
 
 interface GuestKeyInput {
   code?: string;
@@ -388,13 +419,32 @@ const GUEST_KEY_ALIASES_BY_CODE: Partial<Record<string, readonly string[]>> = {
   PageUp: ['PageUp'],
   PageDown: ['PageDown'],
   Tab: ['Tab'],
+  Slash: ['/', '?'],
+  Backquote: ['`', '~'],
+  ArrowUp: ['ArrowUp'],
+  ArrowDown: ['ArrowDown'],
 };
+
+/** guest 内需转发给主窗口处理的高频应用级快捷键（零系统权限，避免焦点落在网页内失灵）。 */
+const GUEST_FORWARDED_APP_SHORTCUTS: ReadonlyArray<AppShortcutId> = [
+  'command-palette',
+  'command-palette-commands',
+  'toggle-sidebar',
+  'toggle-right-sidebar',
+  'open-terminal',
+  'archive-or-complete-task',
+  'focus-composer',
+  'shortcut-cheatsheet',
+  'session-prev',
+  'session-next',
+];
 
 /** 按键 → 动作的顺序表。数组顺序即匹配优先级: close-tab-or-window 必须排在
  *  浏览器动作之前 —— 它不可改绑, 而 browser-* 系列可改绑, 存量用户可能在本
  *  版本之前就把某个浏览器动作 override 到 Ctrl+W (load 归一化不清洗历史冲突,
  *  冲突只在新写入时校验)。撞键时保留键 (mod+W) 的关 tab 语义必须胜出, 否则
- *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。 */
+ *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。浏览器自身键排在应用级
+ *  转发键之前，保证网页内操作优先。 */
 const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   id: AppShortcutId;
   action: RsbGuestShortcutAction;
@@ -406,6 +456,10 @@ const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   { id: 'browser-back', action: { kind: 'command', command: 'go-back' } },
   { id: 'browser-forward', action: { kind: 'command', command: 'go-forward' } },
   { id: 'browser-reload', action: { kind: 'command', command: 'reload' } },
+  ...GUEST_FORWARDED_APP_SHORTCUTS.map((id) => ({
+    id,
+    action: { kind: 'app-shortcut' as const, shortcutId: id },
+  })),
 ];
 
 /**
@@ -836,10 +890,10 @@ export function installBrowserGuestHandlers(
   // ordinary webviews and adopted popup WebContents.
   guestContents.on('before-input-event', (event, input) => {
     if (!isGuestShortcutKeyDownType(input.type)) return;
-    const store = getAppShortcutStore();
-    const action = resolveGuestShortcutAction(input, (id) =>
-      store.getEffectiveCombos(id),
-    );
+    const voiceShortcut = voiceInputDataStore.getLoadedShortcut();
+    const voiceCombo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
+    const action = resolveGuestShortcutAction(input, (id) => bindings.get(id) ?? []);
     if (!action) return;
     event.preventDefault();
     let target: WebContents | null = null;
@@ -852,6 +906,8 @@ export function installBrowserGuestHandlers(
     if (target.isDestroyed()) return;
     if (action.kind === 'focus-url-bar') {
       target.send(RSB_BROWSER_FOCUS_URL_BAR_CHANNEL, null);
+    } else if (action.kind === 'app-shortcut') {
+      target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: 'app-shortcut', shortcutId: action.shortcutId });
     } else {
       target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: action.command });
     }
@@ -988,12 +1044,16 @@ export function installWebviewHardener(): void {
     // will 阶段的意识/captcha 判定带给 did 阶段(这两类 guest 走独立接线,
     // 不装浏览器的 popup 路由与快捷键转发)。
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
+    let pendingGhostScope: string | undefined;
+    let pendingGhostSlotToken: string | undefined;
     let pendingCaptchaAttach = false;
     let pendingRemoteSettings: ReturnType<typeof resolveRemoteSettingsAttach> = null;
     contents.on('will-attach-webview', (e, webPreferences, params) => {
       pendingCaptchaAttach = false;
       pendingRemoteSettings = null;
       pendingGhostAttach = null;
+      pendingGhostScope = undefined;
+      pendingGhostSlotToken = undefined;
       if (typeof params.partition === 'string' && params.partition.startsWith(REMOTE_PLUGIN_SETTINGS_PARTITION)) {
         const view = resolveRemoteSettingsAttach(contents, params.partition, params.src);
         if (!view) { e.preventDefault(); return; }
@@ -1010,6 +1070,7 @@ export function installWebviewHardener(): void {
       // 分区/地址/已装清单三对齐才放行并保留专属分区;验证失败直接拒附加
       // (绝不回落到浏览器分区,那会让 cindy-ghost:// 内容跑进错误 session)。
       if (typeof params.partition === 'string' && params.partition.startsWith(GHOST_PARTITION_PREFIX)) {
+        const extracted = extractGhostPanelSlotAttachMeta(params);
         const authorized = authorizeGhostWebviewAttach(
           webPreferences as unknown as Record<string, unknown>,
           params,
@@ -1017,9 +1078,13 @@ export function installWebviewHardener(): void {
         if (!authorized) {
           e.preventDefault();
           pendingGhostAttach = null;
+          pendingGhostScope = undefined;
+          pendingGhostSlotToken = undefined;
           return;
         }
         pendingGhostAttach = authorized;
+        pendingGhostScope = extracted.scope;
+        pendingGhostSlotToken = extracted.slotToken;
         return;
       }
       pendingGhostAttach = null;
@@ -1072,11 +1137,21 @@ export function installWebviewHardener(): void {
       }
       if (pendingGhostAttach) {
         const authorized = pendingGhostAttach;
+        const ghostScope = pendingGhostScope;
+        const ghostSlotToken = pendingGhostSlotToken;
         const ghostId = authorized.id;
         pendingGhostAttach = null;
+        pendingGhostScope = undefined;
+        pendingGhostSlotToken = undefined;
         // 崩溃豁免登记(lifecycle 的全局 render-process-gone 守卫据此放行,
         // 面板错误接管态负责用户侧收尾)。
         registerGhostWebContents(guestContents.id);
+        if (ghostSlotToken) {
+          attachGhostPanelGuestWebContents(authorized.instanceId, contents.id, guestContents, {
+            token: ghostSlotToken,
+            scope: ghostScope,
+          });
+        }
         attachGhostPageModelPicker(contents, guestContents, authorized.instanceId,
           () => authorized.isCurrent());
         installNativeTrackpad(contents, guestContents, () => {

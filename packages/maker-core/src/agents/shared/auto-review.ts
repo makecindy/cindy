@@ -98,7 +98,7 @@ export type ReviewableAction =
       /** 远端路径不属于控制端文件系统；无法取得执行端 realpath 时写目标不做静态免审。 */
       destructivePathResolution?: 'host' | 'unavailable';
     }
-  | { kind: 'network'; target?: string; operation?: string }
+  | { kind: 'network'; target?: string; operation?: string; request?: string }
   | { kind: 'other'; description?: string; requireConsent?: boolean };
 
 /**

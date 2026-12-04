@@ -2,7 +2,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import { BUNDLED_CATALOG, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
 import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
 /**
  * AddProviderWizard —— 「添加供应商」三步向导(2026-07 模型供应商重构)。
@@ -20,14 +20,16 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { Check, Info, Search } from 'lucide-react';
+import { Check, Info } from 'lucide-react';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -58,6 +60,10 @@ import { SubscriptionSignInChoices, type SubscriptionSignInTarget } from './Subs
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { OfficialModelPlugin } from '../../../shared/pluginMarket';
 import { OfficialModelPluginStep } from './OfficialModelPluginStep';
+import {
+  GOOGLE_GEMINI_SUBSCRIPTION_NAME,
+  GoogleGeminiSubscriptionStep,
+} from './GoogleGeminiSubscriptionStep';
 import { useOfficialModelPlugins } from './useOfficialModelPlugins';
 import { cardIcon, ProviderRow } from './ProviderRow';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
@@ -66,9 +72,17 @@ import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { SettingsTextInput } from './SettingsTextInput';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
+import { hasGlmFlashDiscovery, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { SpeechModelChoices } from './SpeechModelChoices';
-import { isRealtimeModel } from '../../../shared/speechProviderSetup';
-import { isSpeechModel, SPEECH_API_PRESETS, speechReferenceModels, speechSetupTarget, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import {
+  isRealtimeModel,
+  isSpeechModel,
+  realtimeReferenceModels,
+  SPEECH_API_PRESETS,
+  speechReferenceModels,
+  speechSetupTarget,
+  withSpeechApiPresets,
+} from '../../../shared/speechProviderSetup';
 
 import {
   isOpenRouterModelsUrl,
@@ -102,6 +116,8 @@ interface AddProviderWizardProps {
   providers: ProviderView[];
   entry?: WizardEntry;
   showOfficialModelPlugins?: boolean;
+  /** Jump to the Plugins tab when an existing Antigravity install requires manual recovery. */
+  onOpenPluginPage?: (ghostInstanceId?: string) => void;
   /** 连接失败已在向导内提示；父级只恢复草稿，不再提示目录目标失效。 */
   onEntryUnavailable?: (reason?: 'target-unavailable' | 'connection-failed') => void;
   /** 「自定义端点」卡片 → 关闭向导并打开完整表单。 */
@@ -116,7 +132,12 @@ type Selection =
   | { kind: 'preset'; preset: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
-  | { kind: 'ollama-onboarding' };
+  | { kind: 'ollama-onboarding' }
+  | {
+      kind: 'google-gemini-subscription';
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      knownPlugin?: OfficialModelPlugin;
+    };
 
 type PresetBaseUrls = Partial<Record<AgentKind, string>>;
 
@@ -320,6 +341,7 @@ export function AddProviderWizard({
   entry,
   onEntryUnavailable,
   showOfficialModelPlugins,
+  onOpenPluginPage,
   onOpenCustomForm: openCustomForm,
   onClose: notifyClosed,
   onDone: notifyDone,
@@ -350,11 +372,16 @@ export function AddProviderWizard({
   }, [entry]);
   const [pluginStep, setPluginStep] = useState<{ item: OfficialModelPlugin; owner: ReturnType<typeof getDataOwnerGeneration> }>();
   const [query, setQuery] = useState('');
+  const supportsGoogleGeminiSubscription = Boolean(showOfficialModelPlugins && !setupSource);
+  const directGoogleGeminiEntry = entry?.kind === 'google-gemini-subscription' && supportsGoogleGeminiSubscription;
   // entry(左栏检测建议 / 引导卡直达):目录里找得到该渠道才直达授权步,否则回落目录页。
   const entryProvider =
     entry?.kind === 'builtin' ? providers.find((x) => x.id === entry.providerId) : undefined;
   const [sel, setSel] = useState<Selection | null>(() => {
     if (detected) return { kind: 'preset', preset: detected.preset };
+    if (directGoogleGeminiEntry) {
+      return { kind: 'google-gemini-subscription', owner: getDataOwnerGeneration() };
+    }
     if (!entryProvider) return null;
     return entryProvider.auth?.method === 'apiKey'
       ? { kind: 'builtinApiKey', provider: entryProvider }
@@ -389,7 +416,7 @@ export function AddProviderWizard({
     browserLoginRef: accountLoginRef,
   });
   // Step 3 拉取态
-  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected ? 2 : 1);
+  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
   const [fetchState, setFetchState] = useState<
     | { status: 'idle' }
     | { status: 'fetching' }
@@ -426,6 +453,7 @@ export function AddProviderWizard({
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
+        realtimeReference?: boolean;
         agents: AgentKind[];
         /** 列模型端点上报的上下文窗口,**按 agent 分槽**(同一 id 双端可不同,如
          *  cc=1M / codex=272K);完成创建时按所属 runtime 取值,作为供应商事实单独保存。 */
@@ -529,8 +557,19 @@ export function AddProviderWizard({
   const q = query.trim().toLowerCase();
   const activePluginStep = pluginStep && isDataOwnerGenerationCurrent(pluginStep.owner) ? pluginStep : undefined;
   const officialPlugins = useOfficialModelPlugins(step === 1 && !activePluginStep && !!showOfficialModelPlugins, i18n.language);
-  const matchingPlugins = officialPlugins.items.filter(item =>
-    !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q)));
+  const knownAntigravityPlugin = useMemo(
+    () => officialPlugins.items.find(item => isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)),
+    [officialPlugins.items],
+  );
+  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} antigravity agy ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
+  const showGoogleGeminiSubscription = supportsGoogleGeminiSubscription
+    && (!q || q.split(/\s+/).every(token => googleGeminiSearchHaystack.includes(token)));
+  const matchingPlugins = officialPlugins.items.filter(item => {
+    if (supportsGoogleGeminiSubscription && (isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name))) {
+      return false;
+    }
+    return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
+  });
   const filteredOauth = q
     ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
     : oauthChoices;
@@ -639,6 +678,22 @@ export function AddProviderWizard({
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
+  const pickGoogleGeminiSubscription = useCallback(() => {
+    if (savingRef.current) return;
+    consumePresetEntry();
+    const draft = oauthDraftRef.current;
+    oauthDraftRef.current = null;
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
+    fetchSeqRef.current += 1;
+    setManualModelIds({});
+    setSel({
+      kind: 'google-gemini-subscription',
+      owner: getDataOwnerGeneration(),
+      knownPlugin: knownAntigravityPlugin,
+    });
+    setApiKey('');
+    setStep(2);
+  }, [consumePresetEntry, knownAntigravityPlugin]);
   const pickBuiltinApiKey = useCallback((provider: ProviderView) => {
     if (savingRef.current) return;
     consumePresetEntry();
@@ -752,7 +807,8 @@ export function AddProviderWizard({
 
   useEffect(() => {
     if (entry?.kind === 'builtin' && !providers.some(p => p.id === entry.providerId)) onEntryUnavailable?.();
-  }, [entry, providers, onEntryUnavailable]);
+    if (entry?.kind === 'google-gemini-subscription' && !supportsGoogleGeminiSubscription) onEntryUnavailable?.();
+  }, [entry, providers, supportsGoogleGeminiSubscription, onEntryUnavailable]);
 
   const llamaCppEntryConsumed = useRef(false);
   useEffect(() => {
@@ -1063,10 +1119,19 @@ export function AddProviderWizard({
       if (entry?.kind === 'preset' && entry.speechOnly) {
         for (const value of initial.values()) value.checked = false;
       }
-      for (const model of speechReferenceModels(presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls))) {
+      const targetBaseUrl = presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls);
+      for (const model of speechReferenceModels(targetBaseUrl)) {
         if (initial.has(model.id)) continue;
         initial.set(model.id, { name: model.name, checked: model.defaultEnabled !== false,
           recommended: model.defaultEnabled !== false, agents: [speechTarget.agent], speechReference: true });
+      }
+      // Surface known official conversational realtime models (e.g. OpenAI gpt-realtime-2/mini,
+      // Bailian qwen-audio-3.1-realtime) for 1-click opt-in when live discovery does not return
+      // realtime models; superseded whenever the endpoint returns live realtime models.
+      for (const model of realtimeReferenceModels(targetBaseUrl)) {
+        if (initial.has(model.id)) continue;
+        initial.set(model.id, { name: model.name, checked: false,
+          recommended: false, agents: [speechTarget.agent], realtimeReference: true });
       }
     }
     if (detected) {
@@ -1116,6 +1181,7 @@ export function AddProviderWizard({
         })
         .map(([modelsUrl]) => modelsUrl),
     );
+    const glmRefreshBatch = preset.id === 'zhipu-glm-cn' ? crypto.randomUUID() : undefined;
     const sharedProtocolUrls = new Set([...discoveryAgentsByUrl.entries()]
       .filter(([, owners]) => new Set(owners.map(agent => presetCandidateRoute(preset, agent).wireProtocol)).size > 1)
       .map(([url]) => url));
@@ -1126,7 +1192,7 @@ export function AddProviderWizard({
         if (!rt) {
           return [];
         }
-        const runtimeBaseUrl = presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
+        const runtimeBaseUrl = preset.id === 'sub2api' ? rt.baseUrl : presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
         const sources: {
           baseUrl: string;
           modelsUrl: string | null;
@@ -1156,10 +1222,13 @@ export function AddProviderWizard({
             const openHubsInventory = preset.id === 'openhubs' && !source.route
               && /^https:\/\/openhubs\.zhidemai\.com(?:\/v1)?\/?$/.test(source.baseUrl)
               && !!source.modelsUrl && isOpenHubsModelsUrl(source.modelsUrl);
-            const reuseDetection = detected?.catalog?.ok && agent === detected.agent
+            const glmProbe = !source.route && isGlmPresetRoute(source.baseUrl, preset.id);
+            const reuseDetection = !glmProbe && detected?.catalog?.ok && agent === detected.agent
               && apiKey === detected.apiKey && source.baseUrl === detected.preset.runtimes[agent]?.baseUrl
-              && !source.route && !source.modelsUrl?.includes('client_version=');
+              && !source.route && preset.id !== 'sub2api' && !source.modelsUrl?.includes('client_version=');
             const r = reuseDetection ? detected!.catalog! : await api.fetchProviderModels({
+              ...(glmProbe ? { catalogPresetId: preset.id, refreshBatch: glmRefreshBatch }
+                : preset.id === 'zhipu-coding-plan-cn' || preset.id === 'sub2api' ? { catalogPresetId: preset.id } : {}),
               ...(detected ? { redirect: 'error' as const } : {}),
               agent,
               baseUrl: source.baseUrl,
@@ -1227,7 +1296,8 @@ export function AddProviderWizard({
         const hasInterfaceProfiles = presetRouteHasInterfaceProfiles(preset, modelRegistry, runtimeRoute);
         for (const m of models) {
           const existing = next.get(m.id);
-          const candidate = presetModelCandidate(preset, agent, m, modelRegistry,
+          const candidate: ProviderRuntimeModelConfig | undefined = isGlmPresetRoute(runtimeRoute.baseUrl, preset.id) && hasGlmFlashDiscovery(m)
+            ? { id: m.id, name: m.name } : presetModelCandidate(preset, agent, m, modelRegistry,
             runtimeRoute,
             route, preservePresetOwnership || (!!hasInterfaceProfiles && !!modelsUrl && sharedProtocolUrls.has(modelsUrl)));
           if (!candidate && !existing?.agents.includes(agent)) continue;
@@ -1259,7 +1329,7 @@ export function AddProviderWizard({
               m.discoveredSource || m.discoverySnapshotId || m.opaqueModelId ||
               existing.discoveredSources?.[agent] || existing.discoverySnapshotIds?.[agent] ||
               m.discoveredCost || existing.discoveredCosts?.[agent] ||
-              m.discoveredMetadata || existing.speechReference
+              m.discoveredMetadata || existing.speechReference || existing.realtimeReference
             ) {
               const nextDiscoveredCosts = { ...existing.discoveredCosts };
               if (m.discoveredCost) nextDiscoveredCosts[agent] = m.discoveredCost;
@@ -1268,8 +1338,10 @@ export function AddProviderWizard({
               next.set(m.id, {
                 ...existing,
                 speechReference: false,
-                // An explicit non-speech response revokes an offline TTS suggestion.
-                ...(existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech'
+                realtimeReference: false,
+                // An explicit non-speech / non-realtime response revokes an offline suggestion.
+                ...((existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech') ||
+                (existing.realtimeReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'realtime')
                   ? { checked: false, recommended: false } : {}),
                 name: m.name,
                 discoveredSources: { ...existing.discoveredSources, [agent]: m.discoveredSource },
@@ -1317,6 +1389,16 @@ export function AddProviderWizard({
               ...(candidate?.interfaceId ? { interfaceIds: { [agent]: candidate.interfaceId } } : {}),
             });
           }
+        }
+      }
+      // When live discovery returns any realtime model(s), those confirmed IDs supersede
+      // offline realtimeReference suggestions (PR #6768/#6660: show only supported IDs).
+      const hasLiveRealtime = results.some(
+        (result) => result.ok && result.models.some((m) => isRealtimeModel(m, modelRegistry)),
+      );
+      if (hasLiveRealtime) {
+        for (const [id, entry] of next) {
+          if (entry.realtimeReference) next.delete(id);
         }
       }
       return next;
@@ -1403,7 +1485,7 @@ export function AddProviderWizard({
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
     const selected = [...picks.entries()]
-      .filter(([, value]) => !value.speechReference || value.checked)
+      .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
@@ -1570,10 +1652,38 @@ export function AddProviderWizard({
   const speechPicks = [...picks.entries()].filter(([id, value]) => value.manualSpeech || value.agents.some(agent =>
     isSpeechModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent], mode: sel?.kind === 'preset' ? sel.preset.runtimes[agent]?.models.find(model => model.id === id)?.mode : undefined })));
   const speechIds = new Set(speechPicks.map(([id]) => id));
-  const realtimePicks = [...picks.entries()].filter(([id, value]) => value.realtime || value.agents.some(agent =>
-    isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
+  const glmPreset = sel?.kind === 'preset' && sel.preset.id === 'zhipu-glm-cn';
+  const realtimePicks = [...picks.entries()].filter(([id, value]) => glmPreset
+    ? value.agents.some(agent => hasGlmFlashDiscovery({ id, name: value.name, discoveredMetadata: value.discoveredMetadata?.[agent] }))
+    : value.realtime || value.agents.some(agent =>
+      isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
+  // Derived from the execution endpoint. Never write this fallback to discoveredMetadata.
+  const specializedDefaults = (id: string, agent: AgentKind) => sel?.kind === 'preset'
+    ? openAiSpecializedModelDefaults(id, detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl
+      ?? picks.get(id)?.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls))
+    : undefined;
+  const pickSections = [
+    { mode: 'audio_transcription', heading: 'newChat.modelSelector.category.stt', rows: [] as typeof generalPicks },
+    { mode: 'realtime', heading: 'newChat.modelSelector.category.realtime', rows: [] as typeof generalPicks },
+    { mode: undefined, heading: 'settings.providers.speechSetup.otherModels', rows: [] as typeof generalPicks },
+  ];
+  for (const pick of generalPicks) {
+    const value = pick[1];
+    const section = pickSections.find(({ mode }) => mode && value.agents.some(agent =>
+      (value.discoveredMetadata?.[agent]?.mode ?? specializedDefaults(pick[0], agent)?.mode) === mode));
+    (section ?? pickSections[2]!).rows.push(pick);
+  }
+  const visibleSections = pickSections.filter(section => section.rows.length > 0);
+  const setAllGeneralPicks = (rows: typeof generalPicks, checked: boolean) => setPicks(previous => {
+    const next = new Map(previous);
+    for (const [id] of rows) {
+      const value = next.get(id);
+      if (value && value.checked !== checked) next.set(id, { ...value, checked });
+    }
+    return next;
+  });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
     if (value) next.set(id, { ...value, checked: !value.checked });
@@ -1630,7 +1740,9 @@ export function AddProviderWizard({
                       ? presetDisplayName(sel.preset, i18n.language)
                       : sel.kind === 'ollama-onboarding'
                         ? t('settings.providers.local.title')
-                        : sel.provider.name,
+                        : sel.kind === 'google-gemini-subscription'
+                          ? GOOGLE_GEMINI_SUBSCRIPTION_NAME
+                          : sel.provider.name,
                 })
               : t('settings.providers.wizard.title');
 
@@ -1657,7 +1769,7 @@ export function AddProviderWizard({
       >
         {activePluginStep ? (
           <OfficialModelPluginStep item={activePluginStep.item} owner={activePluginStep.owner}
-            onBack={() => setPluginStep(undefined)} onDone={() => onDone()} />
+            onBack={() => setPluginStep(undefined)} onDone={(providerId) => onDone(providerId)} />
         ) : <>
         {/* 头部:标题居左 + 步骤指示居右,同一行(2026-07 定稿原型形态)。 */}
         <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-4">
@@ -1735,21 +1847,12 @@ export function AddProviderWizard({
             <>
               {/* Keep the input's outer focus ring inside the clipped body. */}
               <div className="px-4 pb-3 pt-1">
-                <div className="relative">
-                  <SettingsTextInput
-                    surface="ivory"
-                    value={query}
-                    onChange={setQuery}
-                    ariaLabel={t('settings.providers.wizard.searchPlaceholder')}
-                    placeholder={t('settings.providers.wizard.searchPlaceholder')}
-                    inputClassName="pl-9"
-                  />
-                  <Search
-                    size={14}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]"
-                  />
-                </div>
+                <SearchInput
+                  value={query}
+                  onChange={setQuery}
+                  ariaLabel={t('settings.providers.wizard.searchPlaceholder')}
+                  placeholder={t('settings.providers.wizard.searchPlaceholder')}
+                />
               </div>
 
               {/* 目录:单列列表(2026-07 定稿,替代三列卡片宫格),唯一的滚动区。 */}
@@ -1817,7 +1920,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
-                {listedOauth.length > 0 && (
+                {(listedOauth.length > 0 || showGoogleGeminiSubscription) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.groupSubscription')}</GroupLabel>
                     {listedOauth.map((p) => (
@@ -1829,6 +1932,15 @@ export function AddProviderWizard({
                         onClick={() => pickOauth(p)}
                       />
                     ))}
+                    {showGoogleGeminiSubscription && (
+                      <ProviderRow
+                        key="google-gemini-subscription"
+                        icon={cardIcon({ providerId: GEMINI_API_PRESET_ID, name: GOOGLE_GEMINI_SUBSCRIPTION_NAME })}
+                        name={GOOGLE_GEMINI_SUBSCRIPTION_NAME}
+                        meta={t('settings.providers.wizard.metaOAuth')}
+                        onClick={pickGoogleGeminiSubscription}
+                      />
+                    )}
                   </>
                 )}
 
@@ -1885,7 +1997,7 @@ export function AddProviderWizard({
                     })}
                   </>
                 )}
-                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore) && (
+                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore || officialPlugins.loading) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.officialModelPlugins')}</GroupLabel>
                     {matchingPlugins.map(item => (
@@ -1901,6 +2013,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
+                {officialPlugins.loading && <p role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t('settings.providers.wizard.pluginLoading')}</p>}
                 {officialPlugins.hasMore && (
                   <Button variant="secondary" data-settings-search-action="Load the next page of official model plugins" onClick={officialPlugins.loadMore}>
                     {t('settings.ghosts.contribution.loadMore')}
@@ -1950,6 +2063,22 @@ export function AddProviderWizard({
               </span>
               <LocalOllamaInstall canInstall={ollamaCanInstall} onReady={() => connectOllama()} />
             </div>
+          )}
+          {step === 2 && sel?.kind === 'google-gemini-subscription' && (
+            <GoogleGeminiSubscriptionStep
+              owner={sel.owner}
+              knownPlugin={sel.knownPlugin}
+              onUseApiKey={
+                presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
+                  ? () => {
+                      const geminiPreset = presets.find((preset) => preset.id === GEMINI_API_PRESET_ID);
+                      if (geminiPreset) pickPreset(geminiPreset, true);
+                    }
+                  : undefined
+              }
+              onOpenPluginPage={onOpenPluginPage}
+              onDone={(providerId) => onDone(providerId)}
+            />
           )}
           {step === 2 && sel?.kind === 'oauth' && (
             <div className="flex flex-col gap-4">
@@ -2223,51 +2352,58 @@ export function AddProviderWizard({
                     }} />}
                   {(speechTarget?.service === 'openai' || speechTarget?.service === 'bailian' || realtimePicks.length > 0) && <SpeechModelChoices
                     mode="realtime"
-                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, manual: value.realtime }))}
+                    sessionConfirmed={glmPreset}
+                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, reference: value.realtimeReference, manual: value.realtime }))}
                     onToggle={togglePick}
-                    onAdd={id => {
+                    onAdd={glmPreset ? undefined : id => {
                       const agent = speechTarget?.agent ?? realtimePicks[0]?.[1].agents[0];
                       if (!agent) return;
                       setPicks(previous => {
                         if (previous.has(id) && !realtimeIds.has(id)) return previous;
                         const next = new Map(previous), old = next.get(id);
                         next.set(id, { ...old, name: old?.name ?? id, checked: true, recommended: false,
-                          agents: old?.agents ?? [agent], realtime: true });
+                          agents: old?.agents ?? [agent], realtimeReference: false, realtime: true });
                         return next;
                       });
                     }} />}
-                  {(speechPicks.length > 0 || realtimePicks.length > 0) && generalPicks.length > 0 && <p className="text-13 font-medium text-[var(--text-primary)]">{t('settings.providers.speechSetup.otherModels')}</p>}
-                  {generalPicks.length > 0 && (
+                  {visibleSections.map(({ mode, heading, rows }) => (
+                    <Fragment key={heading}>
+                      {(mode || visibleSections.length > 1 || speechPicks.length > 0 || realtimePicks.length > 0) && (
+                        <p className="text-13 font-medium text-[var(--text-primary)]">{t(heading)}</p>
+                      )}
                     <div
                       className="flex flex-col overflow-hidden rounded-xl border"
                       style={{ borderColor: 'var(--border-default)' }}
                     >
-                      {generalPicks.map(([id, v], i) => (
+                      <div className="flex items-center gap-3 px-3.5 py-2.5">
+                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, true)}>
+                          {t('settings.providers.custom.fetch.selectAll')}
+                        </Button>
+                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, false)}>
+                          {t('settings.providers.custom.fetch.clearAll')}
+                        </Button>
+                      </div>
+                      {rows.map(([id, v]) => (
                         <label
                           key={id}
-                          className={cn(
-                            'flex cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-                            i > 0 && 'border-t',
-                          )}
+                          className="flex cursor-pointer items-center gap-2.5 border-t px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
                           style={{ borderColor: 'var(--border-default)' }}
                         >
                           <Checkbox
                             data-settings-search-action="Choose whether this discovered model is added to the new provider"
                             checked={v.checked}
-                            onChange={() =>
-                              setPicks((prev) => {
-                                const next = new Map(prev);
-                                const cur = next.get(id);
-                                if (cur) next.set(id, { ...cur, checked: !cur.checked });
-                                return next;
-                              })
-                            }
+                            onChange={() => togglePick(id)}
                           />
                           <span
                             className="min-w-0 flex-1 truncate text-13"
                             style={{ color: 'var(--settings-section-title)' }}
                           >
                             {v.name}
+                            {v.agents.every(agent => specializedDefaults(id, agent)?.mode === 'web_search') && (
+                              <span className="block whitespace-normal text-12 text-[var(--text-secondary)]">
+                                {t('settings.providers.models.advanced.searchModelUnavailable')}
+                              </span>
+                            )}
                           </span>
                           {/* 双 runtime 预设里单端归属的模型,标注能力事实(与管理页同措辞)。 */}
                           {presetAgents.length > 1 && v.agents.length === 1 && (
@@ -2284,20 +2420,15 @@ export function AddProviderWizard({
                             </span>
                           )}
                           {v.recommended && (
-                            <span
-                              className="flex h-[18px] shrink-0 items-center rounded-full px-2 text-11 font-medium"
-                              style={{
-                                backgroundColor: 'var(--surface-chip)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
+                            <Badge>
                               {t('settings.providers.wizard.recommended')}
-                            </span>
+                            </Badge>
                           )}
                         </label>
                       ))}
                     </div>
-                  )}
+                    </Fragment>
+                  ))}
                   {showManualModelFallback && (
                     <div
                       className="flex flex-col gap-3 rounded-xl border p-3.5"

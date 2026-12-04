@@ -18,6 +18,8 @@
 
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PiPackageCommandRuntimeStatus } from '@/../shared/piPackages';
 import { isCindyBuiltInSkillMetadata } from '@/../shared/cindyBuiltInSkills';
 import type { BuiltInSkillDraftIntent } from './composerDraftStore';
@@ -375,6 +377,22 @@ export function pluginSkillSetupName(command: UnifiedCommand): string | undefine
   return pluginSkillSetupCommands.get(command);
 }
 
+export interface SlashCommandBuddy {
+  id: string;
+  name: string;
+}
+
+/** The host uses the sanitized folder name for the native buddy Skill namespace. */
+export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBuddy): string | undefined {
+  if (!buddy || command.kind !== 'agent-skill' || command.source !== 'skill') return undefined;
+  const folder = teammateFolderName(buddy.id);
+  const prefix = `cindy-bot-${folder}:`;
+  if (!folder || !command.name.startsWith(prefix) || command.name.length === prefix.length) return undefined;
+  const skillName = command.name.slice(prefix.length);
+  const buddyName = buddy.name.trim();
+  return buddyName ? `${buddyName}:${skillName}` : skillName;
+}
+
 /**
  * 包含过滤(case-insensitive); 精确匹配优先,其次是前缀匹配,最后是普通包含匹配。
  *
@@ -385,6 +403,7 @@ export function filterSlashCommands(
   commands: UnifiedCommand[],
   query: string,
   limit = 25,
+  buddy?: SlashCommandBuddy,
 ): UnifiedCommand[] {
   const q = query.trim().toLowerCase();
   const rankOf = (text: string): number => {
@@ -400,6 +419,8 @@ export function filterSlashCommands(
         ranks.push(rankOf(command.runtimeCommandName));
       }
       if (command.kind === 'desktop' && command.label) ranks.push(rankOf(command.label));
+      const buddyLabel = buddySkillLabel(command, buddy);
+      if (buddyLabel) ranks.push(rankOf(buddyLabel));
       const matched = ranks.filter((r) => r >= 0);
       const rank = q ? (matched.length > 0 ? Math.min(...matched) : -1) : 0;
       const officialPriority = isCindyOfficialSlashCommand(command) ? 0 : 1;
@@ -416,11 +437,15 @@ export function filterSlashCommands(
 }
 
 type SkillListResult = { success: boolean; skills?: unknown[] };
-const pendingSkillLists = new WeakMap<object, Map<string, Promise<SkillListResult>>>();
+interface PendingSkillList {
+  result: Promise<SkillListResult>;
+  queued: boolean;
+}
+const pendingSkillLists = new WeakMap<object, Map<string, PendingSkillList>>();
 
 /** Share only outstanding reads; edits and activation changes remain live. */
 function loadPendingSkills(
-  key: string | null,
+  key: string,
   forceReload: boolean,
   load: () => Promise<SkillListResult>,
 ): Promise<SkillListResult> {
@@ -430,16 +455,23 @@ function loadPendingSkills(
     pending = new Map();
     pendingSkillLists.set(owner, pending);
   }
-  if (key !== null && !forceReload) {
-    const existing = pending.get(key);
-    if (existing) return existing;
-  }
-  const request = load().catch(() => ({ success: false })).finally(() => {
-    // An older request must not evict an in-flight forced refresh.
-    if (key !== null && pending.get(key) === request) pending.delete(key);
-  });
-  if (key !== null) pending.set(key, request);
-  return request;
+  const existing = pending.get(key);
+  if (existing && (!forceReload || existing.queued)) return existing.result;
+  const generation = getDataOwnerGeneration();
+  const start = () => {
+    flight.queued = false;
+    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false });
+  };
+  // Changes during a read need one fresh scan. Further notifications can join
+  // that scan until it starts, including when the preceding read fails.
+  const flight: PendingSkillList = {
+    queued: !!existing,
+    result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false })).finally(() => {
+      if (pending.get(key) === flight) pending.delete(key);
+    }),
+  };
+  pending.set(key, flight);
+  return flight.result;
 }
 
 /**
@@ -521,7 +553,7 @@ export async function loadAllCommands(
   };
   const skillP: Promise<SkillListResult> = shouldLoadSkills
     ? loadPendingSkills(
-        opts?.sessionId ? JSON.stringify([skillAgentKind, deviceId || null, workingDir || null, opts.sessionId]) : null,
+        JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
         opts?.forceReload === true,
         () => deviceId
           ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-skills', [

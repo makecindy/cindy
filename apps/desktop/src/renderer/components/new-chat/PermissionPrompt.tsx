@@ -21,8 +21,10 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
+import { Kbd } from '@/components/ui/kbd';
 import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
@@ -35,6 +37,8 @@ import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallCon
 interface PermissionPromptProps {
   permission: PendingPermission;
   companion?: BotChatIdentity | null;
+  /** Only the task owning hardware actions may consume window-level shortcuts. */
+  keyboardShortcutsEnabled?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
 }
 
@@ -78,8 +82,17 @@ const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input
 // Component
 // ---------------------------------------------------------------------------
 
-export function PermissionPrompt({ permission, onRespond, companion }: PermissionPromptProps) {
+export function PermissionPrompt({
+  permission,
+  onRespond,
+  companion,
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+}: PermissionPromptProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
   const { toolName, input, description, suggestions, autoReviewUnavailable,
     autoReviewReason, submitting, submissionFailed } = permission;
@@ -158,6 +171,9 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
   // ── Keyboard shortcuts ──
 
   useEffect(() => {
+    // Split panes stay mounted together. Inactive cards retain their native
+    // button actions, but must never consume a key intended for the active task.
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       // 按键已有归属时不替用户做授权决定：输入法组字、正在打字、刚被菜单处理的 Esc、
       // 焦点在「拒绝」等按钮上的回车（交给按钮本身激活）都让位。
@@ -180,7 +196,7 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleAllowOnce, handleAlwaysAllow, handleDeny, isPluginInstallConsent]);
+  }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny, isPluginInstallConsent]);
 
   // ── Render ──
 
@@ -274,9 +290,9 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
           className={secondaryActionClass}
         >
           <span>{t(isMcpUrl ? 'newChat.permissionPrompt.mcpCancel' : isMediaDownload ? 'newChat.mediaDownload.defer' : 'agentIsland.native.deny')}</span>
-          <kbd className="rounded-[4px] border border-[var(--chat-input-border)] bg-[var(--perm-code-bg)] px-1.5 py-px text-11 font-normal text-[var(--status-bar-meta)]">
+          <Kbd>
             Esc
-          </kbd>
+          </Kbd>
         </Button>
 
         {canAlwaysAllowForSession && (
@@ -307,12 +323,12 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
                   ? t('newChat.permissionPrompt.alwaysAllowScoped', { scope: allowScope })
                   : t('agentIsland.native.alwaysAllowForSession')}
               </span>
-              <kbd className="shrink-0 rounded-[4px] border border-[var(--chat-input-border)] bg-[var(--perm-code-bg)] px-1.5 py-px text-11 font-normal text-[var(--status-bar-meta)]">
+              <Kbd className="shrink-0">
                 Ctrl
-              </kbd>
-              <kbd className="-ml-1 shrink-0 rounded-[4px] border border-[var(--chat-input-border)] bg-[var(--perm-code-bg)] px-1.5 py-px text-11 font-normal text-[var(--status-bar-meta)]">
+              </Kbd>
+              <Kbd className="-ml-1 shrink-0">
                 Enter
-              </kbd>
+              </Kbd>
             </Button>
           </Tip>
         )}
@@ -328,9 +344,9 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
           className={allowActionClass}
         >
           <span>{t(isFirstInstall ? 'settings.ghosts.installConsent.confirmInstall' : showInstallSummary ? 'settings.ghosts.contribution.viewDetails' : isMcpUrl ? 'newChat.permissionPrompt.mcpComplete' : isMediaDownload ? 'newChat.mediaDownload.allow' : 'agentIsland.native.allowOnce')}</span>
-          <kbd className="rounded-[4px] border border-[var(--perm-allow-kbd-border)] bg-[var(--perm-allow-kbd-bg)] px-1.5 py-px text-11 font-normal text-[var(--perm-allow-btn-text)] opacity-70">
+          <Kbd tone="onSolid">
             Enter
-          </kbd>
+          </Kbd>
         </Button>
       </div>
     </div>

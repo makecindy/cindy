@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { gzip } from 'pako';
 import type { AsrEvent } from '@cindy/voice-input-core';
@@ -109,7 +109,7 @@ function credential(): StoredMobileVoiceCredential {
   };
 }
 
-async function startedProvider(flushTimeoutMs = 60_000): Promise<{
+async function startedProvider(flushTimeoutMs?: number): Promise<{
   provider: MobileVolcengineSaucAsrProvider;
   socket: FakeSocket;
   events: AsrEvent[];
@@ -119,7 +119,7 @@ async function startedProvider(flushTimeoutMs = 60_000): Promise<{
   const provider = new MobileVolcengineSaucAsrProvider({
     credential: credential(),
     websocketFactory: FakeSocket as never,
-    flushTimeoutMs,
+    ...(flushTimeoutMs !== undefined ? { flushTimeoutMs } : {}),
     connectionProvider: async () => ({
       websocketUrl: 'wss://voice.example.test/sauc',
       authorizationToken: 'ticket',
@@ -361,5 +361,101 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       responsePacket('今天开会。', [{ text: '今天开会。', definite: true, end_time: 900 }]),
     );
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '你好。今天开会。' });
+  });
+
+  it('extends the default flush timeout after replaying a long recording and caps extreme replays', async () => {
+    vi.useFakeTimers();
+    try {
+      // 19s unconfirmed audio -> 4000 + ceil(19000/3) = 10334ms flush budget.
+      const { provider, events } = await startedProvider();
+      for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
+
+      const recovering = provider.recover();
+      await Promise.resolve();
+      const retrySocket = FakeSocket.instances[1];
+      retrySocket.open();
+      await recovering;
+
+      let settled = false;
+      const flushing = provider.flushAudio().then(() => {
+        settled = true;
+      });
+      // Must NOT time out at the unrecovered 4000ms ceiling while upstream is still decoding 19s.
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(settled).toBe(false);
+
+      retrySocket.receive(
+        responsePacket('长语音恢复成功。', [{ text: '长语音恢复成功。', definite: true, end_time: 18_800 }], true),
+      );
+      await flushing;
+      expect(settled).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: 'stable', text: '长语音恢复成功。' });
+
+      // Very long replay (60s) must still time out cleanly at the 15s cap instead of hanging.
+      const longRun = await startedProvider();
+      for (let i = 0; i < 60; i++) longRun.provider.appendAudio(pcm(1000, 3000));
+      const longRecover = longRun.provider.recover();
+      await Promise.resolve();
+      FakeSocket.instances[1].open();
+      await longRecover;
+
+      let cappedSettled = false;
+      const cappedFlush = longRun.provider.flushAudio().then(() => {
+        cappedSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(cappedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      await cappedFlush;
+      expect(cappedSettled).toBe(true);
+
+      // Explicit caller flushTimeoutMs override must be respected verbatim even after replay.
+      const explicitRun = await startedProvider(100);
+      for (let i = 0; i < 19; i++) explicitRun.provider.appendAudio(pcm(1000, 3000));
+      const explicitRecover = explicitRun.provider.recover();
+      await Promise.resolve();
+      FakeSocket.instances[1].open();
+      await explicitRecover;
+
+      let explicitSettled = false;
+      const explicitFlush = explicitRun.provider.flushAudio().then(() => {
+        explicitSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(120);
+      await explicitFlush;
+      expect(explicitSettled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the replay wait after only the first sentence is confirmed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { provider } = await startedProvider();
+      for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
+      const recovering = provider.recover();
+      await Promise.resolve();
+      const retrySocket = FakeSocket.instances[1];
+      retrySocket.open();
+      await recovering;
+      retrySocket.receive(responsePacket('你好。今天开会', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会', definite: false },
+      ]));
+
+      let settled = false;
+      const flushing = provider.flushAudio().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(settled).toBe(false);
+      retrySocket.receive(responsePacket('你好。今天开会。', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会。', definite: true, end_time: 18_800 },
+      ], true));
+      await flushing;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

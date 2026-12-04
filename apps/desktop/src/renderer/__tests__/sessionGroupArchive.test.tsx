@@ -38,7 +38,10 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => liveRunning,
   },
 }));
-vi.mock('@/lib/sessionsBus', () => ({ emitRefresh: vi.fn() }));
+vi.mock('@/lib/sessionsBus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/sessionsBus')>()),
+  emitRefresh: vi.fn(),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 
 const worktreeRemovalPreview = vi.fn();
@@ -187,7 +190,7 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('eligible')?.status).toBe('active');
     expect(view.writes.get('eligible')?.pinnedAt).toBe('2026-10-27');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
@@ -329,7 +332,7 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('first')?.status).toBe('archived');
     expect(view.writes.get('eligible')?.status).toBe('active');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
@@ -466,7 +469,7 @@ describe('session group bulk lifecycle', () => {
       } else {
         expect(description).not.toContain('dirtyWorktreeWarning');
       }
-      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible');
+      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible', undefined, { onlyIfIdle: true });
       expect(makerChatStore.purgeSession).toHaveBeenCalledExactlyOnceWith('eligible');
       expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
     },

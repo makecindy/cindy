@@ -23,6 +23,7 @@ import {
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -30,8 +31,10 @@ import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import {
   getPluginMarketService as service,
+  type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
+import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -96,26 +99,65 @@ export function defaultMarketPluginSyncOutcome(
   return 'failed';
 }
 
+export interface SyncDefaultMarketPluginsOptions {
+  onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
+}
+
 export async function syncDefaultMarketPlugins(
   trigger: PluginMarketSnapshotOptions['trigger'] = 'background',
+  options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
+    const owner = getActiveAppSession();
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
+    const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
       },
+      onRateLimited: (info) => {
+        rateLimitState.event = info;
+        options?.onRateLimited?.(info);
+      },
     });
+    const currentOwner = getActiveAppSession();
+    if (currentOwner.mode !== owner.mode || currentOwner.dataOwnerId !== owner.dataOwnerId ||
+        currentOwner.generation !== owner.generation ||
+        snapshot.unavailableReason === 'session-switching' ||
+        snapshot.unavailableReason === 'authentication-required') return 'deferred';
+    // Reconcile the official market/current cache first, so an unreachable Git
+    // source cannot prevent that work. Page reads never trigger this network step.
+    // Authentication waits for the existing cache reconciliation, never Git fetch.
+    // Focus/periodic callers bypass the auth startup passive gate. Cache leases
+    // are process-local, so a shared preview must leave Git writes to primary.
+    if (!isPassiveSharedUserDataInstance()) {
+      void service().refreshCustomGitSourcesForBackground({
+        onDefaultReconciliationOutcome: (outcome) => {
+          if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');
+        },
+      }).finally(signalRemovalNoticeAvailable).catch(error => {
+        log.warn('custom marketplace background refresh deferred', {
+          code: isIpcError(error) ? error.code : 'INTERNAL',
+        });
+      });
+    }
     const outcome = defaultMarketPluginSyncOutcome(
       snapshot,
       reconciliationOutcome ?? 'completed',
     );
     if (outcome === 'failed') {
-      log.warn('default plugin startup sync incomplete', {
-        unavailableReason: snapshot.unavailableReason,
-        organizationAccessError: snapshot.organizationAccessError ?? null,
-      });
+      if (rateLimitState.event?.suppressedByCooldown) {
+        log.debug?.('default plugin startup sync skipped during rate-limit cooldown', {
+          trigger,
+          retryAfterMs: Math.max(0, rateLimitState.event.retryAt - Date.now()),
+        });
+      } else {
+        log.warn('default plugin startup sync incomplete', {
+          unavailableReason: snapshot.unavailableReason,
+          organizationAccessError: snapshot.organizationAccessError ?? null,
+        });
+      }
     }
     return outcome;
   } catch (error) {
@@ -134,6 +176,28 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
     // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
+}
+
+export function configurePluginIdleUpgradeGate(
+  config: PluginIdleUpgradeRuntimeConfig | null,
+): void {
+  service().configureIdleUpgradeGate(config);
+}
+
+export function notifyPluginIdleGlobalBusyActivity(): void {
+  service().notifyIdleGlobalBusyActivity();
+}
+
+export function notifyPluginIdleSystemResume(): void {
+  service().notifyIdleSystemResume();
+}
+
+export function notifyPluginIdleOwnerChanged(): void {
+  service().notifyIdleOwnerChanged();
+}
+
+export function disposePluginIdleUpgradeGate(): void {
+  service().disposeIdleUpgradeGate();
 }
 
 /**
@@ -192,7 +256,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:recommendations', (event, pluginIds?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().recommendations(pluginIds));
+    return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   });
   ipcMain.handle('plugin-market:lookup', (event, ghostIds: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -211,6 +275,45 @@ export function registerPluginMarketIpc(): void {
         includeUpdates: options?.includeUpdates === true,
       }),
     );
+  });
+  ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const raw = requireObject(request);
+    const target = raw.instanceId !== undefined
+      ? { instanceId: requireString(raw.instanceId, 'instanceId') }
+      : { pluginId: requireString(raw.pluginId, 'pluginId') };
+    return invokePluginMarket(() => service().reviewTarget(target));
+  });
+  const reviewTarget = (value: unknown): import('../../shared/pluginMarket.js').PluginReviewTarget => {
+    const raw = requireObject(value);
+    return { pluginId: requireString(raw.pluginId, 'pluginId'), serverRoot: requireString(raw.serverRoot, 'serverRoot'),
+      ownerKey: requireString(raw.ownerKey, 'ownerKey'), installedVersion: null };
+  };
+  ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
+  });
+  ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().myReview(reviewTarget(target)));
+  });
+  ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const raw = requireObject(input);
+    if (typeof raw.anonymous !== 'boolean' || !Number.isInteger(raw.stars) || (raw.stars as number) < 1 || (raw.stars as number) > 5 || typeof raw.text !== 'string' || raw.text.trim().length > 500) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Plugin review');
+    }
+    return invokePluginMarket(() => service().putMyReview(reviewTarget(target), {
+      anonymous: raw.anonymous as boolean, stars: raw.stars as import('@cindy/plugin-protocol').PluginReviewStars, text: raw.text as string,
+    }));
+  });
+  ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
+  });
+  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);

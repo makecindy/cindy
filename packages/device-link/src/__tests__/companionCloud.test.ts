@@ -8,6 +8,7 @@ import {
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   companionCloudCapsVersion,
+  companionCloudReceiveVersion,
   isCompanionCloudCaps,
   parseCompanionCloudRemoteActionResult,
   parseCompanionCloudRemoteTargets,
@@ -30,6 +31,9 @@ describe("cloud companion device-link contract", () => {
     expect(companionCloudCapsVersion({ companionCloud: 2 })).toBe(2);
     expect(companionCloudCapsVersion({ companionCloud: "2" })).toBe(0);
     expect(companionCloudCapsVersion(null)).toBe(0);
+    expect(companionCloudReceiveVersion({ companionCloud: 4 })).toBe(4);
+    expect(companionCloudReceiveVersion({ companionCloud: 0, companionCloudReceive: 5 })).toBe(5);
+    expect(companionCloudReceiveVersion({ companionCloud: 3, companionCloudReceive: '5' })).toBe(3);
     expect(isCompanionCloudCaps({ companionCloud: 1 })).toBe(true);
     expect(isCompanionCloudCaps({})).toBe(false);
   });
@@ -41,15 +45,17 @@ describe("cloud companion device-link contract", () => {
         { deviceId: "" },
         "x",
         { deviceId: "b" },
-        // Version 4 homes list a computer too old for a V2 teammate as not selectable.
+        // Older receivers are selectable with reduced project functionality.
         { deviceId: "c", name: "C", online: true, outdated: true },
-        { deviceId: "d", online: true, outdated: "yes" },
+        { deviceId: "d", online: true, outdated: "yes", projectAutomationNotice: "true" },
+        { deviceId: "e", online: true, projectAutomationNotice: true },
       ]),
     ).toEqual([
       { deviceId: "a", name: "A", online: true },
       { deviceId: "b", name: "", online: false },
       { deviceId: "c", name: "C", online: true, outdated: true },
       { deviceId: "d", name: "", online: true },
+      { deviceId: "e", name: "", online: true, projectAutomationNotice: true },
     ]);
     expect(parseCompanionCloudRemoteTargets({})).toEqual([]);
     expect(
