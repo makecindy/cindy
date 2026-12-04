@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MenubarSourceInput } from '../../menubar/snapshot.js';
-import { nextResetDeadlineMs } from '../service.js';
+import { nextResetDeadlineMs } from '../resetDeadline.js';
 
 // 测试价值
 // - 生产入口与可观察结果：nextResetDeadlineMs 决定 QuotaOverviewService 去掉手动刷新按钮后，

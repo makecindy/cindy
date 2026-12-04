@@ -97,6 +97,7 @@ import {
   type QuotaRoutingSnapshot,
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
+import { nextResetDeadlineMs } from './resetDeadline.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview');
@@ -1133,26 +1134,6 @@ function shouldFallbackToLegacyBalance(error: unknown): boolean {
         ? row.httpStatus
         : null;
   return status === 404 || status === 405 || status === 501;
-}
-
-/**
- * Earliest future reset timestamp across non-shared subscription windows and period quotas
- * (received shares manage their own expiry timer inside `SharedQuotaReader`).
- */
-export function nextResetDeadlineMs(sources: readonly MenubarSourceInput[], nowMs: number): number | null {
-  let earliest: number | null = null;
-  const consider = (ms: number | null | undefined) => {
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= nowMs) return;
-    if (earliest === null || ms < earliest) earliest = ms;
-  };
-  for (const source of sources) {
-    if (source.kind === 'subscription' && !source.shared) {
-      for (const window of source.windows) consider(window.resetsAtMs);
-    } else if (source.kind === 'balance') {
-      consider(source.quota?.resetsAtMs);
-    }
-  }
-  return earliest;
 }
 
 function errorMessage(error: unknown): string {
