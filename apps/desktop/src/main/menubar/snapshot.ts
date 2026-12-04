@@ -59,13 +59,15 @@ import {
   type MenubarUsageScope,
   type MenubarUsageScopeData,
   type MenubarView,
+  type MenubarWindowKind,
+  type MenubarWindowReading,
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
 export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
-  kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
+  kind: MenubarWindowKind;
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
   /** Plugin-provided display text kept verbatim after period classification (#14509). */
@@ -1266,6 +1268,12 @@ class Builder {
     const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && limit.window.resetsAtMs !== null && limit.window.resetsAtMs > this.input.nowMs;
+    // The tube keeps reading the weekly window (owner decision 2026-10-31, so accounts compare on
+    // one scale); the rows under it name each window, so a used-up 5-hour limit is readable on the
+    // card too instead of only in the detail page (owner report 2026-12-05).
+    const readings = this.windowReadings(source, modelLimit);
+    const readingsA11y = readings?.map((reading) =>
+      [reading.label, `${reading.remaining}%`, reading.when].filter(Boolean).join(' ')).join(', ') ?? '';
     return {
       ...base,
       name,
@@ -1277,14 +1285,43 @@ class Builder {
       reserve,
       when,
       whenLevel,
+      ...(readings ? { readings } : {}),
       resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
       accessibilityLabel: reserve
         ? `${this.t('a11y.reserve', { name: `${source.brand} ${name}` })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
-        : this.t('a11y.remaining', { name: source.brand === name ? name : `${source.brand} ${name}`, n: Math.round(remaining) }),
+        : `${this.t('a11y.remaining', { name: source.brand === name ? name : `${source.brand} ${name}`, n: Math.round(remaining) })}${readingsA11y ? ` · ${readingsA11y}` : ''}`,
     };
+  }
+
+  /**
+   * Every window a subscription meters, weekly first, as the card's rows read it. Only accounts
+   * with two or more windows get rows: one window is the tube itself. A reading narrowed to models
+   * in use (the routing tree) speaks for those models, not for the account, so it carries none.
+   * Per-model (scoped) windows stay on the detail page, which lists them all.
+   */
+  private windowReadings(source: MenubarSubscriptionInput, modelLimit?: WindowState | null): MenubarWindowReading[] | undefined {
+    if (modelLimit !== undefined) return undefined;
+    const windows = this.state(source).windows.filter((entry) => entry.window.kind !== 'scoped');
+    if (windows.length < 2) return undefined;
+    const rank = (kind: MenubarWindowKind) => kind === 'week' ? 0 : kind === 'session' ? 1 : 2;
+    const seenAtMs = source.lastSeenAtMs ?? null;
+    return windows
+      .map((entry, index) => ({ entry, index }))
+      .sort((a, b) => rank(a.entry.window.kind) - rank(b.entry.window.kind) || a.index - b.index)
+      .map(({ entry }) => ({
+        kind: entry.window.kind,
+        label: this.windowLabel(entry.window),
+        remaining: Math.round(entry.remaining),
+        level: levelOf(entry.remaining),
+        // An unreachable computer's reading says how old it is, as the tube's countdown does.
+        when: seenAtMs !== null
+          ? this.ago(seenAtMs)
+          : entry.window.resetsAtMs !== null ? this.shortDuration(entry.leftMs) : '',
+        resetsAtMs: seenAtMs === null ? entry.window.resetsAtMs : null,
+      }));
   }
 
   // ── Details ───────────────────────────────────────────────────────────────
