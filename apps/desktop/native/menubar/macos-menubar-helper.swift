@@ -569,17 +569,18 @@ enum PanelGlass {
 
 extension View {
   /// System glass behind the view while the panel is glass; `fallback` everywhere else.
-  /// `clear` is for a small vessel whose content must show through. A state color is drawn over
+  /// Always regular glass: clear glass lit the top of a tube too brightly and turned an empty
+  /// one stark white in Light (owner feedback, 2026-12-05). A state color is drawn over
   /// the glass and never given to it as a tint: the system drops a tint whenever the panel is
   /// not the key window, and the color would come and go.
   @ViewBuilder
   func glassBacking<S: Shape, Fallback: View>(
-    in shape: S, clear: Bool = false, interactive: Bool = false, enabled: Bool = true,
+    in shape: S, interactive: Bool = false, enabled: Bool = true,
     @ViewBuilder fallback: () -> Fallback
   ) -> some View {
     #if compiler(>=6.2)
     if #available(macOS 26.0, *), PanelGlass.on, enabled {
-      glassEffect((clear ? Glass.clear : Glass.regular).interactive(interactive), in: shape)
+      glassEffect(Glass.regular.interactive(interactive), in: shape)
     } else {
       background { fallback() }
     }
@@ -2077,7 +2078,7 @@ struct TubeView: View {
       }
     }
     // A real vessel: system glass holds the liquid, and its rim and highlights replace the drawn well.
-    .glassBacking(in: RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular), clear: true, enabled: fill != nil) { EmptyView() }
+    .glassBacking(in: RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular), enabled: fill != nil) { EmptyView() }
     .background {
       if stackLayers > 0 {
         TubeStackEchoes(layers: stackLayers, radius: Self.outerRadius, hovered: hovered && !reduceMotion)
