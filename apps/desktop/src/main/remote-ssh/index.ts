@@ -1553,6 +1553,19 @@ export async function listRemoteSshHostAliases(): Promise<Map<string, string | n
   ]));
 }
 
+/**
+ * The IdentityFile of the host Cindy keeps in its own file under `alias`, read from disk (another Cindy profile on this
+ * computer writes the same file), or null when there is no such host or it names no key.
+ */
+export async function readPinnedDeviceHostIdentityFile(alias: string): Promise<string | null> {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const latest = await readLatestSshConfigOrThrow();
+    const host = latest.hosts.find((entry) => entry.id === alias);
+    return host?.managedByCindy && host.identityFile ? host.identityFile : null;
+  });
+}
+
 export interface PinnedDeviceHostSpec {
   alias: string;
   displayName: string;

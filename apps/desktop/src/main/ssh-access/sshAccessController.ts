@@ -24,6 +24,10 @@
  *   sessions still use keeps its alias until they are gone.
  * - A device turning access off, revoking this computer or leaving the account marks the host unavailable; nothing the
  *   person can see is deleted, and the next good status makes it available again.
+ * - Several Cindy profiles on one computer (the official app next to a development build) share ~/.ssh/cindy.conf. A host
+ *   another profile keeps for the same device, with a key file that is still there, is never taken over: this profile
+ *   adds its own alias. A host whose key file is gone (its profile was removed) is taken over, and on start this profile
+ *   writes its own key back into a ready host whose key file is gone, so its alias keeps working.
  */
 import {
   parseSshAccessAnnounce,
@@ -108,6 +112,13 @@ export interface SshAccessControllerPorts {
    * pins in its own file (null for the others).
    */
   hostAliases(): Promise<ReadonlyMap<string, string | null>>;
+  /**
+   * The IdentityFile of the host Cindy pins under `alias`, read from disk, or null. Another Cindy profile on this computer
+   * keeps its own host for the same device in the same file.
+   */
+  hostIdentityFile(alias: string): Promise<string | null>;
+  /** Whether a key file is still on this computer (the profile that made it was not removed). */
+  keyFileExists(file: string): Promise<boolean>;
   upsertHost(spec: DeviceHostSpec, options: { expectPresent: boolean }): Promise<DeviceHostUpsertOutcome>;
   /** Moves the host from `fromAlias` to `spec.alias` (same HostKeyAlias and pin); never reported as the person's deletion. */
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
@@ -475,8 +486,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     let alias = target.alias;
     if (!alias) {
       const known = await ports.hostAliases();
-      // A host Cindy already keeps for this device (an earlier record, another profile) is reused, not duplicated.
-      alias = [...known].find(([, pinned]) => pinned === hostKeyAlias)?.[0]
+      alias = await reusableHost(known, hostKeyAlias, key)
         ?? chooseDeviceAlias(name, deviceId, new Set([...known.keys(), ...others()]));
     } else if (target.hostAdded && name) {
       const taken = new Set([...(await ports.hostAliases()).keys(), ...others()]);
@@ -512,6 +522,46 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return;
     }
     await patchTarget(captured, deviceId, () => ({ ...ready, alias, hostAdded: true, displayName: name ?? alias }));
+  }
+
+  /**
+   * A host Cindy already keeps for this device that this profile may use instead of adding another: one with this
+   * profile's key (its record was lost), else one whose key file is gone. A host with another profile's key that is
+   * still on this computer belongs to that profile; taking it over would leave that profile's alias on this profile's
+   * key, broken once this profile is removed.
+   */
+  async function reusableHost(known: ReadonlyMap<string, string | null>, hostKeyAlias: string, key: DedicatedKey): Promise<string | null> {
+    let orphaned: string | null = null;
+    for (const [alias, pinned] of known) {
+      if (pinned !== hostKeyAlias) continue;
+      const file = await ports.hostIdentityFile(alias);
+      if (file === key.privateKeyPath) return alias;
+      if (!orphaned && (!file || !(await ports.keyFileExists(file)))) orphaned = alias;
+    }
+    return orphaned;
+  }
+
+  /**
+   * On start: a ready host of this profile whose IdentityFile is a key file that is gone (another profile took the host
+   * over earlier, then was removed) is brought up to date, which writes this profile's key back. One status call each.
+   */
+  async function recheckHostKeys(captured: Captured): Promise<void> {
+    const listed = Object.entries(record?.targets ?? {})
+      .filter(([, target]) => target.status === 'ready' && target.hostAdded && !target.userDeleted && target.alias);
+    const dir = ports.keyDir();
+    if (!listed.length || !dir) return;
+    // Only an existing key: making one is left to the first announce, as before.
+    const key = await loadDedicatedKey(dir);
+    assertCurrent(captured);
+    if (!key) return;
+    for (const [deviceId, target] of listed) {
+      const file = await ports.hostIdentityFile(target.alias!);
+      assertCurrent(captured);
+      if (file && file !== key.privateKeyPath && !(await ports.keyFileExists(file))) {
+        ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} names a key that is gone; writing this computer's key`);
+        schedule(deviceId, { kind: 'refresh' });
+      }
+    }
   }
 
   async function processTarget(deviceId: string, trigger: Trigger, captured: Captured): Promise<void> {
@@ -655,7 +705,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     /** The device link is up for the signed-in owner: load the record so the SSH list can label device hosts. */
     activate(): void {
       active = true;
-      background(async () => changed());
+      background(async (captured) => {
+        changed();
+        await recheckHostKeys(captured);
+      });
     },
     /** The device link stopped (sign-out, lost ownership, quit): drop work in flight; files stay as they are. */
     deactivate(): void {
