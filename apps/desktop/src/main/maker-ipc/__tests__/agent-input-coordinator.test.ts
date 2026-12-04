@@ -10086,8 +10086,49 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.onQueueEmptied).toHaveBeenCalledWith(sid);
   });
 
-  // Greptile/Codex review on #12713: Stop clears the steer marker and keeps the row for the
-  // user. A revocation that arrives after that must not settle (or delete) the row again.
+  // #14996, unit: Stop/reclaim production entry must republish after the DB
+  // deletion broadcast. Renderer filters the first projection against history;
+  // the old tests never delayed that deletion. Minimum input: one accepted steer.
+  it.each(['keep', 'clear', 'resume'] as const)('republishes current state after a reclaimed steer deletion (%s)', async (action) => {
+    const h = createHarness();
+    const sid = 'reclaimed-steer-publication';
+    h.setRunning(true);
+    const item = makeItem('reclaimed-steer', 'retain this input');
+    await h.coordinator.steer(sid, item);
+    await flush();
+    const uuid = h.steerToAgent.mock.calls[0]![2]!.messageUuid!;
+    const deleted = deferred<void>();
+    h.rewindPersistedUserMessageAfterClear.mockImplementationOnce(() => deleted.promise);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    await flush();
+    if (action === 'clear') h.coordinator.clearSession(sid, 1234);
+    if (action === 'resume') {
+      h.setRunning(false);
+      h.coordinator.resume(sid);
+    }
+    await flush();
+    h.emitProjection.mockClear();
+    deleted.resolve();
+    await flush();
+    if (action === 'clear') {
+      // clearSession replaces the state owner: the old callback must be silent.
+      expect(h.emitProjection).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } else {
+      expect(h.emitProjection).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: sid, queuePaused: action === 'keep', pendingQueue: action === 'keep' ? [item] : [],
+      }));
+    }
+    h.coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(action === 'clear' ? 0 : 1);
+    expect(h.rewindPersistedUserMessageAfterClear).toHaveBeenCalledTimes(1);
+  });
+
+  // #12713: a late revocation must not settle the row preserved by Stop.
   it('keeps a stopped queued message when its steer revocation arrives late', async () => {
     const h = createHarness();
     const sid = 'queued-steer-revocation-after-stop';

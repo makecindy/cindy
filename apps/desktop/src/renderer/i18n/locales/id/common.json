@@ -1765,7 +1765,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mesin plugin"
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
@@ -1842,7 +1843,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mesin plugin"
       },
       "dailyAverage": "Rata-rata harian",
       "paid": "Dibayar",
