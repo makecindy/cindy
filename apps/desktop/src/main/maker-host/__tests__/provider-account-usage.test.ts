@@ -317,6 +317,48 @@ describe('readProviderAccountUsage', () => {
     vi.restoreAllMocks();
   });
 
+  it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {
+    const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
+    setAccountUsageProviderReader((id) => mkProvider({ id, routing: {
+      ...(id === 'alias' ? { pi: route('https://api.stepfun.com/step_plan/v1') }
+        : { 'claude-code': route(id === 'payg' ? 'https://api.stepfun.com/v1'
+          : id === 'proxy' ? 'https://proxy.example/step_plan' : id === 'plan' ? 'https://api.deepseek.com' : 'https://api.stepfun.com/step_plan'),
+          ...(id === 'plan' ? { pi: route('https://api.stepfun.com/step_plan') } : {}) }),
+    } }));
+    let key = 'fake-step-plan-key';
+    setAccountUsageKeyReader(() => key);
+    const response = { schema_version: 1, scope: 'personal_account', quota: { state: 'known', credit_buckets: [
+      { type: 'subscription', total: '1600000000', remaining: '983000000', used_percent: 38.5625, expires_at_ms: nowMs + 3600_000, resets_at_ms: null },
+    ] } };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => jsonRes(response))
+      .mockImplementationOnce(async () => jsonRes({}, 401))
+      .mockImplementationOnce(async () => jsonRes({}, 429, { 'Retry-After': '60' }));
+    setAccountUsageFetch(fetch);
+    for (const providerId of ['payg', 'proxy']) {
+      expect(await readProviderAccountUsage({ providerId })).toEqual({ status: 'unsupported' });
+    }
+    expect(await readProviderAccountUsage({ providerId: 'plan' }, undefined, false)).toEqual({ status: 'unsupported' });
+    const [plan, alias] = await Promise.all([
+      readProviderAccountUsage({ providerId: 'plan' }),
+      readProviderAccountUsage({ providerId: 'alias', agent: 'pi' }),
+    ]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.stepfun.com/step_plan/v1/usage', expect.objectContaining({
+      headers: { Authorization: 'Bearer fake-step-plan-key', Accept: 'application/json' }, redirect: 'error',
+    }));
+    expect(plan).toMatchObject({ status: 'ready', agent: 'pi', snapshot: {
+      kind: 'stepfun-plan-quota', buckets: [{ total: '1600000000', remaining: '983000000', resetsAt: null, usedPercent: 38.5625 }],
+    } });
+    expect(alias).toMatchObject({ status: 'ready', agent: 'pi' });
+    nowMs += 20_000;
+    expect(await readProviderAccountUsage({ providerId: 'plan', forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(await readProviderAccountUsage({ providerId: 'alias' })).toMatchObject({ status: 'unavailable', error: 'auth' });
+    key = 'fake-other-step-plan-key';
+    expect(await readProviderAccountUsage({ providerId: 'alias' })).toMatchObject({ status: 'unavailable', error: 'rate-limited' });
+    expect(await readProviderAccountUsage({ providerId: 'plan' })).toMatchObject({ status: 'unavailable' });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('shares one official GLM request between the panel and settings for a mixed connection', async () => {
     setAccountUsageProviderReader(() => mkProvider({
       routing: {

@@ -75,6 +75,11 @@ import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentChar
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
+import {
+  discardLocalDeltaBroadcastForMessages,
+  flushLocalDeltaBroadcastForSession,
+} from '../../maker-ipc/localDeltaBroadcast';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
 import {
   createLocalHistoryViewReader,
@@ -184,8 +189,14 @@ function broadcastOwnedPayload(
       broadcastTap.tapWindowBroadcast(channel, payload);
     }
   }
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (includeOwnerStamp) {
         win.webContents.send(channel, payload, ownerStamp);
@@ -769,7 +780,12 @@ export function broadcastMessageRow(
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
     scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
   }
-  if (msg.role === 'assistant' || msg.role === 'error' || msg.role === 'tool_use') {
+  if (
+    msg.role === 'user' ||
+    msg.role === 'assistant' ||
+    msg.role === 'error' ||
+    msg.role === 'tool_use'
+  ) {
     const listeners = sessionBroadcastListeners.get(sessionId);
     if (listeners) {
       for (const listener of [...listeners]) {
@@ -1121,8 +1137,11 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  discardLocalDeltaBroadcastForMessages(
+    payload.sessionId,
+    payload.clientIds ?? [payload.clientId],
+  );
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);
       else if (ownerStamp === undefined) win.webContents.send('local-db:messages:deleted', payload);
@@ -1305,7 +1324,7 @@ export async function updateMessageContent(
   sessionId: string,
   clientId: string,
   content: unknown,
-  autoReviewAnswer?: { text: string; acceptedAt: number },
+  autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   finalSnapshot?: { isCurrent: () => boolean },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();

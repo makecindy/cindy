@@ -26,7 +26,10 @@ import { openMainWindowVoiceSettings } from '../deepLink.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import {
   canGlobalVoiceInputOverlayStartDictation,
   onVoiceInputReady,
@@ -1508,11 +1511,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.on(
     'voice-input:foreground-lightbox-state',
     (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
-      try {
-        assertTrustedAppRendererEvent(event);
-      } catch {
-        return;
-      }
+      if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-input:foreground-lightbox-state')) return;
       if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
           !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
       setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);

@@ -12,6 +12,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type SchedulerToolCategory = 'scheduler';
 
@@ -124,6 +125,7 @@ export class SchedulerToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了不支持 / 拼错的字段
     // 会"返回成功、实际忽略",误导其以为生效(典型:旧版客户端收到新字段
     // bindToCurrentSession 时静默丢弃)。失败分支已带 schema + hint,agent 可据此自纠重试。
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   VoiceCallContext,
+  buildVoiceOpeningGreeting,
   buildRealtimeTranscriptionPrompt,
   formatVoiceCallHandoffMessage,
   nativeVoiceCallInstructions,
@@ -422,6 +423,40 @@ describe("realtime voice AI harness helpers", () => {
     expect(cleaned).not.toContain("https://");
   });
 
+  it("unwraps short code fences and preserves unclosed fences for speech", () => {
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\nconst a = 1;\n```后")).toBe("前const a = 1;后");
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\n未闭合")).toBe("前```ts\n未闭合");
+  });
+
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在长空白行下
+  // 保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为大量制表符组成的非表格行；
+  // 现有报告用例只覆盖正常表格分隔行；tier unit。
+  it("removes GFM table separators without quadratic whitespace matching", () => {
+    const markdown = [
+      "前",
+      "  --- | ---  ",
+      "| --- |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "| --- | extra |",
+      "后",
+    ].join("\n");
+    expect(sanitizeVoiceCallResultForSpeech(markdown)).toBe(
+      "前\n| GPT | $0.15 |\n| --- | extra |\n后",
+    );
+
+    const adversarial = "前" + "\t".repeat(100_000) + "后";
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在大量反引号
+  // 输入下保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为无换行的长围栏前缀；
+  // 现有长报告用例只覆盖闭合围栏；tier unit。
+  it("scans adversarial unclosed fences without polynomial backtracking", () => {
+    const adversarial = "```" + "`".repeat(100_000);
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
   it("summarizes in-flight tool_use and intermediate assistant milestones while ignoring meta tools", () => {
     // Meta discovery tools alone produce no milestone.
     expect(
@@ -635,5 +670,195 @@ describe("realtime voice AI harness helpers", () => {
     expect(stampedEn).toContain("Avoid duplicate in-flight handoffs");
     expect(stampedEn).toContain("invoke the tool silently with zero spoken preamble");
     expect(stampedEn).toContain("NEVER claim it is done");
+  });
+
+  it("generates ordinary-task session instructions and summarizes test/build commands", () => {
+    const zhSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "修复登录态失效",
+      taskTitle: "修复登录态失效",
+      projectName: "Cindy",
+      workingDir: "/Users/dash/Code/Cindy",
+      locale: "zh-CN",
+      identity: "",
+      mainChat: [
+        { role: "user", content: "先跑一下单测" },
+        { role: "assistant", content: "测试已通过。" },
+      ],
+    });
+    expect(zhSession).toContain("修复登录态失效");
+    expect(zhSession).toContain("Cindy");
+    expect(zhSession).toContain("/Users/dash/Code/Cindy");
+    expect(zhSession).toContain("助手: 测试已通过。");
+
+    const enSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "Fix auth expiry",
+      taskTitle: "Fix auth expiry",
+      projectName: "Cindy",
+      locale: "en-US",
+      identity: "",
+    });
+    expect(enSession).toContain("Fix auth expiry");
+    expect(enSession).toContain("Cindy");
+
+    for (const command of ["pnpm vitest run src/auth.test.ts", "pnpm --filter desktop run test:unit"]) {
+      expect(
+        summarizeVoiceCallTaskProgress([
+          {
+            role: "tool_use",
+            content: JSON.stringify({ toolName: "Bash", input: { command } }),
+          },
+        ]),
+      ).toEqual({
+        key: "tool:run-tests",
+        summary: "正在运行测试验证改动",
+      });
+    }
+    expect(
+      summarizeVoiceCallTaskProgress([
+        {
+          role: "tool_use",
+          content: JSON.stringify({
+            toolName: "Bash",
+            input: { command: "pnpm build" },
+          }),
+        },
+      ]),
+    ).toEqual({
+      key: "tool:run-typecheck-build",
+      summary: "正在执行类型检查和构建",
+    });
+  });
+
+  it("renders liveSessionState in nativeVoiceCallInstructions and supports steer delivery, cancelHandoff, and silent result settling", async () => {
+    const zh = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy",
+      liveSessionState: {
+        phase: "running",
+        activeTurnRunning: true,
+        currentActionSummary: "正在运行单测",
+        canSteer: true,
+        canStop: true,
+        queue: [
+          { id: "q-1", position: 0, consuming: false, source: "user", text: "改一下移动端卡片" },
+        ],
+      },
+    });
+    expect(zh).toContain("## 当前对话实时状态");
+    expect(zh).toContain("正在运行单测");
+    expect(zh).toContain("id=q-1");
+    expect(zh).toContain("get_chat_state");
+    expect(zh).toContain("manage_queue");
+
+    const handoffCalls: Array<{ id: string; delivery?: string }> = [];
+    const results: Array<{ id: string; text: string }> = [];
+    const ctx = new VoiceCallContext({
+      callId: "c-live",
+      identity: "Cindy",
+      reference: "",
+      generate: vi.fn(async () => '{"say":"ok"}'),
+      handoff: vi.fn(async (input) => {
+        handoffCalls.push({ id: input.id, delivery: input.delivery });
+        return true;
+      }),
+      changed: () => {},
+      result: (id, text) => results.push({ id, text }),
+    });
+
+    ctx.recordNativeTurn("u1", "user", "第一件事", true);
+    ctx.recordNativeTurn("u2", "user", "中途插话", true);
+    ctx.recordNativeTurn("u3", "user", "排队待取消", true);
+    expect(await ctx.handoffNativeTurn("u1", "", "第一件事")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u2", "", "中途插话", "steer")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u3", "", "排队待取消", "queue")).toBe(true);
+    expect(handoffCalls).toEqual([
+      { id: "voice-task:c-live:u1", delivery: undefined },
+      { id: "voice-task:c-live:u2", delivery: "steer" },
+      { id: "voice-task:c-live:u3", delivery: "queue" },
+    ]);
+
+    expect(ctx.cancelHandoff("voice-task:c-live:u3")).toBe(true);
+    expect(ctx.record.handoffs.map((h) => h.id)).toEqual([
+      "voice-task:c-live:u1",
+      "voice-task:c-live:u2",
+    ]);
+
+    ctx.deliverResult("voice-task:c-live:u1", "合并结果", true);
+    ctx.deliverResult("voice-task:c-live:u2", "合并结果", false);
+    expect(results).toEqual([{ id: "voice-task:c-live:u2", text: "合并结果" }]);
+    expect(ctx.record.handoffs.every((h) => h.state === "completed")).toBe(true);
+  });
+
+  it("builds concise localized opening greetings with sanitized user names and safe fallbacks", () => {
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "Dash" })).toBe(
+      "Dash，我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-TW", userName: "Dash" })).toBe(
+      "Dash，我在，可以開始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "Dash" })).toBe(
+      "Dash, I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ja", userName: "Dash" })).toBe(
+      "Dashさん、準備できました。どうぞ。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ko", userName: "Dash" })).toBe(
+      "Dash님, 준비됐어요. 말씀하세요.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN" })).toBe("我在，可以开始了。");
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "user@example.com" })).toBe(
+      "I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "a1b2c3d4e5f6" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "小助手", identity: "" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "Cindy", identity: "" })).toBe(
+      "I'm here—go ahead.",
+    );
+  });
+
+  it("retains up to 10 handoff prior turns, strips table/code noise for speech, and documents queue disambiguation & long-report headline rules", () => {
+    const turns = Array.from({ length: 12 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `第 ${idx + 1} 轮讨论要点`,
+    }));
+    const handoffMsg = formatVoiceCallHandoffMessage({
+      original: "按前面拍板的推进",
+      recentTurns: turns,
+    });
+    expect(handoffMsg).not.toContain("第 2 轮讨论要点");
+    expect(handoffMsg).toContain("第 3 轮讨论要点");
+    expect(handoffMsg).toContain("第 12 轮讨论要点");
+
+    const rawReport = [
+      "## 汇总",
+      "| 模型 | 价格 |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "```json",
+      "x".repeat(360),
+      "```",
+      "查看 [报告](https://example.com/report)",
+    ].join("\n");
+    const sanitized = sanitizeVoiceCallResultForSpeech(rawReport);
+    expect(sanitized).not.toContain("| --- |");
+    expect(sanitized).toContain("[code block omitted for speech]");
+    expect(sanitized).not.toContain("https://example.com/report");
+    expect(sanitized).toContain("查看 报告");
+
+    const zhRules = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy。",
+    });
+    expect(zhRules).toContain("严禁用它提交新的插话指令");
+    expect(zhRules).toContain("先报总览、按需展开");
+    expect(zhRules).toContain("先起草给用户确认");
   });
 });

@@ -14,9 +14,11 @@ import { createPluginTaskService } from '../../maker-ipc/pluginTaskService.js';
 import { LayoutStore } from '../../layout/LayoutStore.js';
 import { createDefaultLayout, walkPanes } from '../../../shared/layoutTree.js';
 import { GhostManager } from '../GhostManager.js';
-import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent } from '../ghostInstallReceipt.js';
+import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent, isValidGhostSourceStateArchiveId } from '../ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { relocateGhostUserDataResources, type GhostUserDataRelocationResources } from '../ghostUserDataRelocation.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
+import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
@@ -26,6 +28,10 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(scope.dir, ...parts),
   activeOwnerScopeKey: () => scope.dir,
   isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: (...parts: string[]) => path.join(scope.dir, ...parts),
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
@@ -67,6 +73,12 @@ beforeEach(() => {
     secrets: noOp, libraryBinding: noOp, libraryMeta: noOp,
     tasks: noOp,
     cindyPreferences: cindy.relocateGhostCindyPrefs,
+    companionPayloadPreferences: (source, destination) => {
+      const restore = isValidGhostSourceStateArchiveId(source);
+      return runtimePreferences.relocateCompanionPayloadPlugins(
+        restore ? destination : source, restore ? source : destination, restore, resources.assertCurrent,
+      );
+    },
     errandPreferences: errand.relocateGhostErrandPrefs,
     pickedDirectories: pick.relocateGhostPickedDirs,
     workdirPreferences: workdir.relocateGhostWorkdirPrefs,
@@ -176,6 +188,56 @@ it('archives and restores source-owned data without changing logical UI placemen
   expect(errand.readGhostErrandSessionId(from, 'draft')).toBe('org-keyed-session');
   expect(await cards.getGhostCard('org-card', db)).toMatchObject({ ghostId: from });
   expect(unread.readGhostUnread(from)).toMatchObject({ summary: 'org activity', at: 100 });
+});
+
+// Integration contract: the real update journal decides when a companion grant
+// moves. A new source must get no grant, even if it reuses the instance key.
+it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {
+  await seedSourceResources();
+  const archive = 'arch_' + 'a'.repeat(32);
+  const relocate = vi.fn((source: string, destination: string) =>
+    relocateGhostUserDataResources(source, destination, resources));
+  const manager = new GhostManager({ getRootDir: () => root, onArchiveSourceState: relocate });
+  await manager.commitPendingNamespace(from, 'acme', 'market-organization');
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {});
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', 'other-plugin', true, () => {});
+  const readGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy')[from];
+  const originalGrant = readGrant();
+  const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
+  expect(originalGrant).toBeDefined();
+  const expectedInstalledApproval = () =>
+    ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval);
+  const packageFile = await writeTestCindyPackage(path.join(scope.dir, 'same.cindy'), { ...manifest, version: '1.1.0' });
+  expect(await manager.update(packageFile, { namespace: 'acme', expectedInstalledApproval: expectedInstalledApproval() }))
+    .toMatchObject({ ghost: { manifest: { version: '1.1.0' } } });
+  expect(relocate).not.toHaveBeenCalled();
+  expect(readGrant()).toBe(originalGrant);
+
+  const retained = createToolResultRetention();
+  const token = 'a'.repeat(16);
+  retained.put(token, { sessionId: 'canonical', toolUseId: '', file: path.join(scope.dir, 'original.txt'),
+    point: 'will-model-request', chars: 1 });
+  const alias = retained.bindCompanionReader(token, {
+    pluginId: from, grant: originalGrant, isCurrent: async () => readGrant() === originalGrant,
+  })!;
+  const replacement = await writeTestCindyPackage(path.join(scope.dir, 'replacement.cindy'), { ...manifest, version: '2.0.0' });
+  const failure = await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
+    expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
+      expect(readGrant()).toBeUndefined();
+      throw new Error('update failed before commit');
+    } });
+  expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
+  expect(relocate.mock.calls).toEqual([[from, archive], [archive, from]]);
+  expect(manager.list().find(ghost => ghost.manifest.id === from)?.manifest.version).toBe('1.1.0');
+  const restoredGrant = readGrant();
+  expect(restoredGrant).toBeDefined();
+  expect(restoredGrant).not.toBe(originalGrant);
+  expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
+
+  expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
+    expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
+  expect(readGrant()).toBeUndefined();
+  expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
 });
 
 it('keeps task ownership isolated after partial archival and restores it through inverse replay', async () => {

@@ -1,0 +1,8 @@
+# 凭证与本地存储安全（红线）
+
+> **读取时机**：修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前
+> **适用路径**：`apps/desktop/src/main/secrets/**`、`apps/desktop/src/main/**/*{C,c}redential*.ts`、`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`、`apps/mobile/src/auth/secureStorage.ts`
+
+- 凭证/令牌/私钥不得入仓、入日志、入 Renderer store；持久化秘密必须经 `safeStorage` / 系统钥匙串，加密不可用（含 Linux `basic_text`）时 fail-closed 不降级明文。
+- Claude 订阅只经未修改官方 CLI 登录与直连 Anthropic，不设 `ANTHROPIC_BASE_URL` / `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`，不剥除 workspace settings guard，始终剥离继承的 `CLAUDE_SECURESTORAGE_CONFIG_DIR`。
+- Codex 共享登录仅用软链接（禁硬链接），Windows 无软链权限时回退独立 OAuth；测试仅用假凭证，不读真实 `HOME`/userData。

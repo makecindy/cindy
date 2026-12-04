@@ -220,12 +220,12 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 每个 commit 需带 [DCO](DCO) 签名（`git commit -s`），由 PR 上的 DCO check 校验；
 不需要签 CLA。
 同时请遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；普通使用问题见
-[`SUPPORT.md`](SUPPORT.md)，安全问题仍按 [`SECURITY.md`](SECURITY.md) 私下报告。
+[`SUPPORT.md`](SUPPORT.md)，尚未公开的高风险安全漏洞按 [`SECURITY.md`](SECURITY.md) 私下报告。
 
 ## 安全
 
-任何凭证 / 授权文件都不得提交进工作区。发现安全问题请按照
-[`SECURITY.md`](SECURITY.md) 的说明私下报告，不要开公开 issue。
+任何凭证 / 授权文件都不得提交进工作区。发现尚未公开的高风险安全漏洞请按照
+[`SECURITY.md`](SECURITY.md) 的说明私下报告；普通缺陷、常规加固与已公开问题的修复直接提公开 issue 或 PR。
 
 ## 隐私与遥测
 

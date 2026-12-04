@@ -107,8 +107,12 @@
 | Active | es | activo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Active** | pt-PT | Ativo | 默认 |
 | Active | pt-PT | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Active | pt-PT | Ativa | 阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。 |
+| Active | pt-PT | ativa | 阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。 |
 | **Active** | pt-BR | Ativo | 默认 |
 | Active | pt-BR | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Active | pt-BR | Ativa | 阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。 |
+| Active | pt-BR | ativa | 阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。 |
 | **Active** | id | Aktif | 默认 |
 | Active | id | aktif | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | **Agent session** | es | Sesión de Agent | 默认 |
@@ -425,6 +429,10 @@
 ### Accessories
 
 设置 → 键盘快捷键里，尚未检测到的硬件输入设备（Work Louder 键盘、Xbox 手柄等）收在这一栏。已插入的设备单独成卡，不进这一栏。与 device-link 的「设备／设备互联」不是同一概念。
+
+### Account pool alias
+
+伙伴选择器等界面在已并入订阅账号池的历史连接名称后显示此标识，用于辨别同名独立连接。pool 指供应商内参与分配的订阅账号池，与可组合多个来源的供应商组（provider group）有别。
 
 ### Additional fees
 

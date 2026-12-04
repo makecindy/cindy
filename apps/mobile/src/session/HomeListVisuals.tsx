@@ -10,6 +10,10 @@ import { useTranslation } from 'react-i18next';
 import { isPluginEngineSessionKind, usePluginEngineFor } from './pluginEngines';
 import type { RemoteSessionListItem } from './sessionList';
 import { PLUGIN_COLLECTION, resolveRemoteText } from '@cindy/device-link';
+import {
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useRemoteResourceList } from './useRemoteResourceList';
@@ -126,7 +130,12 @@ export function SessionStatusMark({
             size={isClaudeCodeAgentKind(item.session.agentKind) ? 19 : iconSize.lg}
             vendor={item.session.agentKind}
             pluginEngine={pluginEngineTask
-              ? { iconDataUrl: pluginEngine?.iconDataUrl, name: pluginEngine?.name ?? t('models.pluginEngines.genericName') }
+              ? {
+                  iconDataUrl: pluginEngine ? pluginEngineHarnessIconDataUrl(pluginEngine) : undefined,
+                  name: pluginEngine
+                    ? pluginEngineHarnessName(pluginEngine)
+                    : t('models.pluginEngines.genericName'),
+                }
               : null}
             // Agent 在被控电脑之外的另一台电脑运行(远程供应商):与桌面侧栏同一个波纹标识。
             remote={sessionAgentRunsOnOtherComputer(item.session)}

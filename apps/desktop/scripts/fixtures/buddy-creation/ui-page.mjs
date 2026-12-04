@@ -6,15 +6,26 @@ export default {
   notCovered: 'Host persistence, account bootstrap, model execution and remote devices; unit tests cover completion and failure/retry',
   stubs: {
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: null });' },
+    'src/renderer/features/device-link/useDeviceLinkDeviceList': {
+      partial: 'export const useDeviceLinkDeviceList = () => [{ deviceId: "desk-b", name: "Studio B", platform: "darwin", online: true, controlEnabled: true, remoteControlEnabled: true }];',
+    },
     'src/renderer/hooks/useModelRouteDevices': 'export const useModelRouteDevices = () => ({ devices: [], leadAgentDeviceId: null });',
   },
-  cases: { default: { about: 'Pending optimistic creation must not show a duplicate-name error (#10298)' } },
+  cases: { remote: { about: 'Select the main computer for a new buddy' }, default: { about: 'Pending optimistic creation must not show a duplicate-name error (#10298)' } },
   async ready(page) {
     await page.getByRole('dialog').waitFor();
     await page.locator('input').fill('Mika');
     await page.waitForFunction(() => !document.querySelector('button[type="submit"]')?.disabled);
   },
   async check(page, ui) {
+    if (ui.case === 'remote') {
+      const selector = page.getByRole('combobox', { name: await ui.t('bots.cloud.homeLabel') });
+      assert.equal(await selector.innerText(), await ui.t('bots.cloud.thisComputer'));
+      await selector.click();
+      await page.getByRole('option', { name: 'Studio B' }).click();
+      await ui.capture('main-computer');
+      return;
+    }
     await page.locator('button[type="submit"]').click();
     await page.waitForFunction(() => document.querySelector('button[type="submit"]')?.disabled);
     // Wait until the real store has emitted the optimistic row, not only the local busy state.

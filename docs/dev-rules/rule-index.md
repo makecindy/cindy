@@ -1,0 +1,60 @@
+# 规则索引：改哪些文件要读哪些规则
+
+> 本文件由 `pnpm rules:index` 生成，不要手改。正本是各规则文档开头的「读取时机」与
+> 「适用路径」；`pnpm check:dev-docs` 核对本文件是否最新、每条路径是否仍有文件。
+
+第一张表是全部规则和它们的读取时机：判定为「路径」的，改到第二张表里对应的路径就要读；
+判定为「主题」的无法由路径判定，按读取时机判断。动手前运行 `pnpm rules:for <路径…>`，
+提交前运行 `pnpm rules:changed`，它们按路径列出要读的规则；没有 pnpm 时用
+`node scripts/rule-index.mjs for <路径…>`。新增规则文档时在它自己的开头声明这两行，
+不往根 `AGENTS.md` 加条目（[开发工作流](development-workflow.md) §4、§5）。
+
+## 规则与读取时机
+
+| 规则 | 读取时机 | 判定 |
+| --- | --- | --- |
+| [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
+| [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
+| [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树或桌面/Node Host 共用主体端口装配之前 | 路径 |
+| [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
+| [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
+| [Desktop 数据库与 Migration 安全](database-and-migrations.md) | 修改 `apps/desktop/src/main/localDb/`、schema 或 Drizzle migration 之前 | 路径 |
+| [Desktop 开发与验证](desktop-development.md) | 启动/重启/调试 Desktop 或修改 `ui:check` 工具之前 | 路径 |
+| [开发工作流与文档治理](development-workflow.md) | worktree 会话开发、准备提交/直推或修改规则文档之前 | 路径 |
+| [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | 修改 Renderer、preload、BrowserWindow、WebView、IPC 授权、外链或新增独立辅助窗口之前 | 路径 |
+| [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
+| [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖或修改依赖配置之前 | 路径 |
+| [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | 修改 `apps/desktop/src/main/log-upload/**`、`main/logger.ts` 或崩溃补传逻辑之前 | 路径 |
+| [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | 修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前 | 路径 |
+| [Mobile 开发与冷更边界](mobile-development.md) | 开发/调试 `apps/mobile` 或修改原生配置/插件/模块之前 | 路径 |
+| [Pi Harness 集成红线](pi-harness.md) | 修改 Pi harness 集成、权限/配置/system prompt 桥接之前 | 路径 |
+| [插件运行时安全与存量兼容（红线）](plugin-security-and-authoring.md) | 修改 `.cindy` 插件运行时、沙箱、权限、receipt、manifest 或安装布局之前 | 路径 |
+| [跨端协议兼容](protocol-compatibility.md) | 修改 `packages/{device-link*,*-protocol}/**` 或跨端 wire payload / allowlist 之前 | 路径 |
+| [托管听写润色提示词兼容](protocol-compatibility/voice-refinement-prompt.md) | 修改默认听写润色正文或 `scripts/check-voice-refinement-compat.mjs` 之前 | 路径 |
+| [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
+| [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
+| [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增/调整产品功能、权衡复杂度归属或设计人机交互之前 | 主题 |
+
+## 适用路径
+
+| 规则 | 适用路径 |
+| --- | --- |
+| [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | `apps/desktop/src/renderer/**`<br>`apps/mobile/app/**`<br>`apps/mobile/src/**/*.tsx`<br>`apps/mobile/src/theme/**`<br>`packages/design-tokens/**` |
+| [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | `packages/maker-core/src/agents/acp/**`<br>`packages/maker-core/src/types/common.ts`<br>`packages/device-link/src/modelFavorites.ts`<br>`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`<br>`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts` |
+| [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts` |
+| [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
+| [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
+| [Desktop 数据库与 Migration 安全](database-and-migrations.md) | `apps/desktop/src/main/localDb/**`<br>`apps/desktop/drizzle/**`<br>`apps/desktop/drizzle.config.ts` |
+| [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`apps/desktop/scripts/ui-page/**` |
+| [开发工作流与文档治理](development-workflow.md) | `AGENTS.md`<br>`{apps,packages}/**/AGENTS.md`<br>`REVIEW.md`<br>`docs/dev-rules/**`<br>`scripts/rule-index.mjs` |
+| [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | `apps/desktop/src/preload/**`<br>`apps/desktop/src/main/security/**`<br>`apps/desktop/src/main/webview-security.ts`<br>`apps/desktop/src/main/bootstrap-electron.ts`<br>`apps/desktop/src/main/secondary-windows.ts`<br>`apps/desktop/src/main/*-window/**`<br>`apps/desktop/src/main/**/window.ts`<br>`apps/desktop/src/main/**/*Ipc.ts`<br>`apps/desktop/src/main/maker-ipc/{register,channels}.ts` |
+| [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs` |
+| [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | `apps/desktop/src/main/log-upload/**`<br>`apps/desktop/src/main/{logger,lifecycle}.ts`<br>`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts` |
+| [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | `packages/maker-core/**`<br>`apps/desktop/src/main/maker-host/*prompt*.md` |
+| [Mobile 开发与冷更边界](mobile-development.md) | `apps/mobile/**` |
+| [Pi Harness 集成红线](pi-harness.md) | `packages/maker-core/src/agents/pi/**`<br>`packages/maker-pi-manager/**`<br>`apps/desktop/src/main/maker-host/**/pi*` |
+| [插件运行时安全与存量兼容（红线）](plugin-security-and-authoring.md) | `apps/desktop/src/main/cindy-brain/**`<br>`apps/desktop/src/main/plugin-*/**`<br>`packages/plugin-protocol/**` |
+| [跨端协议兼容](protocol-compatibility.md) | `packages/{device-link*,*-protocol}/**`<br>`apps/{desktop/src/main,mobile/src}/device-link/**` |
+| [托管听写润色提示词兼容](protocol-compatibility/voice-refinement-prompt.md) | `packages/voice-input-core/src/DictationRefiner.ts`<br>`scripts/check-voice-refinement-compat.mjs` |
+| [远程连接与手机端适配](remote-and-mobile-adaptation.md) | `packages/{device-link,remote-file-service,maker-remote-ssh}/**`<br>`apps/desktop/src/main/device-link/**`<br>`apps/mobile/src/device-link/**` |
+| [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**` |

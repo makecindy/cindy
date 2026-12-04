@@ -229,12 +229,17 @@ export function createImOrchestrator(
             undefined,
             undefined,
             undefined,
-            opts?.hasImages ? { hasImages: true } : undefined,
+            opts?.hasImages || opts?.skipPrepareUnhealthySession
+              ? {
+                  ...(opts.hasImages ? { hasImages: true } : {}),
+                  ...(opts.skipPrepareUnhealthySession ? { skipPrepareUnhealthySession: true } : {}),
+                }
+              : undefined,
           ),
     channelDefaultRoute: defaultRouteSync,
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
-    prepareUnhealthySession: async (sessionId, retry) => { await prepareUnhealthySessionForSend(sessionId, retry); },
+    prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
     ...(canUseModelGroupOverloadFallback
       ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
       : {}),

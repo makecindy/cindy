@@ -381,6 +381,41 @@ describe("Pi provider-aware model routing", () => {
     await restored.close();
   });
 
+  // #13899, unit: the host resolver and child transport are fixtures. Exercise
+  // both launches on the same PiAgent and inspect each child's actual config and argv.
+  it('projects the upgraded subscription model into the next Pi launch', async () => {
+    const oldModel = 'gpt-6.1-sol';
+    const newModel = 'gpt-6.2-sol';
+    const oldBinary = path.join(agentHome, 'pi-1.5.2');
+    const newBinary = path.join(agentHome, 'pi-1.7.0');
+    let activeBinary = oldBinary;
+    const deps = byomDeps(async ({ runtimeBinaryPath }) => ({
+      providers: [{
+        id: 'openai-codex', sourceProviderId: 'openai', name: 'ChatGPT',
+        baseUrl: 'http://127.0.0.1:9', inheritModels: true,
+        models: (runtimeBinaryPath === newBinary ? [oldModel, newModel] : [oldModel]).map(id => ({
+          id: `chatgpt/${id}`, wireId: id, api: 'openai-codex-responses' as const,
+        })),
+      }], env: {},
+    }));
+    const agent = new PiAgent({ ...deps, get binaryPath() { return activeBinary; } });
+    for (const [binary, model, expectedModels] of [
+      [oldBinary, oldModel, [oldModel]], [newBinary, newModel, [oldModel, newModel]],
+    ] as const) {
+      activeBinary = binary;
+      const session = await agent.startSession({
+        sessionId: 'managed-upgrade', workingDir: cwd, providerId: 'openai', model: `chatgpt/${model}`,
+      });
+      try {
+        const config = JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'models.json'), 'utf8'));
+        expect(config.providers['openai-codex'].models.map((entry: { id: string }) => entry.id)).toEqual(expectedModels);
+        expect(captured.spawnBinaryPath).toBe(binary);
+        expect(captured.args[captured.args.indexOf('--provider') + 1]).toBe('openai-codex');
+        expect(captured.args[captured.args.indexOf('--model') + 1]).toBe(model);
+      } finally { await session.close(); }
+    }
+  });
+
   // Standard: the actual Pi launch passes the host account to auth and both authenticated proxy scopes.
   it('binds the selected subscription account to the root and same-provider child proxy tokens', async () => {
     const account: NativeSubscriptionAccount = { id: 'fixture-b', configDir: '/fixture/.codex-b',
@@ -773,7 +808,16 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("uses explicit output caps and a context-bounded fallback for gateway and native models", async () => {
+    const minimax = {
+      id: "minimax/minimax-m4",
+      displayName: "MiniMax M4",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 524_288,
+      efforts: [],
+      defaultEffort: null,
+    };
     const availableModels: ModelDescriptor[] = [
+      minimax,
       {
         id: "gateway-fallback-model",
         displayName: "Gateway fallback",
@@ -784,8 +828,8 @@ describe("Pi provider-aware model routing", () => {
       {
         id: "gateway-explicit-model",
         displayName: "Gateway explicit",
-        contextWindow: 200_000,
-        maxOutputTokens: 90_000,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
         efforts: [],
         defaultEffort: null,
       },
@@ -866,7 +910,7 @@ describe("Pi provider-aware model routing", () => {
       sessionId: "max-tokens-gateway",
       workingDir: cwd,
       model: "gateway-fallback-model",
-      providerId: "openai",
+      providerId: "xd",
     });
     const gatewayModels = JSON.parse(
       readFileSync(
@@ -878,13 +922,14 @@ describe("Pi provider-aware model routing", () => {
     };
     expect(gatewayModels.providers.cindy?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 262_144 }),
         expect.objectContaining({
           id: "gateway-fallback-model",
           maxTokens: 65_536,
         }),
         expect.objectContaining({
           id: "gateway-explicit-model",
-          maxTokens: 90_000,
+          maxTokens: 524_288,
         }),
         expect.objectContaining({
           id: "gateway-small-context-model",
@@ -894,6 +939,7 @@ describe("Pi provider-aware model routing", () => {
     );
     await gatewayHandle.close();
 
+    minimax.maxOutputTokens = 32_000;
     const nativeHandle = await agent.startSession({
       sessionId: "max-tokens-native",
       workingDir: cwd,
@@ -908,6 +954,9 @@ describe("Pi provider-aware model routing", () => {
     ) as {
       providers: Record<string, { models?: Array<Record<string, unknown>> }>;
     };
+    expect(nativeModels.providers.cindy?.models).toContainEqual(
+      expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 32_000 }),
+    );
     expect(nativeModels.providers.native?.models).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -8304,6 +8353,9 @@ describe("Pi provider-aware model routing", () => {
     }], env: {} }));
     const agent = new PiAgent({
       ...deps,
+      // #13899: signed-out Desktop has no remote gateway. An empty URL in
+      // any provider invalidates the entire file, including this reachable BYOM.
+      runtimeConfig: { ...deps.runtimeConfig, remoteEndpoint: "" },
       probeRemotePiProviderEndpoint: probe,
       getRemotePiAgentProxyEnv: async () => ({ HTTP_PROXY: 'http://proxy.test:8080',
         NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'corp.test' }),
@@ -8331,6 +8383,7 @@ describe("Pi provider-aware model routing", () => {
     try {
       expect(probe).toHaveBeenCalledExactlyOnceWith("shared-network-host", modelBaseUrl);
       const models = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith("/models.json"))![1]);
+      expect(models.providers.cindy).toBeUndefined();
       expect(models.providers["shared-loopback"].baseUrl).toBe(baseUrl);
       expect(models.providers["shared-loopback"].models).toContainEqual(expect.objectContaining({ id: "wire-model", baseUrl: modelBaseUrl }));
       // #11573 P1: successful --noproxy probe must agree with the keyed Pi
