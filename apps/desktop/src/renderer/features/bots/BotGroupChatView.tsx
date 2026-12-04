@@ -117,6 +117,7 @@ import {
 } from './botGroupSidebarSession';
 import {
   useRightSidebarCollapsed,
+  useRightSidebarVisibleTabId,
   useRightSidebarHost,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import {
@@ -1126,8 +1127,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (nativeSidebarSessionId ? getSidebarTabBucket(nativeSidebarSessionId) : null),
     () => null,
   );
+  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
   const nativeActiveTab = !rightSidebarCollapsed
-    ? nativeSidebarBucket?.tabs.find((tab) => tab.id === nativeSidebarBucket.activeTabId)
+    ? nativeSidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? nativeSidebarBucket.activeTabId : visibleTopicTabId))
     : undefined;
   const nativeOpenThreadRootId =
     nativeActiveTab?.kind === 'group-thread'

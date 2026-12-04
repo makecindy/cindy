@@ -12,6 +12,7 @@ import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
+import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
@@ -25,6 +26,7 @@ import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
@@ -290,13 +292,37 @@ export function registerSidebarTabWindowIpc(opts: {
     const topicKey = optionalNullableString(obj.topicKey, 'topicKey') ?? undefined;
     if (!controller.slotForSender(event.sender)) {
       log.warn('SIDEBAR_TAB_WINDOW_ADOPT_TAB from non-tab-window sender, ignored', { tabId });
-      return;
+      return false;
     }
     const snapshot = parseReturnSnapshot(obj.snapshot);
-    if (topicKey) {
-      controller.adoptTab(event.sender, tabId, sessionId, snapshot, topicKey);
-    } else {
-      controller.adoptTab(event.sender, tabId, sessionId, snapshot);
+    return topicKey
+      ? controller.adoptTab(event.sender, tabId, sessionId, snapshot, topicKey)
+      : controller.adoptTab(event.sender, tabId, sessionId, snapshot);
+  });
+
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL, (event, rawTabId: unknown, rawTarget: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const tabId = requireId(rawTabId, 'tabId');
+    const slot = controller.slotForSender(event.sender);
+    const entry = controller.getState()[tabId];
+    const sessionPrefix = 'bot-group:';
+    const groupId = entry?.sessionId?.startsWith(sessionPrefix) ? entry.sessionId.slice(sessionPrefix.length) : '';
+    if (!slot || !controller.slotOwnsTab(slot, tabId) || !groupId ||
+        (entry.topicKey !== `group-thread-list:${groupId}` && !entry.topicKey?.startsWith(`group-thread:${groupId}:`))) {
+      throwIpcError('PERMISSION_DENIED', 'sender does not own this group topic tab');
     }
+    const target = requireObject(rawTarget, 'target');
+    const main = getMainWindow();
+    let sent: boolean;
+    if (target.type === 'message') {
+      sent = sendWindowDeepLink(main, { type: 'chat-message', groupId, messageId: requireId(target.messageId, 'messageId') });
+    } else if (target.type === 'session') {
+      const deviceId = optionalNullableString(target.deviceId, 'deviceId');
+      sent = sendWindowDeepLink(main, { type: 'session', id: requireId(target.sessionId, 'sessionId'), ...(deviceId ? { deviceId } : {}) });
+    } else {
+      throwIpcError('INVALID_PARAMS', 'unknown group topic navigation target');
+    }
+    if (sent) focusMainWindow();
+    return sent;
   });
 }

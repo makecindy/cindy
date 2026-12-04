@@ -1348,7 +1348,7 @@ export function MainLayout() {
       detached: rsbDetached,
     });
   const {
-    onActiveTabChange: handleRightSidebarActiveTabChange,
+    onActiveTabChange: rememberRightSidebarActiveTab,
     toggleMaximize: handleMaximizeRightSidebar,
     exitMaximize: exitRightSidebarMaximize,
   } = useRememberedPluginMaximize({
@@ -2234,6 +2234,17 @@ export function MainLayout() {
   const { settings: pluginSettings, sidebarSections: pluginSidebarSections,
     titlebarEntries: pluginTitlebarEntries, onGhostsChanged: handleInstalledGhostsChange } = usePluginUiWindowCandidates();
   const rightSidebarCollapsedListenersRef = useRef(new Set<() => void>());
+  const rightSidebarActiveTabRef = useRef<{ sessionId: string | null; tabId: string | null }>(null);
+  const rightSidebarActiveTabListeners = useRef(new Set<() => void>());
+  const handleRightSidebarActiveTabChange = useCallback((tabId: string | null) => {
+    const sessionId = rightSidebarSessionId;
+    const previous = rightSidebarActiveTabRef.current;
+    if (previous?.sessionId !== sessionId || previous.tabId !== tabId) {
+      rightSidebarActiveTabRef.current = { sessionId, tabId };
+      for (const listener of rightSidebarActiveTabListeners.current) listener();
+    }
+    rememberRightSidebarActiveTab(tabId);
+  }, [rememberRightSidebarActiveTab, rightSidebarSessionId]);
   const rightSidebarVisuallyCollapsed = rsbDetached || isRightSidebarCollapsed;
   useLayoutEffect(() => {
     for (const listener of rightSidebarCollapsedListenersRef.current) listener();
@@ -2246,6 +2257,14 @@ export function MainLayout() {
         return () => {
           rightSidebarCollapsedListenersRef.current.delete(listener);
         };
+      },
+      getVisibleTabId: (sessionId) => {
+        const active = rightSidebarActiveTabRef.current;
+        return active?.sessionId === sessionId ? active.tabId : null;
+      },
+      subscribeVisibleTab: (listener) => {
+        rightSidebarActiveTabListeners.current.add(listener);
+        return () => { rightSidebarActiveTabListeners.current.delete(listener); };
       },
       setAvailable: setRightSidebarAvailable,
       setSessionId: declareRightSidebarSessionId,

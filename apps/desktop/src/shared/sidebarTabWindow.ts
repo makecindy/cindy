@@ -93,6 +93,10 @@ export interface SidebarTabWindowAdoptRequest {
   topicKey?: string;
 }
 
+export type SidebarGroupTopicNavigation =
+  | { type: 'message'; messageId: string }
+  | { type: 'session'; sessionId: string; deviceId?: string };
+
 /** 单个已弹出页签的运行时状态;只在当前进程有效,不跨重启。 */
 export interface SidebarTabWindowEntryState {
   windowId: string;
@@ -136,6 +140,7 @@ export const SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL = 'sidebar-tab-window:get
 export const SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL = 'sidebar-tab-window:merge-back';
 /** renderer → main(invoke):本窗口里新建的页签归本窗口承载。 */
 export const SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL = 'sidebar-tab-window:adopt-tab';
+export const SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL = 'sidebar-tab-window:navigate-group-topic';
 /** main → 弹出窗口(send):指派(页签加入 / 离开时重发全量)。 */
 export const SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL = 'sidebar-tab-window:assigned';
 /**

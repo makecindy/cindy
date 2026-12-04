@@ -388,16 +388,18 @@ export class SidebarTabWindowsController {
     sessionId: string | null,
     snapshot: SidebarTabReturnSnapshot | null = null,
     topicKey?: string,
-  ): void {
+  ): boolean {
     const slot = this.slotForSender(sender);
-    if (!slot?.assignment || this.tabToWindow.has(tabId)) return;
+    if (!slot?.assignment) return false;
+    const existingWindow = this.tabToWindow.get(tabId);
+    if (existingWindow) return existingWindow === slot.assignment.windowId;
     if (
       sessionId !== null &&
       slot.assignment.sessionId !== null &&
       slot.assignment.sessionId !== sessionId
     ) {
       this.deps.log.warn('adopt tab rejected: session mismatch', { tabId, sessionId });
-      return;
+      return false;
     }
     if (slot.assignment.sessionId === null && sessionId !== null) {
       slot.assignment = { ...slot.assignment, sessionId };
@@ -409,6 +411,7 @@ export class SidebarTabWindowsController {
     if (bound) slot.adoptedSnapshots.set(tabId, bound);
     this.broadcast();
     this.deliverAssignment(slot);
+    return true;
   }
 
   getAssignment(sender: WebContents): SidebarTabWindowAssignmentPayload | null {

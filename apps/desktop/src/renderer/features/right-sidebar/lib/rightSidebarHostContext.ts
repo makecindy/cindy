@@ -5,6 +5,8 @@ export interface RightSidebarHostBridge {
   isCollapsed: () => boolean;
   /** Optional reactive subscription to collapsed-state changes without destabilizing the bridge ref. */
   subscribeCollapsed?: (listener: () => void) => () => void;
+  getVisibleTabId?: (sessionId: string) => string | null;
+  subscribeVisibleTab?: (listener: () => void) => () => void;
   setAvailable: (available: boolean) => void;
   setSessionId: (
     sessionId: string | null,
@@ -40,4 +42,13 @@ export function useRightSidebarCollapsed(host: RightSidebarHostBridge | null): b
   );
   const getSnapshot = useCallback(() => host?.isCollapsed() ?? true, [host]);
   return useSyncExternalStore(subscribe, getSnapshot, () => true);
+}
+
+export function useRightSidebarVisibleTabId(host: RightSidebarHostBridge | null, sessionId: string | null) {
+  const subscribe = host?.subscribeVisibleTab ?? NOOP_SUBSCRIBE;
+  const getSnapshot = useCallback(
+    () => sessionId ? host?.getVisibleTabId?.(sessionId) : null,
+    [host, sessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

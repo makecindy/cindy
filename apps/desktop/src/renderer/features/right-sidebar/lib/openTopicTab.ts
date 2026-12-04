@@ -14,7 +14,7 @@ import {
   isTabPoppedOut,
 } from '@/lib/sidebarTabWindowState';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
-import { addHostedTabId, isTabHostedHere } from './tabHosting';
+import { addHostedTabId, isTabHostedHere, removeHostedTabId } from './tabHosting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import {
   addTab,
@@ -37,18 +37,23 @@ async function adoptInTabWindow(
   sessionId: string,
   tabId: string,
   topicKey?: string,
+  statePatch?: Record<string, unknown>,
 ): Promise<void> {
   addHostedTabId(tabId);
   const snapshot = getSingleTabSnapshot(sessionId, tabId);
   requestRevealSessionTab(sessionId, tabId);
-  await window.electronAPI?.sidebarTabWindow
+  const adopted = await window.electronAPI?.sidebarTabWindow
     ?.adoptTab?.({
       tabId,
       sessionId,
       snapshot,
       ...(topicKey ? { topicKey } : {}),
     })
-    .catch(() => undefined);
+    .catch(() => false);
+  if (adopted === false) {
+    removeHostedTabId(tabId);
+    await focusPoppedOutTopicTab(tabId, statePatch);
+  }
 }
 
 async function focusPoppedOutTopicTab(
@@ -129,7 +134,7 @@ export async function openGroupThreadTab(opts: {
       if (isTabHostedHere(existing.id)) {
         requestRevealSessionTab(sessionId, existing.id);
       } else {
-        await adoptInTabWindow(sessionId, existing.id, topicKey);
+        await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
       }
       return existing.id;
     }
@@ -148,16 +153,17 @@ export async function openGroupThreadTab(opts: {
 
   if (isSidebarTabWindow()) {
     const tab = await addTab(sessionId, 'group-thread', initialState, {
+      memoryOnlyTabId: topicKey,
       onOptimisticAdd: (tabId) => {
         addHostedTabId(tabId);
         requestRevealSessionTab(sessionId, tabId);
       },
     });
-    await adoptInTabWindow(sessionId, tab.id, topicKey);
+    await adoptInTabWindow(sessionId, tab.id, topicKey, focusPatch);
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'group-thread', initialState);
+  const tab = await addTab(sessionId, 'group-thread', initialState, { memoryOnlyTabId: topicKey });
   setActiveGlobalTabId(null);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;
@@ -218,7 +224,7 @@ export async function openGroupThreadListTab(opts: {
       if (isTabHostedHere(existing.id)) {
         requestRevealSessionTab(sessionId, existing.id);
       } else {
-        await adoptInTabWindow(sessionId, existing.id, topicKey);
+        await adoptInTabWindow(sessionId, existing.id, topicKey, filterPatch);
       }
       return existing.id;
     }
@@ -235,16 +241,17 @@ export async function openGroupThreadListTab(opts: {
 
   if (isSidebarTabWindow()) {
     const tab = await addTab(sessionId, 'group-thread-list', initialState, {
+      memoryOnlyTabId: topicKey,
       onOptimisticAdd: (tabId) => {
         addHostedTabId(tabId);
         requestRevealSessionTab(sessionId, tabId);
       },
     });
-    await adoptInTabWindow(sessionId, tab.id, topicKey);
+    await adoptInTabWindow(sessionId, tab.id, topicKey, filterPatch);
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'group-thread-list', initialState);
+  const tab = await addTab(sessionId, 'group-thread-list', initialState, { memoryOnlyTabId: topicKey });
   setActiveGlobalTabId(null);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;

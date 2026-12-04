@@ -12,6 +12,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import {
   useRightSidebarCollapsed,
+  useRightSidebarVisibleTabId,
   useRightSidebarHost,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
@@ -72,8 +73,9 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     () => (useNativeSidebar ? getSidebarTabBucket(rootSessionId) : null),
     () => null,
   );
+  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, rootSessionId);
   const nativeActiveTab = !rightSidebarCollapsed
-    ? sidebarBucket?.tabs.find((tab) => tab.id === sidebarBucket.activeTabId)
+    ? sidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? sidebarBucket.activeTabId : visibleTopicTabId))
     : undefined;
   const nativeOpenRootClientId =
     nativeActiveTab?.kind === 'dm-thread'

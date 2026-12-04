@@ -1042,6 +1042,7 @@ function CCAgentSessionContent({
   );
   const location = useLocation();
   useEffect(() => {
+    if (!window.electronAPI?.ghosts?.onSetupNavigate) return;
     return window.electronAPI.ghosts.onSetupNavigate((payload) => {
       // The session view owns the card even when it is embedded in a workdir
       // rail or Orca worker pane. Route parsing cannot identify those surfaces.
@@ -3638,6 +3639,7 @@ function CCAgentSessionContent({
   }, [taskUpdates]);
 
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
@@ -5720,6 +5722,7 @@ function CCAgentSessionContent({
   // handleSend(声明在前一个 effect 之后),且守卫更严 —— 必须精确命中本视图的
   // sessionId,防止多视图(orca split / 多窗口)同时挂载时重复发送。
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.command !== 'issue') return;

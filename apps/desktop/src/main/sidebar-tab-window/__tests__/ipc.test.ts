@@ -26,13 +26,19 @@ vi.mock('electron', () => {
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
 }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: vi.fn(),
+  sendWindowDeepLink: vi.fn(() => true),
+}));
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
+import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
 import { registerSidebarTabWindowIpc } from '../ipc.js';
@@ -93,6 +99,29 @@ function register(controller: ReturnType<typeof makeController>) {
 }
 
 describe('sidebar-tab-window IPC', () => {
+  it('routes an assigned group topic to its main-window conversation or task, not an arbitrary renderer route', async () => {
+    const controller = makeController();
+    controller.getState.mockReturnValue({
+      'tab-topic': { windowId: 'window-a', sessionId: 'bot-group:group-a', topicKey: 'group-thread:group-a:root-a', open: true },
+    });
+    controller.slotForSender.mockImplementation(sender => sender === otherSender
+      ? { assignment: { tabs: [{ tabId: 'tab-topic' }] } }
+      : null);
+    register(controller);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL)!;
+    const messageTarget = { type: 'message', messageId: 'message-a', groupId: 'not-the-assigned-group' };
+    await expect(call(navigate, { sender: mainSender }, 'tab-topic', messageTarget)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', { type: 'url', url: '/settings' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', messageTarget)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'chat-message', groupId: 'group-a', messageId: 'message-a',
+    });
+    await call(navigate, { sender: otherSender }, 'tab-topic', { type: 'session', sessionId: 'task-a', deviceId: 'device-a' });
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'task-a', deviceId: 'device-a',
+    });
+    expect(focusMainWindow).toHaveBeenCalledTimes(2);
+  });
   // 扩展已有 focus 请求时保留旧调用默认，并拒绝不合法的后台手势标记。
   it('validates optional focus intent and preserves legacy foreground requests', async () => {
     const controller = makeController();

@@ -53,6 +53,7 @@ import {
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_LOCALE_CHANGED_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
@@ -507,8 +508,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     mergeBack: (request: SidebarTabWindowMergeBackRequest): Promise<void> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL, request),
     /** 本窗口里新建的页签归本窗口承载。 */
-    adoptTab: (request: SidebarTabWindowAdoptRequest): Promise<void> =>
+    adoptTab: (request: SidebarTabWindowAdoptRequest): Promise<boolean> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, request),
+    navigateGroupTopic: (tabId: string, target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation): Promise<boolean> =>
+      ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL, tabId, target),
     onCloseRequested: (cb: () => void): (() => void) =>
       onPayload(SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL, cb),
     onTeardown: (cb: () => void): (() => void) =>

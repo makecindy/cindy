@@ -58,7 +58,7 @@ const mocks = vi.hoisted(() => ({
   poppedOutIds: new Set<string>(),
   poppedOutByTopicKey: new Map<string, string>(),
   focusTabWindow: vi.fn(async () => undefined),
-  adoptTab: vi.fn(async () => undefined),
+  adoptTab: vi.fn(async () => true),
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
   inSidebarTabWindow: false,
@@ -121,7 +121,7 @@ beforeEach(() => {
   mocks.poppedOutIds.clear();
   mocks.poppedOutByTopicKey.clear();
   mocks.focusTabWindow.mockClear();
-  mocks.adoptTab.mockClear();
+  mocks.adoptTab.mockReset().mockResolvedValue(true);
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
   mocks.inSidebarTabWindow = false;
@@ -156,6 +156,66 @@ afterEach(() => {
 });
 
 describe('RightSidebar topic tabs (group & companion DM)', () => {
+  it('uses the same group topic identity when the detached list has an older renderer snapshot', async () => {
+    const topic = { groupId: 'g-stale', rootId: 'root-stale' };
+    const mainTab = await openGroupThreadTab(topic);
+    _resetStore();
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    expect(getBucket(botGroupSidebarSessionId(topic.groupId)).tabs).toHaveLength(0);
+
+    await expect(openGroupThreadTab(topic)).resolves.toBe(mainTab);
+    expect(mocks.adoptTab).toHaveBeenCalledWith(expect.objectContaining({
+      tabId: mainTab,
+      topicKey: groupThreadTopicKey(topic.groupId, topic.rootId),
+    }));
+  });
+
+  it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    mocks.adoptTab.mockResolvedValueOnce(false);
+    const tabId = await openGroupThreadTab({ groupId: 'g-stale', rootId: 'root-stale', focusMessageId: 'reply' });
+    expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number) },
+    });
+  });
+
+  it('shares a pending detail read across visible tabs and folds a notification burst into a single follow-up', async () => {
+    const pending: Array<(value: { ok: false }) => void> = [];
+    const getBotGroup = vi.fn(() => new Promise<{ ok: false }>(resolve => { pending.push(resolve); }));
+    const onBotGroupChanged = vi.fn<Window['electronAPI']['maker']['onBotGroupChanged']>(() => unsubscribe);
+    const unsubscribe = vi.fn();
+    Object.assign(window.electronAPI, { maker: { getBotGroup, onBotGroupChanged, listBotGroups: vi.fn() } });
+    const groupId = 'g-burst';
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    const view = render(<>
+      <GroupThreadTabBody state={{ groupId, rootId: 'alpha' }} ctx={{ ...ctx, tabId: 'alpha' }} />
+      <GroupThreadTabBody state={{ groupId, rootId: 'bravo' }} ctx={{ ...ctx, tabId: 'bravo' }} />
+      <GroupThreadTabBody active={false} state={{ groupId, rootId: 'charlie' }} ctx={{ ...ctx, tabId: 'charlie' }} />
+    </>);
+    expect(getBotGroup).toHaveBeenCalledTimes(1);
+    expect(onBotGroupChanged).toHaveBeenCalledTimes(1);
+    const notify = onBotGroupChanged.mock.calls[0]![0];
+    notify({ groupId, change: 'messages' });
+    notify({ groupId, change: 'round' });
+    notify({ groupId, change: 'plan' });
+    expect(getBotGroup).toHaveBeenCalledTimes(1);
+    await act(async () => pending[0]!({ ok: false }));
+    expect(getBotGroup).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    await act(async () => pending[1]!({ ok: false }));
+    expect(getBotGroup).toHaveBeenCalledTimes(2);
+  });
   it('opens, deduplicates, updates focus, and focuses popped-out windows for group topic tabs', async () => {
     const sid = botGroupSidebarSessionId('g1');
 
