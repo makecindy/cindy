@@ -1244,7 +1244,9 @@ function safeMarkdownChunkBoundary(
     }
     return result;
   }
-  return result;
+  // Exhausting safety adjustments is not a verified boundary. Let the caller
+  // retain the complete reply through its existing plain-text fallback.
+  return chunkStart;
 }
 
 function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {

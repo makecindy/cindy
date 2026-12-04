@@ -225,6 +225,21 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([">", "-"])("falls back rather than exposing a chain of %s markers", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${"a".repeat(3480)} ${Array(5).fill(marker).join(" ")} # literal`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).content).join("")).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
   // #14742: real final requests must stay proportional to source length;
   // pathological balancing uses the existing whole-reply text fallback.
   it.each([[1749, 1000, true], [1700, 5000, true], [100, 5000, false]] as const)(
