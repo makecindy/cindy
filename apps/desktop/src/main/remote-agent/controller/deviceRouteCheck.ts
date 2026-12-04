@@ -18,11 +18,12 @@ export function deviceOffersModel(
   providerId: string | null,
   modelId: string,
 ): boolean {
-  return views.some(
-    (view) =>
-      !view.removed && (providerId === null || view.id === providerId) &&
-      findCatalogModel(view, modelId, agent) !== undefined,
-  );
+  return views.some(view => {
+    if (view.removed || (providerId !== null && view.id !== providerId)) return false;
+    const model = findCatalogModel(view, modelId, agent);
+    // Connected routes retain the normal downstream model admission checks.
+    return !!model && (view.connected || model.status !== 'retired');
+  });
 }
 
 /** 分享来的供应商不可用时保留具体原因(已暂停 / 已不可用 / 暂时不可用)，不归为「连不上」。 */

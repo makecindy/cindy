@@ -507,8 +507,9 @@ describe('production restoration rejection classification', () => {
   // Refs #15302: a signed-out provider can still advertise the saved model.
   // Exercise the restore entry so an IPC downgrade cannot hide an obsolete-binding recovery.
   it.each([
-    [true, 'PRECONDITION_FAILED'], [false, 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
-  ] as const)('retains a disconnected subscription during restoration (device-link: %s)', async (deviceLink, code) => {
+    [true, false, 'PRECONDITION_FAILED'], [false, false, 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
+    [false, true, 'MODEL_SELECTION_UNAVAILABLE'],
+  ] as const)('restores a disconnected subscription (device-link: %s, retired model: %s)', async (deviceLink, retired, code) => {
     const providerId = 'mac-subscription';
     const model = 'gpt-6.2-sol';
     const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
@@ -516,12 +517,12 @@ describe('production restoration rejection classification', () => {
       isProviderShareAgentDeviceId: () => false, isDeviceLinkInvoke: () => deviceLink, log: { warn: vi.fn() },
       remoteBackgroundInvoke: async () => ({ ok: true, result: { providers: [{
         id: providerId, name: 'Subscription', agents: ['codex'], connected: false,
-        remoteInvocationEnabled: true, models: { codex: [{ id: model }] },
+        remoteInvocationEnabled: true, models: { codex: [{ id: model, ...(retired && { status: 'retired' }) }] },
       }] } }),
     });
     const read = registeredFunction('readUsableAgentDeviceProviders', { readUsableAgentDeviceCatalog });
     await expect(read('device', 'codex', model, providerId, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
-      code, message: expect.stringContaining('(mac-subscription) is disconnected'),
+      code, ...(!retired && { message: expect.stringContaining('(mac-subscription) is disconnected') }),
     });
   });
   it.each(['not-offered', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'unreachable', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(
