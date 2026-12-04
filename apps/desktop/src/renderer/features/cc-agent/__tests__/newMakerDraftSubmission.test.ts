@@ -2951,6 +2951,61 @@ describe('per-workdir model memory end-to-end linkage', () => {
       // 场景 1：目录提交前已有记录 X；场景 2：目录提交前无记录（版本 null）
       await runConcurrentSameDirCase('/work/shared-same-dir', true);
       await runConcurrentSameDirCase('/work/shared-same-dir-fresh', false);
+
+      // 场景 3：无记录目录提交 → 另一独立窗口上下文改选 Y 后点击「恢复推荐」主动清除 → 原提交晚到完成
+      // 必须确认目录仍无模型记忆，不会被晚到创建结果复活成 X。
+      const clearedDir = '/work/shared-same-dir-reset-recommended';
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('localStorage', storage);
+      expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).toBeNull();
+
+      const rememberCreatedForReset = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-same',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: clearedDir,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace: vi.fn(),
+        isDataOwnerGenerationCurrent: () => true,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+
+      let finishResetCreate!: (row: Record<string, unknown>) => void;
+      let resetCreateEntered!: () => void;
+      const resetEntered = new Promise<void>((resolve) => { resetCreateEntered = resolve; });
+      const pendingResetSubmit = submit({
+        storage,
+        dataOwnerId: 'owner-same',
+        workingDir: clearedDir,
+        latestLocalWorkdirChoice: choiceX,
+        rememberCreatedWorkspace: rememberCreatedForReset,
+        createLocal: (body) => new Promise((resolve) => {
+          finishResetCreate = resolve;
+          resetCreateEntered();
+          void body;
+        }),
+      });
+
+      await resetEntered;
+      // reset-modules: 构造独立窗口 B 模块实例，验证双窗口共享 localStorage 下先改选再点「恢复推荐」不与窗口 A 共用模块内存态
+      vi.resetModules();
+      const windowBMemory = await import('../../../state/workdirModelMemory');
+      windowBMemory.setWorkdirModelMemoryOwner('owner-same');
+      windowBMemory.setWorkdirModelChoice(clearedDir, choiceY, { ownerId: 'owner-same' });
+      windowBMemory.setWorkdirModelChoice(clearedDir, null, { ownerId: 'owner-same' });
+      expect(windowBMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
+
+      finishResetCreate({ id: 'draft-id', workingDir: clearedDir, model: modelId, effort: '', agentKind: 'pi', providerId });
+      const resetResult = await pendingResetSubmit;
+      expect(resetResult.errors).toEqual([]);
+
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('localStorage', storage);
+      expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
+      expect(windowBMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).not.toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

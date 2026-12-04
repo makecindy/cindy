@@ -240,9 +240,30 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     // 场景 3：版本未变化时条件写入正常生效
     m.setWorkdirModelChoice(dir, choiceY, { expectedVersion: versionV2 });
     expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
+
+    // 场景 4：目录从未记忆（版本 null），窗口 A 抓取 null 后，另一窗口先选 Y 再点「恢复推荐」主动清除，
+    // 主动清除推进版本（与初始 null 区分），窗口 A 晚到回写 X 不得撤销清除
+    const clearedDir = '/work/same-repo-cleared';
+    const initialVersion = m.getWorkdirModelChoiceVersion(clearedDir);
+    expect(initialVersion).toBeNull();
+    m.setWorkdirModelChoice(clearedDir, choiceY);
+    const afterSelectVersion = m.getWorkdirModelChoiceVersion(clearedDir);
+    expect(typeof afterSelectVersion).toBe('number');
+    m.setWorkdirModelChoice(clearedDir, null);
+    const afterClearVersion = m.getWorkdirModelChoiceVersion(clearedDir);
+    expect(typeof afterClearVersion).toBe('number');
+    expect(afterClearVersion).toBeGreaterThan(afterSelectVersion as number);
+    expect(m.getWorkdirModelChoice(clearedDir)).toBeNull();
+
+    m.setWorkdirModelChoice(clearedDir, choiceX, { expectedVersion: initialVersion });
+    expect(m.getWorkdirModelChoice(clearedDir)).toBeNull();
+
+    // 清除后再基于新版本提交写入时，仍可正常记入新模型
+    m.setWorkdirModelChoice(clearedDir, choiceX, { expectedVersion: afterClearVersion });
+    expect(m.getWorkdirModelChoice(clearedDir)).toEqual(choiceX);
   });
 
-  it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入刷新时间保留，传 null 清除对应目录键', () => {
+  it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入刷新时间保留，传 null 写入清除版本墓碑', () => {
     for (let i = 0; i < 100; i += 1) {
       m.setWorkdirModelChoice(`/work/project-${i}`, {
         kind: 'builtin',
@@ -273,7 +294,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice('/work/project-100')).not.toBeNull();
     expect(memStorage.length).toBe(100);
 
-    // 删除单条记录时移除其存储键
+    // 主动清除（如「恢复推荐」）时清空偏好并保留递增版本墓碑（不退回从未记忆的 null 版本）
     memStorage.clear();
     m.__resetForTest();
     m.setWorkdirModelChoice('/work/solo', {
@@ -281,10 +302,12 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
     });
     const soloKey = m.workdirModelSlotStorageKey('/work/solo')!;
+    const versionBeforeClear = m.getWorkdirModelChoiceVersion('/work/solo')!;
     expect(memStorage.getItem(soloKey)).not.toBeNull();
     m.setWorkdirModelChoice('/work/solo', null);
     expect(m.getWorkdirModelChoice('/work/solo')).toBeNull();
-    expect(memStorage.getItem(soloKey)).toBeNull();
+    expect(m.getWorkdirModelChoiceVersion('/work/solo')).toBeGreaterThan(versionBeforeClear);
+    expect(JSON.parse(memStorage.getItem(soloKey)!)).toMatchObject({ choice: null });
   });
 
   it('按 dataOwnerId 分区隔离、拒绝过时 ownerId 回写，且跨窗口 storage 事件通知订阅方', () => {

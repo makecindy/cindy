@@ -96,7 +96,8 @@ export interface WorkdirModelSelectabilityContext {
 }
 
 interface StoredSlot {
-  choice: WorkdirModelChoice;
+  /** null 表示用户主动清除（如「恢复推荐」），保留递增的 updatedAt 版本标记以区别于从未记忆的空状态。 */
+  choice: WorkdirModelChoice | null;
   updatedAt: number;
 }
 
@@ -243,12 +244,15 @@ function sanitizeChoice(raw: unknown): WorkdirModelChoice | null {
 function sanitizeStoredSlot(raw: unknown): StoredSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as { choice?: unknown; updatedAt?: unknown };
-  const choice = sanitizeChoice(r.choice);
-  if (!choice) return null;
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt >= 0
       ? r.updatedAt
       : 0;
+  if (r.choice === null) {
+    return updatedAt > 0 ? { choice: null, updatedAt } : null;
+  }
+  const choice = sanitizeChoice(r.choice);
+  if (!choice) return null;
   return { choice, updatedAt };
 }
 
@@ -324,73 +328,25 @@ function enforceFallbackLruCap(prefix: string): void {
   }
 }
 
-function sameBuiltinFields(
-  a: WorkdirBuiltinChoiceFields | undefined,
-  b: WorkdirBuiltinChoiceFields | undefined,
-): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  return (
-    a.vendor === b.vendor &&
-    a.model === b.model &&
-    a.providerId === b.providerId &&
-    a.effort === b.effort &&
-    a.fastMode === b.fastMode &&
-    (a.favoriteUid ?? null) === (b.favoriteUid ?? null)
-  );
+function readCurrentSlot(storage: Storage | null, fullKey: string): StoredSlot | null {
+  if (storage) {
+    const slot = readSlotFromStorage(storage, fullKey);
+    if (slot) return slot;
+  }
+  return fallbackSlots.get(fullKey) ?? null;
 }
 
-function samePluginEngineFields(
-  a: WorkdirPluginEngineChoice | undefined,
-  b: WorkdirPluginEngineChoice | undefined,
-): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  return (
-    a.providerId === b.providerId &&
-    a.modelId === b.modelId &&
-    a.effort === b.effort
-  );
-}
-
-function sameChoice(a: WorkdirModelChoice, b: WorkdirModelChoice): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === 'builtin' && b.kind === 'builtin') {
-    return sameBuiltinFields(a, b);
-  }
-  if (a.kind === 'model-group' && b.kind === 'model-group') {
-    return (
-      a.modelGroup.id === b.modelGroup.id &&
-      (a.modelGroup.deviceId ?? null) === (b.modelGroup.deviceId ?? null) &&
-      samePluginEngineFields(a.pluginEngine, b.pluginEngine) &&
-      sameBuiltinFields(a.builtin, b.builtin)
-    );
-  }
-  if (a.kind === 'plugin-model' && b.kind === 'plugin-model') {
-    return a.pluginModel.pluginId === b.pluginModel.pluginId && a.pluginModel.modelId === b.pluginModel.modelId;
-  }
-  if (a.kind === 'plugin-engine' && b.kind === 'plugin-engine') {
-    return samePluginEngineFields(a.pluginEngine, b.pluginEngine);
-  }
-  return false;
-}
-
-/** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆返回 null。 */
+/** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆或已清除返回 null。 */
 export function getWorkdirModelChoice(workingDir: string | null | undefined): WorkdirModelChoice | null {
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
   const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
-  const storage = getLocalStorage();
-  if (storage) {
-    const slot = readSlotFromStorage(storage, fullKey);
-    if (slot) return slot.choice;
-  }
-  return fallbackSlots.get(fullKey)?.choice ?? null;
+  return readCurrentSlot(getLocalStorage(), fullKey)?.choice ?? null;
 }
 
 /**
- * 读取某个本机项目目录记忆的当前版本（即已落盘记录的 updatedAt；无记录返回 null）。
- * 用于异步建任务在提交前抓取版本，成功后按该版本做条件回写，避免晚到回调覆盖提交之后的显式选模。
+ * 读取某个本机项目目录记忆的当前版本（即已落盘记录或主动清除墓碑的 updatedAt；从未记录返回 null）。
+ * 用于异步建任务在提交前抓取版本，成功后按该版本做条件回写，避免晚到回调覆盖提交之后的显式选模或「恢复推荐」。
  */
 export function getWorkdirModelChoiceVersion(
   workingDir: string | null | undefined,
@@ -403,18 +359,14 @@ export function getWorkdirModelChoiceVersion(
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
   const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
-  const storage = getLocalStorage();
-  if (storage) {
-    const slot = readSlotFromStorage(storage, fullKey);
-    if (slot) return slot.updatedAt;
-  }
-  return fallbackSlots.get(fullKey)?.updatedAt ?? null;
+  return readCurrentSlot(getLocalStorage(), fullKey)?.updatedAt ?? null;
 }
 
 /**
- * 写入或清除（choice=null）某个本机项目目录的模型记忆。
+ * 写入或主动清除（choice=null）某个本机项目目录的模型记忆。
  * 每个目录独立落盘，不整表覆写其它目录，避免多窗口交错写入互相覆盖；
- * 传入 expectedVersion 时仅在当前存储版本仍等于该版本时写入，防止晚到的异步创建回调覆盖更新的显式选模。
+ * 主动清除会推进并持久化 `{ choice: null, updatedAt }` 版本标记以区别于初始空状态；
+ * 传入 expectedVersion 时仅在当前存储版本仍等于该版本时写入，防止晚到的异步创建回调覆盖更新的显式选模或清除操作。
  */
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
@@ -430,9 +382,7 @@ export function setWorkdirModelChoice(
   const prefix = slotPrefix();
   const fullKey = `${prefix}${encodeURIComponent(key)}`;
   const storage = getLocalStorage();
-  const existing = storage
-    ? (readSlotFromStorage(storage, fullKey) ?? fallbackSlots.get(fullKey) ?? null)
-    : (fallbackSlots.get(fullKey) ?? null);
+  const existing = readCurrentSlot(storage, fullKey);
   if (options && 'expectedVersion' in options && options.expectedVersion !== undefined) {
     const currentVersion = existing?.updatedAt ?? null;
     if (currentVersion !== options.expectedVersion) {
@@ -440,31 +390,11 @@ export function setWorkdirModelChoice(
     }
   }
 
-  if (!choice) {
-    let removed = fallbackSlots.delete(fullKey);
-    if (storage) {
-      try {
-        if (storage.getItem(fullKey) !== null) {
-          storage.removeItem(fullKey);
-          removed = true;
-        }
-      } catch {
-        // 忽略受限环境删除失败
-      }
-    }
-    if (removed) emit();
-    return;
-  }
-
-  const sanitized = sanitizeChoice(choice);
-  if (!sanitized) return;
+  const sanitized = choice === null ? null : sanitizeChoice(choice);
+  if (choice !== null && !sanitized) return;
 
   const updatedAt = nextMonotonicTimestamp(existing?.updatedAt ?? 0);
   const nextSlot: StoredSlot = { choice: sanitized, updatedAt };
-
-  if (existing && sameChoice(existing.choice, sanitized) && existing.updatedAt === updatedAt) {
-    return;
-  }
 
   let persisted = false;
   if (storage) {
@@ -475,6 +405,11 @@ export function setWorkdirModelChoice(
       persisted = true;
     } catch {
       // 仅 UI 偏好记忆，写入失败（如配额满或受限环境）静默降级为内存态。
+      try {
+        storage.removeItem(fullKey);
+      } catch {
+        // 忽略受限环境清理失败
+      }
     }
   }
   if (!persisted) {
