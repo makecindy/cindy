@@ -784,7 +784,7 @@ describe('cindy-bridge extension source', () => {
   it('executes the registered native provider request hook and preserves explicit ceilings', async () => {
     const helperStart = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function reserveLargeCompletionHeadroom(');
     const helperEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function boundedChatToolIds(', helperStart);
-    const hookStart = CINDY_BRIDGE_EXTENSION_SOURCE.lastIndexOf('const REJECTED_TOOL_CALL_LIMIT');
+    const hookStart = CINDY_BRIDGE_EXTENSION_SOURCE.lastIndexOf('const REJECTED_TOOL_CALL_TEXT');
     const hookEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('  const mcpGateway', hookStart);
     const hook = CINDY_BRIDGE_EXTENSION_SOURCE.slice(hookStart, hookEnd);
     const compiled = ts.transpileModule(
@@ -2257,12 +2257,12 @@ describe('cindy-bridge extension source', () => {
     expect((await request(restarted)).messages).toEqual(expectedMessages);
   });
 
-  it('evicts the oldest rejected id at the cap instead of refusing new rejections (codex P1)', async () => {
+  it('retains evidence for every rejected call in the branch — no cap, no eviction (codex P2)', async () => {
     // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end / before_provider_request
-    // 原生 hook；可观察结果是记账满 64 后新拒收仍然生效（其调用对从 wire payload 剔除），
-    // 最早的证据被淘汰。Bug 依据：原实现在上限后静默 return，长会话从第 65 个畸形
-    // 调用起拒收过滤失效，pi#12150 锁死复发。最小失败输入：先记满 64 条，第 65 条
-    // 拒收后发请求。tier: unit（进程内执行生成的 hook，不 spawn Pi）。
+    // 原生 hook；可观察结果是 65 条拒收后，最早（call_1）与最新（call_65）的调用对都从
+    // wire payload 剔除。Bug 依据：淘汰会让被淘汰那条的调用对重新上线，pi#12150 的
+    // 400 锁死原样复发（历史原样在盘、bridge 只改出站 payload）。最小失败输入：先记 65
+    // 条拒收，再发含第一对与最后一对的请求。tier: unit（进程内执行生成的 hook，不 spawn Pi）。
     const rejectionText = 'Validation failed for tool "codemode":\n  - bad\n\nReceived arguments:\n{}';
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
@@ -2271,7 +2271,7 @@ describe('cindy-bridge extension source', () => {
       await live.fire('tool_execution_end', { isError: true, toolCallId: `call_${i}`, toolName: 'codemode',
         result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
     }
-    // call_1 已被淘汰（记账保留 call_2..call_65）；call_65 是刚记住的新拒收。
+    // 无淘汰：call_1 与 call_65 都仍被记账，两对都从 wire 剔除。
     const pair = (id: string): any[] => [
       { role: 'assistant', content: null, tool_calls: [
         { id, type: 'function', function: { name: 'codemode' } } ] },
@@ -2290,7 +2290,7 @@ describe('cindy-bridge extension source', () => {
     const messages = await live.fire('before_provider_request', { payload }, ctx);
     const wire = JSON.stringify(messages);
     expect(wire).not.toContain('call_65');
-    expect(wire).toContain('call_1');
+    expect(wire).not.toContain('call_1');
     expect(wire).toContain('"ok"');
   });
 

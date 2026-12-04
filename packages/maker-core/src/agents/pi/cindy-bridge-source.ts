@@ -5110,7 +5110,6 @@ export default async function cindyBridge(piApi: any) {
   // 拒绝过的那几个调用对，正常历史不动；不重写会话文件，改的是出站 payload。
   // 判据见 dropRejectedToolCalls 注释：ID 只是候选过滤，真正的判据是配对结果
   // 带校验失败证据文本——同 ID 的后续合法轮次保留(greptile P1)。
-  const REJECTED_TOOL_CALL_LIMIT = 64;
   const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
   const rejectedToolCallIds = new Set<string>();
   const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
@@ -5141,13 +5140,10 @@ export default async function cindyBridge(piApi: any) {
   };
   const rememberRejectedToolCall = (id: unknown): void => {
     if (typeof id !== 'string' || rejectedToolCallIds.has(id)) return;
-    // 上限只限内存不拦记账：满了淘汰最早的证据（Set 保插入序），新拒收必须进来。
-    // 静默拒绝新证据等于长会话从第 65 个畸形调用起拒收过滤失效，pi#12150 锁死
-    // 复发(codex review)；被淘汰的旧证据若再现同款 400，属极端长会话的已知取舍。
-    if (rejectedToolCallIds.size >= REJECTED_TOOL_CALL_LIMIT) {
-      const oldest = rejectedToolCallIds.values().next().value;
-      if (oldest !== undefined) rejectedToolCallIds.delete(oldest);
-    }
+    // 不设上限(codex review P2)：淘汰任何一条证据，它对应的调用对就会重新上线，
+    // pi#12150 的 400 锁死原样复发——bridge 只改出站 payload、历史原样在盘，
+    // 证据必须覆盖分支里每一个被拒调用对。内存上界=分支内畸形调用数（异常
+    // 路径，每条只是 ID 短字符串），resume 重放路径本来也无上限，无界是安全的。
     rejectedToolCallIds.add(id);
   };
   // 记账挂在 tool_execution_end：无效参数的调用被 pi 跳过 tool_call 与 tool_result
