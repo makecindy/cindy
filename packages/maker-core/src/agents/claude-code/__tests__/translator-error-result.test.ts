@@ -1022,7 +1022,56 @@ describe('Claude Code translator is_error result guard', () => {
       reason: 'provider-safety-refusal',
       refusalCategory: 'reasoning_extraction',
     });
-    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'text')).toBe(false);
+    const done = events.find((e) => e.type === 'done');
+    expect(done).toBeDefined();
+    expect((done?.data as Record<string, unknown>)?.result).toBe('');
+  });
+
+  it('ignores subagent assistant messages when tracking root pendingRefusal state', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    // Root receives model_refusal_no_fallback; an interleaved subagent assistant message must not clear it.
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'model_refusal_no_fallback',
+        api_refusal_category: 'reasoning_extraction',
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'tool-subagent-1',
+        message: {
+          id: 'msg-child-1',
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Subagent finished normally.' }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: false,
+        result: '',
+        usage: { input_tokens: 80, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
   });
 
   it('captures system model_refusal_no_fallback into provider-safety-refusal on terminal result', async () => {

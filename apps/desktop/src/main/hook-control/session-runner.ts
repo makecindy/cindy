@@ -2390,6 +2390,8 @@ export function createMakerHookSessionRunner(
             }
             if (fallbackResult.cleanReplayOriginal === true) {
               useContinuationPrompt = false;
+              hadAnyOutput = false;
+              forceContinuation = false;
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
@@ -2447,27 +2449,35 @@ export function createMakerHookSessionRunner(
               );
             }
             if (recovery.cleanRebuild && activeSessionControl.prepareCleanSafetyRefusalRetry) {
-              const cleanRetry = await activeSessionControl.prepareCleanSafetyRefusalRetry(req.sessionId, {
-                sourceUserClientId: userMessagePersisted ? turnChangeAnchorClientId : '',
-                attemptToken: Date.now(),
-                isCurrent: () =>
-                  !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
-              });
-              if (req.isCancelRequested?.() || !accountStillCurrent()) {
-                notifyTurnTerminalOnce();
-                return fail(
-                  req.isCancelRequested?.()
-                    ? imText('imBot.text.hook.run.cancelledBeforeRun')
-                    : (err instanceof Error ? err.message : String(err)),
-                  '',
-                  errReason ?? undefined,
-                );
-              }
-              if (cleanRetry?.rebuilt) {
-                preparedCleanRebuild = true;
-                if (cleanRetry.mode === 'replay-original') {
-                  useContinuationPrompt = false;
+              try {
+                const cleanRetry = await activeSessionControl.prepareCleanSafetyRefusalRetry(req.sessionId, {
+                  sourceUserClientId: userMessagePersisted ? turnChangeAnchorClientId : '',
+                  attemptToken: Date.now(),
+                  isCurrent: () =>
+                    !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
+                });
+                if (req.isCancelRequested?.() || !accountStillCurrent()) {
+                  notifyTurnTerminalOnce();
+                  return fail(
+                    req.isCancelRequested?.()
+                      ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                      : (err instanceof Error ? err.message : String(err)),
+                    '',
+                    errReason ?? undefined,
+                  );
                 }
+                if (cleanRetry?.rebuilt) {
+                  preparedCleanRebuild = true;
+                  if (cleanRetry.mode === 'replay-original') {
+                    useContinuationPrompt = false;
+                    hadAnyOutput = false;
+                    forceContinuation = false;
+                  }
+                }
+              } catch (cleanErr) {
+                log.warn(
+                  `hook clean safety-refusal rebuild failed; continuing retry (session=${session.id.slice(-8)}): ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}`,
+                );
               }
             }
           }

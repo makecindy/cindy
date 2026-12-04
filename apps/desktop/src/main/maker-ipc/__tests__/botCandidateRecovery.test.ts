@@ -604,8 +604,16 @@ describe('model group failure handling', () => {
       autoResumeAttemptToken: () => null,
     } as never);
     let lastResume: unknown;
-    const fail = async (signals: Record<string, unknown>, onContinuedInput = false) => {
-      const failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
+    const fail = async (
+      signals: Record<string, unknown>,
+      onContinuedInput = false,
+      itemOverrides?: Record<string, unknown>,
+    ) => {
+      const failedItem = {
+        ...item,
+        ...(onContinuedInput ? { autoResume: true, autoResumeInfo: lastResume } : {}),
+        ...(itemOverrides ?? {}),
+      };
       const beforeCalls = fallback.mock.calls.length;
       const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, failedItem);
       lastResume = progress;
@@ -779,6 +787,52 @@ describe('model group failure handling', () => {
     // Second refusal exhausts single-model retry budget.
     expect(await h.fail(signals)).toBeNull();
     expect(h.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('never replays a synthetic continue item as replay-original when a continuation hits safety refusal', async () => {
+    const cleanRetry = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
+    const h = groupHarness('enabled', true, false, cleanRetry);
+    const signals = { reason: 'provider-safety-refusal', message: 'Output blocked by content filtering policy' };
+
+    await h.fail(signals, false, {
+      clientId: 'continue-2',
+      retrySourceClientId: 'orig-user-1',
+      originalSyntheticTrigger: 'continue',
+    });
+    expect(cleanRetry).toHaveBeenCalledWith(
+      's',
+      expect.objectContaining({ sourceUserClientId: 'continue-2' }),
+    );
+    expect(h.resume).toHaveBeenLastCalledWith('s', 1);
+
+    h.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI' },
+      cleanReplayOriginal: true,
+    });
+    await h.fail(signals, true, {
+      clientId: 'continue-2',
+      retrySourceClientId: 'orig-user-1',
+      originalSyntheticTrigger: 'continue',
+    });
+    expect(h.fallback).toHaveBeenCalledWith(
+      's',
+      2,
+      2,
+      true,
+      expect.any(Function),
+      expect.objectContaining({
+        excludeCurrentModel: true,
+        forceCleanSession: true,
+        retryClientId: 'continue-2',
+      }),
+      'provider-safety-refusal',
+      'continue-2',
+    );
+    expect(h.resume).toHaveBeenLastCalledWith('s', 2, {
+      agentSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI', cause: 'failed' },
+    });
   });
 
   it('does 1 clean same-model retry before switching a Bot fallback chain on safety refusal', async () => {

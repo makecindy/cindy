@@ -603,7 +603,7 @@ import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';
-import { canOfferCodexHistoryRecovery } from '@cindy/maker-shared/error-redaction';
+import { canOfferCodexHistoryRecovery, isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
@@ -10823,12 +10823,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && (tailBannerState.rawError?.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]')
         || tailBannerState.text.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]'))),
   );
+  const safetyRefusalError = Boolean(
+    (inputProjection.error
+      && isProviderSafetyRefusalError(inputProjection.error, inputProjection.errorReason ?? undefined))
+    || (tailBannerState?.kind === 'error-tail'
+      && isProviderSafetyRefusalError(tailBannerState.rawError ?? tailBannerState.text, tailBannerState.reason ?? undefined)),
+  );
   const sessionModelGroupSwitchOffer = useHostModelGroupSwitchOffer(
     sessionId,
     sessionModelGroupsEligible && canConfigureSessionModel && errorBannerShowing,
     maker,
-    `${inputProjection.error ?? ''}:${tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}`,
+    `${inputProjection.error ?? ''}:${inputProjection.errorReason ?? ''}:${tailBannerState?.kind === 'error-tail' ? `${tailBannerState.clientId}:${tailBannerState.reason ?? ''}` : ''}:${currentSession?.model ?? ''}:${currentSession?.providerId ?? ''}:${currentSession?.agentDeviceId ?? ''}`,
     providerGroupExhausted,
+    safetyRefusalError,
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;

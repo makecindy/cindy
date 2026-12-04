@@ -127,6 +127,7 @@ import {
   type CleanSafetyRefusalRetryRequest,
 } from '../../../desktop/src/main/maker-ipc/safetyRefusalCleanRetry.ts';
 import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
+import { drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.ts';
@@ -1000,65 +1001,72 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const prepareCleanSafetyRefusalRetry = (
     sessionId: string,
     request: CleanSafetyRefusalRetryRequest,
-  ) => prepareCleanSafetyRefusalRetryWithPorts<Session>({
-    withSendToSessionLock,
-    getLiveSession: (id) => maker().getSession(id),
-    closeSession: (id) => maker().closeSession(id, 'runtime-refresh'),
-    pendingSessionRuntimeFallbackRebuilds,
-    readSessionRow: async (id) => {
-      const [row] = await getDbClient()
-        .drizzle.select({
-          status: sessions.status,
-          agentKind: sessions.agentKind,
-          model: sessions.model,
-          providerId: sessions.providerId,
-          clearedAt: sessions.clearedAt,
-          remoteHostId: sessions.remoteHostId,
-          agentDeviceId: sessions.agentDeviceId,
-        })
-        .from(sessions)
-        .where(eq(sessions.id, id))
-        .limit(1);
-      if (!row) return null;
-      return {
-        status: row.status,
-        agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
-        model: row.model ?? null,
-        providerId: row.providerId ?? null,
-        clearedAt: row.clearedAt ?? null,
-        remoteHostId: row.remoteHostId ?? null,
-        agentDeviceId: row.agentDeviceId ?? null,
-      };
-    },
-    listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
-    resolveHandoffWindow: async (id, route) => {
-      if (route.agentKind === 'acp') {
-        return route.providerId && route.model
-          ? getPluginEngineHandoffWindow(route.providerId, route.model) ?? null
-          : null;
-      }
-      if (!route.model) return null;
-      const budget = await deps.readStoredSessionContextWindowBudget(id);
-      return deps.resolveConfiguredContextWindow(
-        getActiveCatalog(),
-        dbToMakerAgentKind(route.agentKind),
-        route.providerId,
-        route.model,
-        budget,
-        'required',
-      );
-    },
-    readHandoffGeneration: (id) => deps.pendingHandoff.readGeneration(id),
-    setPendingHandoff: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
-    clearPendingHandoff: (id) => deps.pendingHandoff.clear?.(id),
-    commitContextRebuild: (id, handoff, meta) => commitContextRebuildWithPorts({
-      now: () => Date.now(),
-      createId: () => createId(),
-      tx: (name, args) => getDbClient().tx(name, args),
-    }, id, handoff, meta),
-    broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch),
-    log: deps.log,
-  }, sessionId, request);
+  ) => {
+    const ownerScope = captureOwnerScope();
+    return prepareCleanSafetyRefusalRetryWithPorts<Session>({
+      withSendToSessionLock,
+      getLiveSession: (id) => maker().getSession(id),
+      closeSession: (id) => maker().closeSession(id, 'runtime-refresh'),
+      pendingSessionRuntimeFallbackRebuilds,
+      drainPersistQueue: () => drainSessionActiveTurnWrites(sessionId),
+      readSessionRow: async (id) => {
+        const [row] = await getDbClient()
+          .drizzle.select({
+            status: sessions.status,
+            agentKind: sessions.agentKind,
+            model: sessions.model,
+            providerId: sessions.providerId,
+            clearedAt: sessions.clearedAt,
+            remoteHostId: sessions.remoteHostId,
+            agentDeviceId: sessions.agentDeviceId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, id))
+          .limit(1);
+        if (!row) return null;
+        return {
+          status: row.status,
+          agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
+          model: row.model ?? null,
+          providerId: row.providerId ?? null,
+          clearedAt: row.clearedAt ?? null,
+          remoteHostId: row.remoteHostId ?? null,
+          agentDeviceId: row.agentDeviceId ?? null,
+        };
+      },
+      listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
+      resolveHandoffWindow: async (id, route) => {
+        if (route.agentKind === 'acp') {
+          return route.providerId && route.model
+            ? getPluginEngineHandoffWindow(route.providerId, route.model) ?? null
+            : null;
+        }
+        if (!route.model) return null;
+        const budget = await deps.readStoredSessionContextWindowBudget(id);
+        return deps.resolveConfiguredContextWindow(
+          getActiveCatalog(),
+          dbToMakerAgentKind(route.agentKind),
+          route.providerId,
+          route.model,
+          budget,
+          'required',
+        );
+      },
+      readHandoffGeneration: (id) => deps.pendingHandoff.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
+      clearPendingHandoff: (id) => deps.pendingHandoff.clear?.(id),
+      commitContextRebuild: (id, handoff, meta) => commitContextRebuildWithPorts({
+        now: () => Date.now(),
+        createId: () => createId(),
+        tx: (name, args) => getDbClient().tx(name, args),
+      }, id, handoff, meta),
+      broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch, ownerScope),
+      log: deps.log,
+    }, sessionId, {
+      ...request,
+      isCurrent: () => request.isCurrent() && isOwnerScopeCurrent(ownerScope),
+    });
+  };
 
   const canUseModelGroupOverloadFallback = async (sessionId: string): Promise<boolean> => {
     if (!deps.modelGroups?.readAutoSwitchMode) return false;

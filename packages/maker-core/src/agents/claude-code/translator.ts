@@ -1819,17 +1819,19 @@ function handleAssistant(
   // 后续另一次失败误用旧 envelope 的错误详情。错误 envelope 也不能成为
   // lastAssistantMeta，避免恢复后的 fallback text 错绑到错误消息的 transcript 锚点。
   ctx.turn.pendingApiError = null;
-  if (messageStopIsRefusal) {
-    ctx.turn.pendingRefusal = {
-      ...ctx.turn.pendingRefusal,
-      ...(stopDetailsCategory ? { category: stopDetailsCategory } : {}),
-    };
-  } else {
-    ctx.turn.pendingRefusal = null;
-  }
   const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
     ? msg.parent_tool_use_id
     : undefined;
+  if (!parentToolUseId) {
+    if (messageStopIsRefusal) {
+      ctx.turn.pendingRefusal = {
+        ...ctx.turn.pendingRefusal,
+        ...(stopDetailsCategory ? { category: stopDetailsCategory } : {}),
+      };
+    } else {
+      ctx.turn.pendingRefusal = null;
+    }
+  }
   // Child envelopes interleave with the root stream; they are never its
   // transcript fallback (including when the next root wrapper omits parent).
   if (!parentToolUseId) ctx.rt.lastAssistantMeta = assistantMeta;
@@ -2592,8 +2594,12 @@ function handleResult(
   // ingestApiCallUsage 累进 currentTurn。若此时当成全 0, "消耗了 token 但 result 没带 usage"
   // 的正常轮会被误判成空响应 terminal error(Codex P2)。tracker.getTurnUsage() 在 endTurn
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
+  const isRefusalStop =
+    isSafetyRefusalStopReason(msg.stop_reason) ||
+    ctx.turn.pendingRefusal != null ||
+    ctx.turn.pendingApiError?.safetyRefusal === true;
   const emitted = ctx.turn.uiEmittedText;
-  const full = !msg.is_error && typeof msg.result === 'string'
+  const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)
     : '';
   let turnUsageDeltaAllZero: boolean;
@@ -2611,10 +2617,6 @@ function handleResult(
       trackerTurn.cacheRead === 0 &&
       trackerTurn.cacheCreate === 0;
   }
-  const isRefusalStop =
-    isSafetyRefusalStopReason(msg.stop_reason) ||
-    ctx.turn.pendingRefusal != null ||
-    ctx.turn.pendingApiError?.safetyRefusal === true;
   const isEmptyResponseTurn =
     !msg.is_error &&
     !isRefusalStop &&
@@ -2966,13 +2968,25 @@ function handleResult(
   const pendingRefusalCategory =
     ctx.turn.pendingRefusal?.category ?? ctx.turn.pendingApiError?.refusalCategory;
   if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop) {
+    const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
+    const redactedRefusalResult = rawResult && isProviderSafetyRefusalError(rawResult)
+      ? redactSensitiveText(rawResult)
+      : '';
+    const refusalMessage =
+      ctx.turn.pendingApiError?.message ||
+      redactedRefusalResult ||
+      'The model provider blocked this response under its safety policy.';
+    const refusalCategory =
+      pendingRefusalCategory ??
+      extractProviderSafetyRefusalCategory(rawResult) ??
+      extractProviderSafetyRefusalCategory(ctx.turn.pendingApiError?.message ?? '');
     queue.push({
       type: 'error',
       data: {
-        message: 'The model provider blocked this response under its safety policy.',
+        message: refusalMessage,
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
-        ...(pendingRefusalCategory ? { refusalCategory: pendingRefusalCategory } : {}),
+        ...(refusalCategory ? { refusalCategory } : {}),
       },
       source: 'claude-code',
     });
@@ -3111,7 +3125,9 @@ function handleResult(
           ...msg,
           result: msg.is_error
             ? modelAccessMessage ?? redactSensitiveText(msg.result)
-            : stripInternalWebCitations(msg.result),
+            : isRefusalStop
+              ? ''
+              : stripInternalWebCitations(msg.result),
         }
       : msg;
   const resultWithUsageSegments = {

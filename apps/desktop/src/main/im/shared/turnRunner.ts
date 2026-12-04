@@ -5055,6 +5055,8 @@ export function createTurnRunner(
         }
         if (fallbackResult.cleanReplayOriginal === true) {
           useContinuationPrompt = false;
+          turn.hadOutput = false;
+          turn.forceContinuationOnRetry = false;
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
@@ -5094,6 +5096,8 @@ export function createTurnRunner(
               preparedCleanRebuild = true;
               if (cleanRetry.mode === 'replay-original') {
                 useContinuationPrompt = false;
+                turn.hadOutput = false;
+                turn.forceContinuationOnRetry = false;
               }
             }
           } finally {

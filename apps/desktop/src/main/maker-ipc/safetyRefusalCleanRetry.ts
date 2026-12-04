@@ -23,6 +23,16 @@ function isCompletedSideEffectRole(role: string): boolean {
   return role === 'tool_result' || role === 'ask_user' || role === 'plan_review';
 }
 
+export interface PlanCleanSafetyRefusalHistoryOptions {
+  /**
+   * When `sourceUserClientId` is absent or not found in `history` (for example,
+   * a manual switch-offer apply or Goal-host fallback without a `retryClientId`),
+   * keep through the latest user message (or its last completed side effect) and
+   * strip trailing refused assistant/thinking/unexecuted tool_use/error fragments.
+   */
+  preserveLatestUserOnFallback?: boolean;
+}
+
 /**
  * Computes the cleanest safe handoff history for retrying or switching models after a safety refusal.
  *
@@ -33,10 +43,14 @@ function isCompletedSideEffectRole(role: string): boolean {
  * - If the failed turn already completed one or more side effects, retain history through the last
  *   completed side effect, strip trailing refused fragments and error rows, and continue safely
  *   without replaying completed side effects.
+ * - If the source user anchor is absent or outside the loaded history window, never request
+ *   `replay-original` over non-empty history (which could replay completed side effects); stay in
+ *   `continue` mode and return `replay-original` only when history is empty.
  */
 export function planCleanSafetyRefusalHistory<T extends HandoffSourceMessage>(
   history: readonly T[],
   sourceUserClientId?: string | null,
+  options?: PlanCleanSafetyRefusalHistoryOptions,
 ): CleanSafetyRefusalHistoryPlan<T> {
   let userIndex = -1;
   if (sourceUserClientId) {
@@ -48,8 +62,36 @@ export function planCleanSafetyRefusalHistory<T extends HandoffSourceMessage>(
     }
   }
   if (userIndex < 0) {
+    if (history.length === 0) {
+      return {
+        mode: 'replay-original',
+        cleanHistory: [],
+      };
+    }
+    if (options?.preserveLatestUserOnFallback) {
+      let latestUserIndex = -1;
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (history[i].role === 'user') {
+          latestUserIndex = i;
+          break;
+        }
+      }
+      if (latestUserIndex >= 0) {
+        let lastSideEffectIndex = -1;
+        for (let i = latestUserIndex + 1; i < history.length; i += 1) {
+          if (isCompletedSideEffectRole(history[i].role)) {
+            lastSideEffectIndex = i;
+          }
+        }
+        const keepThrough = Math.max(latestUserIndex, lastSideEffectIndex);
+        return {
+          mode: 'continue',
+          cleanHistory: history.slice(0, keepThrough + 1).filter((entry) => entry.role !== 'error'),
+        };
+      }
+    }
     return {
-      mode: 'replay-original',
+      mode: 'continue',
       cleanHistory: history.filter((entry) => entry.role !== 'error'),
     };
   }

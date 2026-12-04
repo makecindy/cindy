@@ -1649,11 +1649,15 @@ export async function performSessionAgentSwitch(
     : null;
   const rawSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
   throwIfAgentSwitchAborted(signal);
-  const cleanPlan = cleanSessionRebuild && params.retryClientId
-    ? planCleanSafetyRefusalHistory(rawSourceMessages, params.retryClientId)
+  const cleanPlan = cleanSessionRebuild
+    ? planCleanSafetyRefusalHistory(
+        rawSourceMessages,
+        params.retryClientId,
+        params.retryClientId ? undefined : { preserveLatestUserOnFallback: true },
+      )
     : null;
   const fullSourceMessages = cleanPlan ? cleanPlan.cleanHistory : rawSourceMessages;
-  const cleanReplayOriginal = cleanPlan ? cleanPlan.mode === 'replay-original' : undefined;
+  const cleanReplayOriginal = cleanPlan && params.retryClientId ? cleanPlan.mode === 'replay-original' : undefined;
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1902,8 +1906,8 @@ export async function performSessionAgentSwitch(
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
             ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
             ...(permissionMode ? { permissionMode } : {}),
-            // 同机换连接／组选回的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
-            ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
+            // 同机换连接／组选回／安全拒答干净重建的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
+            ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges || cleanSessionRebuild) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));

@@ -344,7 +344,14 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // Report retries must enter the original queue checkpoint before any
               // allocation. Runtime fallback can eagerly bootstrap a different route.
               if (!mayContinue()) return;
-              const sourceUserClientId = item.retrySourceClientId ?? item.supersedesUserClientId ?? item.clientId;
+              // Synthetic "Continue" items only carry CONTINUE_AFTER_ERROR_PROMPT (never the original user
+              // text or attachments). Anchor their clean rebuild to the continuation's own clientId and
+              // never force `replay-original`, otherwise the original user prompt would be sliced out of
+              // the handoff and replaced with a bare "Continue".
+              const canReplayOriginalPrompt = item.originalSyntheticTrigger !== 'continue';
+              const sourceUserClientId = canReplayOriginalPrompt
+                ? (item.retrySourceClientId ?? item.supersedesUserClientId ?? item.clientId)
+                : item.clientId;
               const isCleanSafetySameModelRetry = isSafetyRefusal && !requireRouteChange && !reportPreparation && !localPreparation;
               let forceReplayOriginal = false;
               if (isCleanSafetySameModelRetry && prepareCleanSafetyRefusalRetry) {
@@ -354,7 +361,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   isCurrent: mayContinue,
                 });
                 if (!mayContinue()) return;
-                if (cleanRetry?.mode === 'replay-original') {
+                if (canReplayOriginalPrompt && cleanRetry?.mode === 'replay-original') {
                   forceReplayOriginal = true;
                 }
               }
@@ -436,7 +443,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 if (!mayContinue()) return;
               }
               const shouldForceReplayOriginal =
-                (fallbackSwitched && fallback.cleanReplayOriginal === true) || forceReplayOriginal;
+                canReplayOriginalPrompt &&
+                ((fallbackSwitched && fallback.cleanReplayOriginal === true) || forceReplayOriginal);
               const resumeExtra = sourceSwitch || shouldForceReplayOriginal
                 ? {
                     ...(sourceSwitch ? { agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } } : {}),

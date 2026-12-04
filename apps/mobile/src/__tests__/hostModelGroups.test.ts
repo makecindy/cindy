@@ -797,6 +797,12 @@ describe('host model group strategies', () => {
       sessionId: 'sess-acc',
       providerGroupExhausted: true,
     }]);
+
+    await maker.getModelGroupSwitchOffer('sess-acc', { excludeCurrentModel: true });
+    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{
+      sessionId: 'sess-acc',
+      excludeCurrentModel: true,
+    }]);
   });
 
   // 合并插件引擎（ACP）供应商路由 + 隐式挂接边界（sameModelsOnly / hidden parent）+ sroute: 身份还原。tier: unit。

@@ -655,6 +655,8 @@ describe('isProviderSafetyRefusalError', () => {
     ['Gemini safety finish reason', '{"candidates":[{"finishReason":"PROHIBITED_CONTENT"}]}', undefined],
     ['Gemini promptFeedback blockReason', '{"promptFeedback":{"blockReason":"SAFETY"}}', undefined],
     ['Gemini Vertex FinishReason text', 'GoogleGenerativeAI Error: Candidate was blocked due to FinishReason.PROHIBITED_CONTENT', undefined],
+    ['Gemini bracketed SDK wrapper text', '[GoogleGenerativeAI Error]: Candidate was blocked due to SAFETY', undefined],
+    ['OpenAI/Azure choices content_filter finish_reason', '{"choices":[{"finish_reason":"content_filter"}]}', undefined],
     ['Bedrock guardrail intervened JSON', '{"stopReason":"guardrail_intervened","message":"Guardrail blocked output"}', undefined],
     ['DeepSeek Content Exists Risk', 'API Error: 400 {"error":{"message":"Content Exists Risk","type":"invalid_request_error"}}', undefined],
     ['Qwen DataInspectionFailed', '400 {"code":"DataInspectionFailed","message":"Input data may contain inappropriate content."}', undefined],
@@ -728,6 +730,16 @@ describe('isProviderSafetyRefusalError', () => {
         JSON.stringify({ subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }),
       ),
     ).toBe('reasoning_extraction');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ stopReason: 'guardrail_intervened' }),
+      ),
+    ).toBe('guardrail_intervened');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ choices: [{ finish_reason: 'content_filter' }] }),
+      ),
+    ).toBe('content_filter');
     expect(
       extractProviderSafetyRefusalCategory('Details: [not a safe category with spaces]'),
     ).toBeUndefined();

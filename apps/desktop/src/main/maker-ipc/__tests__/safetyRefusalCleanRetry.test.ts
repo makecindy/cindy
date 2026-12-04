@@ -66,6 +66,41 @@ describe('safetyRefusalCleanRetry', () => {
       expect(plan.mode).toBe('continue');
       expect(plan.cleanHistory.map((m) => m.role)).toEqual(['user', 'tool_use', 'tool_result']);
     });
+
+    it('never requests replay-original over non-empty history when sourceUserClientId is missing or outside the window', () => {
+      const history: HandoffSourceMessage[] = [
+        msg('user', 'Deploy build', { clientId: 'u-1', createdAt: 1 }),
+        msg('tool_use', { name: 'Bash', input: { command: 'deploy' } }, { createdAt: 2 }),
+        msg('tool_result', { content: 'deployed' }, { createdAt: 3 }),
+        msg('error', 'safety refusal', { createdAt: 4 }),
+      ];
+
+      expect(planCleanSafetyRefusalHistory([], '').mode).toBe('replay-original');
+      const missingAnchor = planCleanSafetyRefusalHistory(history, '');
+      expect(missingAnchor.mode).toBe('continue');
+      expect(missingAnchor.cleanHistory.map((m) => m.role)).toEqual(['user', 'tool_use', 'tool_result']);
+
+      const outsideWindow = planCleanSafetyRefusalHistory(history, 'u-older-than-2000');
+      expect(outsideWindow.mode).toBe('continue');
+      expect(outsideWindow.cleanHistory.map((m) => m.role)).toEqual(['user', 'tool_use', 'tool_result']);
+    });
+
+    it('trims trailing refused assistant/unexecuted tool_use fragments when preserveLatestUserOnFallback is set', () => {
+      const history: HandoffSourceMessage[] = [
+        msg('user', 'Earlier turn', { clientId: 'u-1', createdAt: 1 }),
+        msg('assistant', 'Earlier reply', { createdAt: 2 }),
+        msg('user', 'Refused turn', { clientId: 'u-2', createdAt: 3 }),
+        msg('tool_use', { name: 'Write', input: { path: 'a.ts' } }, { createdAt: 4 }),
+        msg('tool_result', { content: 'ok' }, { createdAt: 5 }),
+        msg('assistant', '<invoke name="ToolSearch"></invoke>', { createdAt: 6 }),
+        msg('tool_use', { name: 'ToolSearch', input: {} }, { createdAt: 7 }),
+        msg('error', 'safety refusal', { createdAt: 8 }),
+      ];
+
+      const plan = planCleanSafetyRefusalHistory(history, undefined, { preserveLatestUserOnFallback: true });
+      expect(plan.mode).toBe('continue');
+      expect(plan.cleanHistory.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'tool_use', 'tool_result']);
+    });
   });
 
   describe('prepareCleanSafetyRefusalRetryWithPorts', () => {

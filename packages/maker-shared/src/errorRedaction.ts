@@ -51,7 +51,7 @@ export function isSafetyRefusalStopReason(value: unknown): boolean {
 }
 
 const UPSTREAM_ERROR_WRAPPER_PREFIX_RE =
-  /^(?:\s*(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|(?:GoogleGenerativeAI|VertexAI)\s+Error|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*:?\s*\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})\s*(?:\(\s*\d{3}\s*\)|\d{3})?\s*[:·—-]?\s*)+/i;
+  /^(?:\s*(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*:?\s*\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})\s*(?:\(\s*\d{3}\s*\)|\d{3})?\s*[:·—-]?\s*)+/i;
 
 const UPSTREAM_STATUS_SUFFIX_RE =
   /\s*\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)\s*$/i;
@@ -184,8 +184,11 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
   if (isParsedSafetyEnvelope(obj.data, depth + 1)) return true;
   if (typeof obj.message === 'string' && isParsedSafetyEnvelope(obj.message, depth + 1)) return true;
   if (typeof obj.detail === 'string' && isParsedSafetyEnvelope(obj.detail, depth + 1)) return true;
-  if (Array.isArray(obj.candidates)) {
-    return obj.candidates.some((candidate) => isParsedSafetyEnvelope(candidate, depth + 1));
+  if (Array.isArray(obj.candidates) && obj.candidates.some((candidate) => isParsedSafetyEnvelope(candidate, depth + 1))) {
+    return true;
+  }
+  if (Array.isArray(obj.choices) && obj.choices.some((choice) => isParsedSafetyEnvelope(choice, depth + 1))) {
+    return true;
   }
   return false;
 }
@@ -233,7 +236,7 @@ function extractSafetyRefusalCategoryFromValue(value: unknown, depth = 0): strin
       return raw.trim().toLowerCase();
     }
   }
-  for (const key of ['blockReason', 'block_reason', 'finishReason', 'finish_reason'] as const) {
+  for (const key of ['blockReason', 'block_reason', 'finishReason', 'finish_reason', 'stopReason', 'stop_reason'] as const) {
     const raw = obj[key];
     if (isSafetyRefusalStopReason(raw)) return (raw as string).trim().toLowerCase();
   }
@@ -244,6 +247,12 @@ function extractSafetyRefusalCategoryFromValue(value: unknown, depth = 0): strin
   if (Array.isArray(obj.candidates)) {
     for (const candidate of obj.candidates) {
       const found = extractSafetyRefusalCategoryFromValue(candidate, depth + 1);
+      if (found) return found;
+    }
+  }
+  if (Array.isArray(obj.choices)) {
+    for (const choice of obj.choices) {
+      const found = extractSafetyRefusalCategoryFromValue(choice, depth + 1);
       if (found) return found;
     }
   }

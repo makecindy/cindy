@@ -23157,54 +23157,60 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const prepareCleanSafetyRefusalRetryImpl = (
     sessionId: string,
     request: CleanSafetyRefusalRetryRequest,
-  ) => prepareCleanSafetyRefusalRetryWithPorts<Session>({
-    withSendToSessionLock,
-    getLiveSession: (id) => maker.getSession(id),
-    closeSession: (id) => maker.closeSession(id, 'runtime-refresh'),
-    pendingSessionRuntimeFallbackRebuilds,
-    drainPersistQueue,
-    readSessionRow: async (id) => {
-      const [row] = await getDbClient()
-        .drizzle.select({
-          status: sessions.status,
-          agentKind: sessions.agentKind,
-          model: sessions.model,
-          providerId: sessions.providerId,
-          clearedAt: sessions.clearedAt,
-          remoteHostId: sessions.remoteHostId,
-          agentDeviceId: sessions.agentDeviceId,
-        })
-        .from(sessions)
-        .where(eq(sessions.id, id))
-        .limit(1);
-      if (!row) return null;
-      return {
-        status: row.status,
-        agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
-        model: row.model ?? null,
-        providerId: row.providerId ?? null,
-        clearedAt: row.clearedAt ?? null,
-        remoteHostId: row.remoteHostId ?? null,
-        agentDeviceId: row.agentDeviceId ?? null,
-      };
-    },
-    listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
-    resolveHandoffWindow: (id, route) =>
-      route.agentKind === 'acp'
-        ? Promise.resolve(null)
-        : resolveDesktopHandoffWindow(id, {
-            agentKind: dbToMakerAgentKind(route.agentKind),
-            model: route.model,
-            providerId: route.providerId,
-            agentDeviceId: route.agentDeviceId,
-          }),
-    readHandoffGeneration: (id) => agentHandoffPending.readGeneration(id),
-    setPendingHandoff: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
-    clearPendingHandoff: (id) => agentHandoffPending.clear(id),
-    commitContextRebuild: (id, handoff, meta) => commitContextRebuild(id, handoff, meta),
-    broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch),
-    log,
-  }, sessionId, request);
+  ) => {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    return prepareCleanSafetyRefusalRetryWithPorts<Session>({
+      withSendToSessionLock,
+      getLiveSession: (id) => maker.getSession(id),
+      closeSession: (id) => maker.closeSession(id, 'runtime-refresh'),
+      pendingSessionRuntimeFallbackRebuilds,
+      drainPersistQueue,
+      readSessionRow: async (id) => {
+        const [row] = await getDbClient()
+          .drizzle.select({
+            status: sessions.status,
+            agentKind: sessions.agentKind,
+            model: sessions.model,
+            providerId: sessions.providerId,
+            clearedAt: sessions.clearedAt,
+            remoteHostId: sessions.remoteHostId,
+            agentDeviceId: sessions.agentDeviceId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, id))
+          .limit(1);
+        if (!row) return null;
+        return {
+          status: row.status,
+          agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
+          model: row.model ?? null,
+          providerId: row.providerId ?? null,
+          clearedAt: row.clearedAt ?? null,
+          remoteHostId: row.remoteHostId ?? null,
+          agentDeviceId: row.agentDeviceId ?? null,
+        };
+      },
+      listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
+      resolveHandoffWindow: (id, route) =>
+        route.agentKind === 'acp'
+          ? Promise.resolve(null)
+          : resolveDesktopHandoffWindow(id, {
+              agentKind: dbToMakerAgentKind(route.agentKind),
+              model: route.model,
+              providerId: route.providerId,
+              agentDeviceId: route.agentDeviceId,
+            }),
+      readHandoffGeneration: (id) => agentHandoffPending.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
+      clearPendingHandoff: (id) => agentHandoffPending.clear(id),
+      commitContextRebuild: (id, handoff, meta) => commitContextRebuild(id, handoff, meta),
+      broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch, ownerScope),
+      log,
+    }, sessionId, {
+      ...request,
+      isCurrent: () => request.isCurrent() && isDataOwnerBroadcastScopeCurrent(ownerScope),
+    });
+  };
   prepareCleanSafetyRefusalRetryHolder = prepareCleanSafetyRefusalRetryImpl;
 
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
