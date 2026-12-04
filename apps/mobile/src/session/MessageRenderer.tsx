@@ -6966,6 +6966,7 @@ function MarkdownBodyBase({
         renderManagedImage,
         onOpenMedia: openMarkdownMedia,
         onOpenSessionLink,
+        publicMediaOnly,
         sessionLinkTitles,
         SpanText,
         streaming,
@@ -6973,7 +6974,7 @@ function MarkdownBodyBase({
     ),
     // renderInline also reads translated fallback labels. Invalidate completed
     // memoized text blocks when useTranslation refreshes its bound translator.
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7470,6 +7471,7 @@ function renderInline(
     onOpenMedia?: (url: string, title: string, kind: 'video') => void;
     onOpenPayload?: (payload: MessagePayload) => void;
     onOpenSessionLink?: (url: string) => void;
+    publicMediaOnly?: boolean;
     sessionLinkTitles?: Readonly<Record<string, string>>;
     /** 块可选中且 iOS 时为 MarkdownSelectableSpan(嵌套进 UITextView 原生树);缺省 RN Text。 */
     SpanText?: typeof Text;
@@ -7509,7 +7511,7 @@ function renderInline(
     case 'link': {
       if (inline.managedMediaKind) {
         const mediaKind = inline.managedMediaKind;
-        const openManagedMedia = ctx.onOpenMedia
+        const openManagedMedia = ctx.onOpenMedia && !ctx.publicMediaOnly
           ? () => ctx.onOpenMedia?.(inline.url, inline.text, mediaKind)
           : undefined;
         return (
@@ -7655,7 +7657,8 @@ function renderInline(
       );
     }
     case 'image': {
-      const managedPreview = ctx.renderManagedImage?.(inline);
+      const direct = isMobileMarkdownImageDirectUrl(inline.url);
+      const managedPreview = !ctx.publicMediaOnly && ctx.renderManagedImage?.(inline);
       if (managedPreview) {
         return (
           <Text key={spanKey(`image:${index}:${inline.url}`)} testID="message.markdownManagedImage">{managedPreview}</Text>
@@ -7663,17 +7666,19 @@ function renderInline(
       }
       // openImage 由上层可选注入 → 缺席时 chip 不可点,下划线也必须跟着不加
       // (clickableInlineStyle 保证两者同源)。
-      const openImageChip = openImage ? () => openImage(inline.url, inline.alt) : undefined;
+      const onPress = openImage && (direct || !ctx.publicMediaOnly)
+        ? () => openImage(inline.url, inline.alt)
+        : undefined;
       // 缺少路径上下文时保留文字入口；合法受管图由上面的 MediaPreview 取件。
-      if (!isMobileMarkdownImageDirectUrl(inline.url)) {
+      if (!direct) {
         const imageChipText = inline.alt
           ? mobileMarkdownImageAltChipText(inline.alt)
           : i18n.t('message.renderer.imageFallbackTitle');
         return (
           <SpanText
             key={spanKey(`image:${index}:${inline.url}`)}
-            onPress={openImageChip}
-            style={clickableInlineStyle(styles, openImageChip, ctx.baseStyle)}
+            onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle)}
             testID="message.markdownInlineImageChip"
           >
             {imageChipText}
@@ -7687,7 +7692,7 @@ function renderInline(
       return (
         <Text
           key={`image:${index}:${inline.url}`}
-          onPress={openImage ? () => openImage(inline.url, inline.alt) : undefined}
+          onPress={onPress}
           testID="message.markdownInlineImage"
         >
           <View style={size}>
@@ -11136,7 +11141,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
   }, [resolveRemoteMedia]);
   const resolveImageUrl = (raw: string): string | null => {
-    if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
+    if (nativeProps.publicMediaOnly && !isMobileMarkdownImageDirectUrl(raw)) return null;
     return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
       : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
   };
@@ -11164,7 +11169,7 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
   const [width, setWidth] = useState(0);
   const raw = richMediaSource(node);
   if (!raw || (node.kind !== 'image' && node.kind !== 'video' && node.kind !== 'audio')) return null;
-  if (body.publicMediaOnly && !/^https?:\/\//i.test(raw)) {
+  if (body.publicMediaOnly && !isMobileMarkdownImageDirectUrl(raw)) {
     return <Text style={styles.messageText}>{richString(node, 'alt') || richString(node, 'label') || '◇'}</Text>;
   }
   if (node.kind === 'video' && youtubeVideo(raw)) return (
