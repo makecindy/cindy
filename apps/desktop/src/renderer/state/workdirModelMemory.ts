@@ -389,13 +389,37 @@ export function getWorkdirModelChoice(workingDir: string | null | undefined): Wo
 }
 
 /**
+ * 读取某个本机项目目录记忆的当前版本（即已落盘记录的 updatedAt；无记录返回 null）。
+ * 用于异步建任务在提交前抓取版本，成功后按该版本做条件回写，避免晚到回调覆盖提交之后的显式选模。
+ */
+export function getWorkdirModelChoiceVersion(
+  workingDir: string | null | undefined,
+  options?: { ownerId?: string | null },
+): number | null {
+  if (options && 'ownerId' in options) {
+    const expectedOwner = normalizeOwnerId(options.ownerId);
+    if (expectedOwner !== activeDataOwnerId) return null;
+  }
+  const key = normalizeWorkdirMemoryKey(workingDir);
+  if (!key) return null;
+  const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
+  const storage = getLocalStorage();
+  if (storage) {
+    const slot = readSlotFromStorage(storage, fullKey);
+    if (slot) return slot.updatedAt;
+  }
+  return fallbackSlots.get(fullKey)?.updatedAt ?? null;
+}
+
+/**
  * 写入或清除（choice=null）某个本机项目目录的模型记忆。
- * 每个目录独立落盘，不整表覆写其它目录，避免多窗口交错写入互相覆盖。
+ * 每个目录独立落盘，不整表覆写其它目录，避免多窗口交错写入互相覆盖；
+ * 传入 expectedVersion 时仅在当前存储版本仍等于该版本时写入，防止晚到的异步创建回调覆盖更新的显式选模。
  */
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
   choice: WorkdirModelChoice | null,
-  options?: { ownerId?: string | null },
+  options?: { ownerId?: string | null; expectedVersion?: number | null },
 ): void {
   if (options && 'ownerId' in options) {
     const expectedOwner = normalizeOwnerId(options.ownerId);
@@ -406,6 +430,15 @@ export function setWorkdirModelChoice(
   const prefix = slotPrefix();
   const fullKey = `${prefix}${encodeURIComponent(key)}`;
   const storage = getLocalStorage();
+  const existing = storage
+    ? (readSlotFromStorage(storage, fullKey) ?? fallbackSlots.get(fullKey) ?? null)
+    : (fallbackSlots.get(fullKey) ?? null);
+  if (options && 'expectedVersion' in options && options.expectedVersion !== undefined) {
+    const currentVersion = existing?.updatedAt ?? null;
+    if (currentVersion !== options.expectedVersion) {
+      return;
+    }
+  }
 
   if (!choice) {
     let removed = fallbackSlots.delete(fullKey);
@@ -426,9 +459,6 @@ export function setWorkdirModelChoice(
   const sanitized = sanitizeChoice(choice);
   if (!sanitized) return;
 
-  const existing = storage
-    ? (readSlotFromStorage(storage, fullKey) ?? fallbackSlots.get(fullKey) ?? null)
-    : (fallbackSlots.get(fullKey) ?? null);
   const updatedAt = nextMonotonicTimestamp(existing?.updatedAt ?? 0);
   const nextSlot: StoredSlot = { choice: sanitized, updatedAt };
 

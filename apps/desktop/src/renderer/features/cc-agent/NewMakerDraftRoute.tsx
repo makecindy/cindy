@@ -214,6 +214,7 @@ import {
   evaluateWorkdirModelChoiceSelectability,
   formatWorkdirModelCueSignature,
   getWorkdirModelChoice,
+  getWorkdirModelChoiceVersion,
   isWorkdirBuiltinChoiceSelectable,
   isWorkdirPluginEngineChoiceSelectable,
   normalizeWorkdirMemoryKey,
@@ -1237,6 +1238,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ownerId?: string | null;
       workingDir?: string | null;
       workdirChoice?: WorkdirModelChoice | null;
+      workdirChoiceVersion?: number | null;
     }) => {
       const ownerId = snapshot?.ownerId !== undefined ? snapshot.ownerId : dataOwnerId;
       const workingDir = snapshot?.workingDir !== undefined ? snapshot.workingDir : effectiveWorkingDir;
@@ -1256,7 +1258,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         snapshot?.workdirChoice &&
         (!snapshot.ownerGeneration || isDataOwnerGenerationCurrent(snapshot.ownerGeneration))
       ) {
-        setWorkdirModelChoice(workingDir, snapshot.workdirChoice, { ownerId });
+        setWorkdirModelChoice(workingDir, snapshot.workdirChoice, {
+          ownerId,
+          ...(snapshot.workdirChoiceVersion !== undefined
+            ? { expectedVersion: snapshot.workdirChoiceVersion }
+            : {}),
+        });
       }
     },
     [dataOwnerId, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName, effectiveRemoteHostId, effectiveWorkingDir],
@@ -6133,21 +6140,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ...(selection.effort ? { effort: selection.effort } : {}),
         permissionMode: enginePermissionMode,
       };
+      const engineWorkdirChoiceAtSend: WorkdirModelChoice | null =
+        !remoteDeviceId && !effectiveRemoteHostId && !selection.engine.deviceId && effectiveWorkingDir
+          ? {
+              kind: 'plugin-engine',
+              pluginEngine: {
+                providerId: selection.engine.providerId,
+                modelId: selection.modelId,
+                ...(selection.effort ? { effort: selection.effort } : {}),
+              },
+            }
+          : null;
       const engineWorkdirSnapshotAtSend = {
         ownerGeneration: engineDataOwnerAtSend,
         ownerId: dataOwnerId,
-        workingDir: baseRepo ?? selectedWorkingDir ?? null,
-        workdirChoice:
-          !remoteDeviceId && !effectiveRemoteHostId && !selection.engine.deviceId && (baseRepo ?? selectedWorkingDir)
-            ? ({
-                kind: 'plugin-engine',
-                pluginEngine: {
-                  providerId: selection.engine.providerId,
-                  modelId: selection.modelId,
-                  ...(selection.effort ? { effort: selection.effort } : {}),
-                },
-              } satisfies WorkdirModelChoice)
-            : null,
+        workingDir: effectiveWorkingDir,
+        workdirChoice: engineWorkdirChoiceAtSend,
+        workdirChoiceVersion: engineWorkdirChoiceAtSend
+          ? getWorkdirModelChoiceVersion(effectiveWorkingDir, { ownerId: dataOwnerId })
+          : undefined,
       };
       clearPendingLocalWorkdirModelRestore();
       markSendInFlight(true);
@@ -7116,6 +7127,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ownerId: dataOwnerId,
         workingDir: effectiveWorkingDir,
         workdirChoice: latestLocalWorkdirChoice,
+        workdirChoiceVersion:
+          !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId && effectiveWorkingDir && latestLocalWorkdirChoice
+            ? getWorkdirModelChoiceVersion(effectiveWorkingDir, { ownerId: dataOwnerId })
+            : undefined,
       };
       clearPendingLocalWorkdirModelRestore();
 
@@ -8800,6 +8815,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ownerId: dataOwnerId,
           workingDir: effectiveWorkingDir,
           workdirChoice: latestLocalWorkdirChoice,
+          workdirChoiceVersion:
+            !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId && effectiveWorkingDir && latestLocalWorkdirChoice
+              ? getWorkdirModelChoiceVersion(effectiveWorkingDir, { ownerId: dataOwnerId })
+              : undefined,
         };
         clearPendingLocalWorkdirModelRestore();
         const branchView = wtCheckoutBranchViewRef.current;

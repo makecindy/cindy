@@ -282,6 +282,10 @@ async function submit(options: {
   branchSaving?: boolean;
   currentBranch?: string | null;
   displayedBranch?: string | null;
+  storage?: Storage;
+  dataOwnerId?: string | null;
+  latestLocalWorkdirChoice?: workdirModelMemory.WorkdirModelChoice | null;
+  rememberCreatedWorkspace?: (...args: unknown[]) => void;
   detectFailure?: boolean;
   gitInstalled?: boolean;
   modelNaming?: boolean;
@@ -393,18 +397,22 @@ async function submit(options: {
     register: async () => ({ persisted: true }),
     forget: async () => ({ persisted: true }),
   });
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
-  vi.stubGlobal('window', { electronAPI: {
-    worktreeDetectCwd: detectCwd,
-    deviceLink: { invoke: invokeRemote },
-    worktreeCreate: createWorktree,
-    ghosts: { routeNewTask: options.pluginRoute },
-    localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
-    enableOrca,
-    setGoal, listAgentSkills,
-    listDesktopCommands: async () => ({ success: true, commands: [] }),
-    listAgentCommands: async () => ({ success: true, commands: [] }),
-  } } });
+  const localStorageStub = options.storage ?? { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  vi.stubGlobal('localStorage', localStorageStub);
+  vi.stubGlobal('window', {
+    localStorage: localStorageStub,
+    electronAPI: {
+      worktreeDetectCwd: detectCwd,
+      deviceLink: { invoke: invokeRemote },
+      worktreeCreate: createWorktree,
+      ghosts: { routeNewTask: options.pluginRoute },
+      localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
+      enableOrca,
+      setGoal, listAgentSkills,
+      listDesktopCommands: async () => ({ success: true, commands: [] }),
+      listAgentCommands: async () => ({ success: true, commands: [] }),
+    } },
+  });
   const createSession = vi.fn(async (body) => {
     try { return await createSessionViaIpc(body); }
     catch (error) { errors.push(error); return null; }
@@ -523,7 +531,7 @@ async function submit(options: {
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
     wtBranchPreferenceErrorRef: { current: false },
-    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
+    getDataOwnerGeneration: () => ({ dataOwnerId: options.dataOwnerId ?? 'fixture' }), dataOwnerId: options.dataOwnerId ?? 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
     t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
@@ -531,8 +539,10 @@ async function submit(options: {
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
-    createSession, rememberCreatedWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
-    latestLocalWorkdirChoice: null, clearPendingLocalWorkdirModelRestore: vi.fn(),
+    createSession, rememberCreatedWorkspace: options.rememberCreatedWorkspace ?? vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
+    latestLocalWorkdirChoice: options.latestLocalWorkdirChoice ?? null,
+    getWorkdirModelChoiceVersion: workdirModelMemory.getWorkdirModelChoiceVersion,
+    clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
@@ -2318,15 +2328,19 @@ describe('local plugin engine merged source route submission', () => {
 
 // 测试价值
 // - 生产入口与可观察结果：真实联动 NewMakerDraftRoute 的 pluginEnginesProps、modelGroupsProps、
-//   latestLocalWorkdirChoice、rememberCreatedWorkspace、handleSend、prepareLocalWorkdirModelRestore、
-//   buildRestoredWorkdirChoicePlan 及异步目录补恢复 effect 与真实 newMakerDraft / workdirModelMemory 存储。
-// - 规则/Bug 依据：PR #15395 review #1/#2/#3 —— 1) 合并插件引擎路由调档与建任务不得被记成单成员锁死；
-//   2) 创建请求在途时另一窗口改写草稿或切账号不得把新模型/旧账号模型写进旧目录；3) 异步加载慢时切目录不得丢弃
-//   合法插件记忆，加载就绪后需补做恢复并在用户手动改选/切目录/切账号后取消。
-// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 创建任务 → 切回目录的全链路联动。
+//   latestLocalWorkdirChoice、rememberCreatedWorkspace、sendWithPluginEngine、handleSend、
+//   prepareLocalWorkdirModelRestore、buildRestoredWorkdirChoicePlan 及异步目录补恢复 effect
+//   与真实 newMakerDraft / workdirModelMemory 存储。
+// - 规则/Bug 依据：PR #15395 评审意见 —— 1) 合并插件引擎路由调档与建任务不得被记成单成员锁死；
+//   2) 创建请求在途时另一窗口改写草稿、同一目录新选模或切账号不得覆盖新选择/污染新账号；
+//   3) 异步加载慢时切目录不得丢弃合法插件记忆，加载就绪后需补做恢复并在手动改选/切目录/切账号后取消；
+//   4) 插件引擎从仓库子目录建 worktree 时，检出用仓库根路径，但最近工作区与模型记忆只归属子目录、不改写仓库根偏好。
+// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 创建任务 → 切回目录、
+//   子目录 worktree 建任务以及同目录双窗口在途竞争的全链路联动。
 // - 最小失败输入：1) 选合并插件引擎路由并调档 high → 建任务 → 切去 repo-b 再切回 repo-a；2) 窗口 A 发送等待期间
-//   窗口 B 切模型或切账号；3) pluginModelsLoaded=false 时切目录再异步就绪。
-// - tier：unit（真实回调 + 真实 store + 内存 localStorage）。
+//   窗口 B 对同目录显式改选 Y、对异目录写入或切账号；3) pluginModelsLoaded=false 时切目录再异步就绪；
+//   4) 仓库根 /work/monorepo 与子目录 /work/monorepo/packages/sub 各有不同模型时从子目录开 worktree。
+// - tier：unit（真实回调 + 真实 store + 共享内存 localStorage）。
 describe('per-workdir model memory end-to-end linkage', () => {
   function makeStorage() {
     const map = new Map<string, string>();
@@ -2789,6 +2803,154 @@ describe('per-workdir model memory end-to-end linkage', () => {
         patchDraft: draftStore.patchDraft,
       })();
       expect(draftStore.getDraft().pluginModel).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps repo root preference intact when creating a plugin-engine worktree from a repository subdirectory', async () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-wt');
+    try {
+      const repoRoot = '/work/monorepo';
+      const repoSub = '/work/monorepo/packages/sub';
+      const rootChoice: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin',
+        vendor: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+      };
+      workdirModelMemory.setWorkdirModelChoice(repoRoot, rootChoice, { ownerId: 'owner-wt' });
+
+      const rememberCreatedTaskWorkspace = vi.fn();
+      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-wt',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: repoSub,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace,
+        isDataOwnerGenerationCurrent: () => true,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+
+      const result = await submit({
+        storage,
+        dataOwnerId: 'owner-wt',
+        workingDir: repoSub,
+        activePluginEngine: syntheticPluginEngine,
+        worktree: {
+          enabled: true,
+          baseRepo: repoRoot,
+          sourceBranch: 'main',
+        },
+        rememberCreatedWorkspace: rememberCreated,
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.ipcCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workingDir: repoRoot,
+          localPluginWorktree: expect.objectContaining({ sourceBranch: 'main' }),
+        }),
+      );
+      expect(rememberCreatedTaskWorkspace).toHaveBeenCalledWith(
+        'owner-wt',
+        expect.objectContaining({ workingDir: repoSub }),
+      );
+
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('localStorage', storage);
+      expect(workdirModelMemory.getWorkdirModelChoice(repoRoot)).toEqual(rootChoice);
+      expect(workdirModelMemory.getWorkdirModelChoice(repoSub)).toEqual({
+        kind: 'plugin-engine',
+        pluginEngine: {
+          providerId: syntheticPluginEngine.engine.providerId,
+          modelId: syntheticPluginEngine.modelId,
+          ...(syntheticPluginEngine.effort ? { effort: syntheticPluginEngine.effort } : {}),
+        },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a newer explicit selection made by another window on the same directory when an in-flight submission finishes late', async () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-same');
+    try {
+      const choiceX: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin',
+        vendor: 'cc',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+      };
+      const choiceY: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin',
+        vendor: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'medium',
+      };
+
+      const runConcurrentSameDirCase = async (dir: string, preseedX: boolean) => {
+        vi.stubGlobal('window', { localStorage: storage });
+        vi.stubGlobal('localStorage', storage);
+        if (preseedX) {
+          workdirModelMemory.setWorkdirModelChoice(dir, choiceX, { ownerId: 'owner-same' });
+        }
+
+        const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
+          dataOwnerId: 'owner-same',
+          effectiveDeviceLinkDeviceId: undefined,
+          effectiveDeviceLinkDeviceName: null,
+          effectiveRemoteHostId: null,
+          effectiveWorkingDir: dir,
+          recordRecentDeviceUsage: vi.fn(),
+          rememberCreatedTaskWorkspace: vi.fn(),
+          isDataOwnerGenerationCurrent: () => true,
+          setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+        });
+
+        let finishCreate!: (row: Record<string, unknown>) => void;
+        let createEntered!: () => void;
+        const entered = new Promise<void>((resolve) => { createEntered = resolve; });
+        const pendingSubmit = submit({
+          storage,
+          dataOwnerId: 'owner-same',
+          workingDir: dir,
+          latestLocalWorkdirChoice: choiceX,
+          rememberCreatedWorkspace: rememberCreated,
+          createLocal: (body) => new Promise((resolve) => {
+            finishCreate = resolve;
+            createEntered();
+            void body;
+          }),
+        });
+
+        await entered;
+        // 窗口 A 创建在途时，窗口 B 对同一目录显式改选了模型 Y（写入共享 storage）
+        workdirModelMemory.setWorkdirModelChoice(dir, choiceY, { ownerId: 'owner-same' });
+        finishCreate({ id: 'draft-id', workingDir: dir, model: modelId, effort: '', agentKind: 'pi', providerId });
+        const result = await pendingSubmit;
+        expect(result.errors).toEqual([]);
+
+        vi.stubGlobal('window', { localStorage: storage });
+        vi.stubGlobal('localStorage', storage);
+        expect(workdirModelMemory.getWorkdirModelChoice(dir)).toEqual(choiceY);
+      };
+
+      // 场景 1：目录提交前已有记录 X；场景 2：目录提交前无记录（版本 null）
+      await runConcurrentSameDirCase('/work/shared-same-dir', true);
+      await runConcurrentSameDirCase('/work/shared-same-dir-fresh', false);
     } finally {
       vi.unstubAllGlobals();
     }

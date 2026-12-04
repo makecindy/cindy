@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
+import type { WorkdirModelChoice } from '../state/workdirModelMemory';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
@@ -203,6 +204,42 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       kind: 'plugin-model',
       pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
     });
+  });
+
+  it('带 expectedVersion 条件写入：同一目录在提交后被另一窗口改选时，晚到回写保留新选择', () => {
+    const dir = '/work/same-repo';
+    const choiceX: WorkdirModelChoice = {
+      kind: 'builtin',
+      vendor: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    };
+    const choiceY: WorkdirModelChoice = {
+      kind: 'builtin',
+      vendor: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    };
+
+    // 场景 1：目录原无记录（版本为 null），窗口 A 提交前抓取版本 null，窗口 B 在途写入 Y，窗口 A 晚到回写 X 不覆盖 Y
+    const versionWhenEmpty = m.getWorkdirModelChoiceVersion(dir);
+    expect(versionWhenEmpty).toBeNull();
+    m.setWorkdirModelChoice(dir, choiceY);
+    m.setWorkdirModelChoice(dir, choiceX, { expectedVersion: versionWhenEmpty });
+    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
+
+    // 场景 2：目录已有记录 Y（版本 v1），窗口 A 抓取 v1 后窗口 B 改选 X（版本 v2），窗口 A 晚到回写 Y 不覆盖 X
+    const versionV1 = m.getWorkdirModelChoiceVersion(dir);
+    expect(typeof versionV1).toBe('number');
+    m.setWorkdirModelChoice(dir, choiceX);
+    const versionV2 = m.getWorkdirModelChoiceVersion(dir);
+    expect(versionV2).not.toBe(versionV1);
+    m.setWorkdirModelChoice(dir, choiceY, { expectedVersion: versionV1 });
+    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceX);
+
+    // 场景 3：版本未变化时条件写入正常生效
+    m.setWorkdirModelChoice(dir, choiceY, { expectedVersion: versionV2 });
+    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
   });
 
   it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入刷新时间保留，传 null 清除对应目录键', () => {
