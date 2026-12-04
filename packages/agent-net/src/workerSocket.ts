@@ -16,7 +16,7 @@ import { WorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcHost } from './webrtcBridge.js';
 
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
-  'send' | 'sendGuarded' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
+  'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
     relayStalled?(deviceId?: string): void;
@@ -544,6 +544,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   }
   sendGuarded(frame: string, wireGuard: WsWireGuard): void {
     this.postFrame(frame, wireGuard);
+  }
+  scrubUnauthorizedPending(): void {
+    if (this.closed) return;
+    this.options.assertCurrent?.();
+    this.worker.postMessage({ type: 'scrub-pending' });
   }
   private postFrame(frame: string, wireGuard?: WsWireGuard): void {
     this.options.assertCurrent?.();

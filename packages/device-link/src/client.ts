@@ -337,6 +337,8 @@ export interface WsLike {
   send(data: string): void;
   /** Optional guarded send implemented by async encrypted sockets (AgentNetSocket / AgentNetWorkerSocket). */
   sendGuarded?(data: string, wireGuard: WsWireGuard): void;
+  /** Optional proactive scrub of buffered guarded frames in async encrypted sockets (e.g. pending capability negotiation). */
+  scrubUnauthorizedPending?(): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
   /** browser / ws 都提供的发送缓冲字节数；缺省表示 host 无法观测。 */
@@ -3246,6 +3248,7 @@ export class DeviceLinkClient {
       }
       if (queue.frames.size === 0) this.clearRelayChallenge(dst);
     }
+    this.ws?.scrubUnauthorizedPending?.();
   }
 
   private dropReliablePendingForRequest(dst: string, requestId: string): void {

@@ -3577,3 +3577,338 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
     }
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：覆盖评审第 15 轮两项传输边界修复（NativeChannel 与 CoreChannel 双端）：
+ *   1) 收到对端反向 `CONTROL` 能力声明前发生连接替换（`AgentNetSocket.adopt` 触发旧连接 `close()` 优雅排空），
+ *      旧连接主 `DATA` 流已有在途普通 RPC、同时待协商 `pendingGuarded` 持有受保护帧：
+ *      - `close()` 不再按 legacy 把受保护帧混入主 `DATA` 流；
+ *      - 无论在排空期内直接撤权（经 `AgentNetSocket.scrubUnauthorizedPending()` 路由到 `drainingChannels`），
+ *        还是排空期内迟到收到 `CONTROL { dataReset: true }` 后于隔离流短写撤权，主 `DATA` 流均绝不被废弃，
+ *        在途普通 RPC 与撤权替代回包均完整交付。
+ *   2) WASM `CoreChannel` 持续扣住反向 `CONTROL` 时，经 `DeviceLinkClient.scrubUnauthorizedPending()` →
+ *      `AgentNetSocket.scrubUnauthorizedPending()` → `CoreChannel.scrubPendingGuarded()` 立即释放 `bufferedAmount`
+ *      并经主 `DATA` 流发出撤权替代回包，不被迟到 `CONTROL` 卡死。
+ * - Bug 依据：PR #15381 评审（#6186574808 第 1、2 项）。
+ * - 现有覆盖缺口：此前 `close()` 把未协商受保护帧转入主 `DATA` 流，且 WASM 未在撤权时主动清理 `pendingGuarded`。
+ * - 最小失败输入：延迟反向 CONTROL，入队普通 RPC + 受保护帧，触发连接替换关闭并撤权；以及扣住 CONTROL 直接调用 `scrubUnauthorizedPending()`。
+ * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `NativeChannel` / `CoreChannel`。
+ */
+it('preserves primary DATA normal RPCs during connection-replacement close before CONTROL and scrubs WASM pendingGuarded while CONTROL is still withheld', async () => {
+  const host = generateIdentity('z-host-r15');
+  const phone = generateIdentity('a-phone-r15');
+  const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  // --- 1) WASM CoreChannel: (A) scrub while CONTROL is withheld; (B) connection-replacement close before CONTROL ---
+  {
+    const makeCorePair = () => {
+      const streamWrites = new Map<number, Uint8Array[]>();
+      const abandonedStreams: number[] = [];
+      const finishedStreams = new Set<number>();
+      let seq = 0;
+      let guardedRevoke: ((items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) | null = null;
+      const conn = Object.assign(new EventEmitter(), {
+        closed: false,
+        remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+        openStream: () => {
+          const id = ++seq;
+          return {
+            id,
+            write(bytes: Uint8Array) {
+              const list = streamWrites.get(id) ?? [];
+              list.push(Buffer.from(bytes));
+              streamWrites.set(id, list);
+            },
+            finish() { finishedStreams.add(id); },
+            abandon() { abandonedStreams.push(id); return 0; },
+            onPartialRevoke(fn: (items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) {
+              if (id >= 3) guardedRevoke = fn;
+            },
+            pendingBytes: 0,
+            coreBufferedBytes: 0,
+            handedOver: true,
+          };
+        },
+        peerAddress: () => ({ link: 1 }),
+        stats: () => null,
+        probe() {},
+        measure() {},
+        setPreferRelay() {},
+        close() { conn.closed = true; conn.emit('close'); },
+      });
+      const ch = new CoreChannel(
+        conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+        [],
+        60_000,
+        () => false,
+      );
+      return {
+        conn,
+        ch,
+        streamWrites,
+        abandonedStreams,
+        finishedStreams,
+        getGuardedRevoke: () => guardedRevoke,
+      };
+    };
+
+    // 1A) WASM scrub while reverse CONTROL is STILL withheld via real DeviceLinkClient -> AgentNetSocket -> CoreChannel!
+    const { root, bootstrap } = createPrivateNetwork('R15 WASM scrub', host);
+    const phoneView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: phone,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [phoneView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const first = makeCorePair();
+    const second = makeCorePair();
+    let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+    let socket!: AgentNetSocket;
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://agent-net.local',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({
+        deviceId: host.deviceId,
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: async () => {
+        socket = await AgentNetSocket.openWithBindings({
+          userId: bootstrap.ownerCertificate.subject,
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: host,
+            connect: async () => uplink,
+          },
+          bindings: {
+            verifyCertificate,
+            createTransport: async (options) => {
+              incomingHandler = options.onIncoming;
+              return {
+                id: 'r15-wasm',
+                dial: {},
+                connect: async () => first.ch,
+                close: async () => undefined,
+              };
+            },
+          },
+        });
+        return socket;
+      },
+    });
+
+    try {
+      client.start();
+      await vi.waitFor(() => { expect(client.getStatus()).toBe('online'); });
+      // Adopt `first.ch` (reverse CONTROL is withheld -> peerDataResetState === 'unknown')
+      await vi.waitFor(() => { expect(first.streamWrites.get(1)).toBeDefined(); });
+
+      // Send a normal RPC and a guarded remote-terminal read reply BEFORE reverse CONTROL arrives.
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const capturedEpoch = Atomics.load(wireEpoch, 0);
+      let enabled = true;
+      const disabledPayload = {
+        ok: false as const,
+        error: { code: 'IPC_ERROR' as const, message: '[REMOTE_TERMINAL_DISABLED] disabled' },
+      };
+      client.sendInvokeResult(phone.deviceId, 'req-wasm-normal-1', { ok: true, result: 'WASM_NORMAL_RPC_OK' });
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-wasm-guarded-1',
+        { ok: true, result: { chunks: [{ seq: 1, data: 'WASM_WITHHELD_SECRET_1' }], cursor: 1 } },
+        {
+          isAuthorized: () => enabled && Atomics.load(wireEpoch, 0) === capturedEpoch,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
+        },
+      );
+
+      // Guarded frame waits in pendingGuarded (counted in bufferedAmount) and NEVER enters primary DATA stream 1.
+      expect(first.ch.bufferedAmount).toBeGreaterThan(0);
+      const s1BeforeScrub = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
+      expect(s1BeforeScrub).toContain('WASM_NORMAL_RPC_OK');
+      expect(s1BeforeScrub).not.toContain('WASM_WITHHELD_SECRET_1');
+
+      // Revoke WHILE reverse CONTROL is STILL withheld -> scrubUnauthorizedPending releases quota & emits replacement immediately!
+      enabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      client.scrubUnauthorizedPending();
+      expect(first.ch.bufferedAmount).toBe(0);
+      const s1AfterScrub = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
+      expect(s1AfterScrub).toContain('REMOTE_TERMINAL_DISABLED');
+      expect(s1AfterScrub).not.toContain('WASM_WITHHELD_SECRET_1');
+
+      // 1B) Now queue another normal RPC + guarded frame BEFORE reverse CONTROL arrives, then trigger CONNECTION REPLACEMENT!
+      const epoch2 = Atomics.load(wireEpoch, 0);
+      enabled = true;
+      client.sendInvokeResult(phone.deviceId, 'req-wasm-normal-2', { ok: true, result: 'WASM_REPLACE_NORMAL_OK' });
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-wasm-guarded-2',
+        { ok: true, result: { chunks: [{ seq: 2, data: 'WASM_REPLACE_SECRET_2' }], cursor: 2 } },
+        {
+          isAuthorized: () => enabled && Atomics.load(wireEpoch, 0) === epoch2,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch2 }],
+        },
+      );
+
+      // Simulate incoming replacement connection adopting `second.ch` -> triggers `first.ch.close()` (graceful drain)!
+      incomingHandler!(second.ch);
+      // `first.ch` MUST NOT have dumped `WASM_REPLACE_SECRET_2` into primary DATA stream 1!
+      const s1DuringDrain = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
+      expect(s1DuringDrain).toContain('WASM_REPLACE_NORMAL_OK');
+      expect(s1DuringDrain).not.toContain('WASM_REPLACE_SECRET_2');
+      expect(first.finishedStreams.has(1)).toBe(false);
+
+      // Revoke during replacement drain -> drainingChannels routes scrub to `first.ch`, emitting replacement & finishing cleanly!
+      enabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      client.scrubUnauthorizedPending();
+      const s1Final = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
+      expect(s1Final).toContain('WASM_REPLACE_NORMAL_OK');
+      expect(s1Final).toContain('req-wasm-guarded-2');
+      expect(s1Final).toContain('REMOTE_TERMINAL_DISABLED');
+      expect(s1Final).not.toContain('WASM_REPLACE_SECRET_2');
+      expect(first.abandonedStreams).not.toContain(1);
+      expect(first.finishedStreams.has(1)).toBe(true);
+    } finally {
+      client.stop();
+      first.ch.close({ drain: false });
+      second.ch.close({ drain: false });
+    }
+  }
+
+  // --- 2) NativeChannel: connection-replacement close before reverse CONTROL arrives, late CONTROL + short-write revoke ---
+  {
+    const writesByStream = new Map<number, Buffer[]>();
+    const abandoned: number[] = [];
+    const finished = new Set<number>();
+    let nextStream = 0;
+    let guardedStreamId: number | null = null;
+    let deliverCap = false;
+    let capDelivered = false;
+    let armShortWrite = false;
+    let authorized = true;
+    const ctrlCap = Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8');
+
+    const engine: NativeEnginePort = {
+      async command<T>(command: Record<string, unknown>) {
+        if (command.op === 'identity') {
+          return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+        }
+        if (command.op === 'openStream') {
+          const id = ++nextStream;
+          if (id >= 3) guardedStreamId = id;
+          return id as T;
+        }
+        if (command.op === 'abandon') {
+          abandoned.push(command.stream as number);
+          return undefined as T;
+        }
+        if (command.op === 'finish') {
+          finished.add(command.stream as number);
+          return undefined as T;
+        }
+        if (command.op === 'write') {
+          const stream = command.stream as number;
+          const buf = Buffer.from(command.data as string, 'base64url');
+          if (armShortWrite && stream === guardedStreamId && buf.length > 24) {
+            armShortWrite = false;
+            authorized = false;
+            const list = writesByStream.get(stream) ?? [];
+            list.push(buf.subarray(0, 24));
+            writesByStream.set(stream, list);
+            return 24 as T;
+          }
+          const list = writesByStream.get(stream) ?? [];
+          list.push(buf);
+          writesByStream.set(stream, list);
+          return buf.length as T;
+        }
+        if (command.op === 'poll') {
+          const sendNow = deliverCap && !capDelivered;
+          if (sendNow) capDelivered = true;
+          return {
+            packets: [],
+            connections: [{
+              id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+              remoteKey: phone.transportKey, path: { link: 0 },
+              events: sendNow ? [{ kind: 'open', stream: 70 }] : [],
+              data: sendNow ? [{ stream: 70, data: ctrlCap.toString('base64url') }] : [],
+              rttUs: 0, sent: 0, received: 0, rotations: 0,
+            }],
+          } as T;
+        }
+        return undefined as T;
+      },
+      async destroy() {},
+    };
+
+    let nativeCh: PeerChannel | null = null;
+    const transport = await NativeTransport.create(engine, {
+      admit: (k) => k === phoneKeyHex,
+      onIncoming: (ch) => { nativeCh = ch; },
+      admittedPeers: () => [{ id: phoneKeyHex, relayId: phone.deviceId }],
+      relayIdOf: (k) => (k === phoneKeyHex ? phone.deviceId : undefined),
+    }, [], true);
+
+    try {
+      await vi.waitFor(() => { expect(nativeCh).not.toBeNull(); });
+      nativeCh!.send(Buffer.from('NATIVE_REPLACE_NORMAL_RPC', 'utf8'));
+      nativeCh!.send(Buffer.from(`NATIVE_REPLACE_SECRET_${'M'.repeat(80)}_SUFFIX`, 'utf8'), {
+        isAuthorized: () => authorized,
+        replacement: Buffer.from('NATIVE_REPLACE_DISABLED_REPLY', 'utf8'),
+      });
+      await vi.waitFor(() => {
+        expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_REPLACE_NORMAL_RPC');
+      });
+
+      // Connection replacement triggers graceful `close()` BEFORE reverse CONTROL arrives!
+      nativeCh!.close({ drain: true });
+      // Primary DATA stream 1 MUST NOT receive the guarded frame!
+      expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).not.toContain('NATIVE_REPLACE_SECRET_');
+
+      // Reverse CONTROL { dataReset: true } arrives during drain -> guarded frame opens isolated stream, short-writes & revokes!
+      armShortWrite = true;
+      deliverCap = true;
+      transport.wake();
+
+      await vi.waitFor(() => {
+        const s1 = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
+        expect(s1).toContain('NATIVE_REPLACE_NORMAL_RPC');
+        expect(s1).toContain('NATIVE_REPLACE_DISABLED_REPLY');
+        expect(finished.has(1)).toBe(true);
+      });
+      expect(guardedStreamId).not.toBeNull();
+      expect(abandoned).toContain(guardedStreamId!);
+      expect(abandoned).not.toContain(1);
+      const allNative = [...writesByStream.values()].flat().map((b) => b.toString('utf8')).join('');
+      expect(allNative).not.toContain('_SUFFIX');
+    } finally {
+      await transport.close();
+    }
+  }
+});

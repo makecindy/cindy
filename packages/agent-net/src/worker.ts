@@ -169,6 +169,10 @@ port.on('message', (message) => {
     } catch (error) { send({ type: 'failed', code: code(error) }); }
     finally { send({ type: 'ack', bytes: message.bytes }); snapshot(); }
   }
+  if (message.type === 'scrub-pending') {
+    socket.scrubUnauthorizedPending();
+    snapshot();
+  }
   if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
     (error) => send({ type: 'renewed', id: message.id, code: code(error) }));
   if (message.type === 'restrict' && message.rule && typeof message.rule === 'object') { socket.restrictPeers(message.rule); snapshot(); }

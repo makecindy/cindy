@@ -1246,7 +1246,7 @@ class NativeChannel implements PeerChannel {
   }
   /** Local network changed: drop stale direct RTT / auto-switch cooldown and re-probe direct if currently relayed. */
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
-  private scrubPendingGuarded(): void {
+  scrubPendingGuarded(): void {
     if (this.disposed || this.pendingGuarded.length === 0) return;
     let moved = false;
     for (let i = 0; i < this.pendingGuarded.length;) {
@@ -1282,8 +1282,15 @@ class NativeChannel implements PeerChannel {
         }
         continue;
       }
-      if (this.peerDataReset) this.enqueueGuardedData(entry.bytes, entry.guard, entry.resend);
-      else this.enqueueData(entry.bytes, entry.guard, entry.resend);
+      if (this.peerDataReset) {
+        this.enqueueGuardedData(entry.bytes, entry.guard, entry.resend);
+      } else if (this.closeDeadline > 0) {
+        // Never mix guarded frames into a draining primary DATA stream (which may already hold
+        // core-buffered normal RPCs): release unnegotiated guarded items safely on legacy drain.
+        this.owner.release(entry.bytes.length);
+      } else {
+        this.enqueueData(entry.bytes, entry.guard, entry.resend);
+      }
     }
     this.owner.wake();
   }
@@ -1896,8 +1903,11 @@ class NativeChannel implements PeerChannel {
   }
   close(options?: { drain?: boolean }): void {
     if (this.disposed) return;
-    if (options?.drain !== false && this.pendingGuarded.length > 0) {
-      this.flushPendingGuarded(this.peerDataResetState === 'supported' ? 'supported' : 'legacy');
+    if (options?.drain !== false) {
+      // Keep unnegotiated guarded frames isolated off primary `this.data` during graceful drain:
+      // scrub any already-revoked items immediately onto `this.data` as unguarded replacements, and
+      // wait within the bounded drain deadline for peer CONTROL or revocation rather than falling back to `this.data`.
+      this.scrubPendingGuarded();
     }
     this.events.close();
     // Keep `webrtcPort` attached during graceful drain so Noise FIN/close packets can still go

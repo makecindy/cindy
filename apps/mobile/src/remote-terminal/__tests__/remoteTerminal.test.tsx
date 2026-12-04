@@ -1543,6 +1543,38 @@ describe('RemoteTerminalScreen', () => {
       });
       expect(writes).toEqual([]);
 
+      // 2B) Non-empty local draft ('draft-only') AND masked secret draft ('s3cr3t'):
+      //     explicit DEL shortcut key is disabled and sends ZERO bytes to host, leaving draft untouched!
+      const secretBtn = container.querySelector('[data-testid="remoteTerminal.key.secret"]') as HTMLButtonElement;
+      await act(async () => {
+        setInputValue('draft-only');
+      });
+      expect(bsBtn.disabled).toBe(true);
+      await act(async () => {
+        bsBtn.click();
+      });
+      expect(writes).toEqual([]);
+      expect(input.value).toBe('draft-only');
+
+      await act(async () => {
+        secretBtn.click();
+        setInputValue('s3cr3t');
+      });
+      expect(input.type).toBe('password');
+      expect(bsBtn.disabled).toBe(true);
+      await act(async () => {
+        bsBtn.click();
+      });
+      expect(writes).toEqual([]);
+      expect(input.value).toBe('s3cr3t');
+
+      // Clear local draft & exit secret mode before testing Tab/Up empty-draft DEL path
+      await act(async () => {
+        setInputValue('');
+        secretBtn.click();
+      });
+      expect(bsBtn.disabled).toBe(false);
+
       // 3) Tab completion + Up history clear draft; explicit DEL shortcut key sends consecutive DEL reliably (even 20ms apart).
       await act(async () => {
         setInputValue('git st');

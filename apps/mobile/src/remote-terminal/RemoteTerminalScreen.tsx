@@ -947,6 +947,7 @@ export default function RemoteTerminalScreen() {
 
   const truncatedVisible = hostTruncated || snapshot.truncated;
   const inputEnabled = phase === 'running';
+  const backspaceEnabled = inputEnabled && draft.length === 0;
 
   return (
     <SafeAreaView
@@ -1254,11 +1255,15 @@ export default function RemoteTerminalScreen() {
                 <Pressable
                   accessibilityLabel={t('remoteTerminal.keys.backspace')}
                   accessibilityRole="button"
-                  disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.backspace, 'flush-draft')}
+                  disabled={!backspaceEnabled}
+                  onPress={() => {
+                    if (draftRef.current.length > 0) return;
+                    setCtrlArmed(false);
+                    void sendData(TERMINAL_SHORTCUT_SEQUENCES.backspace);
+                  }}
                   style={({ pressed }) => [
                     styles.shortcutIconKey,
-                    !inputEnabled && styles.shortcutKeyDisabled,
+                    !backspaceEnabled && styles.shortcutKeyDisabled,
                     pressed && mobileInteractionStyles.pressed,
                   ]}
                   testID="remoteTerminal.key.backspace"

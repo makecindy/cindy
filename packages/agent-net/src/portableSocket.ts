@@ -160,6 +160,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private ownDelegation: Delegation | null = null;
   private knownV2 = new Set<string>();
   private peers = new Map<string, Peer>();
+  private drainingChannels = new Set<PeerChannel>();
   private dialing = new Map<string, Promise<void>>();
   private readonly redials = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly redialSteps = new Map<string, number>();
@@ -1040,6 +1041,38 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   sendGuarded(text: string, wireGuard: WsWireGuard): void {
     this.sendFrame(text, wireGuard);
   }
+  scrubUnauthorizedPending(): void {
+    if (this.closed) return;
+    for (const [id, queue] of [...this.pending]) {
+      for (let i = 0; i < queue.length;) {
+        const item = queue[i]!;
+        if (item.wireGuard && !isWsWireGuardAuthorized(item.wireGuard)) {
+          this.pendingBytes -= item.bytes;
+          if (item.wireGuard.replacement !== null) {
+            try {
+              const replacement = JSON.parse(item.wireGuard.replacement) as Envelope;
+              const nextBytes = utf8(item.wireGuard.replacement).length;
+              queue[i] = { frame: replacement, bytes: nextBytes, ...(item.resend ? { resend: true } : {}) };
+              this.pendingBytes += nextBytes;
+              i += 1;
+              continue;
+            } catch {
+              // Drop malformed replacement fail-closed.
+            }
+          }
+          queue.splice(i, 1);
+          continue;
+        }
+        i += 1;
+      }
+      if (queue.length === 0) this.pending.delete(id);
+    }
+    for (const peer of this.peers.values()) peer.channel.scrubPendingGuarded?.();
+    for (const channel of [...this.drainingChannels]) {
+      channel.scrubPendingGuarded?.();
+      if ((channel.bufferedAmount ?? 0) === 0) this.drainingChannels.delete(channel);
+    }
+  }
   private sendFrame(text: string, wireGuard?: WsWireGuard): void {
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
@@ -1237,7 +1270,17 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     // Do not replace a live peer or flush pending RPCs into its silent send().
     // It may still hold authenticated bytes that can reply on the live peer.
     if (!retired && !closed) {
-      this.peers.set(deviceId, peer); previous?.channel.close();
+      this.peers.set(deviceId, peer);
+      if (previous) {
+        this.drainingChannels.add(previous.channel);
+        const dropDraining = setTimeout(() => { this.drainingChannels.delete(previous.channel); }, 2_500);
+        unrefTimer(dropDraining);
+        previous.channel.close();
+        if ((previous.channel.bufferedAmount ?? 0) === 0) {
+          clearTimeout(dropDraining);
+          this.drainingChannels.delete(previous.channel);
+        }
+      }
       const savedPreference = this.peerPathPreferences.get(deviceId);
       if (savedPreference) channel.setPathPreference?.(savedPreference);
       channel.onAdopted?.();
@@ -1500,7 +1543,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
-    this.peers.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
+    this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     // 关闭包发出去以后才报告关闭：worker 里的连接收到关闭事件后线程就会被结束，早了包就发不出去，直连的对端要等约 30 秒才知道。
     const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
     void transportClosed.then(() => this.emit('close', code, ''));

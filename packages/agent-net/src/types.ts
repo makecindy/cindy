@@ -46,6 +46,8 @@ export interface PeerChannel {
   onClose(handler: () => void): void;
   /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
   onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
+  /** Proactively scrubs revoked guarded frames held before peer capability negotiation, emitting replacements on primary DATA. */
+  scrubPendingGuarded?(): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */
   onDrain?(handler: () => void): void;
   close(options?: { drain?: boolean }): void;
