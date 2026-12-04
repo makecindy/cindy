@@ -369,12 +369,6 @@ export interface OutboundSendGuard {
    * cleanly without writing revoked data.
    */
   revokedPayload?: InvokeResultPayload;
-  /**
-   * Optional monotonic authorization epoch captured when this frame was authorized.
-   * Worker-hosted transports (e.g. Agent-Net worker sessions) compare this epoch against
-   * the shared revoked-epoch floor right before handing queued messages to the session core.
-   */
-  authEpoch?: number;
 }
 
 interface RelayChallengeQueue {
@@ -3167,7 +3161,7 @@ export class DeviceLinkClient {
    * 立即复核可靠出站队列与 relay 认证队列中的 sendGuard：
    * 授权撤销后立刻从内存剥离待发敏感载荷，并按需原位发送无敏感替换帧或 skip 占位以推进可靠序号。
    */
-  scrubUnauthorizedPending(_authEpoch?: number): void {
+  scrubUnauthorizedPending(): void {
     for (const [dst, peer] of this.peerTransport) {
       for (const [seq, pending] of peer.pending) {
         if (!pending.sendGuard || pending.sendGuard.isAuthorized()) continue;

@@ -1770,7 +1770,7 @@ function invalidateRemoteTerminalAuthorization(): void {
       });
     }
   }
-  activeClient?.scrubUnauthorizedPending?.(remoteTerminalAuthEpoch);
+  activeClient?.scrubUnauthorizedPending?.();
 }
 /**
  * 这台对这个控制端的请求去重记忆是哪一份：进程重启、整体清空（登出、关远程控制）、对它的清空（永久关链、撤权）都会变。Agent-Net
@@ -3502,14 +3502,10 @@ function sendPushBestEffort(
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
   isCurrent?: () => boolean,
-  authEpoch?: number,
 ): void {
   const sendGuard: OutboundSendGuard | undefined =
     channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && isCurrent
-      ? {
-          isAuthorized: isCurrent,
-          ...(authEpoch !== undefined ? { authEpoch } : {}),
-        }
+      ? { isAuthorized: isCurrent }
       : undefined;
   sendBotCheckedPush(dst, channel, payload,
     (projected) => {
@@ -5090,7 +5086,6 @@ function trySendInvokeResult(
       terminalSendGuard = {
         isAuthorized: () => isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture),
         revokedPayload: REMOTE_TERMINAL_DISABLED_RESULT,
-        authEpoch: remoteTerminalAuthEpochAtCapture,
       };
     }
   }
@@ -6905,7 +6900,6 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             requiresTerminalAuth
               ? () => isRemoteTerminalAuthCurrent(invokeAuthEpoch)
               : undefined,
-            requiresTerminalAuth ? invokeAuthEpoch : undefined,
           );
         }),
       );

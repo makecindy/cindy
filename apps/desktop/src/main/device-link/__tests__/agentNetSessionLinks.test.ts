@@ -19,7 +19,7 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -1958,5 +1958,108 @@ describe('AgentNetSessionLinks', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('pins remote terminal requests and pushes strictly to Device Link even when an Agent-Net session is active, and rejects remote terminal over Agent-Net sessions', async () => {
+    const { links } = pair();
+    const hostFrames: Envelope[] = [];
+    const controllerSessionPushes: Envelope[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'h' });
+        return;
+      }
+      hostFrames.push(env);
+    });
+    links.controller.onFrame((env) => {
+      if (env.kind === 'push') controllerSessionPushes.push(env);
+    });
+    await links.controller.openLink('a-host', openPayload);
+    expect(links.host.ownsInbound('b-controller')).toBe(true);
+
+    // Direct invoke over Agent-Net session for DL_REMOTE_TERMINAL_CHANNEL is rejected at the session boundary.
+    await expect(
+      links.controller.invoke('a-host', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'status' }],
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'CHANNEL_NOT_ALLOWED',
+        message: 'remote terminal requires Device Link transport',
+      },
+    });
+    expect(hostFrames).toHaveLength(0);
+    expect(links.host.ownsRequest('b-controller', 'any-terminal-req')).toBe(false);
+
+    // routeSessionPeers routes both outbound terminal invoke and host terminal pushes (including guarded
+    // data pushes and unguarded closed(disabled) pushes) strictly to Device Link, never Agent-Net.
+    const targetInvokes: Array<{ dst: string; payload: InvokePayload }> = [];
+    const targetPushes: Array<{ dst: string; channel: string; payload: unknown; hasGuard: boolean }> = [];
+    const scrubSpy = vi.fn();
+    const fakeTarget = {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      hasReliableSendProgress: () => true,
+      canSendPush: () => true,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getPeerLinkGeneration: () => 1,
+      invoke: vi.fn(async (dst: string, payload: InvokePayload) => {
+        targetInvokes.push({ dst, payload });
+        return { ok: true, result: { version: 1, enabled: true } };
+      }),
+      sendInvokeResult: vi.fn(),
+      sendPush: vi.fn((dst: string, channel: string, payload: unknown, _ownerStamp?: unknown, guard?: unknown) => {
+        targetPushes.push({ dst, channel, payload, hasGuard: guard !== undefined });
+      }),
+      scrubUnauthorizedPending: scrubSpy,
+      onFrame: () => () => {},
+      onPresenceChanged: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: () => () => {},
+      noteRemoteControlDisabled: () => {},
+      noteRemoteControlEnabled: () => {},
+      getPeerLinkSnapshots: () => [],
+      start: () => {},
+      stop: () => {},
+      connectionFor: () => fakeTarget,
+      crossAccountConnection: () => fakeTarget,
+    };
+
+    const controllerRouted = routeSessionPeers(fakeTarget as unknown as DeviceLinkClient, links.controller);
+    const hostRouted = routeSessionPeers(fakeTarget as unknown as DeviceLinkClient, links.host);
+
+    await controllerRouted.invoke('a-host', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'status' }],
+    });
+    expect(targetInvokes).toHaveLength(1);
+    expect(targetInvokes[0]!.payload.channel).toBe(DL_REMOTE_TERMINAL_CHANNEL);
+
+    const guard = { isAuthorized: () => true };
+    hostRouted.sendPush(
+      'b-controller',
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term_12345678', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'LIVE' } },
+      undefined,
+      guard,
+    );
+    hostRouted.sendPush(
+      'b-controller',
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term_12345678', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+    );
+    hostRouted.scrubUnauthorizedPending();
+
+    expect(targetPushes).toHaveLength(2);
+    expect(targetPushes[0]).toMatchObject({ dst: 'b-controller', channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, hasGuard: true });
+    expect(targetPushes[1]).toMatchObject({ dst: 'b-controller', channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, hasGuard: false });
+    expect(controllerSessionPushes).toHaveLength(0);
+    expect(scrubSpy).toHaveBeenCalledTimes(1);
   });
 });

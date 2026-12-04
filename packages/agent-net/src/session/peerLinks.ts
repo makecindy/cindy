@@ -19,7 +19,7 @@ export const PEER_LINK_ROUTED_METHODS = ['openLink', 'closeLink', 'invoke', 'isL
 
 /** 两条路的事件合在一起交给业务；控制本机的提醒两条路都要知道。 */
 export const PEER_LINK_MERGED_METHODS = ['onFrame', 'onPeerRouteStateChanged', 'onPeerStreamAccepted', 'onInboundPeerReleased',
-  'onPeerSendProgress', 'noteRemoteControlDisabled', 'noteRemoteControlEnabled', 'scrubUnauthorizedPending', 'getPeerLinkSnapshots', 'start', 'stop'] as const;
+  'onPeerSendProgress', 'noteRemoteControlDisabled', 'noteRemoteControlEnabled', 'getPeerLinkSnapshots', 'start', 'stop'] as const;
 
 /**
  * 连接本身的：状态、代次、身份、在线状态、通知、服务端能力、起停与重连。会话就在主连接上，这些都以主连接为准
@@ -36,7 +36,7 @@ export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 
  */
 export const PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS = ['attachDirectPath', 'getPeerPath', 'hasOfflineDirectPath',
   'peekOfflineDirectPath', 'onPeerPathChanged', 'getRelayRttMs', 'onReliableFrameBeforeLink', 'onPeerTransportReset',
-  'confirmRelayForPeerTimeout'] as const;
+  'confirmRelayForPeerTimeout', 'scrubUnauthorizedPending'] as const;
 
 export type PeerLinkRoutedMethod = typeof PEER_LINK_ROUTED_METHODS[number];
 export type PeerLinkMergedMethod = typeof PEER_LINK_MERGED_METHODS[number];

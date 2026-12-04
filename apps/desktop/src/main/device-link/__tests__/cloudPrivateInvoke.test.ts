@@ -738,9 +738,6 @@ describe('Remote terminal channel admission', () => {
     state.settings.remoteTerminalEnabled = true;
 
     expect(scrubUnauthorizedPending).toHaveBeenCalledTimes(1);
-    expect(readGuard!.authEpoch).toBeTypeOf('number');
-    expect(dataPushGuard!.authEpoch).toBe(readGuard!.authEpoch);
-    expect(scrubUnauthorizedPending).toHaveBeenCalledWith(readGuard!.authEpoch! + 1);
     expect(readGuard!.isAuthorized()).toBe(false);
     expect(dataPushGuard!.isAuthorized()).toBe(false);
   });

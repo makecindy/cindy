@@ -16739,14 +16739,24 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         origRoute(senderId, ws, env);
       });
 
-      // Phone sends a remote terminal read invoke; host receives it.
+      // Phone sends a remote terminal read invoke and write invoke; host receives both.
       const readPromise = phone.invoke('desktop-host', {
         channel: 'device-link:remote-terminal:v1',
         args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
       });
+      const writePromise = phone.invoke('desktop-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term_12345678', data: 'echo ok\r' }],
+      });
       await pump();
-      const readReq = seenHostInvokes.find((env) => env.kind === 'invoke')!;
+      const readReq = seenHostInvokes.find(
+        (env) => ((env.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op) === 'read',
+      )!;
+      const writeReq = seenHostInvokes.find(
+        (env) => ((env.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op) === 'write',
+      )!;
       expect(readReq).toBeDefined();
+      expect(writeReq).toBeDefined();
 
       // Fill the reliable receive window (32 un-ACKed messages) so the next reliable enqueue
       // is accepted into peer.pending without writing a single byte to the wire.
@@ -16791,6 +16801,9 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         { isAuthorized: isAuthCurrent },
       );
 
+      // Unguarded write reply is also queued in the full window and must still deliver intact.
+      host.sendInvokeResult('mobile-ctrl', writeReq.id!, { ok: true, result: { ok: true } });
+
       // Neither secret frame has hit the wire because the receive window is full.
       expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
       expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
@@ -16817,8 +16830,9 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
       expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
 
-      // Controller receives the sanitized disabled error and the subsequent closed(disabled) push.
+      // Controller receives the sanitized disabled error for read, intact ok for write, and the subsequent closed(disabled) push.
       await expect(readPromise).resolves.toEqual(revokedPayload);
+      await expect(writePromise).resolves.toEqual({ ok: true, result: { ok: true } });
       expect(
         phonePushes.some(
           (p) =>
@@ -16887,7 +16901,7 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
 
       // Revoke and eagerly scrub BEFORE relay authentication completes.
       authorized = false;
-      h.client.scrubUnauthorizedPending(1);
+      h.client.scrubUnauthorizedPending();
 
       // Complete relay authentication -> flushRelayChallenge runs.
       challengeReady = true;
