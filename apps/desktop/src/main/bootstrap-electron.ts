@@ -743,12 +743,13 @@ import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
 import { runDeviceLinkInvokeContext } from './device-link/invoke-context.js';
-import { loadDesktopIceServers } from './remote-desktop/iceConfig.js';
+import { loadDesktopIceServers, loadDesktopVideoIceConfig } from './remote-desktop/iceConfig.js';
 
 let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
@@ -788,6 +789,13 @@ import {
   initDeviceLinkService,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
+  setDeviceLinkDelegatedToDaemon,
+  updateRemoteDaemonEdgeState,
+  handleDaemonInboundLinkAccepted,
+  handleDaemonInboundLinkClosed,
+  handleDaemonPeerPresence,
+  handleDaemonRemotePush,
+  handleDaemonRemoteLinkClose,
   rejoinThisDevice,
   restartDeviceLinkForRelayChange,
   isSharedTaskAvailable,
@@ -804,6 +812,15 @@ import {
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import {
+  ensureAndAttachIndependentRemoteDaemon,
+  isIndependentRemoteDaemonOptIn,
+  isRemoteDesktopDelegatedToDaemon,
+  registerActiveViewerTargetProvider,
+  restoreViewerResumeAfterUpgrade,
+} from './remote-daemon-bridge/index.desktop.js';
+import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -819,9 +836,12 @@ import { resolveSubscriptionPoolProvider } from './subscription-accounts/placeme
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
 import {
+  dispatchDaemonBusinessInvoke,
+  sameAccountCapabilities,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   setHistoryToolNameReader,
+  setRemoteDesktopDelegatedCheck,
   setUsageWidgetSnapshotReader,
   publishHostTaskActivity,
   pushSessionActivityToController,
@@ -3179,6 +3199,49 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+function readViewerResumeOwnerKey(): string | null {
+  const account = authManager.getCurrentUserId();
+  if (!account || !authManager.getAuthState().isAuthenticated || !getAppCapabilities().canUseDeviceLink) {
+    return null;
+  }
+  const dataOwner = getActiveAppSession().dataOwnerId;
+  return dataOwner ? JSON.stringify([authManager.getActiveAuthRealm(), account, dataOwner]) : null;
+}
+
+const viewerResumeReadyWindows = new WeakSet<BrowserWindow>();
+const attemptViewerUpgradeResume = createViewerUpgradeResumeAttempt(() => {
+  if (isQuitting || getDeviceLinkStatus() !== 'online' || remoteDesktopViewerWindows.getPrimaryActiveTarget()) {
+    return null;
+  }
+  const window = mainWindowRef;
+  const ownerKey = readViewerResumeOwnerKey();
+  if (!ownerKey || !window || !viewerResumeReadyWindows.has(window) || window.isDestroyed() || window.webContents.isDestroyed()) {
+    return null;
+  }
+  return {
+    ownerKey,
+    scopeKey: activeOwnerScopeKey(),
+    open: (hint) => remoteDesktopViewerWindows.open(window.webContents, {
+      deviceId: hint.deviceId,
+      name: hint.deviceName ?? '',
+    }),
+  };
+}, restoreViewerResumeAfterUpgrade);
+
+function maybeResumeRemoteDesktopViewer(): void {
+  if (!isIndependentRemoteDaemonOptIn()) return;
+  void attemptViewerUpgradeResume().catch(() => {
+    createLogger('viewer-upgrade-resume').warn('could not reopen remote desktop viewer after upgrade');
+  });
+}
+
+registerActiveViewerTargetProvider(() => {
+  const active = remoteDesktopViewerWindows.getPrimaryActiveTarget();
+  const ownerKey = readViewerResumeOwnerKey();
+  if (!active || !ownerKey) return null;
+  return { ownerKey, deviceId: active.deviceId, deviceName: active.deviceName };
+});
+
 // 设备「终端」：与远程桌面同一套开窗权限（主窗口或副窗），每台设备一扇 ssh 窗口。
 const deviceTerminalWindows = new DeviceTerminalWindows((sender) =>
   isResourceUsageOpenSender({
@@ -5434,6 +5497,8 @@ const createWindow = () => {
         : {}),
     });
     makeTestWindow.ready();
+    viewerResumeReadyWindows.add(mainWindow);
+    maybeResumeRemoteDesktopViewer();
     refreshWindowsAppBadge();
     if (!app.isPackaged || isCindyVersionLaunchPending())
       markDesktopDevWindowReady(mainWindow.webContents.getOSProcessId());
@@ -11867,6 +11932,7 @@ app.on('ready', async () => {
   registerRemoteResourcesIpc();
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
+    onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
     onControlledStateChanged: refreshQuotaPanelsControlState,
     onUpdateRelaunchBusyChanged: (busy) => {
       const transition = decideUpdateRelaunchBusyTransition(updateRelaunchRemoteBusy, busy);
@@ -11877,6 +11943,26 @@ app.on('ready', async () => {
       }
     },
   });
+  if (isIndependentRemoteDaemonOptIn()) {
+    setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
+    void ensureAndAttachIndependentRemoteDaemon({
+      capabilities: sameAccountCapabilities(),
+      onInvoke: dispatchDaemonBusinessInvoke,
+      loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
+      getSettings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+      onInboundLinkAccepted: handleDaemonInboundLinkAccepted,
+      onInboundLinkClosed: handleDaemonInboundLinkClosed,
+      onPeerPresence: handleDaemonPeerPresence,
+      onRemotePush: handleDaemonRemotePush,
+      onRemoteLinkClose: handleDaemonRemoteLinkClose,
+      onRemoteDesktopChanged: syncControlledOverlay,
+      onEdgeStateChanged: updateRemoteDaemonEdgeState,
+      onDelegationChanged: setDeviceLinkDelegatedToDaemon,
+    });
+  }
   const instance = getInstanceConfig();
   if (instance) {
     const readInstanceReadiness = () => ({
