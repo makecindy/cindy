@@ -980,7 +980,8 @@ export class RemoteVoiceCallBridge {
         if (this.active && this.active.controllerDeviceId === controllerDeviceId) {
           await this.endActive(this.active);
         }
-        if (this.deps.service.isBusy()) throw new Error('busy');
+        // A remote call owns the slot even before its guide is ready and the service starts.
+        if (this.active || this.deps.service.isBusy()) throw new Error('busy');
         let resolved = this.resolveCallConfig(req.botId);
         const target = resolved.selection;
         if (!target) throw new Error('model_unavailable');

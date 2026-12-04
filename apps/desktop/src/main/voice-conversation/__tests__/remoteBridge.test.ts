@@ -482,6 +482,60 @@ describe('RemoteVoiceCallBridge', () => {
       expect.objectContaining({ ...selection, voice: chosenVoice }), expect.any(Object));
   });
 
+  // Unit: exercise the real start/end handlers with two controllers while the
+  // guide read is held open. The service is not busy yet, unlike a warm call.
+  it.each(['other device', 'same device', 'hangup', 'revocation'] as const)(
+    'preserves remote call ownership during a pending guide read: %s',
+    async scenario => {
+      const guide = Promise.withResolvers<void>();
+      const prepareRealtimeGuide = vi.fn(() => guide.promise);
+      const start = vi.fn<VoiceConversationService['start']>()
+        .mockImplementation(async (_sender, input) => ({ callId: input.callId! }));
+      const end = vi.fn(async () => undefined);
+      const settings = normalizeVoiceInputSettings({});
+      const bridge = new RemoteVoiceCallBridge({
+        service: { isBusy: () => false, start, end } as unknown as VoiceConversationService,
+        assertCompanion: async () => undefined,
+        isChangingAccount: () => false,
+        readSettings: () => settings,
+        readPreference: id => companionVoicePreference(settings, id),
+        realtimeModels: () => [gatewayModel()],
+        prepareRealtimeGuide,
+      });
+      bridges.push(bridge);
+      const sendPush = () => undefined;
+      const dial = (deviceId: string, callId: string) =>
+        bridge.handleInvoke(deviceId, { op: 'start', callId, sessionId: 'session-1' }, sendPush)
+          .then(result => ({ result }), (error: Error) => ({ error: error.message }));
+
+      const first = dial('A', 'call-a');
+      expect(prepareRealtimeGuide).toHaveBeenCalledOnce();
+      expect(start).not.toHaveBeenCalled();
+
+      if (scenario === 'hangup') {
+        await bridge.handleInvoke('A', { op: 'end', callId: 'call-a' }, sendPush);
+      } else if (scenario === 'revocation') {
+        bridge.controllerGone('A');
+      }
+
+      const nextDevice = scenario === 'same device' ? 'A' : 'B';
+      const second = dial(nextDevice, 'call-next');
+      guide.resolve();
+
+      const [a, next] = await Promise.all([first, second]);
+      const keepFirst = scenario === 'other device';
+      expect(a).toMatchObject(keepFirst ? { result: { callId: 'call-a' } } : { error: 'call_ended' });
+      expect(next).toMatchObject(keepFirst ? { error: 'busy' } : { result: { callId: 'call-next' } });
+      expect(prepareRealtimeGuide).toHaveBeenCalledTimes(keepFirst ? 1 : 2);
+      const activeDevice = keepFirst ? 'A' : nextDevice;
+      const activeCall = keepFirst ? 'call-a' : 'call-next';
+      expect(start).toHaveBeenCalledExactlyOnceWith(`remote:${activeDevice}`,
+        expect.objectContaining({ callId: activeCall }), expect.any(Object));
+      await expect(bridge.handleInvoke(activeDevice, { op: 'ping', callId: activeCall }, sendPush))
+        .resolves.toEqual({ ok: true });
+    },
+  );
+
   it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
     const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
     const submitTurn = vi.fn<VoiceConversationService['submitTurn']>().mockResolvedValue(true);
