@@ -87,6 +87,12 @@ interface WolRegistryFileData {
    * resurrect deleted records or overwrite newer re-registrations.
    */
   deletedDevices?: Record<string, Record<string, WolDeletedDevicePruneState>>;
+  /**
+   * Per-account hash-chained overflow floor folded whenever an entry is evicted past the 128-entry
+   * cap of `deletedDevices[scopeKey]`. Ensures a stale first-time RPC whose target's deletion
+   * record was evicted still fails closed (`stale`) instead of reverting to an empty prune token.
+   */
+  deletedDevicesOverflowTokens?: Record<string, string>;
 }
 
 export interface WolRegistryFsOps {
@@ -326,6 +332,20 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
       accounts[scopeKey] = devices;
     }
   }
+  let deletedDevicesOverflowTokens: Record<string, string> | undefined;
+  const rawOverflowMap: Record<string, string> = {};
+  if (
+    root.deletedDevicesOverflowTokens
+    && typeof root.deletedDevicesOverflowTokens === 'object'
+    && !Array.isArray(root.deletedDevicesOverflowTokens)
+  ) {
+    for (const [scopeKey, value] of Object.entries(root.deletedDevicesOverflowTokens as Record<string, unknown>)) {
+      if (!scopeKey || typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.length > 128) continue;
+      rawOverflowMap[scopeKey] = trimmed;
+    }
+  }
   let deletedDevices: Record<string, Record<string, WolDeletedDevicePruneState>> | undefined;
   if (root.deletedDevices && typeof root.deletedDevices === 'object' && !Array.isArray(root.deletedDevices)) {
     const normalizedAccounts: Record<string, Record<string, WolDeletedDevicePruneState>> = {};
@@ -354,6 +374,16 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
         ]);
       }
       if (entries.length > 0) {
+        if (entries.length > MAX_DEVICES_PER_ACCOUNT) {
+          const excess = entries.length - MAX_DEVICES_PER_ACCOUNT;
+          let accOverflow = rawOverflowMap[scopeKey] ?? '';
+          for (let i = 0; i < excess; i += 1) {
+            accOverflow = foldDeletedDeviceIntoAccountOverflow(accOverflow, entries[i]![0], entries[i]![1]);
+          }
+          if (accOverflow) {
+            rawOverflowMap[scopeKey] = accOverflow;
+          }
+        }
         const trimmed = entries.slice(-MAX_DEVICES_PER_ACCOUNT);
         const bucket: Record<string, WolDeletedDevicePruneState> = {};
         for (const [id, state] of trimmed) {
@@ -366,10 +396,14 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
       deletedDevices = normalizedAccounts;
     }
   }
+  if (Object.keys(rawOverflowMap).length > 0) {
+    deletedDevicesOverflowTokens = rawOverflowMap;
+  }
   return {
     version: 1,
     accounts,
     ...(deletedDevices ? { deletedDevices } : {}),
+    ...(deletedDevicesOverflowTokens ? { deletedDevicesOverflowTokens } : {}),
   };
 }
 
@@ -470,8 +504,23 @@ function hashWolDeletedDeviceKey(deviceId: string): string {
   return createHash('sha256').update(deviceId.trim()).digest('hex').slice(0, 24);
 }
 
+function foldDeletedDeviceIntoAccountOverflow(
+  previousOverflow: string,
+  deviceKey: string,
+  state: WolDeletedDevicePruneState,
+): string {
+  const tokenSummary = state.scopePruneTokens
+    ? Object.entries(state.scopePruneTokens).map(([s, t]) => `${s}=${t}`).join(',')
+    : '';
+  return advanceScopePruneToken(
+    previousOverflow,
+    `${deviceKey}|${state.scopePruneOverflowToken ?? ''}|${tokenSummary}`,
+  );
+}
+
 function saveDeletedDevicePruneState(
   deletedDevices: Record<string, Record<string, WolDeletedDevicePruneState>>,
+  deletedDevicesOverflowTokens: Record<string, string>,
   scopeKey: string,
   deviceId: string,
   state: WolDeletedDevicePruneState,
@@ -484,8 +533,15 @@ function saveDeletedDevicePruneState(
   const keys = Object.keys(bucket);
   if (keys.length > MAX_DEVICES_PER_ACCOUNT) {
     const excess = keys.length - MAX_DEVICES_PER_ACCOUNT;
+    let accOverflow = deletedDevicesOverflowTokens[scopeKey] ?? '';
     for (let i = 0; i < excess; i += 1) {
-      delete bucket[keys[i]!];
+      const evictedKey = keys[i]!;
+      const evictedState = bucket[evictedKey]!;
+      delete bucket[evictedKey];
+      accOverflow = foldDeletedDeviceIntoAccountOverflow(accOverflow, evictedKey, evictedState);
+    }
+    if (accOverflow) {
+      deletedDevicesOverflowTokens[scopeKey] = accOverflow;
     }
   }
 }
@@ -751,6 +807,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   ): {
     accounts: Record<string, Record<string, ReplayedDeviceRecord>>;
     deletedDevices: Record<string, Record<string, WolDeletedDevicePruneState>>;
+    deletedDevicesOverflowTokens: Record<string, string>;
   } {
     const accounts: Record<string, Record<string, ReplayedDeviceRecord>> = {};
     for (const [scopeKey, bucket] of Object.entries(data.accounts)) {
@@ -794,34 +851,46 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
       }
     }
+    const deletedDevicesOverflowTokens: Record<string, string> = data.deletedDevicesOverflowTokens
+      ? { ...data.deletedDevicesOverflowTokens }
+      : {};
 
     for (const op of pendingOps) {
       if (op.kind === 'clear_account') {
         delete accounts[op.scopeKey];
         delete deletedDevices[op.scopeKey];
+        delete deletedDevicesOverflowTokens[op.scopeKey];
+        continue;
+      }
+      if (op.kind === 'remove_device') {
+        const bucket = accounts[op.scopeKey];
+        const removed = bucket?.[op.deviceId];
+        const priorDeleted = deletedDevices[op.scopeKey]?.[hashWolDeletedDeviceKey(op.deviceId)];
+        const priorOverflow = removed
+          ? removed.pruneOverflowToken
+          : (priorDeleted ? (priorDeleted.scopePruneOverflowToken ?? '') : (deletedDevicesOverflowTokens[op.scopeKey] ?? ''));
+        const priorTokens = removed
+          ? removed.pruneTokens
+          : (priorDeleted?.scopePruneTokens ?? {});
+        const nextOverflow = advanceScopePruneToken(priorOverflow, op.pruneToken);
+        const nextTokens: Record<string, string> = {};
+        for (const [scope, tok] of Object.entries(priorTokens)) {
+          nextTokens[scope] = advanceScopePruneToken(tok, op.pruneToken);
+        }
+        saveDeletedDevicePruneState(deletedDevices, deletedDevicesOverflowTokens, op.scopeKey, op.deviceId, {
+          ...(Object.keys(nextTokens).length > 0 ? { scopePruneTokens: nextTokens } : {}),
+          scopePruneOverflowToken: nextOverflow,
+        });
+        if (bucket) {
+          delete bucket[op.deviceId];
+          if (Object.keys(bucket).length === 0) {
+            delete accounts[op.scopeKey];
+          }
+        }
         continue;
       }
       const bucket = accounts[op.scopeKey];
       if (!bucket) continue;
-      if (op.kind === 'remove_device') {
-        const removed = bucket[op.deviceId];
-        if (removed) {
-          const nextOverflow = advanceScopePruneToken(removed.pruneOverflowToken, op.pruneToken);
-          const nextTokens: Record<string, string> = {};
-          for (const [scope, tok] of Object.entries(removed.pruneTokens)) {
-            nextTokens[scope] = advanceScopePruneToken(tok, op.pruneToken);
-          }
-          saveDeletedDevicePruneState(deletedDevices, op.scopeKey, op.deviceId, {
-            ...(Object.keys(nextTokens).length > 0 ? { scopePruneTokens: nextTokens } : {}),
-            scopePruneOverflowToken: nextOverflow,
-          });
-        }
-        delete bucket[op.deviceId];
-        if (Object.keys(bucket).length === 0) {
-          delete accounts[op.scopeKey];
-        }
-        continue;
-      }
       if (op.kind === 'attach_scope') {
         const entry = bucket[op.deviceId];
         if (!entry) continue;
@@ -906,10 +975,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           if (entry.scopes.length === 0 && target.deleteIfLastScope) {
             delete bucket[target.deviceId];
             if (removedDiskOrigin || Object.keys(entry.pruneTokens).length > 0 || entry.pruneOverflowToken) {
-              saveDeletedDevicePruneState(deletedDevices, op.scopeKey, target.deviceId, {
-                ...(Object.keys(entry.pruneTokens).length > 0 ? { scopePruneTokens: { ...entry.pruneTokens } } : {}),
-                ...(entry.pruneOverflowToken ? { scopePruneOverflowToken: entry.pruneOverflowToken } : {}),
-              });
+              saveDeletedDevicePruneState(
+                deletedDevices,
+                deletedDevicesOverflowTokens,
+                op.scopeKey,
+                target.deviceId,
+                {
+                  ...(Object.keys(entry.pruneTokens).length > 0 ? { scopePruneTokens: { ...entry.pruneTokens } } : {}),
+                  ...(entry.pruneOverflowToken ? { scopePruneOverflowToken: entry.pruneOverflowToken } : {}),
+                },
+              );
             }
           }
         }
@@ -999,7 +1074,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         if (entry.scopes.length === 0 && strippedVerified) {
           delete bucket[id];
           if (strippedDiskScope || Object.keys(entry.pruneTokens).length > 0 || entry.pruneOverflowToken) {
-            saveDeletedDevicePruneState(deletedDevices, op.scopeKey, id, {
+            saveDeletedDevicePruneState(deletedDevices, deletedDevicesOverflowTokens, op.scopeKey, id, {
               ...(Object.keys(entry.pruneTokens).length > 0 ? { scopePruneTokens: { ...entry.pruneTokens } } : {}),
               ...(entry.pruneOverflowToken ? { scopePruneOverflowToken: entry.pruneOverflowToken } : {}),
             });
@@ -1020,7 +1095,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
       }
     }
-    return { accounts, deletedDevices };
+    return { accounts, deletedDevices, deletedDevicesOverflowTokens };
   }
 
   function applyPendingOps(
@@ -1030,7 +1105,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (pendingOps.length === 0) {
       return data;
     }
-    const { accounts: replayed, deletedDevices } = replayPendingOpsWithOrigins(data, options);
+    const {
+      accounts: replayed,
+      deletedDevices,
+      deletedDevicesOverflowTokens,
+    } = replayPendingOpsWithOrigins(data, options);
     const accounts: Record<string, Record<string, WolStoredDeviceRecord>> = {};
     for (const [scopeKey, bucket] of Object.entries(replayed)) {
       const materialized: Record<string, WolStoredDeviceRecord> = {};
@@ -1079,6 +1158,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       version: 1,
       accounts,
       ...(Object.keys(deletedDevices).length > 0 ? { deletedDevices } : {}),
+      ...(Object.keys(deletedDevicesOverflowTokens).length > 0 ? { deletedDevicesOverflowTokens } : {}),
     };
   }
 
@@ -1203,19 +1283,20 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const rec = effective.accounts[scopeKey]?.[id];
     const deletedState = effective.deletedDevices?.[scopeKey]?.[hashWolDeletedDeviceKey(id)];
     const pruneSource = rec ?? deletedState;
+    const accountOverflow = effective.deletedDevicesOverflowTokens?.[scopeKey] ?? '';
+    const effectiveOverflow = pruneSource
+      ? (pruneSource.scopePruneOverflowToken ?? '')
+      : accountOverflow;
+    const effectivePruneToken = directoryScope
+      ? getEffectiveScopePruneToken(pruneSource?.scopePruneTokens, effectiveOverflow, directoryScope)
+      : effectiveOverflow;
     if (!rec) {
       return {
         readable: true,
         registrationId: null,
         scopePresent: false,
         ...(directoryScope ? { directoryScope } : {}),
-        scopePruneToken: directoryScope
-          ? getEffectiveScopePruneToken(
-            pruneSource?.scopePruneTokens,
-            pruneSource?.scopePruneOverflowToken,
-            directoryScope,
-          )
-          : '',
+        scopePruneToken: effectivePruneToken,
         scopeUnverified: false,
       };
     }
@@ -1224,9 +1305,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       registrationId: recordVersionFingerprint(rec),
       scopePresent: directoryScope ? rec.directoryScopes?.includes(directoryScope) === true : true,
       ...(directoryScope ? { directoryScope } : {}),
-      scopePruneToken: directoryScope
-        ? getEffectiveScopePruneToken(rec.scopePruneTokens, rec.scopePruneOverflowToken, directoryScope)
-        : '',
+      scopePruneToken: effectivePruneToken,
       scopeUnverified: Boolean(directoryScope && rec.unverifiedDirectoryScopes?.includes(directoryScope)),
     };
   }
@@ -1331,15 +1410,17 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const deletedDeviceKey = hashWolDeletedDeviceKey(id);
     const uncappedExisting = uncappedData.accounts[scopeKey]?.[id];
     const uncappedDeletedState = uncappedData.deletedDevices?.[scopeKey]?.[deletedDeviceKey];
+    const uncappedAccountOverflow = uncappedData.deletedDevicesOverflowTokens?.[scopeKey] ?? '';
 
     // Cross-handle version guard: reject stale replies started before another handle deleted,
     // re-registered, pruned, or isolated `checkScope` on this device — including partial-directory
-    // replies (`directoryScope === undefined` while `expectedScopeVersion.directoryScope` is set)
-    // and first-time RPCs where another handle created & deleted the device under the same scope.
+    // replies (`directoryScope === undefined` while `expectedScopeVersion.directoryScope` is set),
+    // first-time RPCs where another handle created & deleted the device under the same scope,
+    // evicted deletion history (account overflow), and absent-device explicit revocations.
     if (expectedScopeVersion) {
       const checkScope = directoryScope ?? normalizeDirectoryScope(expectedScopeVersion.directoryScope);
       if (!expectedScopeVersion.readable) {
-        if (preserveExisting || uncappedExisting || uncappedDeletedState) {
+        if (preserveExisting || uncappedExisting || uncappedDeletedState || uncappedAccountOverflow) {
           return { outcome: 'stale', persisted: true, interfacesPersisted: false };
         }
       } else if (
@@ -1350,21 +1431,20 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           return { outcome: 'stale', persisted: true, interfacesPersisted: false };
         }
       }
-      if (checkScope) {
-        const pruneSource = uncappedExisting ?? uncappedDeletedState;
-        const currentPruneToken = getEffectiveScopePruneToken(
-          pruneSource?.scopePruneTokens,
-          pruneSource?.scopePruneOverflowToken,
-          checkScope,
-        );
-        if (currentPruneToken !== expectedScopeVersion.scopePruneToken) {
+      const pruneSource = uncappedExisting ?? uncappedDeletedState;
+      const effectiveOverflow = pruneSource
+        ? (pruneSource.scopePruneOverflowToken ?? '')
+        : uncappedAccountOverflow;
+      const currentPruneToken = checkScope
+        ? getEffectiveScopePruneToken(pruneSource?.scopePruneTokens, effectiveOverflow, checkScope)
+        : effectiveOverflow;
+      if (currentPruneToken !== expectedScopeVersion.scopePruneToken) {
+        return { outcome: 'stale', persisted: true, interfacesPersisted: false };
+      }
+      if (checkScope && uncappedExisting) {
+        const currentlyUnverified = uncappedExisting.unverifiedDirectoryScopes?.includes(checkScope) === true;
+        if (!expectedScopeVersion.scopeUnverified && currentlyUnverified) {
           return { outcome: 'stale', persisted: true, interfacesPersisted: false };
-        }
-        if (uncappedExisting) {
-          const currentlyUnverified = uncappedExisting.unverifiedDirectoryScopes?.includes(checkScope) === true;
-          if (!expectedScopeVersion.scopeUnverified && currentlyUnverified) {
-            return { outcome: 'stale', persisted: true, interfacesPersisted: false };
-          }
         }
       }
     }
@@ -1493,7 +1573,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const nextScopePruneTokens = inheritedPruneSource?.scopePruneTokens
       ? { ...inheritedPruneSource.scopePruneTokens }
       : undefined;
-    const nextScopePruneOverflowToken = inheritedPruneSource?.scopePruneOverflowToken;
+    const nextScopePruneOverflowToken = inheritedPruneSource
+      ? inheritedPruneSource.scopePruneOverflowToken
+      : data.deletedDevicesOverflowTokens?.[scopeKey];
     const nextRecord: WolStoredDeviceRecord = {
       deviceId: id,
       interfaces,
@@ -1528,6 +1610,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         [scopeKey]: nextBucket,
       },
       ...(nextDeletedDevices ? { deletedDevices: nextDeletedDevices } : {}),
+      ...(data.deletedDevicesOverflowTokens
+        ? { deletedDevicesOverflowTokens: data.deletedDevicesOverflowTokens }
+        : {}),
     });
     if (!res.persisted) {
       return {
@@ -1611,23 +1696,28 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     if (loaded.status === 'missing') {
       const wasTombstoned = hasPendingRemove(scopeKey, id);
-      clearPendingMutations();
-      return { removed: wasTombstoned, persisted: true };
+      // Persist an explicit hashed revocation token even when no record exists on disk yet so a
+      // sibling handle's in-flight first-time profile reply started before revocation is rejected.
+      enqueuePendingOp({ kind: 'remove_device', pruneToken: randomUUID(), scopeKey, deviceId: id });
+      const merged = applyPendingOps(loaded.data);
+      const persist = writeData(merged);
+      return {
+        removed: wasTombstoned,
+        persisted: persist.persisted,
+        ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+      };
     }
     const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
     const bucket = data.accounts[scopeKey];
     const alreadyTombstoned = hasPendingRemove(scopeKey, id);
     const existed = Boolean(bucket && id in bucket);
-    if (!existed && !alreadyTombstoned) {
-      return { removed: false, persisted: true };
-    }
-    // Block this device immediately in-process BEFORE touching disk so write/rename failures
-    // can never allow subsequent probes or wakes in this process to read the revoked record.
+    // Always persist a cross-handle revocation token (even when `id` has not landed on disk yet)
+    // and block the device immediately in-process BEFORE touching disk.
     enqueuePendingOp({ kind: 'remove_device', pruneToken: randomUUID(), scopeKey, deviceId: id });
     const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
     const persist = writeData(merged);
     return {
-      removed: true,
+      removed: existed || alreadyTombstoned,
       persisted: persist.persisted,
       ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
     };
@@ -1663,6 +1753,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       return { removedIds: [], persisted: false, errorCode: loaded.errorCode };
     }
     if (loaded.status === 'missing') {
+      if (pendingOps.some((op) => op.kind === 'remove_device')) {
+        const persist = writeData(applyPendingOps(loaded.data));
+        return {
+          removedIds: [],
+          persisted: persist.persisted,
+          ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+        };
+      }
       clearPendingMutations();
       return { removedIds: [], persisted: true };
     }
@@ -1879,12 +1977,24 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     if (loaded.status === 'missing') {
       const wasCleared = hasPendingClear(scopeKey);
+      if (pendingOps.some((op) => op.kind === 'remove_device' && op.scopeKey !== scopeKey)) {
+        enqueuePendingOp({ kind: 'clear_account', scopeKey });
+        const persist = writeData(applyPendingOps(loaded.data));
+        return {
+          cleared: wasCleared,
+          persisted: persist.persisted,
+          ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+        };
+      }
       clearPendingMutations();
       return { cleared: wasCleared, persisted: true };
     }
     const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
     const alreadyCleared = hasPendingClear(scopeKey);
-    const existed = scopeKey in data.accounts || Boolean(data.deletedDevices && scopeKey in data.deletedDevices);
+    const existed =
+      scopeKey in data.accounts
+      || Boolean(data.deletedDevices && scopeKey in data.deletedDevices)
+      || Boolean(data.deletedDevicesOverflowTokens && scopeKey in data.deletedDevicesOverflowTokens);
     if (!existed && !alreadyCleared) return { cleared: false, persisted: true };
     enqueuePendingOp({ kind: 'clear_account', scopeKey });
     const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
@@ -1905,6 +2015,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       return { persisted: false, errorCode: loaded.errorCode };
     }
     if (loaded.status === 'missing') {
+      if (pendingOps.some((op) => op.kind === 'remove_device')) {
+        const merged = applyPendingOps(loaded.data);
+        return writeData(merged);
+      }
       clearPendingMutations();
       return { persisted: true };
     }
