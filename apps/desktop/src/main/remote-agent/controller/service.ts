@@ -53,7 +53,7 @@ import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
-import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom } from './poller';
+import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom, type RemoteAgentInvoke } from './poller';
 import { remoteAgentEventMapper } from './eventMap';
 import {
   collectAncestorInstructionFiles,
@@ -77,7 +77,7 @@ export interface DeviceAgentServiceDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
-  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
   /** Re-open the authenticated share link after a successful lease renewal. */
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;

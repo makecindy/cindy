@@ -1,3 +1,4 @@
+import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
 /**
@@ -330,6 +331,7 @@ export function buildFeishuAdapterCore(
       return {
         channel: 'feishu',
         im: feishuIm,
+        respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.senderId,
         chatId: lane ? lane.chatId : event.chatId,

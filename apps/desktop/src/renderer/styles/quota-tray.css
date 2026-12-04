@@ -116,6 +116,8 @@ button:disabled { opacity: .3; cursor: default; }
 .chart .claude { fill: var(--claude); }
 .chart .codex { fill: var(--codex); }
 .chart .pi { fill: var(--pi); }
+.chart .acp { fill: var(--acp); }
+.chart .auxiliary { fill: var(--ink3); }
 .expand { display: inline-flex; align-items: center; color: var(--ink2); font-size: 12px; white-space: nowrap; }
 footer { justify-content: space-between; padding: 8px 10px 12px 12px; }
 footer[hidden] { display: none; }
@@ -189,6 +191,8 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .range button { flex: 1; padding: 4px; }
 .range button[aria-pressed=true] { background: var(--tile); }
 .usage-total { font-size: 38px; display: block; margin-top: 14px; }
+.usage-total small, .task-summary b small { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 500; color: var(--ink3); }
+.task-summary b small { font-size: 11.5px; }
 .usage-page > .chart { height: 100px; margin-top: 16px; }
 
 /*

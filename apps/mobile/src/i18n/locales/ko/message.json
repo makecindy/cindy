@@ -312,6 +312,7 @@
     "mediaDeviceLinkHint": "열기 전에 휴대폰이 원격 기기에 이 미디어 업로드를 요청합니다.",
     "controlDelete": "메시지 삭제",
     "controlEdit": "편집",
+    "editQueuedBatchFollower": "이 메시지는 앞선 메시지와 같은 턴에서 전송되었습니다. 해당 턴을 되돌린 후 다시 보내세요.",
     "controlRewind": "여기로 돌아가기",
     "controlFork": "여기서 새 세션 시작",
     "markdownDocAriaLabel": "메시지 본문",

@@ -964,7 +964,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -978,7 +978,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
     }
   };
   const preSend = () => { assertActive(); options?.preSend?.(); };
-  const sendOptions = { preSend, beforeDispatch: options?.beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite };
+  const sendOptions = { ...options, preSend };
   if (options?.liveProviderMetadata) return crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions);
   return invokeProviderMetadataContinuity(peerKey, channel, args,
     () => crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions),
@@ -987,7 +987,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -1005,7 +1005,7 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
         throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
       }
       return client.invoke(peerKey, { channel, args }, timeoutMs,
-        { preSend, beforeDispatch: options.beforeDispatch, cancelBeforeWrite: options.cancelBeforeWrite });
+        { ...options, preSend });
     }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
@@ -1022,11 +1022,11 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
     if (!client.isLinkReady(peerKey)) await open();
     let response: InvokeResultPayload;
     try {
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     } catch (error) {
       if (!(error instanceof DeviceLinkError) || error.code !== 'LINK_NOT_OPEN') throw error;
       await open();
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     }
     if (response.ok) noteOnline(true);
     else if (response.error.code === 'DEVICE_OFFLINE') noteOnline(false);

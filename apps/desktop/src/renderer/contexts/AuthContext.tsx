@@ -119,7 +119,7 @@ export interface AuthContextValue {
   logout: () => Promise<void>;
   listAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount: (accountKey: string) => Promise<void>;
+  switchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
   /** null explicitly marks clients that cannot create a local identity. */
@@ -621,8 +621,12 @@ export function AuthProvider({
   const syncAccounts = useCallback(() => authServiceRef.current!.syncAccounts(), []);
 
   const switchAccount = useCallback(
-    (accountKey: string) =>
-      runDataOwnerBoundary(() => authServiceRef.current!.switchAccount(accountKey)),
+    (accountKey: string, options?: { interruptConfirmed?: boolean }) =>
+      runDataOwnerBoundary(() =>
+        options === undefined
+          ? authServiceRef.current!.switchAccount(accountKey)
+          : authServiceRef.current!.switchAccount(accountKey, options),
+      ),
     [runDataOwnerBoundary],
   );
 

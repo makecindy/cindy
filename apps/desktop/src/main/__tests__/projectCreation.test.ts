@@ -2,7 +2,7 @@
 // Existing registration tests require an existing folder and cannot cover allocation.
 // Minimum failures: two creates with the same name; rejected clone; owner switch.
 // Exercises prepareNewProject on isolated temporary folders with injected Git.
-import { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -136,6 +136,31 @@ it.each([
     prepareNewProject({ repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
+});
+// #15627 (unit): the existing timeout test assumes cleanup succeeds. Inject
+// a Windows sharing violation on the first removal and check that no second
+// recursive removal is attempted at the public path.
+it('preserves the clone timeout without retrying a busy directory by path', async () => {
+  const d = deps();
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({
+      args, timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
+    });
+  });
+  const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(
+    Object.assign(new Error('sharing violation'), { code: 'EBUSY' }),
+  );
+  try {
+    await expect(
+      prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
+    ).rejects.toMatchObject({
+      message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
+    });
+    expect(await readFile(path.join(root, 'stalled', 'partial'), 'utf8')).toBe('incomplete');
+  } finally {
+    remove.mockRestore();
+  }
 });
 it('never clones over a non-empty selected directory', async () => {
   await writeFile(path.join(root, 'keep'), 'mine');

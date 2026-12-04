@@ -170,6 +170,7 @@ export class RemoteAgentRunClient implements PolledRun {
   private pushSeq = 0;
   /** Stop invalidates unsent calls, including those waiting for link admission. */
   private sendGeneration = 0;
+  private modelGeneration = 0;
   /** 在途的 push 批次(含重试中的)。 */
   private pushing = 0;
   /** 正在回答的反向请求(从收到到回包交付完)。 */
@@ -372,19 +373,27 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   /** 调用对方会话的一个方法，等结果。 */
-  call(method: RemoteAgentMethod, args: unknown[]): Promise<unknown> {
-    return this.callWithId(this.newId(), method, args);
+  call(method: RemoteAgentMethod, args: unknown[], assertScheduledModelCurrent?: () => void): Promise<unknown> {
+    return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
   /** 预先分配的 callId(需要先把回调登记到 callId 上时用)。 */
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
+    if (method === 'setModel') this.modelGeneration += 1;
+    const modelGeneration = this.modelGeneration;
     const generation = this.sendGeneration;
     const requireActive = () => {
       if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       if (signal?.aborted || ((method === 'send' || method === 'steer') && generation !== this.sendGeneration)) {
         throw new DOMException('The message was cancelled before delivery to the other computer.', 'AbortError');
+      }
+      if (method === 'setModel' && assertScheduledModelCurrent) {
+        if (generation !== this.sendGeneration || modelGeneration !== this.modelGeneration) {
+          throw new DOMException('Model selection superseded', 'AbortError');
+        }
+        assertScheduledModelCurrent();
       }
     };
     const result = new Promise<unknown>((resolve, reject) => {
@@ -404,6 +413,10 @@ export class RemoteAgentRunClient implements PolledRun {
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
         ...(retry && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
+        ...(assertScheduledModelCurrent && method === 'setModel' ? {
+          assertScheduledModelCurrent: requireActive,
+          ...(schedule ? { skipScheduledModelRetry: true as const } : {}),
+        } : {}),
         beforeDispatch: () => {
           requireActive();
           schedule?.signal?.throwIfAborted();
@@ -480,6 +493,7 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async close(mode: 'close' | 'detach', reason: RemoteAgentTeardownReason): Promise<void> {
     if (this.closed) return;
+    this.modelGeneration += 1;
     let delivered = false;
     try {
       await this.invoke([{ op: 'close', runId: this.runId, mode, reason }]);
@@ -720,7 +734,7 @@ function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefin
 /** 生产接线：经设备互联后台链路调用某台电脑的远程 Agent 通道。 */
 export function remoteAgentInvoker(
   deviceId: string,
-  invoke: (deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
+  invoke: (deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
 ): RemoteAgentInvoke {
   return async (args, options) => {
     let result: Awaited<ReturnType<typeof invoke>>;

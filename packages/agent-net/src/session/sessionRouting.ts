@@ -18,6 +18,7 @@
  * 连接本身的（在线状态、通知、代次、起停）和只有 Device Link 传输层才有的（自建中转的直连路径等）交给 Device Link。
  */
 import {
+  DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type LinkClosePayload,
@@ -129,9 +130,21 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         },
       });
     }
-    return invokeRouted(dst, payload, timeoutMs, options);
-  };
-  const invokeRouted: Routed['invoke'] = (dst, payload, timeoutMs, options) => routed(dst, async (useSession) => {
+    // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
+    // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
+    // Device Link 传输而不触发 LINK_NOT_OPEN；未建立任何控制链路时保持 fail-closed（status 探测除外）。
+    if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const allowClosedTargetTransport = links.ownsOutbound(dst) && links.isLinkReady(dst);
+      return target.invoke(
+        dst,
+        payload,
+        timeoutMs,
+        allowClosedTargetTransport
+          ? { ...options, allowClosedTargetTransport: true }
+          : options,
+      );
+    }
+    return routed(dst, async (useSession) => {
     const desktop = !isScopedPeer(dst) && payload.channel === REMOTE_DESKTOP_CHANNEL
       ? payload.args?.[0] as { op?: string; lease?: string; action?: string; kind?: string } | undefined : undefined;
     const lease = desktop?.lease;
@@ -220,7 +233,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       }
       throw error;
     }
-  });
+    });
+  };
   const perPeer: Routed = {
     openLink: async (dst, payload, timeoutMs) => {
       if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
@@ -292,12 +306,29 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload) =>
-      (links.ownsRequest(dst, requestId) ? links.sendInvokeResult(dst, requestId, payload) : target.sendInvokeResult(dst, requestId, payload)),
+    sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
+      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);
+      const allowClosed = allowClosedLegacyResponse === true || links.ownsInbound(dst);
+      return allowClosed
+        ? target.sendInvokeResult(dst, requestId, payload, sendGuard, true)
+        : target.sendInvokeResult(dst, requestId, payload, sendGuard);
+    },
     // 不需要链路的同账号请求与同步（允许被控请求、插件同步、词典）：有会话就走会话，否则照旧 Device Link 的无链路推送。
-    sendPush: (dst, channel, payload, ownerStamp) =>
-      (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst))
-        ? links.sendPush(dst, channel, payload, ownerStamp) : target.sendPush(dst, channel, payload, ownerStamp)),
+    // 远程终端事件推送始终经 Device Link（享受完整写线前撤权门禁），即使同对端存在活跃 Agent-Net 会话。
+    sendPush: (dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse) => {
+      if (
+        channel !== DL_REMOTE_TERMINAL_EVENT_CHANNEL
+        && (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst)))
+      ) {
+        return links.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+      }
+      const allowClosed =
+        allowClosedLegacyResponse === true
+        || (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && links.ownsInbound(dst));
+      return allowClosed
+        ? target.sendPush(dst, channel, payload, ownerStamp, sendGuard, true)
+        : target.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+    },
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(

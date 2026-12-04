@@ -1,5 +1,7 @@
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
-import { inspectTeammateModelChoices, changeAppDefaultModel } from './appDefaultModelControl.js';
+import { inspectTeammateModelChoices, changeAppDefaultModel, savedModelChoiceEffortError } from './appDefaultModelControl.js';
+import { findModelGroupRoute } from '../../shared/modelGroups.js';
+import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import path from 'node:path';
 import { hostname } from 'node:os';
 import { realpath } from 'node:fs/promises';
@@ -356,7 +358,15 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
       try {
         const ctx = await context(input.callerSessionId);
         const explicit = readExplicitBotModelChain(ctx.config);
-        const candidates = await readEffectiveBotModelChain(ctx.config);
+        const rawCandidates = await readEffectiveBotModelChain(ctx.config);
+        const candidates = rawCandidates.map((candidate) => {
+          if (!candidate.modelGroup) return candidate;
+          let modelGroupName: string | undefined;
+          try {
+            modelGroupName = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: candidate.modelGroup })?.name;
+          } catch {}
+          return modelGroupName ? { ...candidate, modelGroupName } : candidate;
+        });
         const privateConversation = ctx.canonicalSessionId === input.callerSessionId && !ctx.remoteHostId;
         const conversations: BotControlState['conversations'] = {
           scope: 'local',
@@ -518,19 +528,21 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
           ctx.assertOwner();
           if (!input.modelChain.length || input.modelChain.length > 5) throw new Error('Invalid model chain');
           const seen = new Set<string>();
-          const selectedRoutes = input.modelChain.map(selection => {
+          const selectedRoutes: BotModelRoute[] = [];
+          for (const selection of input.modelChain) {
             const choice = available.find(item => item.id === selection.id);
             if (!choice || seen.has(selection.id)
-              || (selection.effort !== undefined && selection.effort !== '' && !choice.efforts.some(effort => effort === selection.effort))
               || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
               throw new Error('Model route or settings are unavailable');
             }
+            const effortError = savedModelChoiceEffortError(choice, selection.effort);
+            if (effortError) return { ok: false as const, errorCode: 'BOT_PROFILE_UPDATE_FAILED', message: effortError };
             seen.add(selection.id);
-            return { ...choice.route,
+            selectedRoutes.push({ ...choice.route,
               ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
               ...(selection.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
-            };
-          });
+            });
+          }
           modelChain = parseRemoteBotModelChain(selectedRoutes);
           if (!modelChain) throw new Error('Invalid model chain');
         }
