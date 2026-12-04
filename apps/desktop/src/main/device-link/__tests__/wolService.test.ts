@@ -3333,4 +3333,76 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:88:00:05', broadcastAddress: '10.0.8.255', subnetCidr: '10.0.8.0/24' }],
     });
   });
+
+  // Regression (PR #15380): during consecutive `renameSync EIO` write failures at the 16-scope cap,
+  // `pruneUnregisteredDevices` MUST compute adopt/prune targets against the uncapped pending-op
+  // replay so an older scope (`'official'`) temporarily pushed past 16 by a pending `attach_scope`
+  // (`'relay:temp'`) is still pruned when its directory removes the device, rather than reappearing
+  // once `'relay:temp'` is later pruned and flushed.
+  // Tier: unit.
+  it('prunes an oldest official scope pushed past the 16-scope cap during consecutive renameSync EIO failures', () => {
+    let failRenameWithEio = false;
+    const store = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameWithEio) {
+            throw Object.assign(new Error('injected continuous renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+
+    const other15Scopes = Array.from({ length: 15 }, (_, idx) => `relay:r${String(idx + 1).padStart(2, '0')}`);
+    const initial16Scopes = ['official', ...other15Scopes];
+    expect(
+      store.upsertDevice(
+        'global:user-1',
+        'peer-16-write-eio',
+        [{ mac: 'A4:83:E7:99:00:01', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    for (const s of other15Scopes) {
+      expect(store.attachDirectoryScope('global:user-1', 'peer-16-write-eio', s)).toBe(true);
+    }
+    expect(store.getDevice('global:user-1', 'peer-16-write-eio')?.directoryScopes).toEqual(initial16Scopes);
+
+    // Consecutive `renameSync EIO`:
+    // 1. Attach `'relay:temp'` (temporarily pushes `'official'` past the 16-scope cap).
+    // 2. `'official'` complete directory removes the device.
+    // 3. `'relay:temp'` complete directory also removes the device.
+    failRenameWithEio = true;
+    expect(store.attachDirectoryScope('global:user-1', 'peer-16-write-eio', 'relay:temp')).toBe(false);
+    const officialPrune = store.pruneUnregisteredDevices(
+      'global:user-1',
+      new Set(['proxy-mac']),
+      'official',
+      { tagRegisteredMembers: true },
+    );
+    expect(officialPrune.persisted).toBe(false);
+    expect(officialPrune.prunedScopeIds).toEqual(['peer-16-write-eio']);
+
+    const tempPrune = store.pruneUnregisteredDevices(
+      'global:user-1',
+      new Set(['proxy-mac']),
+      'relay:temp',
+      { tagRegisteredMembers: true },
+    );
+    expect(tempPrune.persisted).toBe(false);
+    expect(tempPrune.prunedScopeIds).toEqual(['peer-16-write-eio']);
+
+    // Disk recovers & flushes -> independent reader MUST see ONLY the 15 remaining valid scopes
+    // (neither `'official'` nor `'relay:temp'` may reappear).
+    failRenameWithEio = false;
+    expect(store.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-16-write-eio')).toMatchObject({
+      directoryScopes: other15Scopes,
+      interfaces: [{ mac: 'A4:83:E7:99:00:01', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' }],
+    });
+  });
 });

@@ -321,7 +321,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     return pendingOps.some((op) => op.kind === 'clear_account' && op.scopeKey === scopeKey);
   }
 
-  function applyPendingOps(data: WolRegistryFileData): WolRegistryFileData {
+  function applyPendingOps(
+    data: WolRegistryFileData,
+    options?: { enforceScopeCap?: boolean },
+  ): WolRegistryFileData {
     if (pendingOps.length === 0) {
       return data;
     }
@@ -417,11 +420,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    // Enforce the per-device scope cap ONCE after all queued attachments and prunes settle.
-    for (const bucket of Object.values(accounts)) {
-      for (const rec of Object.values(bucket)) {
-        if (rec.directoryScopes && rec.directoryScopes.length > MAX_DIRECTORY_SCOPES_PER_DEVICE) {
-          rec.directoryScopes = rec.directoryScopes.slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
+    // Enforce the per-device scope cap ONCE after all queued attachments and prunes settle
+    // (skipped when inspecting uncapped state to compute new adopt/prune targets before flushing).
+    if (options?.enforceScopeCap !== false) {
+      for (const bucket of Object.values(accounts)) {
+        for (const rec of Object.values(bucket)) {
+          if (rec.directoryScopes && rec.directoryScopes.length > MAX_DIRECTORY_SCOPES_PER_DEVICE) {
+            rec.directoryScopes = rec.directoryScopes.slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
+          }
         }
       }
     }
@@ -552,6 +558,33 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         errorCode: loaded.errorCode,
       };
     }
+    if (preserveExisting) {
+      const uncappedExisting = applyPendingOps(loaded.data, { enforceScopeCap: false }).accounts[scopeKey]?.[id];
+      if (uncappedExisting) {
+        if (!directoryScope || uncappedExisting.directoryScopes?.includes(directoryScope)) {
+          if (!pendingPersist) {
+            return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
+          }
+          const res = writeData(applyPendingOps(loaded.data));
+          return {
+            outcome: 'preserved',
+            persisted: res.persisted,
+            interfacesPersisted: false,
+            ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+          };
+        }
+        enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
+        const merged = applyPendingOps(loaded.data);
+        const res = writeData(merged);
+        return {
+          outcome: 'preserved',
+          persisted: res.persisted,
+          interfacesPersisted: false,
+          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+        };
+      }
+    }
+
     const data = applyPendingOps(loaded.data);
     const bucket = data.accounts[scopeKey] ?? {};
     const existing = bucket[id];
@@ -564,30 +597,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       } else if (!nextDirectoryScopes.includes(directoryScope)) {
         nextDirectoryScopes = [...nextDirectoryScopes, directoryScope].slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
       }
-    }
-
-    if (preserveExisting && existing) {
-      if (!directoryScope || existing.directoryScopes?.includes(directoryScope)) {
-        if (!pendingPersist) {
-          return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
-        }
-        const res = writeData(data);
-        return {
-          outcome: 'preserved',
-          persisted: res.persisted,
-          interfacesPersisted: false,
-          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
-        };
-      }
-      enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
-      const merged = applyPendingOps(loaded.data);
-      const res = writeData(merged);
-      return {
-        outcome: 'preserved',
-        persisted: res.persisted,
-        interfacesPersisted: false,
-        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
-      };
     }
 
     // Avoid redundant disk writes when interfaces and covering directory scopes are identical
@@ -743,11 +752,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       clearPendingMutations();
       return { removedIds: [], persisted: true };
     }
-    const data = applyPendingOps(loaded.data);
-    const bucket = data.accounts[scopeKey];
+    // Inspect the uncapped pending-op replay when computing this round's adopt/prune targets so
+    // an older scope temporarily pushed past the 16-scope cap by an unpersisted `attach_scope` is
+    // still seen and pruned; the 16-scope cap is enforced only when persisting `merged`.
+    const uncappedData = applyPendingOps(loaded.data, { enforceScopeCap: false });
+    const bucket = uncappedData.accounts[scopeKey];
     if (!bucket) {
       if (!pendingPersist) return { removedIds: [], persisted: true };
-      const persist = writeData(data);
+      const persist = writeData(applyPendingOps(loaded.data));
       return {
         removedIds: [],
         persisted: persist.persisted,
@@ -772,24 +784,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         removedIds.push(id);
       }
     }
-    // Also include any pending unpersisted `attach_scope` targets for THIS directoryScope that are
-    // absent from `registeredDeviceIds` (even if pushed out by a temporary >16-scope slice in `data`)
-    // so recovery strips them before capping without ever enqueueing a stale full-directory allowlist.
-    const explicitPruneTargetSet = new Set<string>(prunedScopeIds);
-    for (const op of pendingOps) {
-      if (
-        op.kind === 'attach_scope'
-        && op.scopeKey === scopeKey
-        && op.directoryScope === directoryScope
-        && !registeredDeviceIds.has(op.deviceId)
-      ) {
-        explicitPruneTargetSet.add(op.deviceId);
-      }
-    }
-    const explicitPruneTargets = [...explicitPruneTargetSet];
-    if (explicitPruneTargets.length === 0 && newlyTaggedIds.length === 0) {
+    if (prunedScopeIds.length === 0 && newlyTaggedIds.length === 0) {
       if (!pendingPersist) return { removedIds: [], prunedScopeIds: [], persisted: true };
-      const persist = writeData(data);
+      const persist = writeData(applyPendingOps(loaded.data));
       return {
         removedIds: [],
         prunedScopeIds: [],
@@ -805,12 +802,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         deviceIds: newlyTaggedIds,
       });
     }
-    if (explicitPruneTargets.length > 0) {
+    if (prunedScopeIds.length > 0) {
       enqueuePendingOp({
         kind: 'prune_scope_targets',
         scopeKey,
         directoryScope,
-        deviceIds: explicitPruneTargets,
+        deviceIds: prunedScopeIds,
       });
     }
     const merged = applyPendingOps(loaded.data);
@@ -842,11 +839,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
       return false;
     }
-    const data = applyPendingOps(loaded.data);
-    const existing = data.accounts[scopeKey]?.[id];
-    if (!existing) return false;
-    if (existing.directoryScopes?.includes(directoryScope)) {
-      return !pendingPersist ? false : writeData(data).persisted;
+    const uncappedExisting = applyPendingOps(loaded.data, { enforceScopeCap: false }).accounts[scopeKey]?.[id];
+    if (!uncappedExisting) return false;
+    if (uncappedExisting.directoryScopes?.includes(directoryScope)) {
+      return !pendingPersist ? false : writeData(applyPendingOps(loaded.data)).persisted;
     }
     enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
     const merged = applyPendingOps(loaded.data);
