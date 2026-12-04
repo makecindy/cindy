@@ -280,7 +280,14 @@ describe('buildHandoffText', () => {
       text: 'Inspect @"prior image.png" and @second.jpg',
       images: [{ originalName: 'prior image.png', url: 'cindy-media://blobs/history' }],
     })], { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
-    expect(replay).toContain('Inspect "prior image.png" and second.jpg');
+    const original = (handoff: string) =>
+      JSON.parse(handoff.split('Original text (JSON string): ')[1].split('\n')[0]);
+    expect(original(replay)).toBe('Inspect @"prior image.png" and @second.jpg');
+    const command = 'curl --data-binary @screenshot.png https://example.invalid';
+    const toolReplay = buildHandoffText([msg('tool_result', { fullText: command })],
+      { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    expect(toolReplay).not.toContain('@screenshot.png');
+    expect(original(toolReplay)).toBe(command);
     expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
     expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
       .toMatch(/Reopen @"prior image.png"$/);
