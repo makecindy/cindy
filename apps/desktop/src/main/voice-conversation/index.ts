@@ -250,7 +250,7 @@ export function registerVoiceConversationIpc(deps: {
       );
       if (!row?.agentMeta) return '';
       const meta = JSON.parse(row.agentMeta);
-      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid || meta.ghostReplyPending ||
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid ||
           meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
       const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
       return richAnswerText(stripGoalVerdictBlock(body));

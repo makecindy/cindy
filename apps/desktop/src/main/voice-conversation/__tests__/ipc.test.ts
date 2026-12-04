@@ -76,6 +76,7 @@ vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
 import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
@@ -155,6 +156,66 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
     await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
   }
   expect(outboundFetch).not.toHaveBeenCalled();
+});
+
+// #15509: a hook can start and finish during a DB read. Only a fresh click may
+// synthesize the rewritten answer, even when the first query returns stale text.
+it('discards a reply read overlapping hook eligibility or rewrite persistence', async () => {
+  await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+  const bridge = getRemoteVoiceCallBridge()!;
+  const invoke = (request: Record<string, unknown>) => bridge.handleInvoke('phone', { callId: 'read', ...request }, vi.fn());
+  const open = () => invoke({ op: 'open-reply', botId: 'bot', sessionId: 'canonical', messageId: 'history' });
+  const read = () => invoke({ op: 'read-segment', index: 0 });
+  const speak = vi.spyOn(VoiceConversationService.prototype, 'speak').mockRejectedValue(new Error('mock synthesis'));
+  const row = { content: 'Draft', agentMeta: '{"turnCompleted":true}' };
+  const eligible = Promise.withResolvers<boolean>();
+  const enteredRead = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  const hook: AssistantReplyHookDeps = {
+    ownerScope: () => 'test-owner', hasHook: () => true,
+    isEligible: () => eligible.promise,
+    screen: async () => ({ action: 'rewrite', ghostId: 'g', ghostName: 'G', text: 'Final answer' }),
+    persistRewrite: async (_session, _client, text) => { row.content = text; },
+    applyRenderCard: vi.fn(), broadcastRewritten: vi.fn(), setPending: vi.fn(),
+  };
+  const runHook = () => runAssistantReplyHook(hook, 'canonical', 'history', 'Draft');
+  try {
+    const checking = runHook();
+    await expect(open()).rejects.toThrow('busy');
+    expect(speak).not.toHaveBeenCalled();
+    h.queryOne.mockResolvedValueOnce({ ...row, content: 'Earlier answer' });
+    await invoke({ op: 'open-reply', botId: 'bot', sessionId: 'canonical', messageId: 'earlier' });
+    await expect(read()).rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledExactlyOnceWith('remote:phone', 'read', '0', 'Earlier answer');
+    await invoke({ op: 'end' });
+    speak.mockClear();
+    eligible.resolve(false);
+    await checking;
+    h.queryOne.mockImplementationOnce(async () => {
+      const snapshot = { ...row };
+      enteredRead.resolve();
+      await releaseRead.promise;
+      return snapshot;
+    });
+    const stale = open();
+    await enteredRead.promise;
+    hook.isEligible = async () => true;
+    await runHook();
+    releaseRead.resolve();
+    await expect(stale).rejects.toThrow('busy');
+    await expect(read()).rejects.toThrow();
+    expect(speak).not.toHaveBeenCalled();
+
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(open()).resolves.toEqual({ count: 1 });
+    await expect(read()).rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledExactlyOnceWith('remote:phone', 'read', '0', 'Final answer');
+  } finally {
+    eligible.resolve(false);
+    releaseRead.resolve();
+    speak.mockRestore();
+    await invoke({ op: 'end' });
+  }
 });
 
 it('cancels only the matching window and realtime catalog request before fetching private voice details', async () => {

@@ -53,6 +53,7 @@ import {
   globalVoicePreference,
   resolveEffectiveVoiceCallConfig,
 } from './preferences.js';
+import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import type { Logger } from '../logger.js';
 import type { VoiceCallSender, VoiceConversationService } from './service.js';
 
@@ -105,7 +106,7 @@ type ActiveRemoteCall = {
   sendPush: RemoteVoiceCallPushSender;
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
-  reply?: { segments: string[]; next: number; busy: boolean };
+  reply?: { segments: string[]; next: number; busy: boolean; observation: ReturnType<typeof observeAssistantReply> };
   speech?: ActiveSpeechState;
 };
 
@@ -336,6 +337,7 @@ export class RemoteVoiceCallBridge {
     if (this.active !== call) return;
     clearTimeout(call.watchdog);
     this.cancelPumps(call);
+    call.reply?.observation.release();
     if (call.speech) {
       call.speech.epoch += 1;
       call.speech.queue.length = 0;
@@ -844,10 +846,11 @@ export class RemoteVoiceCallBridge {
         const owner = this.deps.owner?.();
         if (!reader || !owner || this.deps.isChangingAccount()) throw new Error('invalid_session');
         if (this.active || this.deps.service.isBusy()) throw new Error('busy');
+        const observation = observeAssistantReply(owner, req.sessionId, req.messageId);
         const call: ActiveRemoteCall = {
           sender, controllerDeviceId, callId: req.callId, mode: 'speech', sentencePlayback: false,
           sendPush, pumps: new Set(), watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
-          reply: { segments: [], next: 0, busy: false },
+          reply: { segments: [], next: 0, busy: false, observation },
         };
         this.active = call;
         this.armWatchdog(call);
@@ -855,6 +858,7 @@ export class RemoteVoiceCallBridge {
           if (this.active !== call || this.deps.owner?.() !== owner || this.deps.isChangingAccount()) {
             throw new Error('call_ended');
           }
+          if (!observation.isSettled()) throw new Error('busy');
         };
         try {
           const invalid = await this.assertTarget(req.botId, req.sessionId);
@@ -879,6 +883,10 @@ export class RemoteVoiceCallBridge {
         const call = this.requireActive(controllerDeviceId, req.callId);
         const reply = call.reply;
         if (!reply || reply.busy || reply.next !== req.index || !reply.segments[req.index]) throw new Error('invalid_request');
+        if (!reply.observation.isSettled()) {
+          await this.endActive(call);
+          throw new Error('busy');
+        }
         reply.next++;
         reply.busy = true;
         this.armWatchdog(call);
