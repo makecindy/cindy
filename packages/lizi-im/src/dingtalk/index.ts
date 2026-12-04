@@ -1465,6 +1465,9 @@ function startsMarkdownBlock(content: string, setext = false): boolean {
     Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
 }
 
+// Shared with inline ownership below; recognizing HTML never enables rendering.
+const MARKDOWN_HTML_TOKEN = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
+
 function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]): MarkdownBlocks {
   const boundaries = new Set<number>();
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
@@ -1649,7 +1652,20 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     }
     // A Setext underline must belong to an existing paragraph in the same
     // physical quote/list containers; an isolated '=' is ordinary text.
-    const block = startsMarkdownBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
+    const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
+    const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i.test(content);
+    MARKDOWN_HTML_TOKEN.lastIndex = 0;
+    const tag = /^ {0,3}<\/?[a-z]/i.test(content) ? MARKDOWN_HTML_TOKEN.exec(content.trim()) : null;
+    // Complete non-block tags start HTML blocks only outside a paragraph.
+    const completeTag = tag?.[0] === content.trim() && (!previous?.content.trim() ||
+      previous.block || previous.indentedCode || startsList || quoteDepth > previous.quoteDepth);
+    const htmlCloser = html ? new RegExp(`</${html[1]}>`, "i")
+      : /^ {0,3}<!--/.test(content) ? /-->/
+        : /^ {0,3}<\?/.test(content) ? /\?>/
+          : /^ {0,3}<!\[CDATA\[/.test(content) ? /\]\]>/
+            : /^ {0,3}<![A-Z]/.test(content) ? />/
+              : blockTag || completeTag ? /^[ \t]*$/ : undefined;
+    const block = Boolean(htmlCloser) || startsMarkdownBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
       !previous.block && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
       previous.listDepth === matchedListCount(contentColumn, quoteDepth)));
     // Missing quote markers can be lazy paragraph continuation, including
@@ -1677,12 +1693,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     if (indentedCode) {
       code.push({ start: line.index, end: line.index + line[0].length, block: true });
     } else {
-      const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
-      const closer = html ? new RegExp(`</${html[1]}>`, "i")
-        : /^ {0,3}<!--/.test(content) ? /-->/
-          : /^ {0,3}<\?/.test(content) ? /\?>/
-            : /^ {0,3}<!\[CDATA\[/.test(content) ? /\]\]>/
-              : /^ {0,3}<![A-Z]/.test(content) ? />/ : undefined;
+      const closer = htmlCloser;
       const opener = content.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
       if (closer) {
         // Terminating HTML blocks own their body through the terminator line
@@ -1874,7 +1885,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const linkTail = /^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/;
   // Reuse the existing Markdown renderer's inline-tag grammar. This only
   // assigns syntax ownership; it does not enable HTML rendering or support.
-  const html = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
+  const html = MARKDOWN_HTML_TOKEN;
   for (let index = 0; index < syntax.length; index += 1) {
     while (blocks[blockIndex] && blocks[blockIndex].end <= index) blockIndex += 1;
     if (blocks[blockIndex] && blocks[blockIndex].start <= index) {
@@ -2018,8 +2029,8 @@ function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeM
   const images = opaque.filter((range) => range.image).map(remap);
   const spanKey = (span: { start: number; end: number; opening?: string }) =>
     `${span.start}:${span.end}:${span.opening ?? "code"}`;
-  const original = new Set([...analysis.code, ...analysis.formatting].map((span) => spanKey(remap(span))));
-  const literalFallback = [...reparsed.code, ...reparsed.formatting].some((span) => {
+  const original = new Set([...analysis.code, ...analysis.formatting, ...analysis.opaque].map((span) => spanKey(remap(span))));
+  const literalFallback = [...reparsed.code, ...reparsed.formatting, ...reparsed.opaque].some((span) => {
     const image = images[markdownSpanIndex(images, span.end) - 1];
     return image && image.end > span.start && !original.has(spanKey(span));
   });
