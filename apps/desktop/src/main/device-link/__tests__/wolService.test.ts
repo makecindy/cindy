@@ -2544,4 +2544,234 @@ describe('WolService & WolRegistryStore', () => {
     expect(h.registryStore.getDevice('global:user-1', 'peer-late-after-offline-confirm')).toBeNull();
     expect(h.registryStore.getDevice('global:user-1', 'relay-other-pc')?.directoryScopes).toEqual(['relay:other']);
   });
+
+  // Regression (PR #15380): if a newer profile RPC from relay A wrote and was then pruned by A's
+  // complete directory, an earlier still-valid in-flight profile RPC from relay B MUST NOT be
+  // dropped by the stale `lastAcceptedProfileSeqByPeer` counter; it must persist B's profile.
+  // Tier: unit.
+  it('persists an earlier in-flight relay B profile when relay A wrote first and was then pruned by A', async () => {
+    const pendingByPeer = new Map<string, Array<(val: unknown) => void>>();
+    const h = makeHarness({
+      invokePeerWol: (deviceId) =>
+        new Promise((resolve) => {
+          const list = pendingByPeer.get(deviceId) ?? [];
+          list.push(resolve);
+          pendingByPeer.set(deviceId, list);
+        }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const peerRow: WolAccountDevice = {
+      deviceId: 'peer-a-pruned',
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+
+    // 1. Relay B starts `op: 'profile'` first (rpcSeq = 1) and stays suspended in flight.
+    const syncB = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow, peerRow],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pendingByPeer.get('peer-a-pruned')).toHaveLength(1);
+
+    // 2. Relay A starts `op: 'profile'` second (rpcSeq = 2) and returns first.
+    const syncA = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, peerRow],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pendingByPeer.get('peer-a-pruned')).toHaveLength(2);
+
+    const resolveB = pendingByPeer.get('peer-a-pruned')!.shift()!;
+    const resolveA = pendingByPeer.get('peer-a-pruned')!.shift()!;
+    resolveA({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncA;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-a-pruned')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:AA:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+
+    // 3. Relay A's complete directory omits peer-a-pruned -> disk record is deleted (`removedIds`).
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-a-pruned')).toBeNull();
+
+    // 4. Relay B's valid earlier reply now lands -> MUST persist B's profile instead of being dropped.
+    resolveB({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:00:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncB;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-a-pruned')).toMatchObject({
+      directoryScopes: ['relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:BB:00:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+
+    // 5. Subsequent complete relay B directory removing peer-a-pruned cleans it up cleanly.
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-a-pruned')).toBeNull();
+  });
+
+  // Regression (PR #15380): if a newer profile RPC from relay A fails to persist to disk (e.g.
+  // `renameSync` throws EIO), `lastAcceptedProfileSeqByPeer` MUST NOT advance so an earlier
+  // still-valid in-flight relay B reply can persist after disk recovers (both empty-disk and
+  // pre-existing-record cases).
+  // Tier: unit.
+  it('does not advance accepted profile seq on disk EIO so an earlier relay B reply persists after recovery', async () => {
+    let failRenameWithEio = false;
+    const pendingByPeer = new Map<string, Array<(val: unknown) => void>>();
+    const h = makeHarness({
+      registryFsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameWithEio) {
+            throw Object.assign(new Error('injected rename EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+      invokePeerWol: (deviceId) =>
+        new Promise((resolve) => {
+          const list = pendingByPeer.get(deviceId) ?? [];
+          list.push(resolve);
+          pendingByPeer.set(deviceId, list);
+        }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part A: empty disk when A fails with EIO ---
+    const syncBEmpty = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow, makePeer('peer-eio-empty')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const syncAEmpty = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('peer-eio-empty')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resolveBEmpty = pendingByPeer.get('peer-eio-empty')!.shift()!;
+    const resolveAEmpty = pendingByPeer.get('peer-eio-empty')!.shift()!;
+
+    failRenameWithEio = true;
+    resolveAEmpty({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:10:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncAEmpty;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-eio-empty')).toBeNull();
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(true);
+
+    // Disk recovers -> B's valid earlier reply must now persist on disk.
+    failRenameWithEio = false;
+    resolveBEmpty({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:10:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncBEmpty;
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(false);
+    expect(h.registryStore.getDevice('global:user-1', 'peer-eio-empty')).toMatchObject({
+      directoryScopes: ['relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:BB:10:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+
+    // --- Part B: pre-existing older record on disk when A fails with EIO ---
+    h.registryStore.upsertDevice('global:user-1', 'peer-eio-existing', [
+      { mac: 'A4:83:E7:00:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:seed' });
+
+    const syncBExisting = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow, makePeer('peer-eio-existing')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const syncAExisting = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('peer-eio-existing')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resolveBExisting = pendingByPeer.get('peer-eio-existing')!.shift()!;
+    const resolveAExisting = pendingByPeer.get('peer-eio-existing')!.shift()!;
+
+    failRenameWithEio = true;
+    resolveAExisting({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:20:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncAExisting;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-eio-existing')).toMatchObject({
+      directoryScopes: ['relay:seed'],
+      interfaces: [{ mac: 'A4:83:E7:00:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+
+    // Disk recovers -> B's reply must update interfaces + attach `'relay:bbb'` (not blocked by failed A).
+    failRenameWithEio = false;
+    resolveBExisting({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:20:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncBExisting;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-eio-existing')).toMatchObject({
+      directoryScopes: ['relay:seed', 'relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:BB:20:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+  });
 });
