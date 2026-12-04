@@ -222,6 +222,9 @@ function formWireFields(form: OrcaWorkerFormValue) {
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
     ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
+    // 「跟随默认」时显式告诉被控端按 Lead 权限解析，不要用团队级显式权限替换；
+    // 老被控端不认识这个字段会忽略，行为保持不变。
+    ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
