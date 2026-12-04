@@ -64,6 +64,27 @@ describe('subscriptionCapacity', () => {
     expect(external.record?.active?.baselineUsedPercent).toBe(6);
   });
 
+  it('waits for the in-flight turn before sampling when earlier spend is still unsettled', () => {
+    const pool = { accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 0, atMs: BASE_MS }).record;
+    const settledFirst = recordCapacityTurn(start, { ...pool, usd: 10, tokens: 3_000, atMs: BASE_MS + 10 });
+    // The next turn is running and its own consumption is already visible: no sample yet, keep the baseline.
+    const midNextTurn = observeCapacityQuota(settledFirst, {
+      ...quota,
+      usedPercent: 6,
+      atMs: BASE_MS + 20,
+      localTurnInFlight: true,
+    });
+    expect(midNextTurn.sampleEmitted).toBe(false);
+    expect(midNextTurn.record?.active?.baselineUsedPercent).toBe(0);
+    expect(midNextTurn.record?.active?.segmentUsd).toBe(10);
+
+    const settledSecond = recordCapacityTurn(midNextTurn.record, { ...pool, usd: 40, tokens: 3_000, atMs: BASE_MS + 30 });
+    const closing = observeCapacityQuota(settledSecond, { ...quota, usedPercent: 10, atMs: BASE_MS + 40 });
+    expect(closing.record.samples).toMatchObject([{ deltaPercent: 10, usd: 50, fullUsd: 500 }]);
+  });
+
   it('does not pair late-settled spend with a later percentage segment', () => {
     const pool = { accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY };
     const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };

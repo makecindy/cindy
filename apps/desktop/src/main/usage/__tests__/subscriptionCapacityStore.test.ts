@@ -282,11 +282,14 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       money: { amount: 40, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 240_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
+    // A settled turn clears its marker before the usage is recorded; the next reading pairs with it.
+    clearLocalCapacityTurnInFlight(sessionId);
     observeXaiCapacityQuota(providerId, usedPercentAt(8, now + 3_000), now + 3_000, store);
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples)
       .toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
 
-    // Still in flight: the next rise keeps holding instead of moving the baseline.
+    // The next turn is running: the rise keeps holding instead of moving the baseline.
+    markLocalCapacityTurnInFlight(sessionId, providerId);
     observeXaiCapacityQuota(providerId, usedPercentAt(11, now + 4_000), now + 4_000, store);
     expect(active()?.baselineUsedPercent).toBe(8);
 

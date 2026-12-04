@@ -417,7 +417,10 @@ export function observeCapacityQuota(
     lastObservedAtMs: Math.max(active.lastObservedAtMs, atMs),
   };
 
-  if (deltaPercent >= CAPACITY_MIN_SAMPLE_DELTA_PERCENT) {
+  // While a local turn is in flight the rise may be that turn's own consumption, whether or not
+  // earlier turns are still waiting for Δp: hold both the sample and the baseline until it settles,
+  // so its USD pairs with the full Δp instead of leaving a tail that overstates the estimate.
+  if (deltaPercent >= CAPACITY_MIN_SAMPLE_DELTA_PERCENT && input.localTurnInFlight !== true) {
     if (active.segmentTurns > 0 && active.segmentUsd > 0) {
       const fullUsd = active.segmentUsd / (deltaPercent / 100);
       const fullTokens = active.segmentTokens / (deltaPercent / 100);
@@ -441,21 +444,17 @@ export function observeCapacityQuota(
         sampleEmitted = true;
       }
     }
-    // Advance the baseline once Δp >= threshold with no local turns, so external usage never sits in
-    // the denominator of later local turns. While a local turn is in flight, the rise may be that
-    // turn's own consumption: holding the baseline lets the turn's USD pair with the full Δp once it
-    // is recorded, instead of pairing the whole turn with the tail left after a premature advance.
-    if (!(active.segmentTurns === 0 && input.localTurnInFlight === true)) {
-      nextActive = {
-        ...nextActive,
-        baselineUsedPercent: usedPercent,
-        baselineAtMs: atMs,
-        segmentUsd: 0,
-        segmentTokens: 0,
-        segmentCacheReadTokens: 0,
-        segmentTurns: 0,
-      };
-    }
+    // Advance the baseline once Δp >= threshold so external usage never sits in the denominator of
+    // later local turns.
+    nextActive = {
+      ...nextActive,
+      baselineUsedPercent: usedPercent,
+      baselineAtMs: atMs,
+      segmentUsd: 0,
+      segmentTokens: 0,
+      segmentCacheReadTokens: 0,
+      segmentTurns: 0,
+    };
   }
 
   return {
