@@ -866,14 +866,16 @@ export function RemoteDesktopViewerWindow() {
                     <div className="flex flex-col gap-2">
                       <label className="remote-viewer-toggle-row" htmlFor="viewer-autoUnlock">
                         <span>{t('remoteDesktop.autoUnlock')}</span>
-                        <Switch
-                          id="viewer-autoUnlock"
-                          checked={state.credential?.autoUnlock === true}
-                          disabled={!state.ready || state.closing || state.credentialBusy}
-                          onCheckedChange={(enabled) =>
-                            void controller.current?.credential(enabled ? 'enable' : 'disable')
-                          }
-                        />
+                        {state.credential && (
+                          <Switch
+                            id="viewer-autoUnlock"
+                            checked={state.credential.autoUnlock}
+                            disabled={!state.ready || state.closing || state.credentialBusy}
+                            onCheckedChange={(enabled) =>
+                              void controller.current?.credential(enabled ? 'enable' : 'disable')
+                            }
+                          />
+                        )}
                       </label>
                       <p>{t('remoteDesktop.autoUnlockHint')}</p>
                       {state.credential?.autoUnlock && (
@@ -883,6 +885,8 @@ export function RemoteDesktopViewerWindow() {
                             id="viewer-biometric"
                             checked={state.credential.biometricVerification}
                             disabled={
+                              !state.ready ||
+                              state.closing ||
                               state.credentialBusy ||
                               (!state.credential.biometricAvailable &&
                                 !state.credential.biometricVerification)
@@ -894,7 +898,7 @@ export function RemoteDesktopViewerWindow() {
                         </label>
                       )}
                       <p>{t('remoteDesktop.autoUnlockStorageHint')}</p>
-                      {state.credentialBusy && (
+                      {!state.credential && state.credentialBusy && (
                         <p role="status">{t('remoteDesktop.loadingSettings')}</p>
                       )}
                       {state.credentialNotice && (

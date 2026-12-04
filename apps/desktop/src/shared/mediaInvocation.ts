@@ -96,6 +96,7 @@ export interface ResolvedMediaInvocationGuide {
 export type MediaInvocationBinding =
   | { providerId: string; executor: 'gateway' }
   | { providerId: string; executor: 'provider-image'; guideSource?: 'custom' | 'official' }
+  | { providerId: string; executor: 'provider-image'; connectionRevision: string; sourceAgent: 'claude-code' | 'codex' | 'pi'; guideSource: 'official' }
   | { providerId: string; executor: 'provider-http'; connectionRevision: string; sourceAgent: 'claude-code' | 'codex' | 'pi'; guideSource: 'custom' | 'official' }
   | { providerId: string; executor: 'provider-video'; connectionRevision: string; videoProtocol?: ProviderVideoApi; sourceAgent?: 'claude-code' | 'codex' | 'pi'; guideSource?: 'custom' | 'official' };
 
@@ -597,7 +598,7 @@ export function parsePreparedMediaInvocationGuide(
   const bindingFields = binding.executor === 'provider-http'
     ? ['providerId', 'executor', 'connectionRevision', 'sourceAgent', 'guideSource'] : binding.executor === 'provider-video'
     ? ['providerId', 'executor', 'connectionRevision', 'videoProtocol', 'sourceAgent', 'guideSource']
-    : binding.executor === 'provider-image' ? ['providerId', 'executor', 'guideSource'] : ['providerId', 'executor'];
+    : binding.executor === 'provider-image' ? ['providerId', 'executor', 'guideSource', 'sourceAgent', 'connectionRevision'] : ['providerId', 'executor'];
   const bindingError = unknownField(binding, bindingFields, 'guide.binding');
   if (bindingError) return fail(bindingError);
   const providerId = binding.providerId;
@@ -622,6 +623,11 @@ export function parsePreparedMediaInvocationGuide(
   if (binding.executor === 'provider-http' &&
       (binding.sourceAgent === undefined || !['custom', 'official'].includes(binding.guideSource as string)))
     return fail('guide.binding must identify the selected runtime and Guide source');
+  if (binding.executor === 'provider-image' &&
+      (binding.sourceAgent !== undefined || binding.connectionRevision !== undefined) &&
+      (binding.sourceAgent === undefined || !boundedString(binding.connectionRevision, 128) || binding.guideSource !== 'official')) {
+    return fail('guide.binding must identify the selected image connection and official Guide');
+  }
   if (binding.guideSource !== undefined && !['custom', 'official'].includes(binding.guideSource as string))
     return fail('guide.binding.guideSource must be supported');
   const { connection: _legacyConnection, ...snapshot } = value;

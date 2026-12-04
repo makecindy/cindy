@@ -511,6 +511,12 @@
     "createRejectedResend": "Votre contenu a été restauré. Modifiez-le si besoin, puis renvoyez-le."
   },
   "menu": {
+    "fork": "Créer une branche de la tâche",
+    "forkDescription": "Commencer une nouvelle tâche avec la conversation jusqu’à la dernière réponse terminée.",
+    "forkFailed": "Impossible de créer la branche",
+    "forkNoReply": "Aucune réponse terminée dans l’historique récent. Ouvrez la tâche pour choisir une réponse.",
+    "forkPending": "L’ordinateur n’a pas encore confirmé la création. Vous pouvez vérifier à nouveau cette demande.",
+    "forkCheckList": "Consultez la liste des tâches avant de créer une autre branche. L’ordinateur l’a peut-être déjà créée.",
     "moveToProject": "Déplacer la tâche",
     "moveFailed": "Échec du déplacement de la tâche",
     "moveRunning": "Cette tâche est en cours d'exécution. Déplacez-la une fois terminée.",
@@ -676,6 +682,7 @@
     "toolUseLoopDetectedPingPongWithCount": "Le modèle alternait sans fin entre des appels d'outils, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
     "toolUseLoopDetectedRotationWithCount": "Le modèle enchaînait des appels d'outils en rotation, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
     "codexThreadLost": "Le mode d'authentification Codex a changé : cette session ne peut donc pas continuer. Démarrez une nouvelle session.",
+    "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
     "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
     "encryptedContentInvalid": "Le changement de fournisseur a rendu le chiffrement indisponible : cette session ne fonctionne donc qu'avec le fournisseur d'origine. Réglez ce problème sur l'ordinateur (utilisez « Démarrer une nouvelle session à partir d'ici » pour abandonner le contenu chiffré du protocole et continuer dans une nouvelle session).",
     "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande puis réessayez.",

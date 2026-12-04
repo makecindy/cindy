@@ -96,6 +96,7 @@ import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
+import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -478,7 +479,7 @@ function resolveVisualMockGitRoot(rawCwd: string): string | null {
   return matched;
 }
 const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
-const visualForkedSessions = new Map<string, RemoteSession>();
+const visualForkedSessions = new Map<string, { session: RemoteSession; messages: RemoteMessage[] }>();
 let visualForkSeq = 0;
 
 function forkVisualSession(
@@ -487,7 +488,11 @@ function forkVisualSession(
   target?: ForkTarget,
 ): RemoteSession {
   const source = visualMockSession(sourceSessionId);
+  const history = visualMockMessages(sourceSessionId);
+  const anchor = messageClientId ? history.findIndex(row => row.clientId === messageClientId) : history.length - 1;
+  if (messageClientId && anchor < 0) throw new DeviceLinkError('NOT_FOUND', 'Fork message not found');
   const id = `visual-fork-${++visualForkSeq}`;
+  const messages = history.slice(0, anchor + 1).map((row, index) => ({ ...row, id: `${id}:${index}`, sessionId: id }));
   const nowIso = new Date().toISOString();
   const agentKind: RemoteSession['agentKind'] = target
     ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
@@ -497,6 +502,7 @@ function forkVisualSession(
     id,
     title: `Fork of ${source.title}`,
     parentSessionId: source.id,
+    _count: { messages: messages.length },
     ...(messageClientId ? { forkedAtMessageId: messageClientId } : {}),
     agentKind,
     ...(target?.model ? { model: target.model } : {}),
@@ -507,7 +513,7 @@ function forkVisualSession(
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  visualForkedSessions.set(id, forked);
+  visualForkedSessions.set(id, { session: forked, messages });
   return forked;
 }
 
@@ -685,6 +691,11 @@ async function visualMockInvoke<T = unknown>(
       } as T;
     }
     return visualMockPeerUpdateStatus(_deviceId) as T;
+  }
+  // 「我分享的供应商」演示(另加开关才启用)：只接分享管理与组视图，其余 provider-group 请求照旧。
+  if (channel === 'provider-group:remote') {
+    const reply = providerShareVisualInvoke(_deviceId, args[0]);
+    if (reply !== undefined) return reply as T;
   }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
@@ -1159,7 +1170,16 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
+      {
+        // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
+        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
+        const listed = realDataSnapshot ? [] : visualPickerProviders();
+        const shared = providerShareVisualProviders() as Array<{ id: string }>;
+        return { providers: [
+          ...listed.map((provider) => shared.find((entry) => entry.id === provider.id) ?? provider),
+          ...shared.filter((entry) => !listed.some((provider) => provider.id === entry.id)),
+        ] } as T;
+      }
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
@@ -1598,7 +1618,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   const catalogBase = getUiMockRows().sessions.map(catalogSession);
   const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
   const allSessions = [
-    ...[...visualForkedSessions.values()].reverse(),
+    ...[...visualForkedSessions.values()].reverse().map(fork => fork.session),
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
@@ -1654,7 +1674,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
-  const forked = visualForkedSessions.get(id);
+  const forked = visualForkedSessions.get(id)?.session;
   if (forked) return { ...forked, ...taskMetaOverrides.get(id) };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
@@ -1705,9 +1725,7 @@ function sessionFromShared(
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
-  if (forked?.parentSessionId) {
-    return visualMockMessages(forked.parentSessionId).map((msg) => ({ ...msg, sessionId }));
-  }
+  if (forked) return forked.messages;
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';

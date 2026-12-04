@@ -315,6 +315,8 @@ export interface RemoteAgentHandleController {
   onInterrupted(close: { reason: string; runId: string }, onUnsettled?: () => void): void;
   /** Decide idle reclaim only after the owning Session consumes queued events. */
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
+  /** Run a callback in FIFO order after the owning Session consumes all currently queued events. */
+  afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
   /**
    * 本机自己发起的确认(不是 Agent 发来的)：走与 Agent 确认同一个确认卡通道，桌面、手机远控与 IM 都能
@@ -625,6 +627,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
       }
       deps.onModel?.(model, opts);
+      if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
     },
     // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
     requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
@@ -1032,6 +1035,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const ownerOptions = sendOwnerOptions;
       queue.push(() => {
         onDrained(!teardownRequested && !disposed && sendOwnerOptions === ownerOptions && hasActiveProductTurn());
+        return [];
+      });
+    },
+    afterQueuedEvents(onDrained) {
+      if (disposed) return;
+      for (const projected of projection.flush()) queue.push(projected);
+      queue.push(() => {
+        if (!disposed) onDrained();
         return [];
       });
     },
