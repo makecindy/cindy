@@ -7617,7 +7617,7 @@ const registerIpcHandlers = () => {
     (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
       assertTrustedAppRendererEvent(event);
       if (typeof scheme !== 'string') {
-        return { ok: false, allowedSchemes: readCustomUrlSchemesSettings().allowedSchemes, reason: 'invalid' as const };
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_SCHEME_INVALID');
       }
       return addAllowedCustomUrlScheme(scheme);
     },
@@ -7628,7 +7628,7 @@ const registerIpcHandlers = () => {
     (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
       assertTrustedAppRendererEvent(event);
       if (typeof scheme !== 'string') {
-        return readCustomUrlSchemesSettings();
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_SCHEME_INVALID');
       }
       return removeAllowedCustomUrlScheme(scheme);
     },

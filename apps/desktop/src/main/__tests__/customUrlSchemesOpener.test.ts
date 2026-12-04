@@ -206,4 +206,38 @@ describe('custom-url-schemes-opener', () => {
     expect(showMessageBox).not.toHaveBeenCalled();
     expect(openExternal).not.toHaveBeenCalled();
   });
+
+  // Basis: PR #14023 P1 review — opener must not hang or launch if platform dialog ignores AbortSignal.
+  // Gap: Without racing AbortSignal against showMessageBox, a dialog that ignores signal keeps waiting past expiry.
+  // Minimal failing input: openMcpAppExternalLink('eudic://dict/cut%20back', { timeoutMs: 25 }) with non-aborting dialog.
+  // Tier: unit.
+  it('rejects immediately on timeoutMs expiry even if showMessageBox ignores AbortSignal and resolves late', async () => {
+    const allowScheme = vi.fn();
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    let resolveLateDialog!: (value: Electron.MessageBoxReturnValue) => void;
+
+    const showMessageBox = vi.fn().mockImplementation(
+      () =>
+        new Promise<Electron.MessageBoxReturnValue>((resolve) => {
+          resolveLateDialog = resolve;
+        }),
+    );
+
+    await expect(
+      openMcpAppExternalLink('eudic://dict/cut%20back', {
+        isAllowed: () => false,
+        allowScheme,
+        showMessageBox,
+        openExternal,
+        translate,
+        timeoutMs: 25,
+      }),
+    ).rejects.toThrow('MCP_APP_LINK_NOT_AUTHORIZED');
+
+    // Simulate user clicking "Always Allow" after the grant has already expired.
+    resolveLateDialog({ response: 2, checkboxChecked: false });
+    await Promise.resolve();
+    expect(allowScheme).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
 });

@@ -27667,7 +27667,7 @@
   },
   "customUrlScheme": {
     "confirmTitle": "Abrir aplicativo externo",
-    "confirmMessage": "Abrir o link \"{{scheme}}\" em um aplicativo externo?",
+    "confirmMessage": "Abrir o link “{{scheme}}” em um aplicativo externo?",
     "confirmDetail": "URL de destino:\n{{url}}\n\nAbra apenas links de fontes confiáveis.",
     "cancel": "Cancelar",
     "openOnce": "Abrir uma vez",

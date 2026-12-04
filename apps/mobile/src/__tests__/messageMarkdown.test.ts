@@ -2221,3 +2221,37 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
 });
+
+describe('custom URL scheme Markdown links', () => {
+  // Basis: PR #14023 P2 review — explicit [label](url) custom scheme links must preserve trailing punctuation.
+  // Gap: Previously matchCustomSchemeLink ran trimUrlPunctuation, truncating ! and . from explicit URLs.
+  // Minimal failing input: [查词](eudic://dict/hello!) and [笔记](obsidian://open?file=Daily.).
+  // Tier: unit.
+  it('preserves trailing punctuation in explicit custom URL scheme Markdown links', () => {
+    const blocks = parseMobileMarkdown('[查词](eudic://dict/hello!) 和 [笔记](obsidian://open?file=Daily.)');
+    const first = blocks[0];
+    if (first?.type !== 'paragraph') throw new Error('paragraph expected');
+    const links = first.inlines.filter((item) => item.type === 'link');
+    expect(links).toEqual([
+      { type: 'link', text: '查词', url: 'eudic://dict/hello!' },
+      { type: 'link', text: '笔记', url: 'obsidian://open?file=Daily.' },
+    ]);
+  });
+
+  // Basis: Issue #12251 custom URL scheme parsing in Mobile chat Markdown with hard-blocked scheme exclusion.
+  // Gap: No messageMarkdown parser tests covered third-party custom schemes vs blocked/image links.
+  // Minimal failing input: [cut back](eudic://dict/cut%20back), [Prisma](pab://example.com/help), [bad](smb://host/share).
+  // Tier: unit.
+  it('parses valid third-party custom schemes and ignores blocked schemes or image syntax', () => {
+    const blocks = parseMobileMarkdown(
+      '[cut back](eudic://dict/cut%20back) [Prisma](pab://example.com/help) [bad](smb://host/share) [msdt](ms-msdt://id/PCWDiagnostic) [js](javascript://alert) ![img](eudic://dict/hello)',
+    );
+    const first = blocks[0];
+    if (first?.type !== 'paragraph') throw new Error('paragraph expected');
+    const links = first.inlines.filter((item) => item.type === 'link');
+    expect(links).toEqual([
+      { type: 'link', text: 'cut back', url: 'eudic://dict/cut%20back' },
+      { type: 'link', text: 'Prisma', url: 'pab://example.com/help' },
+    ]);
+  });
+});

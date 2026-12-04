@@ -1,4 +1,4 @@
-import { Alert, Linking, type AlertButton } from 'react-native';
+import { Alert, Linking, type AlertButton, type AlertOptions } from 'react-native';
 import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 // App bootstrap initializes this instance; importing '@/i18n' pulls in react-i18next at module load.
 import i18n from 'i18next';
@@ -22,7 +22,7 @@ export interface OpenCustomExternalUrlMobileDeps {
   isAllowed?: (scheme: string) => Promise<boolean>;
   allowScheme?: (scheme: string) => Promise<unknown>;
   openURL?: (url: string) => Promise<unknown>;
-  alert?: (title: string, message?: string, buttons?: AlertButton[]) => void;
+  alert?: (title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) => void;
   showFailureAlert?: boolean;
 }
 
@@ -31,7 +31,7 @@ const GRANT_COMPLETION_BUFFER_MS = 500;
 function promptConfirmCustomScheme(
   scheme: string,
   url: string,
-  alertFn: (title: string, message?: string, buttons?: AlertButton[]) => void,
+  alertFn: (title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) => void,
   timeoutMs?: number,
 ): Promise<'cancel' | 'once' | 'always' | 'expired'> {
   const schemeDisplay = `${scheme}://`;
@@ -72,6 +72,7 @@ function promptConfirmCustomScheme(
           onPress: () => finish('always'),
         },
       ],
+      { cancelable: true, onDismiss: () => finish('cancel') },
     );
   });
 }
@@ -93,8 +94,8 @@ export async function openCustomExternalUrlMobile(
   const isAllowed = deps.isAllowed ?? isMobileCustomUrlSchemeAllowed;
   const allowScheme = deps.allowScheme ?? addMobileAllowedCustomUrlScheme;
   const openURL = deps.openURL ?? ((target: string) => Linking.openURL(target));
-  const alertFn = deps.alert ?? ((title: string, message?: string, buttons?: AlertButton[]) => {
-    Alert.alert(title, message, buttons);
+  const alertFn = deps.alert ?? ((title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) => {
+    Alert.alert(title, message, buttons, options);
   });
 
   if (!(await isAllowed(parsed.scheme))) {

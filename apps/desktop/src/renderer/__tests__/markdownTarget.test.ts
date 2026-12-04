@@ -356,6 +356,16 @@ describe('classifyMarkdownLinkTarget', () => {
       href: 'pab://internal.corp.example/app',
       scheme: 'pab',
     });
+    expect(classifyMarkdownLinkTarget('eudic://dict/hello!')).toEqual({
+      kind: 'custom-external',
+      href: 'eudic://dict/hello!',
+      scheme: 'eudic',
+    });
+    expect(classifyMarkdownLinkTarget('obsidian://open?file=Daily.')).toEqual({
+      kind: 'custom-external',
+      href: 'obsidian://open?file=Daily.',
+      scheme: 'obsidian',
+    });
     expect(classifyMarkdownLinkTarget('smb://fileserver/share')).toEqual({
       kind: 'plain-text',
       href: 'smb://fileserver/share',
