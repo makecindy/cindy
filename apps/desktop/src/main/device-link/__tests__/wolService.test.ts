@@ -6952,4 +6952,260 @@ describe('WolService & WolRegistryStore', () => {
       expect(sentD2).toHaveLength(0);
     }
   });
+
+  // Regression (PR #15380): two unpersisted explicit-revocation lifecycles:
+  // 1) Consecutive unpersisted revocations on the same handle MUST advance both the shared overlay
+  //    token and the persisted token so a sync captured between the 1st and 2nd revocation is
+  //    rejected both during failure and after flush recovery, keeping the target un-wakeable.
+  // 2) When a service/handle holding an unpersisted revocation is stopped/disposed and a new
+  //    service opens on the same `profileDir` (Host runtime rebuild), the new active handle MUST
+  //    take over and persist the orphaned revocation once disk recovers—still rejecting stale
+  //    pre-revocation replies while allowing fresh re-authorization to recover normal wakeability.
+  // Coverage gap: `enqueuePendingOp` previously deduplicated consecutive `remove_device` ops
+  // keeping only the 1st token, and `flushPendingChanges()` returned early when the new handle's
+  // own queue was empty, leaving orphaned overlay entries permanently hiding the re-authorized device.
+  // Minimal failing input: (1) B revokes under `renameSync EIO` -> A captures version -> B revokes
+  // a 2nd time under `renameSync EIO` -> B recovers & flushes -> A attempts write-back; (2) B
+  // revokes under `renameSync EIO` -> B stops (`dispose`) -> disk recovers -> new Service C takes
+  // over -> A's stale reply rejected -> C re-syncs fresh authorization -> offline wake succeeds.
+  // Tier: unit.
+  it('chains consecutive unpersisted revocations and lets a rebuilt handle take over orphaned revocations then recover on re-authorization', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      online,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part 1: Consecutive unpersisted explicit revocations invalidate sync captured in between ---
+    const dir1 = fs.mkdtempSync(path.join(tempDir, 'r41-p1-consec-revoke-'));
+    const target1 = 'peer-r41-consec';
+    let failRename1 = true;
+    const registryB1 = createWolRegistryStore({
+      getUserDataDir: () => dir1,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRename1) throw Object.assign(new Error('handle B1 renameSync EIO'), { code: 'EIO' });
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const serviceB1 = createWolService({
+      getUserDataDir: () => dir1,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makePeer(target1, false)],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('unused'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async () => {},
+      registryStore: registryB1,
+    });
+
+    // 1st explicit revocation fails with `renameSync EIO`.
+    serviceB1.handlePeerPresenceChange({ deviceId: target1, online: true, remoteControlEnabled: false });
+    expect(registryB1.hasPendingPersistenceFailure()).toBe(true);
+
+    // Handle A1 captures version BETWEEN the 1st and 2nd revocation.
+    const handleA1 = createWolRegistryStore({ getUserDataDir: () => dir1 });
+    const capturedBetween = handleA1.captureDeviceScopeVersion('global:user-1', target1, 'official');
+    expect(capturedBetween.scopePruneToken).not.toBe('');
+
+    // 2nd explicit revocation on Handle B1 while STILL under `renameSync EIO` MUST advance token.
+    serviceB1.handlePeerPresenceChange({ deviceId: target1, online: true, remoteControlEnabled: false });
+    const capturedAfterSecond = handleA1.captureDeviceScopeVersion('global:user-1', target1, 'official');
+    expect(capturedAfterSecond.scopePruneToken).not.toBe(capturedBetween.scopePruneToken);
+
+    // During failure: sync captured between 1st & 2nd revocation MUST return `stale`.
+    expect(
+      handleA1.upsertDeviceProfile(
+        'global:user-1',
+        target1,
+        [{ mac: 'A4:83:E7:81:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', expectedScopeVersion: capturedBetween },
+      ),
+    ).toMatchObject({ outcome: 'stale', interfacesPersisted: false });
+
+    // After disk recovers and Handle B1 flushes: sync captured between 1st & 2nd revocation STILL returns `stale`!
+    failRename1 = false;
+    expect(registryB1.flushPendingChanges()).toEqual({ persisted: true });
+    expect(
+      handleA1.upsertDeviceProfile(
+        'global:user-1',
+        target1,
+        [{ mac: 'A4:83:E7:81:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', expectedScopeVersion: capturedBetween },
+      ),
+    ).toMatchObject({ outcome: 'stale', interfacesPersisted: false });
+    expect(handleA1.getDevice('global:user-1', target1)).toBeNull();
+
+    const sentA1: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const serviceA1 = createWolService({
+      getUserDataDir: () => dir1,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makePeer(target1, false)],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('offline'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sentA1.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: handleA1,
+    });
+    await expect(
+      serviceA1.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: target1 },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(sentA1).toHaveLength(0);
+
+    // --- Part 2: Old service stopped after unpersisted revocation -> disk recovers -> rebuilt
+    // service C takes over orphaned revocation, rejects stale reply, and recovers on re-auth ---
+    for (const mode of ['empty_disk', 'preexisting_disk'] as const) {
+      const dir2 = fs.mkdtempSync(path.join(tempDir, `r41-p2-takeover-${mode}-`));
+      const target2 = `peer-r41-takeover-${mode}`;
+      if (mode === 'preexisting_disk') {
+        const seeder = createWolRegistryStore({ getUserDataDir: () => dir2 });
+        expect(
+          seeder.upsertDevice(
+            'global:user-1',
+            target2,
+            [{ mac: 'A4:83:E7:82:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            undefined,
+            { directoryScope: 'official' },
+          ),
+        ).toBe(true);
+      }
+
+      const handleA2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
+      const capturedBefore = handleA2.captureDeviceScopeVersion('global:user-1', target2, 'official');
+
+      let failRename2 = true;
+      const registryB2 = createWolRegistryStore({
+        getUserDataDir: () => dir2,
+        fsOps: {
+          renameSync: (oldPath, newPath) => {
+            if (failRename2) throw Object.assign(new Error('handle B2 renameSync EIO'), { code: 'EIO' });
+            fs.renameSync(oldPath, newPath);
+          },
+        },
+      });
+      const serviceB2 = createWolService({
+        getUserDataDir: () => dir2,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'proxy-mac',
+        listAccountDevices: async () => [selfRow, makePeer(target2, false)],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: async () => {
+          throw Object.assign(new Error('unused'), { code: 'WOL_UNAVAILABLE' });
+        },
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        }),
+        sendUdpPacket: async () => {},
+        registryStore: registryB2,
+      });
+
+      // Old service B2 revokes under `renameSync EIO`, then Host stops/disposes old service B2!
+      serviceB2.handlePeerPresenceChange({ deviceId: target2, online: true, remoteControlEnabled: false });
+      expect(registryB2.hasPendingPersistenceFailure()).toBe(true);
+      serviceB2.dispose();
+
+      // New service C2 is created on the exact same `profileDir` (disk recovers).
+      failRename2 = false;
+      let target2Online = false;
+      const sentC2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+      const registryC2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
+      const serviceC2 = createWolService({
+        getUserDataDir: () => dir2,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'proxy-mac',
+        listAccountDevices: async () => [selfRow, makePeer(target2, target2Online)],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: async () => ({
+          version: 1,
+          interfaces: [{ mac: 'A4:83:E7:82:00:88', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          remotePowerEnabled: false,
+        }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        }),
+        sendUdpPacket: async (packet, broadcastAddress, port) => {
+          sentC2.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        },
+        registryStore: registryC2,
+      });
+
+      // New handle C2 sees the orphaned revocation and takes it over via `flushPendingChanges()`.
+      expect(registryC2.hasPendingPersistenceFailure()).toBe(true);
+      expect(registryC2.flushPendingChanges()).toEqual({ persisted: true });
+      expect(registryC2.hasPendingPersistenceFailure()).toBe(false);
+      expect(registryB2.hasPendingPersistenceFailure()).toBe(false);
+
+      // Stale pre-revocation reply MUST still be rejected after takeover, and wake sends 0 UDP packets!
+      expect(
+        handleA2.upsertDeviceProfile(
+          'global:user-1',
+          target2,
+          [{ mac: 'A4:83:E7:82:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official', expectedScopeVersion: capturedBefore },
+        ),
+      ).toMatchObject({ outcome: 'stale', interfacesPersisted: false });
+      expect(registryC2.getDevice('global:user-1', target2)).toBeNull();
+      await expect(
+        serviceC2.handleRemoteRequest(
+          { op: 'wake', targetDeviceId: target2 },
+          'phone-1',
+          { controllerPlatform: 'ios', isMobileController: true },
+        ),
+      ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+      expect(sentC2).toHaveLength(0);
+
+      // Fresh re-authorization on new service C2 MUST persist cleanly (not hidden by orphaned overlay)
+      // and restore normal offline wakeability!
+      target2Online = true;
+      await serviceC2.syncOnlinePeers({
+        authoritative: true,
+        directoryScope: 'official',
+        devices: [selfRow, makePeer(target2, true)],
+      });
+      const reauthorized = registryC2.getDevice('global:user-1', target2);
+      expect(reauthorized?.interfaces[0]?.mac).toBe('A4:83:E7:82:00:88');
+      expect(reauthorized?.directoryScopes).toEqual(['official']);
+
+      target2Online = false;
+      const wakeRes = await serviceC2.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: target2 },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      );
+      expect(wakeRes).toMatchObject({ packetsSent: 1, alreadyOnline: false });
+      expect(sentC2).toHaveLength(1);
+      expect(sentC2[0]!.packet).toHaveLength(102);
+    }
+  });
 });

@@ -564,12 +564,29 @@ function enforceAccountDeviceCap(
   }
 }
 
+interface OwnerPendingRevocationEntry {
+  pruneTokens: string[];
+  onFlushed: (flushedTokens: ReadonlySet<string>) => void;
+}
+
+interface ExternalPendingRevocationSnapshot {
+  scopeKey: string;
+  deviceId: string;
+  owner: symbol;
+  tokens: string[];
+  onFlushed: (flushedTokens: ReadonlySet<string>) => void;
+}
+
 // Process-wide overlay of unpersisted `remove_device` revocations keyed by resolved registry file
-// path -> `scopeKey` -> `deviceId` -> `Map<ownerHandleToken, pruneToken>`. Keeps sibling handles
-// and newly opened handles in the same process blocking stale write-backs and wakes while a
-// handle's revocation is still retrying disk persistence after `renameSync`/`writeFileSync`/`read`
-// errors, and cleans up automatically once that handle persists cleanly.
-const pendingRevocationsByPath = new Map<string, Map<string, Map<string, Map<symbol, string>>>>();
+// path -> `scopeKey` -> `deviceId` -> `Map<ownerHandleToken, OwnerPendingRevocationEntry>`.
+// Keeps sibling handles and newly opened handles in the same process blocking stale write-backs
+// and wakes while a handle's revocation is still retrying disk persistence after
+// `renameSync`/`writeFileSync`/`read` errors, and lets any active handle on the same path take
+// over and persist orphaned revocations once disk recovers.
+const pendingRevocationsByPath = new Map<
+  string,
+  Map<string, Map<string, Map<symbol, OwnerPendingRevocationEntry>>>
+>();
 
 function registerPendingRevocation(
   resolvedPath: string,
@@ -577,6 +594,7 @@ function registerPendingRevocation(
   deviceId: string,
   ownerToken: symbol,
   pruneToken: string,
+  onFlushed: (flushedTokens: ReadonlySet<string>) => void,
 ): void {
   let byScope = pendingRevocationsByPath.get(resolvedPath);
   if (!byScope) {
@@ -593,10 +611,12 @@ function registerPendingRevocation(
     byOwner = new Map();
     byDevice.set(deviceId, byOwner);
   }
-  // Preserve the first unpersisted token if this handle already registered a pending revocation
-  // for this device so version reads remain deterministic until persistence succeeds.
-  if (!byOwner.has(ownerToken)) {
-    byOwner.set(ownerToken, pruneToken);
+  const existing = byOwner.get(ownerToken);
+  if (existing) {
+    existing.pruneTokens.push(pruneToken);
+    existing.onFlushed = onFlushed;
+  } else {
+    byOwner.set(ownerToken, { pruneTokens: [pruneToken], onFlushed });
   }
 }
 
@@ -619,27 +639,92 @@ function clearOwnerPendingRevocations(ownerToken: symbol): void {
   }
 }
 
+function hasExternalPendingRevocations(resolvedPath: string, ownerToken: symbol): boolean {
+  const byScope = pendingRevocationsByPath.get(resolvedPath);
+  if (!byScope || byScope.size === 0) return false;
+  for (const byDevice of byScope.values()) {
+    for (const byOwner of byDevice.values()) {
+      for (const [owner, entry] of byOwner) {
+        if (owner !== ownerToken && entry.pruneTokens.length > 0) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function snapshotExternalPendingRevocations(
+  resolvedPath: string,
+  ownerToken: symbol,
+): ExternalPendingRevocationSnapshot[] {
+  const byScope = pendingRevocationsByPath.get(resolvedPath);
+  if (!byScope || byScope.size === 0) return [];
+  const out: ExternalPendingRevocationSnapshot[] = [];
+  for (const [scopeKey, byDevice] of byScope) {
+    for (const [deviceId, byOwner] of byDevice) {
+      for (const [owner, entry] of byOwner) {
+        if (owner === ownerToken || entry.pruneTokens.length === 0) continue;
+        out.push({
+          scopeKey,
+          deviceId,
+          owner,
+          tokens: [...entry.pruneTokens],
+          onFlushed: entry.onFlushed,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function consumeExternalPendingRevocations(
+  resolvedPath: string,
+  snapshot: readonly ExternalPendingRevocationSnapshot[],
+): void {
+  if (snapshot.length === 0) return;
+  const byScope = pendingRevocationsByPath.get(resolvedPath);
+  const byOwnerCallback = new Map<symbol, { onFlushed: (flushedTokens: ReadonlySet<string>) => void; tokens: Set<string> }>();
+  for (const item of snapshot) {
+    const tokenSet = new Set(item.tokens);
+    let cb = byOwnerCallback.get(item.owner);
+    if (!cb) {
+      cb = { onFlushed: item.onFlushed, tokens: new Set() };
+      byOwnerCallback.set(item.owner, cb);
+    }
+    for (const t of item.tokens) cb.tokens.add(t);
+
+    const byDevice = byScope?.get(item.scopeKey);
+    const byOwner = byDevice?.get(item.deviceId);
+    const entry = byOwner?.get(item.owner);
+    if (entry && byOwner && byDevice && byScope) {
+      entry.pruneTokens = entry.pruneTokens.filter((t) => !tokenSet.has(t));
+      if (entry.pruneTokens.length === 0) {
+        byOwner.delete(item.owner);
+        if (byOwner.size === 0) {
+          byDevice.delete(item.deviceId);
+          if (byDevice.size === 0) {
+            byScope.delete(item.scopeKey);
+            if (byScope.size === 0) {
+              pendingRevocationsByPath.delete(resolvedPath);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const { onFlushed, tokens } of byOwnerCallback.values()) {
+    onFlushed(tokens);
+  }
+}
+
 function applyExternalPendingRevocations(
   data: WolRegistryFileData,
   resolvedPath: string,
   ownerToken: symbol,
 ): WolRegistryFileData {
-  const byScope = pendingRevocationsByPath.get(resolvedPath);
-  if (!byScope || byScope.size === 0) return data;
-  let hasExternal = false;
-  for (const byDevice of byScope.values()) {
-    for (const byOwner of byDevice.values()) {
-      for (const owner of byOwner.keys()) {
-        if (owner !== ownerToken) {
-          hasExternal = true;
-          break;
-        }
-      }
-      if (hasExternal) break;
-    }
-    if (hasExternal) break;
-  }
-  if (!hasExternal) return data;
+  const snapshot = snapshotExternalPendingRevocations(resolvedPath, ownerToken);
+  if (snapshot.length === 0) return data;
 
   const accounts: Record<string, Record<string, WolStoredDeviceRecord>> = {};
   for (const [scopeKey, bucket] of Object.entries(data.accounts)) {
@@ -662,33 +747,30 @@ function applyExternalPendingRevocations(
     ? { ...data.deletedDevicesOverflowTokens }
     : {};
 
-  for (const [scopeKey, byDevice] of byScope) {
-    for (const [deviceId, byOwner] of byDevice) {
-      for (const [owner, pruneToken] of byOwner) {
-        if (owner === ownerToken) continue;
-        const bucket = accounts[scopeKey];
-        const removed = bucket?.[deviceId];
-        const priorDeleted = deletedDevices[scopeKey]?.[hashWolDeletedDeviceKey(deviceId)];
-        const priorOverflow = removed
-          ? (removed.scopePruneOverflowToken ?? '')
-          : (priorDeleted ? (priorDeleted.scopePruneOverflowToken ?? '') : (deletedDevicesOverflowTokens[scopeKey] ?? ''));
-        const priorTokens = removed
-          ? (removed.scopePruneTokens ?? {})
-          : (priorDeleted?.scopePruneTokens ?? {});
-        const nextOverflow = advanceScopePruneToken(priorOverflow, pruneToken);
-        const nextTokens: Record<string, string> = {};
-        for (const [s, t] of Object.entries(priorTokens)) {
-          nextTokens[s] = advanceScopePruneToken(t, pruneToken);
-        }
-        saveDeletedDevicePruneState(deletedDevices, deletedDevicesOverflowTokens, scopeKey, deviceId, {
-          ...(Object.keys(nextTokens).length > 0 ? { scopePruneTokens: nextTokens } : {}),
-          scopePruneOverflowToken: nextOverflow,
-        });
-        if (bucket) {
-          delete bucket[deviceId];
-          if (Object.keys(bucket).length === 0) {
-            delete accounts[scopeKey];
-          }
+  for (const { scopeKey, deviceId, tokens } of snapshot) {
+    for (const pruneToken of tokens) {
+      const bucket = accounts[scopeKey];
+      const removed = bucket?.[deviceId];
+      const priorDeleted = deletedDevices[scopeKey]?.[hashWolDeletedDeviceKey(deviceId)];
+      const priorOverflow = removed
+        ? (removed.scopePruneOverflowToken ?? '')
+        : (priorDeleted ? (priorDeleted.scopePruneOverflowToken ?? '') : (deletedDevicesOverflowTokens[scopeKey] ?? ''));
+      const priorTokens = removed
+        ? (removed.scopePruneTokens ?? {})
+        : (priorDeleted?.scopePruneTokens ?? {});
+      const nextOverflow = advanceScopePruneToken(priorOverflow, pruneToken);
+      const nextTokens: Record<string, string> = {};
+      for (const [s, t] of Object.entries(priorTokens)) {
+        nextTokens[s] = advanceScopePruneToken(t, pruneToken);
+      }
+      saveDeletedDevicePruneState(deletedDevices, deletedDevicesOverflowTokens, scopeKey, deviceId, {
+        ...(Object.keys(nextTokens).length > 0 ? { scopePruneTokens: nextTokens } : {}),
+        scopePruneOverflowToken: nextOverflow,
+      });
+      if (bucket) {
+        delete bucket[deviceId];
+        if (Object.keys(bucket).length === 0) {
+          delete accounts[scopeKey];
         }
       }
     }
@@ -870,6 +952,40 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     clearOwnerPendingRevocations(handleToken);
   }
 
+  function onExternalRevocationsFlushed(flushedTokens: ReadonlySet<string>): void {
+    let writeIdx = 0;
+    for (let i = 0; i < pendingOps.length; i += 1) {
+      const op = pendingOps[i]!;
+      if (op.kind === 'remove_device' && flushedTokens.has(op.pruneToken)) {
+        continue;
+      }
+      pendingOps[writeIdx++] = op;
+    }
+    pendingOps.length = writeIdx;
+    if (pendingOps.length === 0) {
+      pendingPersist = false;
+      lastPersistErrorCode = null;
+    }
+  }
+
+  function syncOwnerPendingRevocations(): void {
+    clearOwnerPendingRevocations(handleToken);
+    if (!pendingPersist) return;
+    const targetResolvedPath = resolvedFilePath();
+    for (const op of pendingOps) {
+      if (op.kind === 'remove_device') {
+        registerPendingRevocation(
+          targetResolvedPath,
+          op.scopeKey,
+          op.deviceId,
+          handleToken,
+          op.pruneToken,
+          onExternalRevocationsFlushed,
+        );
+      }
+    }
+  }
+
   function syncPathCache(targetPath: string): void {
     if (cachedPath !== targetPath) {
       cachedPath = targetPath;
@@ -891,7 +1007,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const prev = pendingOps[pendingOps.length - 1];
     if (prev && prev.kind === op.kind && prev.scopeKey === op.scopeKey) {
       if (op.kind === 'clear_account') return;
-      if (prev.kind === 'remove_device' && op.kind === 'remove_device' && prev.deviceId === op.deviceId) return;
+      if (prev.kind === 'remove_device' && op.kind === 'remove_device' && prev.deviceId === op.deviceId) {
+        // Chain consecutive unpersisted explicit revocations so any version captured between the
+        // first and second revocation is invalidated both in the shared overlay and once flushed.
+        prev.pruneToken = advanceScopePruneToken(prev.pruneToken, op.pruneToken);
+        return;
+      }
       if (
         prev.kind === 'attach_scope'
         && op.kind === 'attach_scope'
@@ -1661,7 +1782,13 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const targetResolvedPath = resolvedFilePath();
+    const externalSnapshot = snapshotExternalPendingRevocations(targetResolvedPath, handleToken);
+    const data = applyExternalPendingRevocations(
+      applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature }),
+      targetResolvedPath,
+      handleToken,
+    );
     const bucket = data.accounts[scopeKey] ?? {};
     const existing = bucket[id];
     const existingScopes = existing?.directoryScopes;
@@ -1691,9 +1818,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
 
     // Avoid redundant disk writes when interfaces, covering directory scopes, and verification
     // status are identical and recently saved (< 5 min), unless a previous persistence failure
-    // left pending tombstones.
+    // or external pending revocation needs to be persisted.
     if (
       !pendingPersist
+      && externalSnapshot.length === 0
       && existing
       && directoryScopesEqual(existing.directoryScopes, nextDirectoryScopes)
       && directoryScopesEqual(existing.unverifiedDirectoryScopes, nextUnverifiedDirectoryScopes)
@@ -1793,6 +1921,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(res.errorCode ? { errorCode: res.errorCode } : {}),
       };
     }
+    if (externalSnapshot.length > 0) {
+      consumeExternalPendingRevocations(targetResolvedPath, externalSnapshot);
+    }
     return {
       outcome: existing ? 'updated' : 'created',
       persisted: true,
@@ -1869,10 +2000,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (loaded.status === 'read_failed') {
       // Block this device immediately across all handles in this process and queue persistence
       // until disk can be read cleanly and merged without clobbering unrelated accounts.
-      const removePruneToken = randomUUID();
-      enqueuePendingOp({ kind: 'remove_device', pruneToken: removePruneToken, scopeKey, deviceId: id });
-      registerPendingRevocation(targetResolvedPath, scopeKey, id, handleToken, removePruneToken);
+      enqueuePendingOp({ kind: 'remove_device', pruneToken: randomUUID(), scopeKey, deviceId: id });
       pendingPersist = true;
+      syncOwnerPendingRevocations();
       lastPersistErrorCode = loaded.errorCode;
       return { removed: true, persisted: false, errorCode: loaded.errorCode };
     }
@@ -1880,12 +2010,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       const wasTombstoned = hasPendingRemove(scopeKey, id);
       // Persist an explicit hashed revocation token even when no record exists on disk yet so a
       // sibling handle's in-flight first-time profile reply started before revocation is rejected.
-      const removePruneToken = randomUUID();
-      enqueuePendingOp({ kind: 'remove_device', pruneToken: removePruneToken, scopeKey, deviceId: id });
-      const merged = applyPendingOps(loaded.data);
+      enqueuePendingOp({ kind: 'remove_device', pruneToken: randomUUID(), scopeKey, deviceId: id });
+      const externalSnapshot = snapshotExternalPendingRevocations(targetResolvedPath, handleToken);
+      const merged = applyExternalPendingRevocations(applyPendingOps(loaded.data), targetResolvedPath, handleToken);
       const persist = writeData(merged);
-      if (!persist.persisted) {
-        registerPendingRevocation(targetResolvedPath, scopeKey, id, handleToken, removePruneToken);
+      if (persist.persisted) {
+        consumeExternalPendingRevocations(targetResolvedPath, externalSnapshot);
+      } else {
+        syncOwnerPendingRevocations();
       }
       return {
         removed: wasTombstoned,
@@ -1899,12 +2031,18 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const existed = Boolean(bucket && id in bucket);
     // Always persist a cross-handle revocation token (even when `id` has not landed on disk yet)
     // and block the device immediately across all handles in this process BEFORE touching disk.
-    const removePruneToken = randomUUID();
-    enqueuePendingOp({ kind: 'remove_device', pruneToken: removePruneToken, scopeKey, deviceId: id });
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
+    enqueuePendingOp({ kind: 'remove_device', pruneToken: randomUUID(), scopeKey, deviceId: id });
+    const externalSnapshot = snapshotExternalPendingRevocations(targetResolvedPath, handleToken);
+    const merged = applyExternalPendingRevocations(
+      applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature }),
+      targetResolvedPath,
+      handleToken,
+    );
     const persist = writeData(merged);
-    if (!persist.persisted) {
-      registerPendingRevocation(targetResolvedPath, scopeKey, id, handleToken, removePruneToken);
+    if (persist.persisted) {
+      consumeExternalPendingRevocations(targetResolvedPath, externalSnapshot);
+    } else {
+      syncOwnerPendingRevocations();
     }
     return {
       removed: existed || alreadyTombstoned,
@@ -2197,7 +2335,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   }
 
   function flushPendingChanges(): WolRegistryPersistResult {
-    if (!pendingPersist) return { persisted: true };
+    const targetResolvedPath = resolvedFilePath();
+    const externalSnapshot = snapshotExternalPendingRevocations(targetResolvedPath, handleToken);
+    if (!pendingPersist && externalSnapshot.length === 0) return { persisted: true };
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
       // Never write an empty fallback over an unreadable registry file.
@@ -2205,19 +2345,35 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       return { persisted: false, errorCode: loaded.errorCode };
     }
     if (loaded.status === 'missing') {
-      if (pendingOps.some((op) => op.kind === 'remove_device')) {
-        const merged = applyPendingOps(loaded.data);
-        return writeData(merged);
+      if (externalSnapshot.length > 0 || pendingOps.some((op) => op.kind === 'remove_device')) {
+        const merged = applyExternalPendingRevocations(
+          applyPendingOps(loaded.data),
+          targetResolvedPath,
+          handleToken,
+        );
+        const persist = writeData(merged);
+        if (persist.persisted) {
+          consumeExternalPendingRevocations(targetResolvedPath, externalSnapshot);
+        }
+        return persist;
       }
       clearPendingMutations();
       return { persisted: true };
     }
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    return writeData(merged);
+    const merged = applyExternalPendingRevocations(
+      applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature }),
+      targetResolvedPath,
+      handleToken,
+    );
+    const persist = writeData(merged);
+    if (persist.persisted) {
+      consumeExternalPendingRevocations(targetResolvedPath, externalSnapshot);
+    }
+    return persist;
   }
 
   function hasPendingPersistenceFailure(): boolean {
-    return pendingPersist;
+    return pendingPersist || hasExternalPendingRevocations(resolvedFilePath(), handleToken);
   }
 
   function getLastPersistenceErrorCode(): string | null {
