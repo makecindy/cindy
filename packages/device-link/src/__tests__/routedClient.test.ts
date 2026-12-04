@@ -13,6 +13,7 @@ import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../
 import { RoutedDeviceLinkClient } from '../routedClient.js';
 import { PROTOCOL_VERSION, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
+import { MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -991,6 +992,118 @@ describe('RoutedDeviceLinkClient', () => {
 
       // Revoked outbound openLink was never written to the socket.
       expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'peer-cold')).toHaveLength(0);
+      client.stop();
+    },
+  );
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过 DeviceLinkClient.openLink（带 preSendAsync）与带 peerChallenge 的自建中转连接，
+  //   验证认证刚就绪时若共享 socket 处于瞬时 BACKPRESSURE，请求保持在有界认证队列中继续等待并保留容量计数，
+  //   恢复可写时再次复核 preSendAsync：仍获授权则完成建链，背压等待期间被撤权则取消且不发出 link-open。
+  // - 规则/Bug 依据：PR #14634 复审（6193809984 P2）：此前 flushRelayChallenge 在 await preSendAsync 前就从队列移除帧，
+  //   导致 sendEnvelope 抛出 BACKPRESSURE 时直接 reject 合法请求，未沿用既有队列重试与容量计数。
+  // - 现有覆盖缺口：此前单测仅覆盖同步 preSend 路径，未覆盖 preSendAsync + 认证就绪后瞬时 BACKPRESSURE 恢复/撤权分支。
+  // - 最小失败输入（unit）：peerChallenge ready 瞬间设置 ws.bufferedAmount >= 硬上限触发 BACKPRESSURE，随后释放缓冲；
+  //   旧代码会在 BACKPRESSURE 当场 reject 合法请求。
+  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
+  it.each(['still-authorized', 'revoked-during-backpressure'] as const)(
+    'retains queued preSendAsync openLink across transient BACKPRESSURE after relay auth (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      let asyncChecks = 0;
+      let settled: { ok: true; value: unknown } | { ok: false; error: unknown } | null = null;
+      const opening = client
+        .openLink('bp-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSendAsync: async () => {
+            asyncChecks += 1;
+            if (!authorized) throw new Error('PLUGIN_REVOKED');
+          },
+        })
+        .then(
+          (value) => { settled = { ok: true, value }; return value; },
+          (error) => { settled = { ok: false, error }; throw error; },
+        );
+      opening.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      // Transient socket backpressure right as peer challenge completes.
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'auth-resp-bp',
+        src: 'bp-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Must stay queued (not rejected), keep capacity accounting, and emit zero link-open frames.
+      expect(asyncChecks).toBe(2);
+      expect(settled).toBeNull();
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      if (mode === 'revoked-during-backpressure') {
+        authorized = false;
+      }
+      ws.bufferedAmount = 0;
+
+      // Advance past ready-drain cadence (25ms) so queue timer retries flush and re-verifies preSendAsync.
+      await vi.advanceTimersByTimeAsync(30);
+
+      if (mode === 'revoked-during-backpressure') {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(asyncChecks).toBe(3);
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else {
+        expect(asyncChecks).toBe(3);
+        const sentOpen = ws.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'bp-peer');
+        expect(sentOpen).toBeDefined();
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen!.id,
+          src: 'bp-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
       client.stop();
     },
   );

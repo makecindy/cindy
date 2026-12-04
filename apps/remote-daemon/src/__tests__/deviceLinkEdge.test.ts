@@ -25,12 +25,17 @@ import type { AgentNetAppSocket } from '@cindy/agent-net';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   MACHINE_STATUS_CHANNEL,
   MAX_FRAME_BYTES,
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
   SERVER_CAPABILITY_NOTIFY,
+  decodeTransportJson,
+  encodeReliableFrames,
+  isTransportSkipPayload,
+  parseTransportPayload,
   type Envelope,
   type PresenceSnapshot,
 } from '@cindy/device-link';
@@ -1320,5 +1325,200 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       payload: { appVersion: '2.0.0', allowlistHash: 'h', capabilities: [] },
     });
     await expect(okPending).resolves.toMatchObject({ appVersion: '2.0.0' });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge（带签名中继 peerChallenge）
+  //   与已协商 reliable-transport-v1 的对端链路，直调生产 invokeOutbound 发送 maker:provider:list：
+  //   验证入队在可靠待发队列等待签名挑战的目录 invoke 在首次物理写出前会复核桌面 preSendAsync：
+  //   若等待期间撤权，请求以 PLUGIN_REVOKED 失败、不发任何业务帧、且该 seq 以 transport-skip 退休不卡后续流；
+  //   若仍获授权，则在同条可靠流上按序发出业务帧并收到可靠 invoke-result。
+  // - 规则/Bug 依据：Review #14634 (6193809984) P1：此前 reliable 队列的 retryPending/sendReliableFrames 仅检查签名会话与过期，
+  //   未在未写出可靠请求首次物理写出前复核 preSend/preSendAsync。
+  // - 现有覆盖缺口：此前守护进程集成测试仅覆盖未协商可靠传输的认证队列建链帧，未覆盖可靠传输队列里等待 peerChallenge 的目录 invoke。
+  // - 最小失败输入：可靠链路就绪后将 peerChallenge 切回 needed，目录 invoke 入 reliable pending 期间撤权，完成挑战后旧代码会直接写出业务帧。
+  // - tier：integration（真实 loopback WS 桥接 + 真实可靠传输与签名认证状态机）。
+  it('re-verifies desktop preSend before first wire write of reliable-transport queued directory invokes', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'outbound-presend-reliable');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+
+    const peerStates = new Map<string, 'needed' | 'ready'>([['reliable-peer', 'ready']]);
+    const signingSession = {};
+    edge = new DeviceLinkEdge({
+      daemon,
+      getWsUrl: () => relay!.url,
+      getToken: async () => 'signed-reliable-token',
+      deviceName: 'Controller-Mac',
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session: signingSession,
+          state: (peer: string) => peerStates.get(peer) ?? 'ready',
+        },
+      }),
+    });
+    daemon.attachEdgeManager({
+      edge,
+      reconcileUpstreamCapabilities: () => {},
+      dispose: () => edge?.stop(),
+    } as unknown as RemoteDaemonEdgeManager);
+    await daemon.start();
+    edge.start();
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true, result: {} }),
+    });
+    await desktop.connect();
+
+    // 1. Negotiate a real reliable-transport-v1 outbound link with 'reliable-peer'.
+    const openFramePromise = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'reliable-peer');
+    const opening = desktop.openOutboundLink(
+      'reliable-peer',
+      {
+        controllerName: 'Controller-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      },
+      5_000,
+    );
+    const openFrame = await openFramePromise;
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: openFrame.id,
+      src: 'reliable-peer',
+      dst: 'daemon-dev-1',
+      payload: {
+        appVersion: '2.0.0',
+        allowlistHash: 'h',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        transportStreamId: 'stream-reliable-presend-1',
+      },
+    });
+    await expect(opening).resolves.toMatchObject({ transportStreamId: 'stream-reliable-presend-1' });
+
+    // 2. Peer challenge reverts to 'needed': directory invoke queues unsent in reliable peer.pending.
+    peerStates.set('reliable-peer', 'needed');
+    const firstProbe = relay.nextFrame(
+      (e) => e.kind === 'push' && e.dst === 'reliable-peer'
+        && (e.payload as { channel?: string } | undefined)?.channel === 'device-link:relay-auth',
+    );
+    const seq1Frames: Envelope[] = [];
+    const seq1SkipPromise = relay.nextFrame((e) => {
+      if (e.kind !== 'invoke' || e.dst !== 'reliable-peer') return false;
+      seq1Frames.push(e);
+      const parsed = parseTransportPayload(e.payload);
+      return parsed !== null && parsed.meta.seq === 1;
+    });
+
+    let revokedAuthorized = true;
+    let revokedChecks = 0;
+    const revokedInvoke = desktop.invokeOutbound(
+      'reliable-peer',
+      { channel: 'maker:provider:list', args: [] },
+      5_000,
+      {
+        preSend: () => {
+          revokedChecks += 1;
+          if (!revokedAuthorized) throw new Error('PLUGIN_REVOKED');
+        },
+      },
+    );
+    await firstProbe;
+    expect(revokedChecks).toBe(2);
+    expect(seq1Frames).toHaveLength(0);
+
+    // Revoke plugin while Desktop WS stays connected, then complete peer challenge.
+    revokedAuthorized = false;
+    peerStates.set('reliable-peer', 'ready');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'reliable-auth-resp-1',
+      src: 'reliable-peer',
+      dst: 'daemon-dev-1',
+      payload: { channel: 'device-link:relay-auth', payload: { type: 'response' } },
+    });
+
+    await expect(revokedInvoke).rejects.toThrow('PLUGIN_REVOKED');
+    expect(revokedChecks).toBe(3);
+
+    // Reliable seq=1 must have been retired with a transport-skip placeholder, never a business invoke.
+    const seq1Wire = await seq1SkipPromise;
+    const seq1Parsed = parseTransportPayload(seq1Wire.payload);
+    expect(seq1Parsed).not.toBeNull();
+    const seq1Inner = decodeTransportJson(seq1Parsed!.data, seq1Parsed!.meta.segment?.totalBytes);
+    expect(isTransportSkipPayload(seq1Inner)).toBe(true);
+    expect(seq1Frames).toHaveLength(1);
+
+    // 3. Control: while still authorized on the SAME reliable stream, a queued directory invoke
+    //    re-verifies desktop preSend, sends seq=2 business invoke, and resolves cleanly.
+    peerStates.set('reliable-peer', 'needed');
+    const secondProbe = relay.nextFrame(
+      (e) => e.kind === 'push' && e.dst === 'reliable-peer'
+        && (e.payload as { channel?: string } | undefined)?.channel === 'device-link:relay-auth',
+    );
+    const seq2InvokePromise = relay.nextFrame((e) => {
+      if (e.kind !== 'invoke' || e.dst !== 'reliable-peer') return false;
+      const parsed = parseTransportPayload(e.payload);
+      return parsed !== null && parsed.meta.seq === 2;
+    });
+
+    let okChecks = 0;
+    const okInvoke = desktop.invokeOutbound(
+      'reliable-peer',
+      { channel: 'maker:provider:list', args: [] },
+      5_000,
+      { preSend: () => { okChecks += 1; } },
+    );
+    await secondProbe;
+    expect(okChecks).toBe(2);
+
+    peerStates.set('reliable-peer', 'ready');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'reliable-auth-resp-2',
+      src: 'reliable-peer',
+      dst: 'daemon-dev-1',
+      payload: { channel: 'device-link:relay-auth', payload: { type: 'response' } },
+    });
+
+    const seq2Wire = await seq2InvokePromise;
+    expect(okChecks).toBe(3);
+    const seq2Parsed = parseTransportPayload(seq2Wire.payload);
+    expect(seq2Parsed).not.toBeNull();
+    const seq2Inner = decodeTransportJson(seq2Parsed!.data, seq2Parsed!.meta.segment?.totalBytes) as { channel?: string };
+    expect(seq2Inner.channel).toBe('maker:provider:list');
+
+    // Answer with a reliable invoke-result on the peer's stream.
+    const replyFrames = encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: seq2Wire.id,
+        src: 'reliable-peer',
+        dst: 'daemon-dev-1',
+        payload: { ok: true, result: [{ id: 'anthropic' }] },
+      },
+      'stream-reliable-presend-1',
+      1,
+    );
+    for (const frame of replyFrames) {
+      relay.sendToDaemon(frame);
+    }
+    await expect(okInvoke).resolves.toEqual({ ok: true, result: [{ id: 'anthropic' }] });
   });
 });
