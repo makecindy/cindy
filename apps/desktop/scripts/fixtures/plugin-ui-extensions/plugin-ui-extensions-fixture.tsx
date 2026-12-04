@@ -1,3 +1,4 @@
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import manifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/ghost.json';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../src/shared/ghost';
@@ -22,6 +23,7 @@ if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
+setDataOwnerGeneration('fixture-owner');
 const ghost: InstalledGhost = { manifest: manifest as unknown as InstalledGhost['manifest'], enabled: true,
   dir: '/fixture', approval: { state: 'approved', revision: 'fixture' } };
 const fields = getApprovedGhostHostUi(ghost)!.settings!;

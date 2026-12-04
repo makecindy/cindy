@@ -512,6 +512,7 @@ import {
 } from './ghostAvailability.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
@@ -682,7 +683,13 @@ import { HostStorageService } from './storageService.js';
 import { createHostStorageProviders } from './storageProviders.js';
 import { GhostLibrarySlot, registerLibraryQuit } from './librarySlot.js';
 import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, toLibraryValidationMessage, validateLibraryCandidateLocation } from './libraryBinding.js';
-import { LibraryVault, statfsFreeBytes, DEFAULT_LIBRARY_LIMITS, readLibraryUsageSnapshot } from './libraryVault.js';
+import {
+  LibraryVault,
+  statfsFreeBytes,
+  DEFAULT_LIBRARY_LIMITS,
+  readLibraryOverviewCold,
+  readLibraryUsageSnapshot,
+} from './libraryVault.js';
 import { getGhostHandoffStore, isGhostHandoffBusy } from './handoffStore.desktop.js';
 export { getGhostHandoffStore } from './handoffStore.desktop.js';
 import { LibraryStagingStore, relocateLibraryStagingOwner } from './libraryStaging.js';
@@ -8182,33 +8189,32 @@ export async function getGhostLibraryOverview(ghostId: string): Promise<GhostLib
     state = 'unavailable';
     reason = resolution.drift;
   } else {
-    try {
-      const meta = JSON.parse(
-        await fs.promises.readFile(path.join(root, '.cindy-library', 'meta.json'), 'utf8'),
-      ) as {
-        orphaned?: unknown;
-        ghostId?: unknown;
-      };
-      if (meta?.ghostId !== storagePart) throw new Error('Library owner mismatch');
-      orphaned = meta.orphaned !== undefined;
-      try {
-        const live = librarySlotSingleton?.getLiveUsageSnapshot(storagePart, root);
-        if (live) {
-          ({ usedBytes, fileCount } = live);
+    // 已打开的库经 vault 串行链读取 meta/usage，避免 Windows 上设置页裸读与写盘撞锁；
+    // 未开会话时走冷读并在瞬时锁冲突时安全降级为暂不可用。
+    const liveOverview = await librarySlotSingleton?.readOverviewSnapshot(storagePart, root);
+    if (liveOverview) {
+      if (liveOverview.meta) {
+        if (liveOverview.meta.ghostId !== storagePart) {
+          state = 'unavailable';
+          reason = 'corrupt';
         } else {
-          const usage = await readLibraryUsageSnapshot(root);
-          usedBytes = usage?.bytes ?? 0;
-          fileCount = usage?.files ?? 0;
-          if (usage?.checkpoint === 'dirty') reason = 'usage-checkpoint-dirty';
+          orphaned = liveOverview.meta.orphaned !== undefined;
+          usedBytes = liveOverview.usage?.usedBytes ?? 0;
+          fileCount = liveOverview.usage?.fileCount ?? 0;
+          state = liveOverview.state;
+          reason = liveOverview.reason ?? (liveOverview.usage?.dirty ? 'usage-checkpoint-dirty' : null);
         }
-      } catch {
-        /* 暂无可展示的账本。 */
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || fs.existsSync(root)) {
+      } else {
         state = 'unavailable';
-        reason = 'corrupt';
+        reason = liveOverview.reason ?? 'corrupt';
       }
+    } else {
+      const cold = await readLibraryOverviewCold(root, storagePart);
+      state = cold.state;
+      reason = cold.reason;
+      orphaned = cold.orphaned;
+      usedBytes = cold.usedBytes;
+      fileCount = cold.fileCount;
     }
   }
   let diskFreeBytes: number | null = null;
@@ -11184,7 +11190,7 @@ export function registerGhostIpc(): void {
       }
       const revision = pluginObserveAuthorizationRevision(id);
       return handlePluginObserveRequest(pluginObserveAdapter, payload, () => {
-        if (!isCurrent() || !revision || pluginObserveAuthorizationRevision(id) !== revision)
+        if (isAppSessionBoundaryPending() || !isCurrent() || !revision || pluginObserveAuthorizationRevision(id) !== revision)
           throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
       }, () => hasPluginHostToolGroupApproval(findGhostForInstanceId(id), 'history'));
     }
@@ -11577,7 +11583,7 @@ export function registerGhostIpc(): void {
   // 会话切换上报(订阅槽①;renderer MainLayout 路由 effect 单向 send,无返回):
   // 非法载荷按 null(切去非会话页)处理,去重与资格门都在 noteGhostSessionFocused 之后。
   ipcMain.on('ghosts:session-focused', (event, sessionId: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'ghosts:session-focused')) return;
     const normalizedSessionId =
       typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
         ? sessionId.trim()

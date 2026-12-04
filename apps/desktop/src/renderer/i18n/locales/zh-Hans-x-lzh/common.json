@@ -1760,7 +1760,19 @@
       "deviceSub": "君之他机",
       "full": "满额",
       "notStarted": "尚未启计",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "周满额约估",
+      "monthlyCapacity": "月满额约估",
+      "windowCapacity": "期满额约估",
+      "capacitySub": "余 {{remaining}} · 约 {{tokens}} token",
+      "capacityTokensOnly": "约 {{tokens}} token",
+      "capacityLeftOnly": "余 {{remaining}}",
+      "capacityLocalOnly": "本机参估",
+      "capacityDetail": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%）推算，他机耗用不计入校准。",
+      "capacityDetailCache": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）推算，他机耗用不计入校准。",
+      "capacityWarmingProgress": "已采 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待续用以校准",
+      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",
@@ -1887,7 +1899,13 @@
       "needsInput_other": "{{n}} 件差事待君定夺",
       "unreadCount_other": "{{n}} 件未阅",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案体量",
+      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。"
+    },
+    "plans": {
+      "meta": "余 {{remaining}} · 约 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "余 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -5896,10 +5914,16 @@
     "composer": {
       "title": "书讯",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣讯捷键",
         "hint": "Enter 则遣，Shift+Enter 则换行。",
-        "ariaLabel": "以 {{shortcut}} 遣讯",
-        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。"
+        "hintSmart": "单行 Enter 则遣；多行 {{shortcut}} 则遣，Enter 则换行。",
+        "ariaLabel": "遣讯捷键",
+        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "灵变",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣讯之法",
@@ -11596,7 +11620,9 @@
     "paceTrendFast": "依今均速，偏快（约略之势）",
     "paceTrendNormal": "依今均速，如常（约略之势）",
     "paceTrendSlow": "依今均速，偏慢（约略之势）",
-    "includedLabel": "内含 {{name}}"
+    "includedLabel": "内含 {{name}}",
+    "capacityLine": "尚余 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
+    "capacityLineNoTokens": "尚余 {{remaining}} / 满额 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -17412,6 +17438,9 @@
       "usageLimitAutoContinueTitle": "耗用上限重置之时，若君尚未处置，此差事将自续",
       "usageLimitAutoContinueCancel": "罢",
       "usageLimitAutoContinueCancelTitle": "罢其自续；谬误与再试仍留",
+      "networkRecoveryAutoContinue": "待网络复通后自续",
+      "networkRecoveryRemoteDeviceAutoContinue": "待设备重连后自续",
+      "networkRecoveryAutoContinueTitle": "网络复通之时，若君尚未处置，此差事将自续",
       "usageLimitReached": "模型名籍，耗用已达上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已达上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型名籍，耗用已达上限。请俟上限重置，或易他模型，再试。",
@@ -17535,6 +17564,10 @@
       "later": "暂不续",
       "continueFailed_one": "有 {{count}} 件差事未能续，可开差事再试。",
       "continueFailed_other": "有 {{count}} 件差事未能续，可开差事再试。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自续前番中断之差事 {{count}} 件",
+      "waitingNetworkToast": "查得前番中断之差事 {{count}} 件，将于网络复通后自续"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
@@ -17967,6 +18000,7 @@
         "labelFailed": "重连未成",
         "labelNeutral": "重连",
         "labelUsageReset": "耗用已复，已自续",
+        "labelNetworkRecovered": "网络已复，已自续",
         "detail": {
           "reason": "中断之由",
           "attempt": "此番再试 {{attempt}}/{{total}}",
@@ -18137,6 +18171,18 @@
       "orcaFromWorker": "Worker 之讯",
       "orcaFromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之讯",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所报凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事毕，自动回报",
+        "autoFailed": "Worker 中辍 · 自动回报",
+        "openWorker": "于协同栏观之",
+        "openTask": "启此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 来",
       "deviceSentMobileNamed": "自手机「{{name}}」所遣",
       "deviceSentMobile": "自手机所遣",
@@ -19388,6 +19434,10 @@
         "rename": "案易名",
         "pin": "置顶此案",
         "unpin": "解置顶此案",
+        "hideProject": "隐项目",
+        "hideProjectTitle": "自项目录隐「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。",
+        "hideProjectFailed": "项目未能隐。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未归档之差事凡 {{count}}，仍可于「对话」续办。",
@@ -22547,7 +22597,8 @@
       "complete": "已毕",
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
     "turnsWithMax": "{{used}} / {{max}} 轮",
@@ -22574,6 +22625,7 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
+    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -25220,7 +25272,19 @@
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
     "quotaAverageHint": "周限额 · 诸账号等权均值",
-    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。"
+    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。",
+    "capacity": {
+      "weeklyLabel": "周满额参估",
+      "monthlyLabel": "月满额参估",
+      "readyFull": "{{full}}（尚余 {{remaining}} · 约 {{tokens}} token）",
+      "readyTokens": "{{full}}（约 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚余 {{remaining}}）",
+      "warmingProgress": "采录中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "采录中，续用乃估",
+      "provenance": "据本机 {{samples}} 次限额之变（累 {{delta}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "provenanceCache": "据本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "warmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其参估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此轮已毕，终答如下：",

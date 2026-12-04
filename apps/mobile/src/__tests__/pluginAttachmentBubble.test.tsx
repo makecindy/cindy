@@ -85,7 +85,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 })
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: cardHarness.read, useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
-vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [viewportHarness.expanded, vi.fn()] }));
+vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
@@ -102,6 +102,7 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
@@ -327,6 +328,72 @@ describe('running work group expansion', () => {
     const loaded = render(false);
     expect(loaded).not.toContain('message.workLine');
     expect(loaded).toContain('pnpm test');
+  });
+
+  // P4-2, unit: production normalizer/model/renderer. Before, a running turn listed every
+  // finished group and its narration, and the current group drew a second Working header.
+  // Minimal failing input: finished group -> narration -> running group.
+  it('folds finished phases under one header with a rhythm bar and a headless current group', () => {
+    const messages = [msg('u', 'user', 'Fix the build'),
+      msg('c1', 'tool_use', { toolName: 'Bash', toolUseId: 'c1', input: { command: 'pnpm build' } }, { toolUseId: 'c1' }),
+      msg('r1', 'tool_result', 'Error: exit code 2', { toolUseId: 'c1' }),
+      msg('a1', 'assistant', 'The build fails; checking the config.'),
+      msg('c2', 'tool_use', { toolName: 'Bash', toolUseId: 'c2', input: { command: 'pnpm test' } }, { toolUseId: 'c2' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const toggles = (html: string) => html.split('data-testid="message.workGroupToggle"').length - 1;
+    const folded = renderClient(<MessageRenderer items={items} isSessionStreaming />);
+    expect(toggles(folded)).toBe(1);
+    expect(folded).toContain('message.workFoldTail');
+    expect(folded).toContain('message.workStep.running.live');
+    expect(folded.split('message.workRhythm.error').length - 1).toBe(1);
+    viewportHarness.expanded = true;
+    try {
+      // Opened: both inner groups keep their own headers inside the summary.
+      expect(toggles(renderClient(<MessageRenderer items={items} isSessionStreaming />))).toBe(3);
+    } finally {
+      viewportHarness.expanded = false;
+    }
+  });
+
+  it('opens the current Host details when pressing a preview under a collapsed summary', async () => {
+    const [{ createRoot }, memory] = await Promise.all([
+      import('react-dom/client'),
+      vi.importActual<typeof import('@/session/expandedBlockMemory')>('@/session/expandedBlockMemory'),
+    ]);
+    const setVisible = vi.fn();
+    const [summary] = buildMobileMessageRenderItems([
+      msg('prior', 'thinking', { text: 'Earlier thought' }),
+      msg('phase', 'assistant', 'Moving on'),
+      msg('current', 'thinking', { text: 'Full current thought' }),
+    ], { isSessionStreaming: true });
+    if (summary?.type !== 'work_group' || !summary.openTail) throw new Error('Expected a running work summary');
+    const items = [{ ...summary, children: summary.children.map((child, index) =>
+      child.type === 'work_group' && index === summary.children.length - 1 ? { ...child, deferred: {
+        owner: {}, key: child.key, expanded: false, loading: false, failed: false,
+        lines: [{ kind: 'thinking' as const, key: 'current-preview', text: 'Short Host preview' }],
+        setVisible, toggle: vi.fn(), retry: vi.fn(),
+      } } : child) }];
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const expansion = vi.mocked(useFoldableExpandedState);
+    expansion.mockImplementation(memory.useFoldableExpandedState);
+    try {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      act(() => root.render(<MessageRenderer items={items} isSessionStreaming />));
+      expect(host.querySelectorAll('[data-testid="message.workGroupToggle"]')).toHaveLength(1);
+      expect(setVisible).toHaveBeenLastCalledWith(false, true);
+      const preview = host.querySelector('[data-testid="message.workFoldTail"] [data-testid="message.workLine"]');
+      expect(preview?.textContent).toContain('Short Host preview');
+      act(() => preview!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(setVisible).toHaveBeenLastCalledWith(true, true);
+      expect(host.textContent).toContain('Full current thought');
+      expect(host.querySelector('[data-testid="message.workFoldTail"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      expansion.mockReset();
+      memory.__test_internals.reset();
+    }
   });
 });
 
