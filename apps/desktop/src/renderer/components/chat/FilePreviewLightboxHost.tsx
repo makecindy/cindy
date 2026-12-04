@@ -39,6 +39,11 @@ import {
   editedPathsOfToolCall,
   isSameWorkdirPath,
 } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  findPluginFilePreviewCandidates,
+  tryOpenLocalFileInPluginSidebar,
+} from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
 import { ImageLightbox } from './ImageLightbox';
@@ -112,7 +117,7 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
  * 工作目录都跟着会话走,浮层内容与右侧栏文件浏览器一致。
  */
 export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
-  const { workingDir } = useChatSessionFile();
+  const { workingDir, origin, localConfirmed } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -121,14 +126,53 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   // 新变化,取到的还是旧版本,提示必须留着让用户能再点一次。
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
+  // 预览打开代次:每发起一次新的打开请求、会话归属变更或关闭/卸载预览时 +1,防止先点的文件
+  // 在异步查询插件开关返回后顶掉较新的预览或打开旧文件/远程文件的侧边栏视图。
+  const openGen = useRef(0);
+
+  useEffect(() => {
+    openGen.current += 1;
+  }, [origin, localConfirmed, workingDir]);
+
+  useEffect(() => subscribeDataOwnerGeneration(() => {
+    openGen.current += 1;
+  }), []);
+
+  useEffect(() => () => {
+    openGen.current += 1;
+  }, []);
 
   const open = useCallback((request: FilePreviewRequest) => {
+    const gen = ++openGen.current;
+    if (request.kind === 'document' && origin.kind === 'local' && localConfirmed === true) {
+      const previewReq = {
+        filePath: request.filePath,
+        sessionId: request.sessionId,
+        workingDir,
+        origin,
+        localConfirmed,
+      };
+      if (findPluginFilePreviewCandidates(previewReq).length > 0) {
+        void tryOpenLocalFileInPluginSidebar(previewReq, {
+          isCancelled: () => openGen.current !== gen,
+        }).then((handled) => {
+          if (openGen.current !== gen) return;
+          if (!handled) {
+            setPreview(request);
+            setChanged(false);
+            setRefreshToken(0);
+          }
+        });
+        return;
+      }
+    }
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
-  }, []);
+  }, [localConfirmed, origin, workingDir]);
 
   const close = useCallback(() => {
+    openGen.current += 1;
     setPreview(null);
     setChanged(false);
   }, []);

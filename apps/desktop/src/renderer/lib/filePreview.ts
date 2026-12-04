@@ -1,3 +1,4 @@
+import { tryOpenLocalFileInPluginSidebar } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import type { SessionFileOrigin } from './sessionFileOrigin';
 
 /** Legacy callers share one in-app entry; the viewer dispatches by actual file type.
@@ -9,8 +10,24 @@ export async function shouldOpenTextLightbox(filePath: string): Promise<boolean>
 }
 
 export async function shouldOpenTextLightboxForOrigin(
-  _ctx: { origin: SessionFileOrigin; workingDir: string },
+  ctx: { origin: SessionFileOrigin; workingDir: string; sessionId?: string; localConfirmed?: boolean },
   filePath: string,
+  options?: { skipPluginOpener?: boolean },
 ): Promise<boolean> {
-  return shouldOpenTextLightbox(filePath);
+  if (!(await shouldOpenTextLightbox(filePath))) return false;
+  if (
+    !options?.skipPluginOpener &&
+    ctx.origin.kind === 'local' &&
+    ctx.localConfirmed === true &&
+    (await tryOpenLocalFileInPluginSidebar({
+      filePath,
+      sessionId: ctx.sessionId,
+      workingDir: ctx.workingDir,
+      origin: ctx.origin,
+      localConfirmed: ctx.localConfirmed,
+    }))
+  ) {
+    return false;
+  }
+  return true;
 }

@@ -14,16 +14,19 @@ export async function openPluginUiView(instanceId: string, viewId: string, sessi
   if (view.scope !== 'task') {
     const route = await routeSidebarCommand({ type: 'open-plugin-view', instanceId, resourceViewId: viewId,
       ...(input === undefined ? {} : { resourceInput: input }) });
-    if (route !== 'attached' && route !== 'routed') throw new Error('MCP_APP_HOST_NOT_READY');
+    if (route !== 'attached' && route !== 'routed' && route !== 'queued') throw new Error('MCP_APP_HOST_NOT_READY');
     if (route === 'attached') {
       const tab = addGlobalPluginTab(instanceId, { ghost, resourceViewId: viewId, resourceInput: input });
       if (!tab) throw new Error('MCP_APP_VIEW_LIMIT');
       setActiveGlobalTabId(tab.id);
     }
-    requestRightSidebarVisibility('open');
+    if (route === 'attached' || route === 'routed') {
+      requestRightSidebarVisibility('open');
+    }
     return;
   }
   if (!sessionId) throw new Error('MCP_APP_TASK_REQUIRED');
   const resourceWorkingDir = getApprovedGhostHostUi(ghost)?.capabilities?.includes('context') ? workingDir : undefined;
-  await openPluginTaskTab(sessionId, instanceId, { resourceViewId: viewId, resourceInput: input, resourceWorkingDir });
+  const opened = await openPluginTaskTab(sessionId, instanceId, { resourceViewId: viewId, resourceInput: input, resourceWorkingDir });
+  if (!opened) throw new Error('MCP_APP_HOST_NOT_READY');
 }

@@ -11,7 +11,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
-import { GHOST_FILE_OPEN_TIMEOUT_MS, GhostFileOpenerSlot, type GhostFileOpenerDeps } from '../fileOpenerSlot';
+import {
+  GHOST_FILE_OPEN_TIMEOUT_MS,
+  GhostFileOpenerSlot,
+  resolvePluginSidebarFilePreview,
+  type GhostFileOpenerDeps,
+  type PluginSidebarFilePreviewDeps,
+} from '../fileOpenerSlot';
 
 const FILE = 'C:\\work\\季度报告.docx';
 
@@ -132,5 +138,92 @@ describe('GhostFileOpenerSlot', () => {
 
     const offline = setup([plugin('office')], { send: () => false });
     await expect(offline.slot.open(FILE, () => true)).resolves.toEqual({ handled: false, reason: 'unavailable' });
+  });
+});
+
+describe('resolvePluginSidebarFilePreview', () => {
+  function sidebarPlugin(id: string, opts: {
+    extensions?: string[];
+    view?: string;
+    scope?: 'global' | 'task';
+    revision?: string;
+  } = {}): InstalledGhost {
+    const viewId = opts.view ?? 'studio';
+    return {
+      enabled: true,
+      approval: { state: 'approved', revision: opts.revision ?? 'rev-1' },
+      approvedFileOpenerExtensions: opts.extensions ?? ['.docx'],
+      manifest: {
+        id,
+        name: `Plugin ${id}`,
+        node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
+        fileOpener: { extensions: opts.extensions ?? ['.docx'], view: viewId },
+        mcpApps: {
+          ui: { resources: [{ uri: `ui://${id}/v1`, file: 'ui/index.html' }], tools: {} },
+          host: {
+            views: [{ id: viewId, title: 'Studio', resourceUri: `ui://${id}/v1`, scope: opts.scope ?? 'task' }],
+          },
+        },
+      },
+    } as unknown as InstalledGhost;
+  }
+
+  function makeDeps(
+    ghosts: InstalledGhost[],
+    overrides: Partial<PluginSidebarFilePreviewDeps> = {},
+  ): PluginSidebarFilePreviewDeps {
+    return {
+      listGhosts: () => ghosts,
+      instanceId: (ghost) => ghost.manifest.id,
+      isEnabledByUser: () => true,
+      ownerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 3 }),
+      isRequestCurrent: () => true,
+      resolveTarget: (p) => p,
+      isPathAllowed: () => true,
+      resolveLocalOriginal: async (_input, target) => target,
+      ...overrides,
+    };
+  }
+
+  it('returns the Main-resolved realpath and approval-bound candidates for allowed local originals', async () => {
+    const result = await resolvePluginSidebarFilePreview(
+      '/repo/link.docx',
+      true,
+      makeDeps([sidebarPlugin('office', { revision: 'rev-7' })], {
+        resolveLocalOriginal: async () => '/real/repo/report.docx',
+      }),
+    );
+    expect(result).toEqual({
+      filePath: '/real/repo/report.docx',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+      candidates: [
+        { instanceId: 'office', viewId: 'studio', scope: 'task', approvalToken: 'approved:rev-7' },
+      ],
+    });
+  });
+
+  it('rejects blocked paths, cache copies, symlink extension mismatches, and stale owner sessions', async () => {
+    const ghosts = [sidebarPlugin('office')];
+    expect(
+      await resolvePluginSidebarFilePreview('/etc/passwd.docx', true, makeDeps(ghosts, { isPathAllowed: () => false })),
+    ).toBeNull();
+    expect(
+      await resolvePluginSidebarFilePreview('/cache/remote.docx', true, makeDeps(ghosts, { resolveLocalOriginal: async () => null })),
+    ).toBeNull();
+    // Symlink named .docx resolving to .txt must be matched against the realpath, not the link name.
+    expect(
+      await resolvePluginSidebarFilePreview('/repo/link.docx', true, makeDeps(ghosts, { resolveLocalOriginal: async () => '/repo/secret.txt' })),
+    ).toBeNull();
+
+    let current = true;
+    expect(
+      await resolvePluginSidebarFilePreview('/repo/report.docx', true, makeDeps(ghosts, {
+        isRequestCurrent: () => current,
+        resolveLocalOriginal: async (_i, target) => {
+          current = false;
+          return target;
+        },
+      })),
+    ).toBeNull();
   });
 });

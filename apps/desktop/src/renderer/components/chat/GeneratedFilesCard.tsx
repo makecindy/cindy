@@ -273,7 +273,7 @@ function GeneratedFileChip({
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
       ? async () => {
-          if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path))) return;
+          if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path, { skipPluginOpener: true }))) return;
           setTextLightboxOpen(true);
         }
       : undefined,
