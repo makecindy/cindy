@@ -231,6 +231,26 @@ export function desktopVideoIceIsFresh(config: DesktopVideoIceConfig): boolean {
   return config.kind === "stun" || config.expiresAt > Date.now() + 120_000;
 }
 
+function hasStunUrl(iceServers: DesktopIceServer[]): boolean {
+  return iceServers.some((server) =>
+    server.urls.some((url) => url.startsWith("stun:")),
+  );
+}
+
+/**
+ * Relaxing `relay` -> `all` allows direct fallback after TURN failed; if the
+ * selected TURN-only list supplies no `stun:` endpoint, append the fallback
+ * STUN list so NATed peers can gather server-reflexive candidates while
+ * keeping server-supplied STUN lists free of public STUN.
+ */
+function iceServersForRoute(
+  iceServers: DesktopIceServer[],
+  route?: DesktopIceRouteOverride,
+): DesktopIceServer[] {
+  if (route !== "all" || hasStunUrl(iceServers)) return iceServers;
+  return [...iceServers, ...desktopStunServers()];
+}
+
 /** A named offer can only use the matching local group. Never reinterpret a
  * flat or invalid response as permission to use a different region's TURN. */
 export function selectDesktopAnswerIce(
@@ -255,7 +275,7 @@ export function selectDesktopAnswerIce(
       if (group)
         return {
           kind: "grouped",
-          iceServers: group.iceServers,
+          iceServers: iceServersForRoute(group.iceServers, route),
           iceTransportPolicy: (
             route === "relay"
               ? "relay"
@@ -272,7 +292,7 @@ export function selectDesktopAnswerIce(
     ) {
       return {
         kind: "flat",
-        iceServers: config.iceServers,
+        iceServers: iceServersForRoute(config.iceServers, route),
         iceTransportPolicy: (
           route === "relay"
             ? "relay"

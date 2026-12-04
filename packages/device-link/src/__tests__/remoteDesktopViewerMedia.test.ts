@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { resolveDesktopVideoIceConfig } from "../remoteDesktopIceConfig";
+import {
+  desktopStunServers,
+  resolveDesktopVideoIceConfig,
+} from "../remoteDesktopIceConfig";
 import { RemoteDesktopViewerMedia } from "../remoteDesktopViewerMedia";
 import type { DesktopViewerRequest } from "../remoteDesktopViewerSession";
 
@@ -391,14 +394,14 @@ it("enforces server relay policy in auto mode and falls back to all after relay 
   });
   await media.handle({ type: "offer", epoch: "lease", attemptId: "a2", sdp: "offer" });
 
-  // 3) Backup relay-only fails -> retires and relaxes auto mode to 'all' with offer.iceRoute='all'.
+  // 3) Backup relay-only fails -> retires and relaxes auto mode to 'all' with fallback STUN and offer.iceRoute='all'.
   media.fallback({ attemptId: "a2", reason: "transport" });
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a3" });
   expect(send).toHaveBeenLastCalledWith({
     type: "iceConfig",
     epoch: "lease",
     attemptId: "a3",
-    iceServers: nodes.slice(2),
+    iceServers: [...nodes.slice(2), ...desktopStunServers()],
   });
   await media.handle({ type: "offer", epoch: "lease", attemptId: "a3", sdp: "offer" });
   expect(transport).toHaveBeenLastCalledWith(

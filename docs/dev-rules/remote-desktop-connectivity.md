@@ -29,7 +29,8 @@ to `auto`) in Display settings.
 
 Missing endpoint, empty configuration, invalid response and an eight-second timeout
 fall back to the old public STUN list. With a valid self-hosted list, public STUN
-is not added. ICE probes all nodes in a valid flat list or in the single selected
+is not added (except when relaxing a failed TURN-only `relay` attempt to `'all'`
+and that selection provides no `stun:` endpoint). ICE probes all nodes in a valid flat list or in the single selected
 region group. The order of URLs within a group does not guarantee priority. A failed
 first region can move to the backup only after both peers have closed the old
 media connection. Candidate statistics distinguish direct, relay and JPEG paths,

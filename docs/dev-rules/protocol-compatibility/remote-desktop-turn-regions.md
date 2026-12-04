@@ -6,7 +6,7 @@
 
 - Desktop 和 Mobile 的视频观看端、Desktop 被控端各自通过已有认证请求 `GET /api/device-link/ice-servers?peerDeviceId=…`。观看端使用已连接目标的设备 ID；被控端只使用通过授权和租约校验的对端身份。两端编码查询参数。CIS 登录浏览器的会话标识不是设备 ID，保留原查询。文件传输不传该参数，继续使用原平坦解析器。
 - 服务端可在 `{ iceServers, expiresAt }` 上追加 `iceServerGroups: [{ region, indexes, iceTransportPolicy? }]` 及顶层可选 `iceTransportPolicy: 'all' | 'relay'`。索引从 0 开始；一至两组共同覆盖返回清单中的全部节点，上限四节点。组名长 1–32 字符，以小写字母或数字开头，后续可含连字符。畸形或重叠的分组不能解释成平坦清单；非法 `iceTransportPolicy` 或空配置配 `'relay'` 一律按无效退回公共 STUN。两端各自校验 URL 和有效期，只给一个媒体 peer 一组凭证；缺省策略仍为 `'all'`（保留 STUN 与 TURN），跨境加速组可下发 `'relay'` 由客户端透传 `RTCPeerConnection.iceTransportPolicy`。
-- 新被控端以 `iceRegion: true`、现有 `trickleIce: true` 声明支持地区协商，并以 `iceTransportPolicy: true` 声明支持观看端覆盖线路意图。观看端可在已有的 `offer` 上带 `iceRegion: string`（绑定 `lease` 和 `attemptId`）和可选 `iceRoute: 'all' | 'direct' | 'relay'`。被控端按名称从本地 API 回应选组，不信任对端声明的索引、任意节点或设备 ID：`iceRoute: 'direct'` 跳过 TURN 仅用公共 STUN，`iceRoute: 'relay'` 在本地选中有效 TURN 时强制 `'relay'`，`iceRoute: 'all'` 放宽回 `'all'`；缺省时沿用本地组策略。若地区不在本地有效响应中，走直接连接和原公共 STUN；不试其他地区，也不把未标记的 TURN 清单当成该地区。信令新增的路由信息只有地区名与固定枚举；SDP 和候选仍走原路径。URL、短期密码、IP 与 SDP 不进入新诊断。
+- 新被控端以 `iceRegion: true`、现有 `trickleIce: true` 声明支持地区协商，并以 `iceTransportPolicy: true` 声明支持观看端覆盖线路意图。观看端可在已有的 `offer` 上带 `iceRegion: string`（绑定 `lease` 和 `attemptId`）和可选 `iceRoute: 'all' | 'direct' | 'relay'`。被控端按名称从本地 API 回应选组，不信任对端声明的索引、任意节点或设备 ID：`iceRoute: 'direct'` 跳过 TURN 仅用公共 STUN，`iceRoute: 'relay'` 在本地选中有效 TURN 时强制 `'relay'`，`iceRoute: 'all'` 放宽回 `'all'`（当选中清单仅含 TURN URL、未自带 `stun:` 时补上公共 STUN 以便直连兜底，自带 `stun:` 时不混入公共 STUN）；缺省时沿用本地组策略。若地区不在本地有效响应中，走直接连接和原公共 STUN；不试其他地区，也不把未标记的 TURN 清单当成该地区。信令新增的路由信息只有地区名与固定枚举；SDP 和候选仍走原路径。URL、短期密码、IP 与 SDP 不进入新诊断。
 
 ## 恢复与兼容性
 

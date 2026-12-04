@@ -833,6 +833,32 @@ it('forwards iceTransportPolicy to capture host and skips ICE API on explicit di
   expect(directCommand.iceServers.every((server: { credential?: string }) => !server.credential)).toBe(true);
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), directCommand.id, 'answer');
   await directPending;
+
+  // Relaxing a TURN-only relay group to 'all' supplies fallback STUN alongside the selected group.
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relaxedPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relaxed',
+    { peerDeviceId: 'phone', region: 'sg-accel', route: 'all' },
+  );
+  const relaxedOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relaxedCommand = relaxedOwner.send.mock.lastCall[1];
+  expect(relaxedCommand.iceTransportPolicy).toBeUndefined();
+  expect(relaxedCommand.iceServers).toEqual([iceServers[0], ...directCommand.iceServers]);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relaxedCommand.id, 'answer');
+  await relaxedPending;
 });
 
 it('revocation while fetching ICE config prevents a late credential from starting capture', async () => {

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  desktopStunServers,
   parseDesktopIceConfig,
   resolveDesktopIceServers,
   resolveDesktopVideoIceConfig,
@@ -138,13 +139,23 @@ it("applies server iceTransportPolicy and explicit route overrides safely", asyn
     iceTransportPolicy: "all",
     hasTurn: true,
   });
-  expect(selectDesktopAnswerIce(grouped, "sg-accel", "all")).toMatchObject({
+  // Relaxing 'all' preserves a group's own STUN without mixing public STUN,
+  // but appends fallback STUN when the selected group/flat list is TURN-only.
+  expect(selectDesktopAnswerIce(grouped, "sg-accel", "all")).toEqual({
     kind: "grouped",
+    iceServers: [servers[0]],
     iceTransportPolicy: "all",
     hasTurn: true,
   });
-  expect(selectDesktopAnswerIce(grouped, "hk-backup", "relay")).toMatchObject({
+  expect(selectDesktopAnswerIce(grouped, "hk-backup", "all")).toEqual({
     kind: "grouped",
+    iceServers: [servers[1], ...desktopStunServers()],
+    iceTransportPolicy: "all",
+    hasTurn: true,
+  });
+  expect(selectDesktopAnswerIce(grouped, "hk-backup", "relay")).toEqual({
+    kind: "grouped",
+    iceServers: [servers[1]],
     iceTransportPolicy: "relay",
     hasTurn: true,
   });
@@ -163,9 +174,34 @@ it("applies server iceTransportPolicy and explicit route overrides safely", asyn
     ...config(),
     iceTransportPolicy: "relay",
   }));
-  expect(selectDesktopAnswerIce(flatRelay)).toMatchObject({
+  expect(selectDesktopAnswerIce(flatRelay)).toEqual({
     kind: "flat",
+    iceServers: servers,
     iceTransportPolicy: "relay",
+    hasTurn: true,
+  });
+  expect(selectDesktopAnswerIce(flatRelay, undefined, "all")).toEqual({
+    kind: "flat",
+    iceServers: servers,
+    iceTransportPolicy: "all",
+    hasTurn: true,
+  });
+
+  const flatTurnOnly = await resolveDesktopVideoIceConfig(async () => ({
+    iceServers: [servers[1]],
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceTransportPolicy: "relay",
+  }));
+  expect(selectDesktopAnswerIce(flatTurnOnly)).toEqual({
+    kind: "flat",
+    iceServers: [servers[1]],
+    iceTransportPolicy: "relay",
+    hasTurn: true,
+  });
+  expect(selectDesktopAnswerIce(flatTurnOnly, undefined, "all")).toEqual({
+    kind: "flat",
+    iceServers: [servers[1], ...desktopStunServers()],
+    iceTransportPolicy: "all",
     hasTurn: true,
   });
 
