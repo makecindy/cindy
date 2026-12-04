@@ -9,7 +9,8 @@ import { TaskMigrationStatus } from './TaskMigrationStatus';
  * ---------------------------------------------------------------------------
  * Codex 风格布局后，右侧内容区顶栏（ContentHeader Shell）中部由路由视图注入。
  * 本组件即 cc-agent 会话视图注入的内容：
- *   - Pin 指示 + 会话标题（截断显示，双击进入行内重命名 —— 与 SessionItem 同交互）
+ *   - 会话标题（截断显示，双击进入行内重命名 —— 与 SessionItem 同交互）；置顶只体现在侧栏排序，
+ *     标题栏不再画 Pin 指示
  *   - ··· 菜单：与 SessionItem 右键菜单同一套条目、变体与分组顺序（标准 /
  *     Draft / Archived 三分支），含「移动到项目」子菜单与「导出会话…」入口
  *
@@ -27,7 +28,7 @@ import { TaskMigrationStatus } from './TaskMigrationStatus';
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Ellipsis, MessagesSquare, Pin } from 'lucide-react';
+import { ArrowLeft, Ellipsis, MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -81,6 +82,8 @@ import { SessionRenameInput } from './SessionRenameInput';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { ScheduleBindingBadge } from './sidebar/ScheduleBindingBadge';
+import { isAutomationGeneratedSession } from './lib/scheduledSessionGrouping';
+import { AutomationSessionButton } from './sidebar/AutomationSessionButton';
 import { RemoteProjectIcon } from './sidebar/RemoteProjectIcon';
 import { MENU_ITEM_CLASS } from './sidebar/menuStyles';
 import { SessionProjectMoveSubmenu } from './sidebar/SessionProjectMoveSubmenu';
@@ -107,9 +110,7 @@ import {
   useSessionSnooze,
 } from './sidebar/SessionSnoozeAction';
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
-import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
 import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
-import { sessionRowKey } from './sidebar/sessionRowKey';
 
 const log = createLogger('SessionContentHeader');
 
@@ -497,58 +498,53 @@ export function SessionContentHeader({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const rowKey = sessionRowKey(session);
-    const attempt = taskListMode === 'inbox' ? markInboxDisposition(rowKey) : null;
-    let succeeded = false;
-    try {
-      const attached = window.electronAPI.binding
-        .resolveSession(session.id)
-        .then((binding) => binding.attached)
-        .catch(() => false);
-      const blockedByAttachment = async () => {
-        if (!(await attached)) return false;
-        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-        return true;
-      };
-      if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
-        if (await blockedByAttachment()) return;
-        const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
-        succeeded = Boolean(read);
-        if (read) {
-          toast.info(t('shortcuts.toast.taskMarkedDone'));
-        }
-        return;
+    const attached = window.electronAPI.binding
+      .resolveSession(session.id)
+      .then((binding) => binding.attached)
+      .catch(() => false);
+    const blockedByAttachment = async () => {
+      if (!(await attached)) return false;
+      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+      return true;
+    };
+    if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
+      if (await blockedByAttachment()) return;
+      const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
+      if (read) {
+        toast.info(t('shortcuts.toast.taskMarkedDone'));
       }
-      const archived = await runSessionAction(session.id, 'archive', {
-        activeSessionId: session.id,
-        prepareArchive: async (isCurrent) => {
-          if (await blockedByAttachment()) return false;
-          // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
-          const boundSchedules = action === 'complete'
-            ? []
-            : (await loadActiveBoundSchedules([
-              { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
-            ])).get(session.id) ?? [];
-          // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
-          // 一起等,dirty 先返回 clean、接管查询还在飞的那段时间就是 clean 结论的失效窗口。
-          // 改成接管结算之后再 resolve —— clean 一律重查(见 worktreeRemovalWarning),
-          // 拿到的是此刻的结论;菜单打开时的 prefetch 仍然热了 git cache。
-          // 远程列表已经乐观换桶；预检与确认期间保留当前详情，取消时恢复行。
-          const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
-          if (!isCurrent()) return false;
-          // 归档不弹确认框 —— 可逆操作(菜单里就有「恢复」),与 sidebar 同口径。
-          // 免确认的判据是「**确认**干净」:worktree 脏、或预检失败拿不到结论('unknown')
-          // 都要确认 —— 归档会顺带回收 worktree,不能静默带走改动(greptile review)。
-          // 'unknown' 只弹普通归档确认,不摆 dirty 警告文案(那会谎称有未提交改动)。
-          return preflight === 'clean' && boundSchedules.length === 0
-            ? true
-            : confirmTaskArchive(preflight, boundSchedules);
-        },
-      });
-      succeeded = Boolean(archived);
-    } finally {
-      if (attempt) settleInboxDisposition(rowKey, attempt, succeeded);
+      return;
     }
+    await runSessionAction(session.id, 'archive', {
+      activeSessionId: session.id,
+      prepareArchive: async (isCurrent) => {
+        // 接管拦截与自动化绑定查询互不依赖，并行重叠等待，并保持 worktree 预检严格在最后。
+        const boundSchedulesPromise = action === 'complete'
+          ? Promise.resolve([])
+          : loadActiveBoundSchedules([
+              { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
+            ]).then((map) => map.get(session.id) ?? []);
+        const [isAttached, boundSchedules] = await Promise.all([
+          blockedByAttachment(),
+          boundSchedulesPromise,
+        ]);
+        if (isAttached) return false;
+        // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
+        // 一起等,dirty 先返回 clean、接管查询还在飞的那段时间就是 clean 结论的失效窗口。
+        // 改成接管结算之后再 resolve —— clean 一律重查(见 worktreeRemovalWarning),
+        // 拿到的是此刻的结论;菜单打开时的 prefetch 仍然热了 git cache。
+        // 远程列表已经乐观换桶；预检与确认期间保留当前详情，取消时恢复行。
+        const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
+        if (!isCurrent()) return false;
+        // 归档不弹确认框 —— 可逆操作(菜单里就有「恢复」),与 sidebar 同口径。
+        // 免确认的判据是「**确认**干净」:worktree 脏、或预检失败拿不到结论('unknown')
+        // 都要确认 —— 归档会顺带回收 worktree,不能静默带走改动(greptile review)。
+        // 'unknown' 只弹普通归档确认,不摆 dirty 警告文案(那会谎称有未提交改动)。
+        return preflight === 'clean' && boundSchedules.length === 0
+          ? true
+          : confirmTaskArchive(preflight, boundSchedules);
+      },
+    });
   }, [
     canQueueOfflineArchive,
     confirmTaskArchive,
@@ -560,7 +556,6 @@ export function SessionContentHeader({
     session,
     showRemoteWriteBlockedToast,
     t,
-    taskListMode,
   ]);
 
   const handleUnarchive = useCallback(async () => {
@@ -742,23 +737,28 @@ export function SessionContentHeader({
           </Button>
         </Tip>
       )}
-      {isPinned && (
-        <Pin
-          size={13}
-          className="mr-1 shrink-0 text-[var(--cmd-palette-item-meta)]"
-          aria-label={t('ccAgent.sidebar.sessionMenu.pin')}
-        />
-      )}
-      {boundSchedules.length > 0 && (
-        <span style={WINDOW_NO_DRAG_STYLE}>
+      {/* 自动化标识与侧栏任务行同一套组件与点击行为：已绑定自动化 → 绑定徽章（本机定位自动化页，
+          远程打开那台电脑的「设备设置 · 自动化」）；自动化生成的任务 → 查看自动化按钮。 */}
+      {boundSchedules.length > 0 ? (
+        <span className="mr-1 inline-flex" style={WINDOW_NO_DRAG_STYLE}>
           <ScheduleBindingBadge
             schedules={boundSchedules}
             deviceLinkDeviceId={session.deviceLinkDeviceId}
             size={13}
-            className="mr-1 size-4"
+            className="size-4"
           />
         </span>
-      )}
+      ) : isAutomationGeneratedSession(session) ? (
+        <span className="mr-1 inline-flex size-4 items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
+          <AutomationSessionButton
+            sessionId={session.id}
+            deviceLinkDeviceId={session.deviceLinkDeviceId}
+            size={13}
+            activeForeground={false}
+            centered
+          />
+        </span>
+      ) : null}
       {!isEditing && (session.deviceLinkDeviceId ? (
         <SessionDeviceIndicator
           key={session.deviceLinkDeviceId}

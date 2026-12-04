@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 
@@ -44,7 +44,7 @@ export interface ProviderShareOverview {
 }
 
 export function useProviderShareOverview(active: boolean, onlyDeviceId?: string): ProviderShareOverview {
-  const { invoke, readDeviceList } = useDeviceLink();
+  const { invoke, readDeviceList } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const revokedRef = useRef(revoked);
   revokedRef.current = revoked;

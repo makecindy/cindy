@@ -10,6 +10,8 @@ const state = vi.hoisted(() => ({
   bridge: vi.fn(),
   builtIns: vi.fn(),
   links: vi.fn(),
+  codexLinks: vi.fn(),
+  managedSkills: [] as Array<{ claudeCommandName: string; path?: string }>,
   fingerprint: 'fp-1',
   projectionHome: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
@@ -23,6 +25,14 @@ vi.mock('../../appSessionState.js', async (original) => ({
   isAppSessionBoundaryPending: () => state.boundary,
 }));
 vi.mock('../codex-global-plugins.js', () => ({ prepareCodexGlobalPluginsBridge: state.bridge }));
+vi.mock('../codex-global-skills.js', async (original) => ({
+  ...await original<typeof import('../codex-global-skills.js')>(),
+  prepareCodexGlobalSkillsLinks: state.codexLinks,
+}));
+vi.mock('../managed-skills.js', () => ({
+  cindyManagedSkillRoots: async () => [],
+  listCindyManagedSkills: async () => state.managedSkills,
+}));
 vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
@@ -62,6 +72,8 @@ beforeEach(() => {
   state.bridge.mockReset().mockResolvedValue({ warnings: [], routingFailures: [] });
   state.builtIns.mockReset().mockResolvedValue({ descriptors: [], projectionSafe: false, warnings: [], persistentWarnings: [] });
   state.links.mockReset();
+  state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
+  state.managedSkills = [];
   state.fingerprint = 'fp-1';
   state.logs = [];
 });
@@ -143,6 +155,43 @@ describe('asset preparation boundaries', () => {
     await expect(adapter.ensureGlobalCodexAssets()).rejects.toThrow('unreadable');
   });
 
+  // Startup perf regression: Codex skills/rules prep and plugins bridge touch disjoint paths
+  // and must start concurrently while keeping skill-catalog failures higher priority. Unit tier.
+  it('runs Codex skills and plugins preparation concurrently and prioritizes skill failures', async () => {
+    let releaseSkills!: () => void;
+    let releasePlugins!: () => void;
+    let skillsStarted = false;
+    let pluginsStartedWhileSkillsPending = false;
+    const skills = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        skillsStarted = true;
+        releaseSkills = () => resolve(true);
+      }),
+    );
+    state.bridge.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        pluginsStartedWhileSkillsPending = skillsStarted;
+        releasePlugins = () => resolve({ warnings: [], routingFailures: [] });
+      }),
+    );
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      pendingAssetsPrep: new PreparationCache(0),
+      runEnsureGlobalCodexSkills: skills,
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: 'unused-test-home' });
+
+    const pending = adapter.ensureGlobalCodexAssets();
+    await Promise.resolve();
+    expect(pluginsStartedWhileSkillsPending).toBe(true);
+    releasePlugins();
+    releaseSkills();
+    await pending;
+
+    skills.mockRejectedValueOnce(new Error('catalog-failed'));
+    state.bridge.mockResolvedValueOnce({ warnings: [], routingFailures: ['revoked'] });
+    await expect(adapter.ensureGlobalCodexAssets()).rejects.toThrow('catalog-failed');
+  });
+
   it('does not reuse a completion across owner generations or an in-progress boundary', async () => {
     // The preparation moved into sharedGlobalSkillsPreparationCore.ts (shared with the Host); count
     // its runs through the shared-link step it always reaches, on the real adapter entry.
@@ -220,5 +269,35 @@ describe('asset preparation boundaries', () => {
     await adapter.ensureSharedGlobalSkills();
     expect(state.builtIns).toHaveBeenCalledTimes(2);
     expect(reported()).toHaveLength(1);
+  });
+
+  // Unit regression (maker:list-agent-skills Codex global-assets perf): palette listing
+  // caches Codex global skill-link projection while roots and managed skills are unchanged,
+  // and immediately re-projects when a managed skill or owner generation changes.
+  it('caches Codex listing skill projection across unchanged reads and invalidates on managed skill or owner change', async () => {
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' }];
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      listingSkillsPrep: new PreparationCache(60_000),
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: 'unused-codex-listing-home' });
+
+    await adapter.ensureGlobalCodexSkillsForListing();
+    await adapter.ensureGlobalCodexSkillsForListing();
+    expect(state.codexLinks).toHaveBeenCalledTimes(1);
+    expect(state.bridge).not.toHaveBeenCalled();
+
+    // New managed skill -> immediate cache invalidation.
+    state.managedSkills = [
+      { claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' },
+      { claudeCommandName: 'cindy-plugin-a:demo', path: '/skills/demo/SKILL.md' },
+    ];
+    await adapter.ensureGlobalCodexSkillsForListing();
+    expect(state.codexLinks).toHaveBeenCalledTimes(2);
+
+    // Owner generation change -> immediate cache invalidation.
+    state.owner.generation += 1;
+    await adapter.ensureGlobalCodexSkillsForListing();
+    expect(state.codexLinks).toHaveBeenCalledTimes(3);
   });
 });

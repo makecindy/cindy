@@ -119,7 +119,8 @@ const getCurrentDbClientSnapshot = vi.fn(() => ({
   userId: 'local-v1',
   clientEpoch: 1,
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot }));
+const getDbClient = vi.fn();
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot, getDbClient }));
 
 const readSkillRawFile = vi.fn();
 const readSkillContent = vi.fn();
@@ -1305,6 +1306,30 @@ describe('registerSkillhubIpc usage handlers', () => {
       workingDir: '/project',
       forceReload: true,
     });
+  });
+
+  it.runIf(process.platform === 'win32')('scans a registered junction through its active cwd and rejects an unrelated directory', async () => {
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'registered-'));
+    const cwd = path.join(root, 'active');
+    const registered = path.join(root, 'junction');
+    const other = path.join(root, 'other');
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(other);
+    fs.symlinkSync(cwd, registered, 'junction');
+    const rows = [{ projectDir: registered, workingDir: cwd }, { projectDir: other, workingDir: cwd }];
+    getDbClient.mockReturnValue({ drizzle: { select: () => ({ from: () => ({ where: async () => rows }) }) } });
+    const { listAllowedSkillhubProjectRoots } = await import('../allowedProjectRoots');
+    getAllowedProjectRoots.mockImplementation(listAllowedSkillhubProjectRoots);
+    scanAllSkills.mockResolvedValue({ skills: [], sources: [] });
+    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    const scan = (roots: string[]) => handlers.get('skillhub:scan')!(event, {
+      projects: roots.map((projectRoot) => ({ projectRoot, hash: 'project' })),
+    });
+    await expect(scan([registered, cwd])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([registered])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([other])).resolves.toMatchObject({ success: false });
   });
 
   async function scanLocalFixture() {

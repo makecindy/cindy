@@ -21,6 +21,7 @@ import {
  *     不是偏好记忆;静默还原会让旧目录无感知地带进新会话)
  */
 
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -30,7 +31,7 @@ import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
-import type { BotModelRoute } from '../../shared/botModelChain';
+import type { ModelRoute } from '@cindy/maker-shared/model-route';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { isSelectableVendor } from '@/lib/agentVendors';
@@ -520,8 +521,10 @@ function sanitize(raw: unknown): NewMakerDraft {
   const workerConfig: CollabWorkerConfig | undefined = (() => {
     const wc = collabRaw?.workerConfig;
     if (!wc || typeof wc !== 'object') return undefined;
-    // 按另一台电脑(远程供应商)目录选的配置不跨重启保留，见 CollabWorkerConfig.agentDeviceId。
-    if (typeof wc.agentDeviceId === 'string') return undefined;
+    // 按另一台电脑(远程供应商或跨机执行设备)目录选的配置不跨重启保留，见 CollabWorkerConfig.agentDeviceId。
+    if (typeof wc.agentDeviceId === 'string' || (collabWorker === 'acp' && typeof wc.executionDeviceId === 'string' && wc.executionDeviceId)) {
+      return undefined;
+    }
     const modelGroup = sanitizeModelGroupSelection({ type: 'route', id: wc.modelGroup })?.id;
     // 恢复后不会连接原来的被控端，也不会恢复 Worker 的执行设备。
     if (modelGroup && (r.deviceLinkDeviceId || wc.executionDeviceId)) return undefined;
@@ -541,6 +544,8 @@ function sanitize(raw: unknown): NewMakerDraft {
         typeof wc.providerId === 'string' && wc.providerId.trim()
           ? wc.providerId.trim()
           : undefined,
+      // 持久化保留显式本机位置；能通过上文过滤的本机 ACP 草稿同样钉在本机，避免重启后继承远端 Lead 位置。
+      ...(wc.agentDeviceId === null || collabWorker === 'acp' ? { agentDeviceId: null } : {}),
       ...(wc.followsWorkerPermissionDefault === true
         ? { followsWorkerPermissionDefault: true as const }
         : { workerPermissionMode: wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' as const : 'auto' as const }),
@@ -1273,6 +1278,20 @@ export function setDraftPermissionMode(mode: PermissionMode): void {
   emit();
 }
 
+/**
+ * 省略 agentDeviceId 且非独立运行设备的旧宿主 ACP 协同依赖主进程继承宿主位置；
+ * 一旦 Lead 实际运行或路由到另一台电脑/分享，该配置不再成立（独立运行设备不继承 Lead 位置）。
+ */
+export function isOmittedHostAcpCollabIncompatibleWithLead(
+  collab: CollabDraft,
+  leadAgentDeviceId: string | null | undefined,
+): boolean {
+  return collab.worker === 'acp'
+    && !collab.workerConfig?.executionDeviceId
+    && collab.workerConfig?.agentDeviceId === undefined
+    && leadAgentDeviceId != null;
+}
+
 export function patchDraft(patch: Partial<NewMakerDraft>): void {
   rebaseStoredDefaultTuplePreference();
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
@@ -1353,7 +1372,13 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   // 工作区 picker、所选设备失效后的自动回落),挂在这里全部自动覆盖,新增第五条也不用
   // 再对齐一格(与 NewMakerDraftRoute.applyDraftTarget 的「按什么变了而不是走了哪条
   // 路径」同一思路)。
-  if (next.collab.worker === 'acp' && (next.remoteHostId || next.deviceLinkDeviceId)) {
+  if (
+    next.collab.worker === 'acp'
+    && (next.remoteHostId
+      || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
+      || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
+      || isOmittedHostAcpCollabIncompatibleWithLead(next.collab, next.agentDeviceId))
+  ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
     next.collab = { ...next.collab, workerConfig: undefined };
@@ -1417,16 +1442,20 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
 }
 
 /** The owner-fenced Main mirror must not advertise an invalidated default as a route. */
-export function appDefaultModelRouteForDraft(draft: NewMakerDraft): BotModelRoute | undefined {
+export function appDefaultModelRouteForDraft(draft: NewMakerDraft): ModelRoute | undefined {
   const prefs = draft.lastByVendor[draft.vendor];
-  if (prefs.modelSelectionPending) return undefined;
+  const remote = draft.remoteModelChoice;
+  if (!remote && prefs.modelSelectionPending) return undefined;
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
+  const vendor = remote?.vendor ?? draft.vendor;
   return {
-    ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-    harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-    providerId: prefs.providerId ?? null,
-    model: prefs.model,
-    effort: prefs.effort ?? '',
-    fastMode: draft.fastModeByModel[prefs.model] ?? false,
+    ...(remote ? { agentDeviceId: remote.deviceId } : {}),
+    harness: vendor === 'cc' || vendor === 'orca' ? 'claude' : vendor,
+    providerId: remote?.providerId ?? prefs.providerId ?? null,
+    model: remote?.model ?? prefs.model,
+    effort: remote?.effort ?? prefs.effort ?? '',
+    fastMode: remote?.fastMode ?? draft.fastModeByModel[prefs.model] ?? false,
+    ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
   };
 }
 
@@ -1478,29 +1507,36 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     || Date.now() > selection.expiresAt) return false;
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
-  const prefs = base.lastByVendor[base.vendor];
-  const current: BotModelRoute | null = prefs.model && !prefs.modelSelectionPending ? {
-    harness: base.vendor === 'cc' || base.vendor === 'orca' ? 'claude' : base.vendor,
-    model: prefs.model, providerId: prefs.providerId ?? null, effort: prefs.effort ?? '',
-    fastMode: (base.fastModeByModel[prefs.model] ?? false),
-  } : null;
+  const activeRoute = appDefaultModelRouteForDraft(base);
+  const current = activeRoute?.model ? activeRoute : null;
   if (!sameModelRoute(current, selection.expectedRoute) && !sameModelRoute(current, selection.route)) return false;
   const route = selection.route;
   const vendor = route.harness === 'claude' ? 'cc' : route.harness;
+  const nextModelGroup: ModelGroupSelection | null = route.modelGroup ? { type: 'route', id: route.modelGroup } : null;
+  const deviceId = route.agentDeviceId ?? null;
+  if (deviceId && !route.providerId) return false;
+  const remoteModelChoice: NewMakerDraft['remoteModelChoice'] = deviceId && route.providerId ? {
+    deviceId, vendor, model: route.model, providerId: route.providerId,
+    effort: route.effort as Effort, fastMode: route.fastMode,
+  } : undefined;
   const next: NewMakerDraft = { ...base, vendor,
-    remoteModelChoice: undefined, agentDeviceId: null, agentDeviceName: null,
+    remoteModelChoice, agentDeviceId: deviceId, agentDeviceName: null,
+    modelGroup: nextModelGroup, pluginEngine: null, pluginModel: null, sourcePinned: false,
     defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
     modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
-    lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
-      model: route.model, providerId: route.providerId, effort: route.effort as Effort, modelSelectionPending: undefined } },
-    effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
-    fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
+    ...(!remoteModelChoice ? {
+      lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
+        model: route.model, providerId: route.providerId, effort: route.effort as Effort, modelSelectionPending: undefined } },
+      effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
+      fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
+    } : {}),
   };
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));
   } catch { return false; }
   unpersistedProviderDeletions.delete(vendor);
   currentDraft = { ...mergeStoredTuple(defaultTuplePreferenceOf(next)), vendor,
+    modelGroup: nextModelGroup, pluginEngine: null, pluginModel: null, sourcePinned: false,
     effortByModel: next.effortByModel, fastModeByModel: next.fastModeByModel };
   preferenceSyncFallback = null;
   emit();

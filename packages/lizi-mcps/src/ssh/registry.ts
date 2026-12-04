@@ -10,6 +10,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type SshToolCategory = 'ssh';
 
@@ -41,6 +42,7 @@ export interface SshToolSummary {
 
 export class SshToolRegistry {
   private readonly tools = new Map<string, SshToolDef>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
 
   register<T extends z.ZodRawShape>(def: {
     name: string;
@@ -52,6 +54,7 @@ export class SshToolRegistry {
     if (this.tools.has(def.name)) {
       throw new Error(`[cindy_ssh registry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as SshToolDef);
   }
 
@@ -97,7 +100,12 @@ export class SshToolRegistry {
     }
 
     // strict:未知字段直接判失败(而非默默剥掉)，失败分支带 schema + hint 供自纠。
-    const objSchema = z.strictObject(def.inputShape);
+    ensureZodDefaultLocale();
+    let objSchema = this.compiledSchemas.get(def.name);
+    if (!objSchema) {
+      objSchema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, objSchema);
+    }
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       let jsonSchema: unknown;

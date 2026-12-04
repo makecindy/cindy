@@ -409,7 +409,12 @@ it.each([false, true])('checks the remote runtime before accepting a route (bina
     id: 'mine', source: 'user', connected: true, agents: ['pi'], routing: { pi: { enabled: true } },
     models: { pi: [{ id: 'model', name: 'Remote model', mode: 'chat', efforts: [] }] },
   } as unknown as ProviderView;
-  const ghost = { manifest: { name: 'Example' } };
+  const ghost = {
+    enabled: true,
+    manifest: { id: 'plugin', name: 'Example' },
+    approval: { state: 'approved', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f' },
+  };
+  const recordAcceptedPluginUsage = vi.fn();
   const run = runInNewContext(routeEntryCode, {
     activeOwnerScopeKey: () => 'owner', availableGhosts: () => [ghost],
     findInstalledGhostByInstanceId: () => ghost, publishedRouteModels: () => [{ id: 'auto' }],
@@ -418,6 +423,9 @@ it.each([false, true])('checks the remote runtime before accepting a route (bina
     readPluginModelRouteCatalog, readGhostAgentRemoteViews: async () => [remoteView],
     getPluginModelPickerAgents: () => ['codex'], readGhostAgentRemoteStatus: remoteStatus,
     isPluginRouteHarnessInstalled, isPluginModelPickerRouteAvailable, log: { warn: vi.fn() },
+    installedGhostStoragePart: () => 'plugin',
+    findGhostForUsageInstance: () => ghost,
+    recordAcceptedPluginUsage,
   });
   const result = await run('plugin', { modelId: 'auto', route });
   expect(result).toMatchObject(binaryReady
@@ -425,6 +433,8 @@ it.each([false, true])('checks the remote runtime before accepting a route (bina
     : { outcome: 'kept', why: 'unavailable-route' });
   expect(remoteStatus).toHaveBeenCalledExactlyOnceWith('share:fixture', 'pi');
   expect(localStatus).not.toHaveBeenCalled();
+  if (binaryReady) expect(recordAcceptedPluginUsage).toHaveBeenCalledExactlyOnceWith('plugin', 'control-point', 'user');
+  else expect(recordAcceptedPluginUsage).not.toHaveBeenCalled();
 });
 
 // Bug: plugin routing validated only the local catalog; a share with the same provider/model

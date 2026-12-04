@@ -37,6 +37,36 @@ waiting link-open after its connection closes and the peer dials again」经真�
 `presenceRecovery.test.ts`「defers cleanup while the connection is being redialed …」验证镜像清理推迟与 30 秒上限。
 只改客户端本地行为，不改 wire 格式，中继与自建中转无需改动。
 
+## 远端供应商重启静默等待与自动恢复（2026-12-02）
+
+远端供应商电脑（含分享供应商、同账号未编组远端电脑，以及内置引擎与插件引擎 `acp`）重启时，控制端此前忽略宿主机发出的
+`link-close('shutdown')`；未入组远端任务跳过发送前等待、插件引擎探测只查内置 `maker:provider:list` 立即报不可用、
+快速重启后的直连分享 `ACCESS_REVOKED` 在未先观测到 `DEVICE_OFFLINE` 时直接终结任务，导致用户频繁遭遇阻塞式
+“无法在原电脑上恢复任务”切机弹窗。现在拆成四段有界闭环：
+
+- **有通知快速路径**：宿主退出只向活跃控制端（上限 64）同步发送既有 `link-close('shutdown')`；控制端
+  `peerRestartNotice.ts` 记录 2 分钟窗口并订阅上线／建链即时唤醒。`RemoteAgentPoller` 在重启窗口内对直连
+  `ACCESS_REVOKED` 进入既有 2 分钟授权恢复窗口并由上线事件即时唤醒；`probeSharedTask` 仅在收到重启通知时对
+  `offline` 有界重试并支持即时唤醒；`provider-group/directory.ts` 对 `acp` 插件引擎改走 `PLUGIN_ENGINES_INVOKE.LIST`
+  探测；`provider-group/service.ts` 在发送前对未入组远端／分享任务仅在“收到重启通知或本地已知刚离线”时静默等待（健康在线发送零额外 RPC）。
+- **无通知兜底**：宿主机异常崩溃、老版本未发通知或空转链路早已关闭导致首次 `LAZY_CREATE_FAILED` 时，
+  `remoteStartupRestartRecovery.ts` 仅对尚未被远端受理的队首输入（`queue-head`）做有界退避重试（无通知最多 5 次、
+  有通知最多 6 次）并在对端上线时即时唤醒，期间展示低调重连／重启状态条而不弹窗；遇到拒绝、分享暂停／移除、额度、
+  模型或历史错误，或用户 Stop／新输入／切会话时立即失败放行，不重复发消息。协议兼容见
+  [远程 Agent 协议记录](protocol-compatibility/remote-agent.md)。
+
+故障半径三问：① 证据分两层：有通知路径基于对端显式点对点 `link-close('shutdown')`（按 `peerId` 与对应 `share:<shareId>` 隔离，
+2 分钟到期、上线或终态关闭立即清除）；无通知路径基于单条远程会话队首启动时的明确临时传输／离线错误码
+（`isRemoteStartupRestartRecoverableError` 白名单，显式排除 `ACCESS_REVOKED`、`REMOTE_DISABLED`、分享暂停／移除、
+`denied`/`history`/`budget`/`capacity` 等终态），均不扩大到其他设备或无关会话；② 宿主退出仅对当前活跃控制端发点对点关闭帧（上限 64，空闲时 0 帧，不拉慢关闭），
+控制端在线健康发送零额外探测，重试与等待均带确定上限、即时唤醒与 Stop／新输入／关闭取消护栏，不修改服务端、中继协议、
+其他电脑连接或插件引擎的内置供应商组隔离边界；③ 回归测试驱动真实生产入口：
+`peerRestartNotice.test.ts`（别名与唤醒）、`providerShareDispatch.test.ts`（活跃控制端优先级、64 上限与空闲零发包）、
+`poll.test.ts`（快速重启 `ACCESS_REVOKED` 授权恢复与即时唤醒）、`sharedTaskRecovery.test.ts`（有通知重试与无通知仍快速失败）、
+`provider-group/directory.test.ts`（`acp` 插件引擎探测）、`provider-group/service.test.ts`（未入组远端发送前静默等待与 `acp` 进程重启恢复）、
+`remoteStartupRestartRecovery.test.ts`（无通知 5 次／有通知 6 次、上线即时唤醒与终态快速失败），
+以及 `autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
 
 被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
@@ -143,7 +173,16 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 对象不存在、本机加密／信任传输策略拦截、非 owner 或共享任务作用域拒绝、Host 模式不支持、权限拒绝、背压及超时均原样返回，下次读取仍发送。
 延迟在启动画面后注册的插件引擎列表与 `maker:model-context-limit:get` 不记缺 handler，以便同一连接在启动完成后读取。对端重连、版本或已协商能力变化后可再次探测，
 不增加定时器、不重开其它设备连接。旧端无需升级；手机版不走 Electron 后台刷新入口。
-回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx` 与 `remoteModelGroups.test.tsx`。
+侧栏 PR 徽标与任务顶栏的 git-context 只读族（`get-for-session`、`pr-refs:list`、`pr-status`、`mr-status`）及远程任务
+状态栏后台模式（`maker:session-background-activity`、`maker:session-background-tasks:list`）同样只记远端明确拒绝：
+Cindy Host 没有这些 handler，按建链前定好的注册表答 `not allowed remotely`；此前每个任务每 15–90 秒及每次聚焦都经
+中转被拒一次（2026-12-04 Mac Studio 单日 108 次 PR 引用读取）。PR 调用方遇到这类回执只降为 debug，失败标记照旧保留，
+归档判定仍 fail-closed；后台模式本就按空状态降级。`local-db:sessions:get-many` 不记：Host 按请求形态放行（projection 可读、
+数组拒绝），数组被拒是控制端改走逐条读取的兼容信号，按通道记忆会误挡其它形态。
+能力缺失只在 preload 这一处按链路代次记忆，调用方不再另设组件级退避或 TTL：任务数据失效（PR 操作、协作卡刷新）
+不改变对端能力，不应重探；两套记忆并存会让失效边界互相打架。
+回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx`、`remoteModelGroups.test.tsx`
+与 `PrRefsContext.localOwner.test.tsx`。
 
 ## 远程模型目录统一读取口径（2026-11-23）
 
@@ -194,6 +233,24 @@ Mobile `remoteAgentCatalogs.ts`、`useRemoteAgentCatalogs.ts`、`UnifiedModelPic
 `metadataContinuity.test.ts`、`providerMetadataContinuity.test.ts`（「shared catalog fresh window」）、
 `controlledModelCatalog.test.ts`，Mobile `remoteAgentCatalogs.test.ts`、`remoteAgentCatalogsProviderShare.test.tsx`、
 `unifiedMobilePicker.test.tsx`。
+
+## 核心退到中转后快速回探直连（2026-12-03）
+
+同一局域网的新旧客户端一天记录了 519 次路径切换。旧端（v0.1.150）在约 200ms 内重新连回直连。其核心在连续 2 次超时且静默
+100ms 后可以退回中转，现场约 120ms 的 Wi-Fi 尖峰符合这个条件；新版 #14467 已把门槛提高到 3 次超时且静默 300ms。
+按核心规则推断，空闲的新端收到从中转来的包、直连又「安静且无在途」时也可能跟到中转，随后要等常规重探（10 秒起，之后
+20／40／60 秒）才再验直连。新端日志中两次切换相隔整整 30 秒来自每个对端的日志限频（`PATH_MOVE_LOG_INTERVAL_MS`），
+仅凭这两行无法推算在中转上停留的时长。
+
+`pathRouter.ts` 看到核心自己退到中转、而选路偏好允许直连时，约 1 秒后就把刚在用的直连再验一轮。自动模式先测速，验证通过且
+代价合适才回切。短时间连续回退时等待翻倍到常规重探间隔，直连稳定满 60 秒后从头算。本机换网会取消旧网络排队的快速回探并
+重置退避。限频后的日志在观察到多次切换时附上次数。旧端沿用自己的退路门槛，升级到带 #14467 的核心后才使用新门槛。
+
+故障半径三问：① 证据是这一条连接的核心自己把数据路径从直连换到中转、而本机与对端都没有要中转（选路偏好为直连或自动且
+未选中转），只涉及这一个对端；② 只多发一轮路径验证（每个候选最多 4 个验证包，约 3 秒放弃），验证通过才由核心按代价换回直连，
+没通过就留在中转、照常走常规重探，不缩短核心判断直连断了的门槛、不推迟退回中转，选路要中转、对端要中转、手动中转时都不回探，
+不新增服务器请求；③ `relayUdp.test.ts`「re-validates the direct path about a second after the core falls back …」驱动真实
+`PathRouter`（修复前退回中转后要等常规重探，用例里 8 秒后才第一次测直连，断言要求 1 秒），`workerSocket.test.ts` 的路径日志用例断言限频后一行写出切换次数。
 
 ## 手机 Agent-Net 冷启动并行与前台直连快恢复（2026-11-22）
 
@@ -294,7 +351,9 @@ RPC 准入不计模型任务席位。调度中保留完整 peer 身份，取消�
 
 ## 远程慢请求的两端诊断（2026-11-18）
 
-`maker:create-session` 在被控端要等 Agent 真正起来才回结果。Codex 的 `thread/start` 会先等
+`maker:create-session` 通常在被控端等 Agent 真正起来才回结果。带 `deferRuntimeStart: true`
+的新普通对话例外：先持久创建，首条输入再懒启动；混合版本降级与限定条件见
+[发送路径](protocol-compatibility/agent-prewarm-and-remote-send-path.md)。Codex 的 `thread/start` 会先等
 一次上游预热请求，实测两次各约 40 秒，同机当天 Codex 建会话中位数 8 秒、14 次超过 30 秒、
 最长 71 秒；控制端等待预算已放宽到 2 分钟（见协议契约表 `INVOKE_TIMEOUT_OVERRIDES_MS`）。
 当时两端日志对不上：被控端结果被丢弃时不留记录，控制端也不记晚到的结果。

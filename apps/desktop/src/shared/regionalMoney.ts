@@ -178,6 +178,34 @@ export function toLedgerCurrency(
   return money;
 }
 
+/**
+ * Convert a RegionalMoney into a target display currency for cross-currency overview
+ * aggregation (usage history charts, totals, menubar/widgets). Original persisted rows
+ * stay in their native currency; non-zero converted values are marked approximate with
+ * `fixed-fx`.
+ */
+export function convertMoneyForDisplay(
+  money: RegionalMoney,
+  targetCurrency: MoneyCurrency,
+): RegionalMoney {
+  assertAmount(money.amount);
+  if (money.currency === targetCurrency) return money;
+  if (money.amount === 0) {
+    return { ...money, currency: targetCurrency };
+  }
+  const amount =
+    targetCurrency === 'CNY'
+      ? money.amount * USD_TO_CNY_FIXED_RATE
+      : money.amount / USD_TO_CNY_FIXED_RATE;
+  return {
+    ...money,
+    amount,
+    currency: targetCurrency,
+    approximate: true,
+    estimateReasons: uniqueReasons([...(money.estimateReasons ?? []), 'fixed-fx']),
+  };
+}
+
 /** usdMoney + 按账本币种投影（替代按区域投影的 regionalizeUsd）。 */
 export function usdToLedgerCurrency(
   amountUsd: number,

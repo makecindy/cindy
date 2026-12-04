@@ -408,9 +408,9 @@ export function resolveModelSelectorTriggerRouting(
     checkSavedSource,
   });
 
-  // 草稿（onAttach）选着合并供应商路由下的模型时显示父路由名；远程设备路由不查本机 config。
+  // 草稿（onAttach）或显式选着合并供应商路由（onPickMerged，如路由编辑器来源行）时显示父路由名；远程设备路由不查本机 config。
   const activeSourceRouteName =
-    modelGroups?.onAttach && mode.effectiveActive && !mode.effectiveActive.deviceId
+    (modelGroups?.onAttach || modelGroups?.onPickMerged) && mode.effectiveActive && !mode.effectiveActive.deviceId
       ? modelGroups.config.routes.find(
           (route) => route.id === mode.effectiveActive!.id && !route.hidden,
         )?.parent?.name ?? null
