@@ -5,6 +5,8 @@
     "refresh": "Refresh verification code"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Main conversation plugins",
+    "companionPayloadDescription": "Allow selected plugins to read and edit model request content for this Buddy’s main conversation when using a supported model connection on this computer.",
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
     "nativeHooksUnsupported": "Tool hooks support local Claude Code and Pi only.",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Plan allowance"
+    },
     "bailian": {
       "dashboard": "Open Bailian quota dashboard",
       "title": "Bailian account quota",
@@ -1819,14 +1824,11 @@
     },
     "usage": {
       "recordedSpend": "Recorded spend {{amount}}",
-      "subscriptionEstimate": "Subscription estimate {{amount}}",
-      "estimateNote": "Subscription value = what the usage would cost at API reference prices. It is not a bill.",
       "deviceSelf": "this {{name}} (live)",
       "deviceSynced": "{{name}} (synced {{date}})",
       "deviceNotSynced": "{{name}} (not synced yet)",
       "deviceJoiner": " + ",
-      "allDevices": "All devices = {{list}}.",
-      "spendLine": "{{spent}} spent · {{value}} subscription value"
+      "allDevices": "All devices = {{list}}."
     },
     "manage": {
       "balance": "Balance · doesn't refill on its own",
@@ -1886,6 +1888,8 @@
       "usageTitle": "Usage",
       "wideCaptionMoney_one": "Last {{n}} day · Subscription value",
       "wideCaptionMoney_other": "Last {{n}} days · Subscription value",
+      "wideCaptionTokens_one": "Last {{n}} day · Token usage",
+      "wideCaptionTokens_other": "Last {{n}} days · Token usage",
       "scopeLocal": "This computer",
       "scopeAll": "All devices",
       "noUsage": "No usage",
@@ -2493,6 +2497,7 @@
         "visibilityHint": "0% hides the wallpaper; 100% shows it without an overlay.",
         "desktopVisibilityLabel": "Desktop Transparency",
         "desktopVisibilityHint": "Reveal the desktop and windows behind Cindy. Text and controls stay clear.",
+        "desktopVisibilityHintWindows": "Reveal the desktop and windows behind Cindy. Text and controls stay clear. If the desktop does not show through after turning it on, restart the app for the change to take effect.",
         "desktopBlurLabel": "Desktop Blur",
         "desktopBlurHint": "Blur the desktop behind the window. 0 turns it off; higher values increase blur. Systems without adjustable blur use their default effect.",
         "desktopBlurSwitchHint": "Blur the desktop behind the window with the Windows system effect. Requires Windows 11 version 22H2 or later. After turning it off, restart the app for the change to take effect.",
@@ -7905,7 +7910,8 @@
         "deleteFailed": "Delete failed",
         "disconnected": "Disconnected all remote connections",
         "disconnectFailed": "Failed to disconnect remote connection",
-        "remoteSessionEnded": "The remote device ended this session"
+        "remoteSessionEnded": "The remote device ended this session",
+        "remotePowerControlToggleFailed": "Failed to update remote sleep and restart setting"
       },
       "control": "Control",
       "standbyHint": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
@@ -7984,6 +7990,31 @@
         "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or schedules) are active. You can resume the task with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
         "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or schedules) are active. You can resume tasks with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
         "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, generation, or scheduled runs are active and will be stopped on restart."
+      },
+      "remotePowerControl": "Allow remote sleep and restart",
+      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "wol": {
+        "wakeButton": "Wake",
+        "wakeAria": "Wake {{name}} over LAN",
+        "waking": "Waking…",
+        "waitingOnline": "Waiting…",
+        "sent": "Sent Wake-on-LAN packet to “{{name}}”. Waiting for it to come online…",
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”.",
+        "sleepButton": "Sleep",
+        "sleepAria": "Put {{name}} to sleep",
+        "sleepConfirmTitle": "Put “{{name}}” to sleep?",
+        "sleepConfirmDescription": "“{{name}}” will enter sleep mode and pause current remote connections. Running tasks may be interrupted.",
+        "sleepConfirmAction": "Put to sleep",
+        "sleepSent": "Sent sleep command to “{{name}}”.",
+        "sleepDisabled": "Remote sleep is disabled on “{{name}}”.",
+        "sleepFailed": "Could not put “{{name}}” to sleep.",
+        "trustedProxy": "LAN wake helper",
+        "trustedProxyAria": "Allow {{name}} to store this computer’s Wake-on-LAN network info",
+        "trustedProxyFailed": "Failed to update Wake-on-LAN helper authorization."
       }
     },
     "imBot": {
@@ -14120,6 +14151,8 @@
       "title": "Create a buddy",
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
+      "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
       "duplicateName": "That name is taken. Choose a name you can easily tell apart.",
@@ -16109,6 +16142,7 @@
       "addRemoteProject": "Add remote project"
     },
     "modelSelector": {
+      "accountPoolAlias": "Account pool alias",
       "displayPricing": {
         "components": {
           "text": "Text",
@@ -17515,6 +17549,7 @@
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -18298,6 +18333,7 @@
       "editStopTimeout": "Timed out waiting for the task to stop. Try again.",
       "editQueueNotEmpty": "This session has queued messages — send or remove them before editing",
       "editNotLast": "A newer message exists in this session — this one is no longer the latest and cannot be edited",
+      "editQueuedBatchFollower": "This message was sent in the same turn as earlier messages. Rewind that turn before sending again.",
       "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
       "editCancel": "Cancel",
@@ -18353,9 +18389,11 @@
         "summaryEmpty": "No project file changes were detected after this message. Continuing will remove the later chat.",
         "summaryEmptyWithNote": "Subsequent messages will be discarded.",
         "runningNotice": "The task is still running. Confirming will stop it before recalculating and applying the rewind.",
+        "batchRunningNotice": "The task is running. Stop it before rewinding this group of messages.",
         "runningQueueNotice": "Queued messages will be kept paused and will not be sent automatically.",
         "summaryPrefix": "{{count}} files, ",
         "linesSuffix": "lines",
+        "queuedBatchMessages": "Messages from this turn that will be withdrawn together:",
         "errorHint": "Tip: you can fork a new session and continue editing.",
         "cancel": "Cancel",
         "confirm": "Confirm rewind",
@@ -25618,6 +25656,9 @@
       "back": "Back to smart routing",
       "name": "Name",
       "nameHint": "Shown in the model picker.",
+      "note": "Usage note",
+      "noteHint": "Explain when to use this route so AI can choose it automatically.",
+      "notePlaceholder": "e.g. Complex architecture, deep debugging, or high-stakes reviews",
       "routeType": "Route type",
       "routeTypeModel": "Custom route",
       "routeTypeProvider": "Combined provider",

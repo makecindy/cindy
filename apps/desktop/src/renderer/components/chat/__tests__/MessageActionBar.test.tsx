@@ -10,10 +10,11 @@ import { pluginUiInterestKey, type PluginUiStateChange } from '../../../../share
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts }));
 
-vi.mock('react-i18next', async () => {
+vi.mock('react-i18next', async importOriginal => {
   const { default: en } = await import('@/i18n/locales/en/common.json');
   const voice: Record<string, unknown> = en.bots.voiceMode;
   return {
+    ...(await importOriginal<typeof import('react-i18next')>()),
     useTranslation: () => ({ t: (key: string) => {
       const value = key.startsWith('bots.voiceMode.') ? voice[key.slice('bots.voiceMode.'.length)] : null;
       return typeof value === 'string' ? value : key;
@@ -55,6 +56,7 @@ import { MessageActionBar } from '../MessageActionBar';
 import * as usageTooltip from '@/lib/turnUsageTooltip';
 import { PluginUiProvider, usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { GroupReactionFixture } from '@/features/bots/__tests__/GroupReactionFixture';
+import { BotGroupTimelineItem } from '@/features/bots/BotGroupTimelineItem';
 import type { GhostMcpApps } from '@cindy/plugin-protocol';
 import { MessageReadAloudContext, type MessageReadAloud } from '../MessageReadAloudContext';
 
@@ -106,6 +108,28 @@ describe('plugin entries in the message More menu', () => {
     const item = await screen.findByRole('menuitem', { name: /Analyze message/ });
     fireEvent.click(item);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action', instanceId: 'planner', id: 'message-menu' })));
+  });
+
+  // PR #15599, unit tier: the actual bare timeline row must preserve approved
+  // role-scoped menu and action entries. The existing group fixture has no self thread row.
+  it('shows user-scoped plugin entries on a left-aligned self thread row', async () => {
+    const value = ghost('user');
+    (value.manifest.mcpApps as GhostMcpApps).host!.contributions!.push(
+      { id: 'user-action', title: 'User action', position: 'message.actions', tool: 'help', match: { roles: ['user'] } },
+      { id: 'assistant-action', title: 'Assistant action', position: 'message.actions', tool: 'help', match: { roles: ['assistant'] } },
+    );
+    installed.ghosts = [value];
+    const ThreadRow = () => <BotGroupTimelineItem pluginUi={usePluginUiMessageCandidates()} presentation="thread"
+      message={{ id: 'reply', kind: 'message', sequence: 2, content: '', authorKind: 'user', authorBotId: null,
+        authorName: 'You', isSelf: true, noticeCode: null, planId: null, files: [], attachments: [],
+        mentions: { all: false, botIds: [] }, createdAt: 0 }}
+      authorName="You" members={[]} mentionLabels={[]} locale="en" continued={false}
+      shareScope="group:fixture" sharing={false} onChanged={vi.fn()} />;
+    render(<PluginUiProvider><ThreadRow /></PluginUiProvider>);
+    expect(screen.getByRole('button', { name: 'User action' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Assistant action' })).toBeNull();
+    openMenu();
+    expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
   });
 
   it.each(['none', 'disabled', 'unapproved', 'other-role'])('adds no menu or subscription for %s consumers', mode => {
@@ -343,6 +367,21 @@ describe('MessageActionBar', () => {
   });
 
   // 任务运行中编辑不外显(点编辑不中断任务),只能从 More 菜单进入;停下后按钮回到操作行。
+  // The latest displayed user row can belong to a queue batch without its
+  // own native boundary. The reason is visible and click cannot begin edit.
+  it('disables editing with the queued-turn explanation', () => {
+    const onEdit = vi.fn();
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body"
+      align="right" hovered onEdit={onEdit} editDisabledReason="Rewind the full turn first" />);
+    const edit = screen.getByRole('button', { name: 'chat.messageActionBar.edit' }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute('aria-description')).toBe('Rewind the full turn first');
+    // DESIGN §14.6: the shared Tip explains it; a native title would show a second tooltip.
+    expect(edit.closest('[title]')).toBeNull();
+    fireEvent.click(edit);
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
   it('moves edit into the More menu while the task is running', () => {
     const onEdit = vi.fn();
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align="right" hovered onEdit={onEdit} editInMenu />);
