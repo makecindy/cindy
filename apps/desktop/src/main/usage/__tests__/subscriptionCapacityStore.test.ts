@@ -18,6 +18,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({ readCachedSubscriptio
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (name: string) => path.join(os.tmpdir(), name),
 }));

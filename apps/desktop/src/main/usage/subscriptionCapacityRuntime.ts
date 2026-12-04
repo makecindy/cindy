@@ -20,7 +20,7 @@ import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
 import { readAccountBinding } from '../subscription-accounts/store.js';
-import { peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
+import { peekCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
 import {
   claudeCapacityAccountKey,
