@@ -875,6 +875,8 @@ interface PendingReliableMessage {
   expiresAt?: number;
   /** Optional pre-wire authorization guard re-evaluated before initial send and every retry. */
   sendGuard?: OutboundSendGuard;
+  /** True once an invoke-result was replaced in-place with a sanitized revocation error payload. */
+  sanitizedRevokedReply?: boolean;
 }
 
 type ReliableSendPhase = 'down' | 'awaiting-confirm' | 'ready';
@@ -2677,7 +2679,13 @@ export class DeviceLinkClient {
       if (
         (pending.envelope.kind !== 'invoke-result' && pending.envelope.kind !== 'push')
         || isTransportSkipPayload(pending.envelope.payload)
+        || pending.sanitizedRevokedReply
       ) {
+        continue;
+      }
+      if (pending.envelope.kind === 'invoke-result' && pending.sendGuard?.revokedPayload) {
+        this.replacePendingInvokeResultPayload(peer, seq, pending, pending.sendGuard.revokedPayload);
+        retired += 1;
         continue;
       }
       this.replacePendingWithSkip(peer, seq, pending);
@@ -3245,6 +3253,7 @@ export class DeviceLinkClient {
     pending.envelope = nextEnvelope;
     pending.bytes = nextBytes;
     pending.sendGuard = undefined;
+    pending.sanitizedRevokedReply = true;
     pending.expiresAt = undefined;
     resetReliableSendRound(pending);
     pending.sent = false;
