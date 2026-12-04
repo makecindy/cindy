@@ -546,8 +546,11 @@ describe('createNetworkRecoveryStore', () => {
     };
 
     const store = makeStore();
+    const restarted = makeStore();
     expect(await store.save(record)).toBe(true);
-    expect(makeStore().readAll()).toEqual([record]);
+    expect(restarted.readAll()).toEqual([record]);
+    expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(true);
+    expect(restarted.blocksStartupQueueResume('other-task')).toBe(false);
 
     // Owner isolation.
     owner = 'owner-b';
@@ -560,11 +563,12 @@ describe('createNetworkRecoveryStore', () => {
       makeStore().take('session-1', 'nw-1'),
     ]);
     expect(claimed.sort()).toEqual([false, true]);
-    expect(makeStore().readAll()).toEqual([]);
+    expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(false);
 
     // Corrupt file is preserved rather than overwritten on tolerant read.
     writeFileSync(join(root, 'owner-a.json'), '{corrupt');
     expect(makeStore().readAll()).toEqual([]);
+    expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(true);
     expect(readFileSync(join(root, 'owner-a.json'), 'utf8')).toBe('{corrupt');
   });
 
@@ -666,7 +670,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     ['online', 'restore'], ['offline', 'restore'],
     ['online', 'stop'], ['offline', 'stop'],
     ['online', 'execution-pause'], ['offline', 'execution-pause'],
-  ] as const)('starts only the interrupted turn with a %s startup and %s queue', async (connectivity, pause) => {
+  ] as const)('keeps startup and queued turns ordered with a %s startup and %s queue', async (connectivity, pause) => {
     const sessionId = 'interrupted-with-tail';
     const tail = makeQueuedItem('tail', 'follow-up input');
     const dispatched = vi.fn();
@@ -727,12 +731,16 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       }
       await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
       expect(JSON.stringify(dispatched.mock.calls[0])).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+      expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: tail.clientId }] });
       coordinator.onTurnEvent(sessionId, 'done');
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
+      expect(JSON.stringify(dispatched.mock.calls[1])).toContain(tail.text);
+      expect(coordinator.getProjection(sessionId).queuePaused).toBe(false);
     } else {
       expect(dispatched).not.toHaveBeenCalled();
       expect(saved.size).toBe(0);
+      expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: tail.clientId }] });
     }
-    expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: tail.clientId }] });
   });
 
   it.each(['scheduled', 'ordinary', 'cancelled'] as const)('wakes a startup wait via the scheduler only if it owns the turn: %s', async (mode) => {

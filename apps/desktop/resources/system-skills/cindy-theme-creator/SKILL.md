@@ -1,6 +1,6 @@
 ---
 name: cindy-theme-creator
-description: Create or edit a shareable Cindy theme package, including colors, light/dark variants, brand images, UI/code/body/terminal fonts, wallpaper, reading and message styles, density and motion. Use for personalizing Cindy with previews, validation, installation and restoration guidance.
+description: Create or edit a shareable Cindy theme package, including colors, light/dark variants, brand images, UI/code/body/terminal fonts, wallpaper, reading and message styles, density, motion and hand-drawn decorations. Use for personalizing Cindy with previews, validation, installation and restoration guidance.
 metadata:
   short-description: Create and verify a complete Cindy theme
 ---
@@ -17,7 +17,9 @@ that would materially change the result.
 Read [capabilities](references/capabilities.md) before authoring and
 [package format](references/package-format.md) for the portable schema.
 Deliver **one data-only `.cindy` theme package**: v2 includes colors, brand
-images, fonts, wallpaper, reading/message styles, density and motion. Do not
+images, fonts, wallpaper, reading/message styles, density, motion and vector
+decorations (row hover/selected ornaments, composer frame, text selection and a
+written signature). Do not
 split fonts or wallpaper into an appearance plugin. Plugins expose fixed
 operations; they do not provide or register themes. A theme package contains no
 plugin code, `ghost.json`, permission declarations or arbitrary CSS.
@@ -51,6 +53,11 @@ image-generation/editing tools, inspect the actual output, and check text areas,
 transparent edges and small-icon legibility. Do not fabricate URLs or claim an
 image exists when only a prompt was written. Preserve missing-glyph fallbacks;
 provide a static image fallback for video wallpaper when possible.
+
+Decorations take SVG path data drawn or traced from the user's artwork, not
+images or CSS. Keep strokes legible at row size, check both modes, and confirm a
+signature still reads when static. Cindy decides where they appear; do not
+promise ornaments on other controls.
 
 Density and motion multiply the existing design tokens. Their neutral value is 1;
 `motion: 0` reduces motion. System “Reduce motion” always takes priority. Brand
