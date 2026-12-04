@@ -637,9 +637,10 @@ export function UpdateBanner({
               compact
               onClick={handleRelaunch}
               aria-label={t('update.banner.confirmAria')}
-              className={cn('w-full', UPDATE_BUTTON_TREATMENT)}
+              title={t('update.banner.confirmButton')}
+              className={cn('w-full min-w-0', UPDATE_BUTTON_TREATMENT)}
             >
-              {t('update.banner.confirmButton')}
+              <span className="min-w-0 truncate">{t('update.banner.confirmButton')}</span>
             </Button>
             <Button
               variant="secondary"
@@ -662,9 +663,10 @@ export function UpdateBanner({
             ref={relaunchTriggerRef}
             onClick={() => { void handleRelaunchClick(); }}
             aria-label={t('update.banner.ariaExpanded', { version: version ?? '' })}
-            className={cn('w-full', UPDATE_BUTTON_TREATMENT)}
+            title={t('update.banner.button')}
+            className={cn('w-full min-w-0', UPDATE_BUTTON_TREATMENT)}
           >
-            {t('update.banner.button')}
+            <span className="min-w-0 truncate">{t('update.banner.button')}</span>
           </Button>
         )}
       </div>

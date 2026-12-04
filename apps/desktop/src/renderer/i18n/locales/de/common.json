@@ -973,6 +973,11 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -1765,7 +1770,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin-Engine"
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
@@ -1842,7 +1848,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
@@ -4529,6 +4536,7 @@
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
           "engineUnsupported": "Nicht unterstützt",
+          "searchModelUnavailable": "Dieses Modell benötigt web_search_options in Chat Completions. Die Chat-Engines von Cindy senden diesen Parameter nicht.",
           "engineNotConfigured": "Nicht konfiguriert",
           "engineNoFast": "Kein Fast",
           "vision": {

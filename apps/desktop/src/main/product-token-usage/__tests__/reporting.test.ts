@@ -107,11 +107,15 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
     state.calls = [];
     await reportTokenUsage();
     expect(state.calls).toHaveLength(0);
+    const withOldChoices = JSON.parse(state.text!);
+    withOldChoices[owner].account.choices[day] = ['h:codex:openai/gpt-6.2-sol'];
+    state.text = JSON.stringify(withOldChoices);
     await captureModelChoice('gpt-6.2-sol', 'codex')?.();
     await captureModelChoice('gpt-6.2-sol', 'claude-code')?.();
     await captureModelChoice('auto')?.();
     await captureModelChoice('gpt-6.2-sol', 'codex')?.();
-    const record = (recordedAt: number, inputTokens: number, cacheReadTokens: number) =>
+    const record = (recordedAt: number, inputTokens: number, cacheReadTokens: number,
+      overrides: Partial<Parameters<typeof writeModelUsage>[1]> = {}) =>
       writeModelUsage(db, {
         day,
         agentKind: 'codex',
@@ -125,10 +129,32 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
         cacheReadTokens,
         cacheCreateTokens: 0,
         attribution: { provider: 'preset:magpie', billingSource: 'provider' },
+        ...overrides,
       });
     const start: number = JSON.parse(state.text!)[owner].account.startsAt;
     record(start - 1, 1000, 0); // Late receipt from before enrollment, on the same UTC day.
     record(start, 3, 50);
+    record(start, 5, 0, {
+      agentKind: 'acp', model: 'gemini-4-neon-xhigh',
+      attribution: { provider: 'plugin:cindy-antigravity-acp', harness: 'plugin:cindy-antigravity-acp', billingSource: 'unknown' },
+    });
+    record(start, 7, 0, {
+      agentKind: 'acp', model: 'private-model-label',
+      attribution: { provider: 'plugin:other', harness: 'INVALID PRIVATE ID', billingSource: 'unknown', modelFamily: 'mistral' },
+    });
+    record(start, 11, 0, { model: 'byok-private-organization/deepseek-v4p1-flash-1017' });
+    await captureModelChoice('gemini-4-neon-xhigh', 'plugin:cindy-antigravity-acp')?.();
+    await captureModelChoice('private-model-label', 'plugin:other', 'plugin:other', 'mistral')?.();
+    await captureModelChoice('byok-private-organization/deepseek-v4p1-flash-1017', 'codex')?.();
+    await captureModelChoice('byok-private-organization/gpt-6.2-sol', 'codex')?.();
+    await captureModelChoice('byok-second-organization/gpt-6.2-sol', 'codex')?.();
+    // DB tier, PR #14779: the public provider catalog has two independently priced editions.
+    // Exercise both wire sections and deduplicate a context-marked alias of the free choice.
+    record(start, 13, 0, { model: 'minimax/minimax-m2.7' });
+    record(start, 17, 0, { model: 'minimax/minimax-m2.7:free' });
+    await captureModelChoice('minimax/minimax-m2.7', 'codex')?.();
+    await captureModelChoice('minimax/minimax-m2.7:free', 'codex')?.();
+    await captureModelChoice('minimax/minimax-m2.7:free[1m]', 'codex')?.();
     db.prepare(
       'INSERT INTO auxiliary_usage_receipts(recorded_at,day,provider_id,model,harness,input_tokens,output_tokens,cache_read_tokens,cache_create_tokens) VALUES(?,?,?,?,?,?,?,?,?)',
     ).run(Date.now(), day, 'private-origin.invalid', 'private-customer', 'auxiliary', 2, 0, 1, null);
@@ -146,6 +172,12 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
         { day, model: 'openai/gpt-6.2-sol', harness: 'codex', modelFamily: 'openai' },
         { day, model: 'openai/gpt-6.2-sol', harness: 'claude-code', modelFamily: 'openai' },
         { day, model: 'auto', harness: 'unknown', modelFamily: 'cindy' },
+        { day, model: 'google/gemini-4-neon', harness: 'plugin:cindy-antigravity-acp', modelFamily: 'google' },
+        { day, model: 'other', harness: 'plugin:other', modelFamily: 'mistral' },
+        { day, model: 'byok', harness: 'codex', modelFamily: 'deepseek' },
+        { day, model: 'byok', harness: 'codex', modelFamily: 'openai' },
+        { day, model: 'minimax/minimax-m2.7', harness: 'codex', modelFamily: 'minimax' },
+        { day, model: 'minimax/minimax-m2.7:free', harness: 'codex', modelFamily: 'minimax' },
       ],
       cells: expect.arrayContaining([
         expect.objectContaining({
@@ -162,9 +194,20 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
           modelFamily: 'other',
           counts: [2, 0, 1, 0],
         }),
+        expect.objectContaining({
+          source: 'plugin:cindy-antigravity-acp', harness: 'plugin:cindy-antigravity-acp',
+          model: 'google/gemini-4-neon', modelFamily: 'google', billing: 'unknown', counts: [5, 0, 0, 0],
+        }),
+        expect.objectContaining({
+          source: 'plugin:other', harness: 'plugin:other', model: 'other',
+          modelFamily: 'mistral', billing: 'unknown', counts: [7, 0, 0, 0],
+        }),
+        expect.objectContaining({ model: 'byok', modelFamily: 'deepseek', counts: [11, 0, 0, 0] }),
+        expect.objectContaining({ model: 'minimax/minimax-m2.7', counts: [13, 0, 0, 0] }),
+        expect.objectContaining({ model: 'minimax/minimax-m2.7:free', counts: [17, 0, 0, 0] }),
       ]),
     });
-    expect(JSON.stringify(state.calls)).not.toMatch(/private-origin|private-customer|member/);
+    expect(JSON.stringify(state.calls)).not.toMatch(/private-origin|private-customer|private-model-label|private-organization|second-organization|member/);
     const lateChoice = captureModelChoice('unknown', 'pi');
     state.user = 'second';
     await lateChoice?.();
@@ -200,8 +243,7 @@ it('retains bundled, runtime official, built-in auxiliary/embedding, and unwrapp
   expect(publicModel('codex-auto-review')).toBe('codex-auto-review');
   expect(publicModel('text-embedding-3-small')).toBe('openai/text-embedding-3-small');
   expect(publicModel('voyage/voyage-4')).toBe('voyage/voyage-4');
-  // Org BYOK aliases and unlisted private models must stay 'other' even if the suffix looks public.
-  expect(publicModel('byok-org1/claude-opus-4-7')).toBe('other');
+  expect(publicModel('byok-org1/claude-opus-4-7')).toBe('byok');
   expect(publicModel('private-custom-model')).toBe('other');
   expect(publicModel('unknown')).toBe('unknown');
 
@@ -219,6 +261,38 @@ it('retains bundled, runtime official, built-in auxiliary/embedding, and unwrapp
   } as unknown as typeof BUNDLED_CATALOG;
   expect(publicModel('future-public-model')).toBe('other');
   expect(publicModel('future-public-model', newerCatalog)).toBe('future-public-model');
+});
+
+it.each([
+  ['claude-opus-5.5', 'anthropic/claude-opus-5-5'],
+  ['global.anthropic.claude-opus-5-5', 'anthropic/claude-opus-5-5'],
+  ['gemini-4-neon-xhigh', 'google/gemini-4-neon'],
+  ['xai/grok-4.7-build-fast', 'xai/grok-4.7-build-fast'],
+  // The provider catalog lists 1017 separately; the full-date alias below remains a fallback.
+  ['deepseek-v4p1-flash-1017', 'deepseek-v4.1-flash-1017'],
+  ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
+  ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek/deepseek-v4.1-flash'],
+])('normalizes the public model variant %s', (raw, expected) => {
+  expect(publicModel(raw)).toBe(expected);
+});
+
+it('uses public catalog refs and unambiguous groups to classify new model codenames', () => {
+  const catalog = {
+    ...BUNDLED_CATALOG,
+    modelRegistry: {
+      ...BUNDLED_CATALOG.modelRegistry!,
+      baseModels: [
+        { id: 'new-vendor/codename', aliases: [], defaults: { group: 'new-group' } },
+        { id: 'plain-codename', aliases: [], defaults: { group: 'new-group' } },
+      ],
+      models: [
+        { id: 'router/deployment', name: 'Codename', modelRef: 'new-vendor/codename', routes: [] },
+      ],
+    },
+  };
+  expect(resolveModelFamily('router/deployment', publicModel('router/deployment', catalog), undefined, catalog)).toBe('new-vendor');
+  expect(resolveModelFamily('plain-codename', publicModel('plain-codename', catalog), undefined, catalog)).toBe('new-vendor');
+  expect(resolveModelFamily('private-route', 'other', undefined, catalog, 'my-private-org')).toBe('other');
 });
 
 it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque choices without leaking private labels', async () => {

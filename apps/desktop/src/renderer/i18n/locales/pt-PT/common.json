@@ -990,6 +990,11 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de fornecedores de {{provider}}"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere novamente a verificação prévia.",
+    "title": "Estas automatizações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automatização, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e guarde."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1797,7 +1802,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Motor de plugin"
     },
     "usage": {
       "recordedSpend": "Despesa registada {{amount}}",
@@ -1874,7 +1880,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Motor de plugin"
       },
       "dailyAverage": "Média diária",
       "paid": "Pago",
@@ -4586,6 +4593,7 @@
           "engines": "Suporte do motor",
           "enginesHint": "O modo de compatibilidade converte os pedidos localmente na Cindy. Está desativado por predefinição e pode ser ativado quando necessário.",
           "engineUnsupported": "Não suportado",
+          "searchModelUnavailable": "Este modelo requer web_search_options no pedido de Chat Completions. Os motores de conversa da Cindy não enviam esse parâmetro.",
           "engineNotConfigured": "Não configurado",
           "engineNoFast": "Sem Fast",
           "vision": {

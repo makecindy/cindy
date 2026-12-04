@@ -961,6 +961,11 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",
@@ -1741,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "플러그인 엔진"
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
@@ -1813,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "플러그인 엔진"
       },
       "dailyAverage": "하루 평균",
       "paid": "실제 결제",
@@ -4484,6 +4491,7 @@
           "engines": "엔진 지원",
           "enginesHint": "호환 모드에서는 Cindy가 로컬에서 요청을 변환합니다. 기본적으로 꺼져 있으며 필요할 때 켤 수 있습니다.",
           "engineUnsupported": "지원 안 함",
+          "searchModelUnavailable": "이 모델은 Chat Completions 요청에 web_search_options가 필요합니다. Cindy의 채팅 엔진은 이 매개변수를 전송하지 않습니다.",
           "engineNotConfigured": "설정되지 않음",
           "engineNoFast": "Fast 없음",
           "vision": {

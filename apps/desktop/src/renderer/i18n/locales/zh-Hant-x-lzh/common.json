@@ -961,6 +961,11 @@
       "deleted": "已刪 {{provider}} 之機組"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "請裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 所用之 PATH，再啟 Cindy，重製執行前檢查。",
+    "title": "下列自動化須用 Node.js",
+    "repair": "Cindy 於 PATH 中未尋得 node。若未安裝，先裝 Node.js。於終端機執行 node -p process.execPath 以取絕對路徑。逐項編輯，僅以引號括此路徑替換 xdt-node，餘參數照舊。測試執行前檢查後儲存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適寬",
@@ -1741,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所記支出 {{amount}}",
@@ -1813,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "實付",
@@ -4484,6 +4491,7 @@
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型須以 Chat Completions 攜 web_search_options。Cindy 對話引擎今未能傳此參數。",
           "engineNotConfigured": "尚未設",
           "engineNoFast": "無 Fast",
           "vision": {
