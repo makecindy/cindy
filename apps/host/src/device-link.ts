@@ -1489,10 +1489,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         rowAuthoritative
         && result.encryptedOnly !== true
         && result.accountDirectory !== false;
-      const directoryScope = accountAuthoritative ? WOL_OFFICIAL_DIRECTORY_SCOPE : undefined;
+      const directoryScope = result.accountDirectory !== false ? WOL_OFFICIAL_DIRECTORY_SCOPE : undefined;
       return {
         authoritative: accountAuthoritative,
         ...(directoryScope ? { directoryScope } : {}),
+        pruneAuthoritative: accountAuthoritative,
         devices: result.devices.map((device) => ({
           deviceId: device.deviceId,
           online: device.online === true,

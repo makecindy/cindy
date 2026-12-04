@@ -707,7 +707,8 @@ export function readWolDirectorySnapshotForListResult(
   const authoritative = listed.stale !== true && listed.partial !== true && listed.accountDirectory === true;
   return {
     authoritative,
-    ...(authoritative ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
+    ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
+    pruneAuthoritative: authoritative,
     devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
   };
 }
@@ -774,6 +775,7 @@ export function handleListDevices(
       ).then(result => ({
         ...result,
         accountDirectory: officialRelay && result.encryptedOnly !== true,
+        wolSourceDirectoryScope: relayDirectoryScope,
         wolDirectoryScope: result.encryptedOnly === true ? undefined : relayDirectoryScope,
       }))
         .catch((error: unknown) => {
@@ -883,9 +885,13 @@ export function handleListDevices(
       // Only a complete, fresh, latest official account directory (not self-hosted relay or
       // encrypted-only transport subset) proves account-wide absence for WOL wake/profile checks.
       const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
+      // Preserve the originating directory scope even on partial / stale / encryptedOnly snapshots
+      // so wakes admitted from those rows still cancel if that directory subsequently removes the target.
+      const wolSourceDirectoryScope = result.wolSourceDirectoryScope;
       // Complete, fresh, latest member directory scope (official or a specific self-hosted relay;
       // undefined for encryptedOnly / partial / stale / superseded) governs scoped profile pruning.
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
+      const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
@@ -990,7 +996,8 @@ export function handleListDevices(
       wolDevicesByListResult.set(projected, {
         devices: wolDevices,
         authoritative: wolAccountAuthoritative,
-        ...(wolDirectoryScope ? { directoryScope: wolDirectoryScope } : {}),
+        ...(wolSourceDirectoryScope ? { directoryScope: wolSourceDirectoryScope } : {}),
+        pruneAuthoritative: wolPruneAuthoritative,
       });
       if (wolRowAuthoritative) {
         deps.onDevicesListed?.(wolDevices, {

@@ -2075,4 +2075,196 @@ describe('WolService & WolRegistryStore', () => {
     expect(wakeB.packetsSent).toBe(1);
     expect(packetsActuallySent).toBe(1);
   });
+
+  // Regression (PR #15380):
+  // (1) Wakes admitted by a partial/stale snapshot (`pruneAuthoritative: false`) OR an unscoped
+  //     snapshot (`directoryScope: undefined`) MUST still abort in `beforeSend` with 0 packets sent
+  //     when an authoritative directory subsequently removes the target — even if another relay's
+  //     profile still exists on disk.
+  // (2) After an account switch, an exiting pre-switch wake or sync MUST NOT clear the new
+  //     account's active registration for the same `deviceId` (per-request token isolation).
+  // Tier: unit.
+  it('cancels wakes admitted by partial/unscoped snapshots on later removal and isolates wake/sync tokens across account switches', async () => {
+    let packetsActuallySent = 0;
+    let releaseUdpSend!: () => void;
+    let suspendNextUdp = false;
+    let nextDirectoryRead: () => Promise<WolAccountDevicesResult> = async () => ({
+      authoritative: false,
+      devices: [],
+    });
+    const profileResolvers: Array<(val: unknown) => void> = [];
+
+    const h = makeHarness({
+      listAccountDevices: () => nextDirectoryRead(),
+      invokePeerWol: () => new Promise((resolve) => {
+        profileResolvers.push(resolve);
+      }),
+      sendUdpPacket: async (_packet, _broadcast, _port, beforeSend) => {
+        if (suspendNextUdp) {
+          suspendNextUdp = false;
+          await new Promise<void>((resolve) => {
+            releaseUdpSend = resolve;
+          });
+        }
+        beforeSend?.();
+        packetsActuallySent += 1;
+      },
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const offlineTarget: WolAccountDevice = {
+      deviceId: 'target-shared',
+      online: false,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+    const onlineTarget: WolAccountDevice = {
+      ...offlineTarget,
+      online: true,
+    };
+
+    // Target holds a cached profile ONLY under another relay ('relay:other'), so official prune
+    // leaves the on-disk record intact.
+    h.registryStore.upsertDevice('global:user-1', 'target-shared', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:other' });
+
+    // --- Part 1a: Partial official snapshot (`directoryScope: 'official', pruneAuthoritative: false`) ---
+    nextDirectoryRead = async () => ({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, offlineTarget],
+    });
+    suspendNextUdp = true;
+    const partialWake = h.service.executeLocalWake('target-shared', 'ios-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'target-shared')?.directoryScopes).toEqual(['relay:other']);
+    releaseUdpSend();
+    await expect(partialWake).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+    expect(packetsActuallySent).toBe(0);
+
+    // --- Part 1b: Truly unscoped snapshot (`directoryScope: undefined`) ---
+    h.advanceClock(11_000);
+    nextDirectoryRead = async () => ({
+      authoritative: false,
+      devices: [selfRow, offlineTarget],
+    });
+    suspendNextUdp = true;
+    const unscopedWake = h.service.executeLocalWake('target-shared', 'ios-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'target-shared')?.directoryScopes).toEqual(['relay:other']);
+    releaseUdpSend();
+    await expect(unscopedWake).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+    expect(packetsActuallySent).toBe(0);
+
+    // --- Part 2a: Account switch interleaving (old wake exits AFTER new account wake registers) ---
+    let resolveOldAccountDir!: (val: WolAccountDevicesResult) => void;
+    nextDirectoryRead = () => new Promise<WolAccountDevicesResult>((resolve) => {
+      resolveOldAccountDir = resolve;
+    });
+    const oldAccountWake = h.service.executeLocalWake('target-shared', 'ios-old');
+    await Promise.resolve();
+
+    // Switch to new account with same deviceId cached under 'relay:other'.
+    h.setAccountScope('global:user-2');
+    h.registryStore.upsertDevice('global:user-2', 'target-shared', [
+      { mac: 'A4:83:E7:65:43:21', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:other' });
+
+    nextDirectoryRead = async () => ({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, offlineTarget],
+    });
+    suspendNextUdp = true;
+    const newAccountWake = h.service.executeLocalWake('target-shared', 'ios-new');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Old account's wake finishes now (rejects due to account switch) and runs its finally block.
+    resolveOldAccountDir({ authoritative: true, directoryScope: 'official', devices: [selfRow, offlineTarget] });
+    await expect(oldAccountWake).rejects.toThrow('[WOL_UNAVAILABLE]');
+
+    // Official directory removes target-shared for global:user-2 -> MUST STILL invalidate newAccountWake!
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-2', 'target-shared')?.directoryScopes).toEqual(['relay:other']);
+    releaseUdpSend();
+    await expect(newAccountWake).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+    expect(packetsActuallySent).toBe(0);
+
+    // --- Part 2b: Same per-request token safety for `releasePeerSync` across account switches ---
+    h.setAccountScope('global:user-3');
+    const oldSync = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, onlineTarget],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(profileResolvers).toHaveLength(1);
+
+    h.setAccountScope('global:user-4');
+    const newSync = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, onlineTarget],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(profileResolvers).toHaveLength(2);
+
+    // Old account's sync finishes and releases its token; must NOT wipe global:user-4's registration.
+    profileResolvers[0]!({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:AA:AA', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await oldSync;
+
+    // Official directory removes target-shared for global:user-4 while newSync is still in flight.
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+
+    profileResolvers[1]!({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:BB:BB', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await newSync;
+    expect(h.registryStore.getDevice('global:user-4', 'target-shared')).toBeNull();
+  });
 });

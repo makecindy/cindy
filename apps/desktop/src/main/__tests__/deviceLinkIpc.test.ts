@@ -2906,4 +2906,128 @@ describe('device-link settings normalize', () => {
       fsMod.rmSync(wolTempDir, { recursive: true, force: true });
     }
   });
+
+  // Regression (PR #15380):
+  // (1) Desktop `handleListDevices` synchronously fires `onDevicesListed` BEFORE returning its
+  //     snapshot. When `executeLocalWake` itself reads an empty directory via `handleListDevices`,
+  //     official absence MUST return `[WOL_TARGET_NOT_REGISTERED]` and self-hosted absence MUST
+  //     return retryable `[WOL_UNAVAILABLE]` (never misreported as `[WOL_TARGET_UNKNOWN]`).
+  // (2) A `partial: true` snapshot from `handleListDevices` retains its originating `directoryScope`
+  //     (with `pruneAuthoritative: false`), so a wake admitted by that partial snapshot still aborts
+  //     in `beforeSend` with 0 packets sent if a complete official directory subsequently removes
+  //     the target even when another relay's profile remains on disk.
+  // Tier: unit.
+  it('preserves absence error codes across Desktop onDevicesListed callback order and cancels wakes admitted by partial IPC snapshots', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-callback-order-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ], undefined, { directoryScope: 'relay:other-private' });
+
+      let nextApiResponse: { devices: Array<Record<string, unknown>>; partial?: boolean } = { devices: [] };
+      let suspendNextUdp = false;
+      let markUdpEntered!: () => void;
+      const udpEntered = new Promise<void>((resolve) => {
+        markUdpEntered = resolve;
+      });
+      let releaseUdpSend!: () => void;
+      let packetsSent = 0;
+
+      const listViaDesktopIpc = async () => {
+        __resetDeviceListCoalescingForTests();
+        const listed = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue(nextApiResponse),
+          onDevicesListed: (wolDevices, meta) => {
+            void wolService.syncOnlinePeers({
+              devices: wolDevices,
+              authoritative: meta?.accountAuthoritative === true,
+              ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+            });
+          },
+        }));
+        return readWolDirectorySnapshotForListResult(listed);
+      };
+
+      const wolService = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: listViaDesktopIpc,
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: () => true,
+        invokePeerWol: async () => ({ version: 1, interfaces: [], remotePowerEnabled: false }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+        sendUdpPacket: async (_packet, _broadcast, _port, beforeSend) => {
+          if (suspendNextUdp) {
+            suspendNextUdp = false;
+            markUdpEntered();
+            await new Promise<void>((resolve) => {
+              releaseUdpSend = resolve;
+            });
+          }
+          beforeSend?.();
+          packetsSent += 1;
+        },
+      });
+
+      // 1) Official empty directory via real handleListDevices callback order -> WOL_TARGET_NOT_REGISTERED.
+      nextApiResponse = { devices: [] };
+      await expect(
+        wolService.executeLocalWake('target-pc', 'controller-ios'),
+      ).rejects.toThrow('[WOL_TARGET_NOT_REGISTERED]');
+
+      // 2) Self-hosted empty directory via real handleListDevices callback order -> retryable WOL_UNAVAILABLE.
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-empty',
+        name: 'Private Empty',
+        baseUrl: 'https://private-empty.example.invalid',
+        role: 'member',
+        credential: 'test',
+        deviceId: 'self-mac',
+        signingSeed: 'test',
+        ownerPublicKey: 'test',
+      }));
+      try {
+        nextApiResponse = { devices: [] };
+        await expect(
+          wolService.executeLocalWake('target-pc', 'controller-ios'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      // 3) Partial official directory admits wake into UDP wait -> complete official empty directory
+      //    arrives -> beforeSend aborts with 0 packets sent even while relay:other-private profile stays on disk.
+      nextApiResponse = {
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: false, busy: false, remoteControlEnabled: true, isSelf: false },
+        ],
+      };
+      suspendNextUdp = true;
+      const wakeFromPartial = wolService.executeLocalWake('target-pc', 'controller-ios');
+      await udpEntered;
+
+      nextApiResponse = { devices: [] };
+      const completeOfficialSnapshot = await listViaDesktopIpc();
+      expect(completeOfficialSnapshot.authoritative).toBe(true);
+      expect(seedStore.getDevice('global:user-1', 'target-pc')?.directoryScopes).toEqual(['relay:other-private']);
+
+      releaseUdpSend();
+      await expect(wakeFromPartial).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+      expect(packetsSent).toBe(0);
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -86,12 +86,17 @@ export interface WolAccountDirectorySnapshot {
    */
   authoritative: boolean;
   /**
-   * Member directory scope covered by this complete, fresh snapshot (e.g. `'official'` or
-   * `'relay:<hash>'`). Omitted for `partial`, `stale`, `encryptedOnly`, or superseded snapshots.
-   * Directory-absence pruning and in-flight sync invalidation strictly affect records and syncs
-   * belonging to this scope (preserving other relays and legacy unknown-source records).
+   * Source member directory scope that produced `devices` (e.g. `'official'` or `'relay:<hash>'`).
+   * Preserved even on `partial`, `stale`, or `encryptedOnly` snapshots so in-flight wakes bind to
+   * their source directory for pre-send cancellation.
    */
   directoryScope?: string;
+  /**
+   * `true` only when this snapshot is fresh and complete enough (`!partial && !stale && !encryptedOnly`)
+   * to prune absent devices and tag synced profiles under `directoryScope`. Defaults to
+   * `Boolean(directoryScope)` when omitted.
+   */
+  pruneAuthoritative?: boolean;
 }
 
 export type WolAccountDevicesResult = readonly WolAccountDevice[] | WolAccountDirectorySnapshot;
@@ -102,16 +107,22 @@ function normalizeDirectorySnapshot(raw: WolAccountDevicesResult): WolAccountDir
       devices: raw,
       authoritative: true,
       directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE,
+      pruneAuthoritative: true,
     };
   }
   const snapshot = raw as WolAccountDirectorySnapshot;
   const authoritative = snapshot.authoritative !== false;
   const explicitScope = snapshot.directoryScope?.trim() || undefined;
   const directoryScope = explicitScope ?? (authoritative ? WOL_OFFICIAL_DIRECTORY_SCOPE : undefined);
+  const pruneAuthoritative =
+    snapshot.pruneAuthoritative !== undefined
+      ? snapshot.pruneAuthoritative === true && Boolean(directoryScope)
+      : Boolean(directoryScope);
   return {
     devices: snapshot.devices,
     authoritative,
     ...(directoryScope ? { directoryScope } : {}),
+    pruneAuthoritative,
   };
 }
 
@@ -430,8 +441,11 @@ export function createWolService(ports: WolServicePorts) {
   const peerSyncedAtByScope = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
-  const activeSyncCountByPeerAndScope = new Map<string, Map<string, number>>();
-  const activeWakeTargets = new Map<string, number>();
+  const anyScopePruneGeneration = new Map<string, number>();
+  // Per-request unique token sets prevent an exiting pre-switch request from clearing a new
+  // account's registration for the same deviceId.
+  const activeSyncTokensByPeerAndScope = new Map<string, Map<string, Set<symbol>>>();
+  const activeWakeTokensByTarget = new Map<string, Set<symbol>>();
   let activeProfileRpcCount = 0;
   const profileSlotWaiters: Array<() => void> = [];
   const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
@@ -450,11 +464,15 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   function hasActiveSyncForPeerInScope(peerId: string, scopeKey: string): boolean {
-    return (activeSyncCountByPeerAndScope.get(peerId)?.get(scopeKey) ?? 0) > 0;
+    return (activeSyncTokensByPeerAndScope.get(peerId)?.get(scopeKey)?.size ?? 0) > 0;
   }
 
   function getDeviceScopeGeneration(scopeKey: string, deviceId: string): number {
     return deviceScopeGeneration.get(scopedPeerKey(scopeKey, deviceId)) ?? 0;
+  }
+
+  function getAnyScopePruneGeneration(deviceId: string): number {
+    return anyScopePruneGeneration.get(deviceId) ?? 0;
   }
 
   function captureDeviceScopeGenerations(deviceId: string): Map<string, number> {
@@ -471,6 +489,7 @@ export function createWolService(ports: WolServicePorts) {
   function bumpDeviceScopeGeneration(scopeKey: string, deviceId: string): void {
     const key = scopedPeerKey(scopeKey, deviceId);
     deviceScopeGeneration.set(key, (deviceScopeGeneration.get(key) ?? 0) + 1);
+    anyScopePruneGeneration.set(deviceId, (anyScopePruneGeneration.get(deviceId) ?? 0) + 1);
   }
 
   function wakeProfileSlotWaiters(all = false): void {
@@ -512,8 +531,9 @@ export function createWolService(ports: WolServicePorts) {
       peerSyncedAtByScope.clear();
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
-      activeSyncCountByPeerAndScope.clear();
-      activeWakeTargets.clear();
+      anyScopePruneGeneration.clear();
+      activeSyncTokensByPeerAndScope.clear();
+      activeWakeTokensByTarget.clear();
       rateLimiter.reset();
       cancelPendingPowerActions();
       wakeProfileSlotWaiters(true);
@@ -577,13 +597,13 @@ export function createWolService(ports: WolServicePorts) {
     // online-disabled, `WOL_PROFILE_FORBIDDEN`) so removing a device from directory A never drops
     // an in-flight profile sync or active wake belonging to directory B.
     const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
-    for (const [activePeerId, byScope] of activeSyncCountByPeerAndScope.entries()) {
-      if (byScope.has(directoryScope) && !registeredIds.has(activePeerId)) {
+    for (const [activePeerId, byScope] of activeSyncTokensByPeerAndScope.entries()) {
+      if ((byScope.get(directoryScope)?.size ?? 0) > 0 && !registeredIds.has(activePeerId)) {
         invalidatedInScope.add(activePeerId);
       }
     }
-    for (const activeWakePeerId of activeWakeTargets.keys()) {
-      if (!registeredIds.has(activeWakePeerId)) {
+    for (const [activeWakePeerId, tokens] of activeWakeTokensByTarget.entries()) {
+      if (tokens.size > 0 && !registeredIds.has(activeWakePeerId)) {
         invalidatedInScope.add(activeWakePeerId);
       }
     }
@@ -673,12 +693,13 @@ export function createWolService(ports: WolServicePorts) {
     const capturedAccountGen = accountGeneration;
     const capturedTargetGen = getDeviceGeneration(normalizedTarget);
     const capturedScopeGensBeforeRead = captureDeviceScopeGenerations(normalizedTarget);
+    const capturedAnyScopePruneGenBeforeRead = getAnyScopePruneGeneration(normalizedTarget);
     let wakeDirectoryScope: string | undefined;
     let capturedWakeScopeGen: number | null = null;
     if (normalizedTarget === selfDeviceId) {
       throw new Error('[WOL_INVALID_TARGET] Cannot wake the current device');
     }
-    const assertWakeStillValid = (requireCachedProfile = false) => {
+    const assertWakeContextAndAuth = () => {
       if (disposed) {
         throw new Error('[WOL_UNAVAILABLE] Wake-on-LAN service has stopped');
       }
@@ -688,28 +709,42 @@ export function createWolService(ports: WolServicePorts) {
       if (!options.isLocalController) {
         assertRemoteControllerAuthorized(controllerDeviceId, context);
       }
-      if (
-        getDeviceGeneration(normalizedTarget) !== capturedTargetGen
-        || (
-          wakeDirectoryScope !== undefined
-          && capturedWakeScopeGen !== null
+      if (getDeviceGeneration(normalizedTarget) !== capturedTargetGen) {
+        throw new Error('[WOL_TARGET_UNKNOWN] Target Wake-on-LAN profile was revoked or removed');
+      }
+    };
+    const assertWakeStillValid = (requireCachedProfile = false) => {
+      assertWakeContextAndAuth();
+      const scopeInvalidated = wakeDirectoryScope !== undefined
+        ? (
+          capturedWakeScopeGen !== null
           && getDeviceScopeGeneration(wakeDirectoryScope, normalizedTarget) !== capturedWakeScopeGen
         )
+        // Unknown-source snapshot (no `directoryScope`): any authoritative directory removal of
+        // this target while the wake is in flight invalidates sending before `socket.send`.
+        : getAnyScopePruneGeneration(normalizedTarget) !== capturedAnyScopePruneGenBeforeRead;
+      if (
+        scopeInvalidated
         || (requireCachedProfile && !registry.getDevice(accountScope, normalizedTarget))
       ) {
         throw new Error('[WOL_TARGET_UNKNOWN] Target Wake-on-LAN profile was revoked or removed');
       }
     };
 
-    activeWakeTargets.set(normalizedTarget, (activeWakeTargets.get(normalizedTarget) ?? 0) + 1);
+    const wakeToken = Symbol('wol-wake');
+    let wakeTokenSet = activeWakeTokensByTarget.get(normalizedTarget);
+    if (!wakeTokenSet) {
+      wakeTokenSet = new Set<symbol>();
+      activeWakeTokensByTarget.set(normalizedTarget, wakeTokenSet);
+    }
+    wakeTokenSet.add(wakeToken);
     try {
-      assertWakeStillValid(false);
+      assertWakeContextAndAuth();
       const { devices, authoritative, directoryScope } = await readDirectorySnapshot();
-      wakeDirectoryScope = directoryScope?.trim() || undefined;
-      capturedWakeScopeGen = wakeDirectoryScope !== undefined
-        ? (capturedScopeGensBeforeRead.get(wakeDirectoryScope) ?? 0)
-        : null;
-      assertWakeStillValid(false);
+      // Re-verify account, controller auth, and explicit global revocation first, then handle
+      // snapshot absence BEFORE checking directory-scope generation (since Desktop `handleListDevices`
+      // notifies `onDevicesListed` synchronously before returning an empty directory).
+      assertWakeContextAndAuth();
 
       const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
       if (!targetDevice) {
@@ -718,6 +753,11 @@ export function createWolService(ports: WolServicePorts) {
         }
         throw new Error('[WOL_TARGET_NOT_REGISTERED] Target device does not belong to this account');
       }
+      wakeDirectoryScope = directoryScope?.trim() || undefined;
+      capturedWakeScopeGen = wakeDirectoryScope !== undefined
+        ? (capturedScopeGensBeforeRead.get(wakeDirectoryScope) ?? 0)
+        : null;
+      assertWakeStillValid(false);
       if (targetDevice.isSelf || isMobilePlatform(targetDevice.platform)) {
         throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
       }
@@ -812,11 +852,12 @@ export function createWolService(ports: WolServicePorts) {
         sentAt,
       };
     } finally {
-      const nextCount = (activeWakeTargets.get(normalizedTarget) ?? 0) - 1;
-      if (nextCount > 0) {
-        activeWakeTargets.set(normalizedTarget, nextCount);
-      } else {
-        activeWakeTargets.delete(normalizedTarget);
+      const currentSet = activeWakeTokensByTarget.get(normalizedTarget);
+      if (currentSet) {
+        currentSet.delete(wakeToken);
+        if (currentSet.size === 0) {
+          activeWakeTokensByTarget.delete(normalizedTarget);
+        }
       }
     }
   }
@@ -1020,20 +1061,22 @@ export function createWolService(ports: WolServicePorts) {
       }
     }
 
-    const { devices, authoritative, directoryScope } = snapshot;
+    const { devices, authoritative, directoryScope, pruneAuthoritative } = snapshot;
     const effectiveScope = directoryScope?.trim() || undefined;
-    if (effectiveScope) {
+    const canPruneScope = Boolean(effectiveScope) && pruneAuthoritative !== false;
+    if (canPruneScope && effectiveScope) {
       applyScopedDirectoryMembership(accountScope, selfDeviceId, devices, effectiveScope, authoritative);
     } else {
-      // Transport-subset (`encryptedOnly`) / partial / stale snapshots have no covering member
-      // directory scope, so never prune absent devices or invalidate unrelated in-flight syncs.
+      // Transport-subset (`encryptedOnly`) / partial / stale snapshots cannot prove directory-wide
+      // absence, so never prune absent devices or invalidate unrelated in-flight syncs.
       // Still apply explicit per-device online-disable signals (strictly marked
       // `remoteControlExplicitlyDisabled: true`) on returned rows.
       applyPerDeviceDisabledState(accountScope, selfDeviceId, devices, false);
     }
     if (devices.length === 0) return;
 
-    const syncScopeKey = effectiveScope ?? '';
+    const persistScope = canPruneScope ? effectiveScope : undefined;
+    const syncScopeKey = persistScope ?? '';
     const currentTs = now();
     const onlinePeers = devices.filter((d) => {
       if (d.isSelf || d.deviceId === selfDeviceId) return false;
@@ -1046,33 +1089,41 @@ export function createWolService(ports: WolServicePorts) {
     if (onlinePeers.length === 0) return;
 
     // Capture each queued peer's global AND scope-specific generations at batch-selection time and
-    // register it under `(peerId, syncScopeKey)` so a peer removed from this directory scope while
-    // waiting for a slot OR awaiting its first profile reply is skipped and never written back,
-    // without letting an unrelated relay's directory invalidate this sync.
+    // register a unique per-request token under `(peerId, syncScopeKey)` so a peer removed from
+    // this directory scope while waiting for a slot OR awaiting its first profile reply is skipped
+    // and never written back, while an exiting pre-account-switch sync can never clear a new
+    // account's registration.
     const batch = onlinePeers.map((peer) => {
-      let byScope = activeSyncCountByPeerAndScope.get(peer.deviceId);
+      const syncToken = Symbol('wol-sync');
+      let byScope = activeSyncTokensByPeerAndScope.get(peer.deviceId);
       if (!byScope) {
-        byScope = new Map<string, number>();
-        activeSyncCountByPeerAndScope.set(peer.deviceId, byScope);
+        byScope = new Map<string, Set<symbol>>();
+        activeSyncTokensByPeerAndScope.set(peer.deviceId, byScope);
       }
-      byScope.set(syncScopeKey, (byScope.get(syncScopeKey) ?? 0) + 1);
+      let tokens = byScope.get(syncScopeKey);
+      if (!tokens) {
+        tokens = new Set<symbol>();
+        byScope.set(syncScopeKey, tokens);
+      }
+      tokens.add(syncToken);
       return {
         peer,
+        syncToken,
         capturedPeerGen: getDeviceGeneration(peer.deviceId),
         capturedScopeGen: getDeviceScopeGeneration(syncScopeKey, peer.deviceId),
       };
     });
 
-    const releasePeerSync = (peerId: string) => {
-      const byScope = activeSyncCountByPeerAndScope.get(peerId);
+    const releasePeerSync = (peerId: string, syncToken: symbol) => {
+      const byScope = activeSyncTokensByPeerAndScope.get(peerId);
       if (!byScope) return;
-      const nextCount = (byScope.get(syncScopeKey) ?? 0) - 1;
-      if (nextCount > 0) {
-        byScope.set(syncScopeKey, nextCount);
-      } else {
+      const tokens = byScope.get(syncScopeKey);
+      if (!tokens) return;
+      tokens.delete(syncToken);
+      if (tokens.size === 0) {
         byScope.delete(syncScopeKey);
         if (byScope.size === 0) {
-          activeSyncCountByPeerAndScope.delete(peerId);
+          activeSyncTokensByPeerAndScope.delete(peerId);
         }
       }
     };
@@ -1092,7 +1143,7 @@ export function createWolService(ports: WolServicePorts) {
     // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
     // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
     await Promise.all(
-      batch.map(async ({ peer, capturedPeerGen, capturedScopeGen }) => {
+      batch.map(async ({ peer, syncToken, capturedPeerGen, capturedScopeGen }) => {
         try {
           while (activeProfileRpcCount >= MAX_CONCURRENT_PEER_OPS) {
             if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen)) {
@@ -1121,7 +1172,7 @@ export function createWolService(ports: WolServicePorts) {
                   peer.deviceId,
                   parsed.interfaces,
                   now(),
-                  effectiveScope ? { directoryScope: effectiveScope } : undefined,
+                  persistScope ? { directoryScope: persistScope } : undefined,
                 );
               }
             } catch (error) {
@@ -1143,7 +1194,7 @@ export function createWolService(ports: WolServicePorts) {
             wakeProfileSlotWaiters();
           }
         } finally {
-          releasePeerSync(peer.deviceId);
+          releasePeerSync(peer.deviceId, syncToken);
         }
       }),
     );
@@ -1466,8 +1517,9 @@ export function createWolService(ports: WolServicePorts) {
     peerSyncedAtByScope.clear();
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
-    activeSyncCountByPeerAndScope.clear();
-    activeWakeTargets.clear();
+    anyScopePruneGeneration.clear();
+    activeSyncTokensByPeerAndScope.clear();
+    activeWakeTokensByTarget.clear();
     rateLimiter.reset();
     cancelPendingPowerActions();
     wakeProfileSlotWaiters(true);
