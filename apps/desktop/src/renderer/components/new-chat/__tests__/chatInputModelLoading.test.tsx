@@ -265,6 +265,10 @@ it('shows opt-in composer actions only for established local drafts', async () =
   const view = render(scene({}));
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
+  // A local task whose Agent executes on a remote computer still owns its local draft editor.
+  await act(async () => { view.rerender(scene({ agentDeviceId: 'another-agent-computer' })); });
+  expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
+  await screen.findByRole('button', { name: 'Quick action' });
   for (const excluded of [
     { sessionId: undefined, draftKey: 'transient-draft' },
     { draftKey: 'queued-edit' },
@@ -272,7 +276,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
     { deviceLinkDeviceId: 'another-computer' },
     { deviceLinkDeviceId: sharedTaskHostPeer('shared', 'host') },
     { remoteHostId: 'ssh' },
-    { agentDeviceId: 'another-agent-computer' },
   ]) {
     await act(async () => { view.rerender(scene(excluded)); });
     expect(screen.queryByRole('button', { name: 'AI Polish' })).toBeNull();
