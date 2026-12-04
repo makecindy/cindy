@@ -3052,9 +3052,16 @@ export class Scheduler extends EventEmitter {
     }
     // 立刻把 lastFiredAt 落到 schedule row —— 不等 finished，让 UI 列表立刻反映
     // "刚跑了一次"。同时若 activeSchedules 里有这条，同步内存副本。
-    if (!recovery) await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+    // 捕获返回值（review r9 Codex P1）：预登记 await 窗口内 delete 可整体完成
+    // （排水看不见未登记的 run，r9 起 delete 改栅栏先行也关不住「删除先于
+    // 恢复」的变体），update 对已删行返回 null（内存与 Drizzle 存储同语义），
+    // 以此识别行已删，不再为已删任务拉起执行体/投递。无 expected → 无 CAS，
+    // null 只可能意味着行不存在。
+    const updatedSchedule = !recovery
+      ? await this.storage.update(schedule.id, { lastFiredAt: firedAt })
+      : null;
     const cached = this.activeSchedules.get(schedule.id);
-    if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
+    if (cached && !recovery && updatedSchedule) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     // stop() 竞态守卫,与 fireOneInner 同款(codex review P1):storage.get/insertRun/
     // update 期间 stop() 清掉 attempt 后不得再登记 controller/索引。runNow 契约上
     // 以抛错收场(调用方显式动作,静默吞掉会让"没跑"看起来像"跑了")。
@@ -3081,11 +3088,18 @@ export class Scheduler extends EventEmitter {
     if (!recovery && schedule.lifecycle === 'resident') {
       const fenceHeld = this.residentTeardownFences.has(schedule.id);
       const leftRegistry = dispatchableAtEntry && !this.isScheduleDispatchableInMemory(schedule.id);
-      if (fenceHeld || leftRegistry) {
+      // update 返回 null = 行已在窗口内被删（review r9 Codex P1 的「删除先于
+      // 恢复」变体：删除整体完成后 fence 已退场，栅栏/离册复查都拦不住）。
+      const deletedMidWindow = updatedSchedule === null;
+      if (fenceHeld || leftRegistry || deletedMidWindow) {
         try {
           await this.storage.updateRun(runId, {
             status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-            errorMsg: fenceHeld ? 'schedule torn down before dispatch' : 'schedule no longer active before dispatch',
+            errorMsg: fenceHeld
+              ? 'schedule torn down before dispatch'
+              : deletedMidWindow
+                ? 'schedule deleted before dispatch'
+                : 'schedule no longer active before dispatch',
           });
         } catch (err) {
           this.logger?.warn?.('scheduler: failed to mark runNow dropped after teardown window', {
@@ -3096,6 +3110,7 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
           runId,
           fenceHeld,
+          deletedMidWindow,
         });
         return { runId };
       }
@@ -3535,7 +3550,10 @@ export class Scheduler extends EventEmitter {
    * active 时把缓存行放回调度表；已放掉执行体的还要按行上配置补拉。在飞拉起
    * 或持有已在册时不重复拉起——回滚 catch 串联（递归轮自身写库拒绝已回滚、
    * 外轮再回滚）时不会二次调钩子。 */
-  private rollbackResidentTeardown(row: Schedule, now: number, shouldEnsure: boolean): void {
+  // shouldEnsure 传 boolean | undefined（undefined 视为不拉起）：updateUnlocked
+  // 的调用点把 internal?.residentReleased 与 residentImpacted 相或，desktop/
+  // mobile / host 的严格 tsconfig 不接受 boolean | undefined 实参（review r9 CI）。
+  private rollbackResidentTeardown(row: Schedule, now: number, shouldEnsure?: boolean): void {
     if (row.status === 'active' && !this.activeSchedules.has(row.id)) {
       this.activeSchedules.set(row.id, this.keepInvalidScheduleQuarantined(row, now));
     }
@@ -4082,6 +4100,18 @@ export class Scheduler extends EventEmitter {
     // schedule 级联删除,结束时 updateRun 落在已删行上是 no-op(storage 容错),
     // fireOne 尾部对 schedule 行的重排 update 同样 no-op —— 均无副作用。
     const exempt = collectExemptRunIds(opts);
+    // 栅栏先于排水（review r9 Codex P1，与 pause/update 的先栅栏后排水对齐）：
+    // runNow 可能还挂在首次 storage.get 等预登记 await 里，对排水不可见；先
+    // 排水再立栅栏时，这类 run 会在删除全程越过自身栅栏/离册复查，删除完成后
+    // 仍按旧配置拉起执行体并投递。先立栅栏+摘表：迟到的 run 一律被自己的复查
+    // 拦下（fenceHeld → torn down；见 runNowInner 两处复查），已登记的在途仍
+    // 由排水正常中止，豁免 run 照常结算。
+    const fenced = schedule.lifecycle === 'resident';
+    if (fenced) {
+      this.enterResidentTeardownFence(id);
+      this.activeSchedules.delete(id);
+      this.abortResidentEnsure(id);
+    }
     await this.abortInflightAndWait(id, exempt);
     const inflight = this.inflightByschedule.get(id);
     let matchedRunId: string | undefined;
@@ -4101,14 +4131,10 @@ export class Scheduler extends EventEmitter {
       : undefined;
     // 删除顺序 = 中止 → 放掉 → 才落库（spec「生命周期」明文，review P1-2）；
     // 行级联删除后租约随行消失，无需单独清理。
-    // 拆除栅栏 + 先摘调度表：放掉等待期间行还在库里，reload 回表会让下个
-    // tick 重新认领一个即将删除的任务（review r3 Codex P2）。出口收敛到
-    // 成功出口与 finally 兜底（review r4，同 pause/update）。
-    const fenced = schedule.lifecycle === 'resident';
+    // 放掉执行体在排水之后：卸载等待期间行已摘出调度表且栅栏在持，reload
+    // 回表会让下个 tick 重新认领一个即将删除的任务（review r3 Codex P2）。
+    // 出口收敛到成功出口与 finally 兜底（review r4，同 pause/update）。
     if (fenced) {
-      this.enterResidentTeardownFence(id);
-      this.activeSchedules.delete(id);
-      this.abortResidentEnsure(id);
       await this.releaseResidentExecutorQuiet(schedule);
     }
     try {

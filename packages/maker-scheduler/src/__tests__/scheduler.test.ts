@@ -11891,4 +11891,126 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
   });
+
+  it('r9 守卫：runNow 预登记窗口内删除挂起在释放钩子，恢复后按栅栏收尾不投递', async () => {
+    // review r9 Codex P1「先立栅栏再排水」的判别用例：runNow 挂在首次
+    // storage.get（attempt 未登记，排水不可见）；delete 走到释放钩子挂起时
+    // 栅栏已立。放行 runNow → 复查必须在栅栏上收尾（若删除仍先排水后立栅
+    // 栏，此刻栅栏未立，run 会照旧拉起执行体并投递）。
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let releaseGateResolve: (() => void) | null = null;
+    const releaseGate = new Promise<void>((resolve) => { releaseGateResolve = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+        await releaseGate;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    const updateRunSpy = vi.spyOn(h.storage, 'updateRun');
+    let releaseGet: (() => void) | null = null;
+    let getGated = false;
+    const origGet = h.storage.get.bind(h.storage);
+    vi.spyOn(h.storage, 'get').mockImplementation(((id: string) => {
+      if (!getGated) {
+        getGated = true;
+        return new Promise((resolve) => { releaseGet = () => resolve(origGet(id)); });
+      }
+      return origGet(id);
+    }) as typeof h.storage.get);
+    const pending = h.scheduler.runNow(s.id);
+    await yieldUntil(() => typeof releaseGet === 'function'); // runNow 挂在预登记窗口
+    const deleting = h.scheduler.delete(s.id);
+    await yieldUntil(() => releaseCalls >= 1); // delete 挂在释放钩子（栅栏已立）
+    releaseGet!();
+    const result = await pending;
+    expect(result.runId).toBe('id-3');
+    releaseGateResolve!();
+    await deleting;
+    expect(await h.scheduler.get(s.id)).toBeNull();
+    // run 以 aborted + 栅栏消息收尾，无投递、无执行体拉起。
+    const drop = updateRunSpy.mock.calls.find((c) => c[1].errorMsg?.includes('torn down'));
+    expect(drop?.[1].status).toBe('aborted');
+    expect(h.fireCalls.length).toBe(1);
+    expect(ensureCalls).toBe(0);
+    expect(releaseCalls).toBe(1);
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r9 守卫：删除整体完成（豁免排水）后落库窗口恢复，update 判空收尾不投递', async () => {
+    // 存储契约允许 get→update 之间行消失（update 返回 null）。豁免本 run 的
+    // 删除（引擎自删豁免同语义）让删除整体完成后，落库窗口才恢复：栅栏已退、
+    // 离册复查看不见（入窗快照在删除前），此时 update 返回 null 必须直接收尾。
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    const updateRunSpy = vi.spyOn(h.storage, 'updateRun');
+    let releaseUpdate: (() => void) | null = null;
+    let updateGated = false;
+    const origUpdate = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(
+      ((
+        id: string,
+        patch: Parameters<typeof h.storage.update>[1],
+        expected?: Parameters<typeof h.storage.update>[2],
+      ) => {
+        if (!updateGated) {
+          updateGated = true;
+          return new Promise((resolve) => {
+            releaseUpdate = () => resolve(origUpdate(id, patch, expected));
+          });
+        }
+        return origUpdate(id, patch, expected);
+      }) as typeof h.storage.update,
+    );
+    const pending = h.scheduler.runNow(s.id);
+    await yieldUntil(() => typeof releaseUpdate === 'function'); // 挂在落库窗口
+    await h.scheduler.delete(s.id, { exemptRunIds: ['id-3'] });
+    releaseUpdate!();
+    const result = await pending;
+    expect(result.runId).toBe('id-3');
+    // run 以 aborted + 删除消息收尾，无投递、无执行体拉起。
+    const drop = updateRunSpy.mock.calls.find((c) => c[1].errorMsg?.includes('deleted before dispatch'));
+    expect(drop?.[1].status).toBe('aborted');
+    expect(h.fireCalls.length).toBe(1);
+    expect(ensureCalls).toBe(0);
+    expect(releaseCalls).toBe(1);
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
 });
