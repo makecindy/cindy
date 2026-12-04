@@ -467,7 +467,8 @@ export class RemoteDesktopViewerWindows {
     for (const entry of this.entries) {
       if (!entry.connection.active) continue;
       try {
-        entry.connection.close(entry.connection.generation, true);
+        // Disconnect now; the remote computer is protected as the viewer's exit setting says.
+        entry.connection.close(entry.connection.generation);
       } catch {
         // An account change can retire the owner between the power event and
         // its handler. Revoke locally without acting as the previous owner.

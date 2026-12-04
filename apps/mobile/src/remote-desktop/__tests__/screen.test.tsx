@@ -1177,6 +1177,7 @@ describe("remote desktop controls", () => {
     async (outcome) => {
       fixture.nativeMedia = true;
       fixture.idleSupported = true;
+      fixture.lockOnExit = true;
       act(() => root.render(<RemoteDesktopScreen />));
       await connect();
       await nativePresentation("pipCapability", { supported: true });
@@ -4182,9 +4183,13 @@ describe("remote desktop controls", () => {
   });
   // Unit: the real screen loads per-computer policy before connecting and never
   // automatically reopens a protected connection after leaving the foreground.
-  it("sends the default idle policy, saves changes, and locks on background without reopening", async () => {
+  // User decision 2026-12-05 (docs/product-rules/privacy-screen.md): leaving the app is not
+  // someone at the computer leaving its privacy screen. The end asks for protection only
+  // as 「退出后保护电脑」 says (on by default; the host then covers rather than locks).
+  it.each([true, false])("sends the default idle policy, saves changes, and ends on background without reopening (protection %s)", async (protect) => {
     fixture.idleSupported = true;
     fixture.nativeMenus = true;
+    fixture.lockOnExit = protect;
     await connect();
     expect(requests().find((r) => r.op === "start")).toMatchObject({
       idleTimeoutMinutes: 5,
@@ -4208,7 +4213,9 @@ describe("remote desktop controls", () => {
     expect(requests().some((r) => r.lockScreen)).toBe(false);
     await act(async () => fixture.appState?.("background"));
     expect(requests().filter((r) => r.op === "stop")).toEqual([
-      { op: "stop", lease: "lease", lockScreen: true },
+      protect
+        ? { op: "stop", lease: "lease", lockScreen: true }
+        : { op: "stop", lease: "lease" },
     ]);
     await act(async () => fixture.appState?.("active"));
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
@@ -4262,6 +4269,7 @@ describe("remote desktop controls", () => {
   // as a connected viewer; ordinary late-lease cleanup would disable host expiry.
   it("locks a late start reply after protected background exit without reopening", async () => {
     fixture.idleSupported = true;
+    fixture.lockOnExit = true;
     let finish!: (value: unknown) => void;
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation((...args) =>
