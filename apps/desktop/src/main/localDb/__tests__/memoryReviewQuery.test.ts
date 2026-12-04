@@ -4,6 +4,8 @@
  * Existing coordinator tests fake counting and cannot catch planner regressions.
  * Minimal failure: skewed rewind statistics plus multiple linked sessions and
  * more than one page of synthetic user messages. Tier: db, no timing assertions.
+ * SQLite versions may choose either a session or a time-range index. The old
+ * predicate regresses on Node 22's planner; newer planners may already avoid it.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { promises as fs } from 'node:fs';
@@ -105,7 +107,7 @@ it('counts humans across cursor pages without scanning the global rewind index',
   expect(queries.some(query => query.args.length === 6)).toBe(true);
   for (const { sql, args, plan } of queries) {
     expect(plan.join('\n')).not.toContain('idx_messages_rewind_at');
-    expect(plan.join('\n')).toContain('idx_messages_session_created');
+    expect(plan.join('\n')).toMatch(/SEARCH m USING INDEX idx_messages_(session_created|created_at)\b/);
     // Compare actual rows/order to the original predicate, including both pages.
     expect(db.prepare(sql).all(...args)).toEqual(db.prepare(sql.replace('+m.rewind_at', 'm.rewind_at')).all(...args));
   }
@@ -146,6 +148,6 @@ it('runs the generated legacy hook with the selective plan and unchanged skip/al
     expect(exit).toHaveBeenCalledWith(expectedExit);
     expect(output.join('\n')).toContain(expectedExit === 2 ? 'memory and skills review skipped' : 'Review conversations since');
     expect(plans.join('\n')).not.toContain('idx_messages_rewind_at');
-    expect(plans.join('\n')).toContain('idx_messages_session_created');
+    expect(plans.join('\n')).toMatch(/SEARCH m USING INDEX idx_messages_(session_created|created_at)\b/);
   }
 });
