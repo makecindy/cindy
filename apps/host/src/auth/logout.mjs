@@ -54,23 +54,6 @@ function resolveExactOwnerFromVaultForSession(vault, record) {
   return null;
 }
 
-/**
- * Last-resort offline fallback when `ownerId` was omitted, no exact token matched, AND
- * `refresh()` failed: only infer from `vault.activeAccountKey` if that realm has a single
- * unambiguous saved resource matching `activeAccountKey`.
- */
-function resolveUnambiguousFallbackOwnerFromVault(vault, record) {
-  const realmResources = Object.values(vault.resources ?? {}).filter(
-    (resource) => resource?.realm === record.realm && resource?.metadata?.membershipId,
-  );
-  if (realmResources.length !== 1) return null;
-  const active = vault.activeAccountKey ? vault.resources?.[vault.activeAccountKey] : null;
-  if (active && active === realmResources[0]) {
-    return { ownerId: active.metadata.membershipId, passportId: active.metadata.passportId || '' };
-  }
-  return null;
-}
-
 function persistLogoutTombstone(store, vault, { realm, ownerId, passportId }) {
   const key = accountVaultKey(realm, ownerId);
   removeLoggedOutVaultAccount(vault, {
@@ -142,18 +125,6 @@ export async function logoutHostSession(deps) {
       }
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error);
-    }
-    if (!tombstoneWritten) {
-      const vault = readLogoutVaultAndTombstones(deps.store);
-      const fallback = resolveUnambiguousFallbackOwnerFromVault(vault, record);
-      if (fallback) {
-        persistLogoutTombstone(deps.store, vault, {
-          realm: record.realm,
-          ownerId: fallback.ownerId,
-          passportId: fallback.passportId,
-        });
-        tombstoneWritten = true;
-      }
     }
   } else {
     detail = 'no stored session';

@@ -682,6 +682,39 @@ test('logoutHostSession refreshes authoritative owner when session token is abse
   assert.equal(vaultAfter.resources[h.keyA], undefined);
 });
 
+test('logoutHostSession offline without session-owner evidence preserves unrelated single saved account in same realm', async (t) => {
+  const h = await createSwitchHarness(t, { initialOwner: 'owner-a' });
+  // Simulate legacy login-cli state: vault contains only saved account A in global realm,
+  // while AUTH_SESSION_KEY belongs to account B (not in vault) and refresh is offline.
+  const vault = readAuthAccountVaultFromStore(h.store);
+  delete vault.resources[h.keyB];
+  delete vault.passports[passportVaultKey('global', 'passport-owner-b')];
+  vault.activeAccountKey = h.keyA;
+  writeAuthAccountVaultToStore(h.store, vault);
+  h.store.write(AUTH_SESSION_KEY, serializeHostSession('global', 'ref-b-legacy-cli', 'host-device-1'));
+
+  const res = await logoutHostSession({
+    store: h.store,
+    refresh: async () => { throw new Error('offline'); },
+    logout: async () => { throw new Error('unused'); },
+  });
+  assert.equal(res.signedOut, true);
+  assert.equal(res.serverRevoked, false);
+  assert.equal(h.store.read(AUTH_SESSION_KEY), null, 'active session record must still be cleared');
+  const vaultAfter = readAuthAccountVaultFromStore(h.store);
+  assert.equal(
+    vaultAfter.resources[h.keyA]?.refreshToken,
+    'ref-a-1',
+    'unrelated saved account A must NOT be deleted when offline logout lacks session-owner evidence',
+  );
+  const tombstones = JSON.parse(h.store.read(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY) ?? '{"accountKeys":[]}');
+  assert.equal(
+    tombstones.accountKeys.includes(h.keyA),
+    false,
+    'unrelated saved account A must NOT be tombstoned when offline logout lacks session-owner evidence',
+  );
+});
+
 test('sanitizes non-fixed AuthApiError.code containing raw text or whitespace (P2 #7)', async (t) => {
   const h = await createSwitchHarness(t, {
     onRefresh: async () => {
