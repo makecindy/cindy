@@ -583,21 +583,23 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         continue;
       }
       // `reconcile_scope` (queued only when disk could not be read):
-      // - When `op.knownRecords !== null` (handle had read disk before the outage), only records
-      //   matching a verified pre-failure `registrationId` are eligible for adoption or disk-scope
-      //   pruning; disk-origin scopes are pruned only if that exact scope grant (`scopeVersions`)
-      //   existed in `knownRecords`.
-      // - When `op.knownRecords === null` (cold-start read failure), full disk-record reconciliation
-      //   applies only if `observedFileSignature` matches the recovered file signature (proving no
-      //   other handle modified the file after the outage began).
-      // - Unverified records never have disk-origin scopes stripped or records deleted, though any
-      //   unpersisted scope added earlier by this handle during the same outage (`typeof origin === 'number'`)
-      //   is still undone if omitted.
-      const diskUnmodifiedColdRead =
-        op.knownRecords === null
-        && op.observedFileSignature !== null
+      // - If `observedFileSignature` matches the recovered file signature (even when this handle
+      //   held an older `cachedData`), zero writes occurred after the read failure, so every on-disk
+      //   record predates the omission and reconciles normally.
+      // - If `op.knownRecords === null` (cold start with no prior cached baseline), reconcile
+      //   `op.directoryScope` in chronological order so an omitted pre-existing record cannot
+      //   resurrect its stale MAC when re-listed offline (while leaving other scopes untouched).
+      // - When `op.knownRecords !== null` and the file changed or `statSync` failed, only records
+      //   matching a verified pre-failure `registrationId` (and, for disk-origin scopes, matching
+      //   `scopeVersions[directoryScope]`) are adopted or pruned—preserving concurrent new
+      //   registrations and re-acquired scopes written by another handle.
+      // - Unpersisted scopes added earlier by this handle during the same outage
+      //   (`typeof origin === 'number'`) are always undone if omitted.
+      const diskUnmodifiedSinceReadFailure =
+        op.observedFileSignature !== null
         && options?.diskFileSignature !== undefined
         && op.observedFileSignature === options.diskFileSignature;
+      const allowFullDiskReconcile = diskUnmodifiedSinceReadFailure || op.knownRecords === null;
       for (const [id, entry] of Object.entries(bucket)) {
         const known = op.knownRecords?.get(id);
         const verifiedKnown =
@@ -606,7 +608,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           if (
             op.tagRegisteredMembers
             && entry.scopes.length === 0
-            && (verifiedKnown || diskUnmodifiedColdRead)
+            && (verifiedKnown || allowFullDiskReconcile)
           ) {
             entry.scopes = [{ scope: op.directoryScope, origin: op.opId, token: op.scopeToken }];
           }
@@ -622,12 +624,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           }
           if (typeof s.origin === 'number') {
             changed = true;
-            if (verifiedKnown || diskUnmodifiedColdRead) {
+            if (verifiedKnown || allowFullDiskReconcile) {
               strippedVerified = true;
             }
             continue;
           }
-          if (diskUnmodifiedColdRead) {
+          if (allowFullDiskReconcile) {
             changed = true;
             strippedVerified = true;
             continue;

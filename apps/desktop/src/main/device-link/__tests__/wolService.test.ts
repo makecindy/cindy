@@ -4267,4 +4267,266 @@ describe('WolService & WolRegistryStore', () => {
     });
     expect(freshReader.getDevice('global:user-1', 'peer-stale-official')).toBeNull();
   });
+
+  // Regression (PR #15380): cold-start `statSync EIO` or `readFileSync EIO` (even when another
+  // handle concurrently writes an unrelated relay device) MUST NOT drop an authoritative directory
+  // omission when the same device ID later re-enters the directory while still offline. On recovery,
+  // independent disk reads and the production `syncOnlinePeers` + `handleRemoteRequest(wake)` entry
+  // MUST reject with `WOL_TARGET_UNKNOWN` and deliver ZERO UDP packets with the stale MAC.
+  // Coverage gap: prior cold-start read-failure tests only covered `readFileSync EIO` with an
+  // unmodified file signature, not `statSync EIO` or `readFileSync EIO` with an unrelated relay
+  // write, and did not verify `handleRemoteRequest(wake)` does not emit a stale UDP packet.
+  // Minimal failing input: pre-seed an `'official'` target record; cold-start proxy hits
+  // `statSync EIO` (Part A) or `readFileSync EIO` + unrelated `'relay:other'` write (Part B),
+  // receives complete `'official'` omitting target then re-listing target offline, recovers, syncs,
+  // and receives `op: 'wake'`.
+  // Tier: unit.
+  it('prunes omitted pre-existing official targets on cold-start statSync EIO and readFileSync EIO with unrelated relay write so wake never sends stale MAC', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makeOfflineTarget = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: false,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part A: cold-start `statSync EIO` (no concurrent disk writes) ---
+    const seederA = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      seederA.upsertDevice(
+        'global:user-1',
+        'target-cold-stat',
+        [{ mac: 'A4:83:E7:CC:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    let failStatA = true;
+    const hA = makeHarness({
+      devices: [selfRow, makeOfflineTarget('target-cold-stat')],
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatA) {
+            throw Object.assign(new Error('injected cold-start statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+
+    // Omit target, then re-list same ID offline while `statSync EIO` persists.
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    }, { force: true });
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOfflineTarget('target-cold-stat')],
+    }, { force: true });
+
+    // Disk recovers -> sync flushes pending omission; independent reader and wake MUST NOT see old MAC.
+    failStatA = false;
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOfflineTarget('target-cold-stat')],
+    }, { force: true });
+
+    const freshReaderA = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReaderA.getDevice('global:user-1', 'target-cold-stat')).toBeNull();
+    await expect(
+      hA.service.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'target-cold-stat' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(hA.sentPackets).toHaveLength(0);
+
+    // --- Part B: cold-start `readFileSync EIO` while Handle B writes unrelated `'relay:other'` device ---
+    const dirB = fs.mkdtempSync(path.join(tempDir, 'cold-read-eio-'));
+    const seederB = createWolRegistryStore({ getUserDataDir: () => dirB });
+    expect(
+      seederB.upsertDevice(
+        'global:user-1',
+        'target-cold-read',
+        [{ mac: 'A4:83:E7:CC:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    let failReadB = true;
+    const sentPacketsB: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryB = createWolRegistryStore({
+      getUserDataDir: () => dirB,
+      fsOps: {
+        readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+          if (failReadB) {
+            throw Object.assign(new Error('injected cold-start readFileSync EIO'), { code: 'EIO' });
+          }
+          return fs.readFileSync(...args);
+        }) as typeof fs.readFileSync,
+      },
+    });
+    const serviceB = createWolService({
+      getUserDataDir: () => dirB,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makeOfflineTarget('target-cold-read')],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('not mocked'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sentPacketsB.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: registryB,
+    });
+
+    // Omit target during `readFileSync EIO`.
+    await serviceB.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    }, { force: true });
+
+    // Another handle writes an unrelated device under `'relay:other'`, changing the file signature.
+    const otherHandleB = createWolRegistryStore({ getUserDataDir: () => dirB });
+    expect(
+      otherHandleB.upsertDevice(
+        'global:user-1',
+        'other-relay-device',
+        [{ mac: 'A4:83:E7:CC:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+
+    // Same ID re-enters `'official'` offline while `readFileSync EIO` still persists.
+    await serviceB.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOfflineTarget('target-cold-read')],
+    }, { force: true });
+
+    // Disk recovers -> sync flushes pending omission; target-cold-read is deleted, unrelated relay
+    // device survives, and wake delivers zero UDP packets.
+    failReadB = false;
+    await serviceB.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOfflineTarget('target-cold-read')],
+    }, { force: true });
+
+    const freshReaderB = createWolRegistryStore({ getUserDataDir: () => dirB });
+    expect(freshReaderB.getDevice('global:user-1', 'target-cold-read')).toBeNull();
+    expect(freshReaderB.getDevice('global:user-1', 'other-relay-device')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:CC:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    await expect(
+      serviceB.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'target-cold-read' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(sentPacketsB).toHaveLength(0);
+  });
+
+  // Regression (PR #15380): when a warm-cache handle (`cachedData` contains X) encounters
+  // `readFileSync EIO` after another handle already persisted Y, and `statSync` confirms the file
+  // signature is identical at failure and recovery time, recovery MUST prune BOTH X and Y so Y's
+  // stale MAC is deleted on disk and cannot be woken.
+  // Coverage gap: prior recovery logic restricted `observedFileSignature === diskFileSignature` to
+  // `knownRecords === null`, skipping Y when the handle held an older cache containing only X.
+  // Minimal failing input: Handle A caches X; Handle B writes Y (`'official'`); Handle A can stat
+  // but fails `readFileSync` with EIO on directory omitting X and Y; Handle A recovers with the
+  // same file signature and flushes.
+  // Tier: unit.
+  it('uses unchanged observedFileSignature to prune records added after older warm cache on readFileSync EIO recovery', async () => {
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-cached-x',
+        [{ mac: 'A4:83:E7:BB:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    let failReadOnA = false;
+    const hA = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'peer-added-y', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      registryFsOps: {
+        readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+          if (failReadOnA) {
+            throw Object.assign(new Error('injected handle A readFileSync EIO'), { code: 'EIO' });
+          }
+          return fs.readFileSync(...args);
+        }) as typeof fs.readFileSync,
+      },
+    });
+
+    // Warm Handle A's cache with ONLY `peer-cached-x`.
+    expect(hA.registryStore.getDevice('global:user-1', 'peer-cached-x')?.directoryScopes).toEqual(['official']);
+
+    // Handle B persists `peer-added-y` before Handle A's directory omission.
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-added-y',
+        [{ mac: 'A4:83:E7:BB:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // Handle A can stat the updated file (capturing its new signature) but fails `readFileSync`
+    // while processing an authoritative `'official'` directory omitting BOTH X and Y.
+    failReadOnA = true;
+    expect(
+      hA.registryStore.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }),
+    ).toEqual({ removedIds: [], persisted: false, errorCode: 'EIO' });
+
+    // Recovery with unchanged file signature MUST delete BOTH X and Y.
+    failReadOnA = false;
+    expect(hA.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-cached-x')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-added-y')).toBeNull();
+
+    // Production wake entry for Y MUST reject with `WOL_TARGET_UNKNOWN` and emit zero UDP packets.
+    await expect(
+      hA.service.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'peer-added-y' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(hA.sentPackets).toHaveLength(0);
+  });
 });
