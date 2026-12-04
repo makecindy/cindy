@@ -684,6 +684,40 @@ describe('model advanced editor', () => {
     }
   });
 
+  it('lets the only visible tier become the default when a hidden default is stored', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['minimal', 'low'], reasoningDefaultEffort: 'minimal',
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const primary = source.models.pi![0]!;
+      render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      // 选择器必须显示真实默认（minimal），否则用户看到的与保存结果不一致。
+      const select = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelReasoningDefault' });
+      expect(select.textContent).toContain('effortLevels.minimal');
+      fireEvent.keyDown(select, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name: 'effortLevels.low' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0]).toMatchObject({
+        reasoning: true,
+        reasoningDefaultEffort: 'low',
+      });
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
   it('keeps the effective model default when no explicit default is stored', () => {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
