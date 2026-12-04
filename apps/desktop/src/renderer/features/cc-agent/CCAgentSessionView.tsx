@@ -648,6 +648,7 @@ interface CCAgentSessionViewProps {
    * 解耦。
    */
   compactToolbar?: boolean;
+  hideRuntimeControls?: boolean;
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -882,7 +883,7 @@ function sameDirectories(left: readonly string[], right: readonly string[]): boo
 }
 
 /**
- * Keep revocations for one session ordered by the last runtime-accepted grant set.
+ * Order writable directory edits by the last runtime-accepted grant set, including re-additions.
  * ChatInput reports the removed path (rather than another render-time array snapshot),
  * so two quick removals from [A, B] become [B] then [] instead of [B] and stale [A].
  */
@@ -908,29 +909,38 @@ export function createWritableDirRemovalQueue() {
     return lane;
   };
 
+  const update = (
+    sessionId: string,
+    observed: string[],
+    apply: (previous: string[]) => Promise<string[]>,
+  ) => {
+    const lane = getLane(sessionId, observed);
+    lane.pending += 1;
+    const operation = lane.tail.then(async () => {
+      const accepted = await apply([...lane.accepted]);
+      lane.accepted = [...accepted];
+      return accepted;
+    });
+    lane.tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation.finally(() => {
+      lane.pending -= 1;
+    });
+  };
+
   return {
+    update,
     remove(input: {
       sessionId: string;
       path: string;
       observed: string[];
       apply: (next: string[], previous: string[]) => Promise<string[]>;
     }): Promise<string[]> {
-      const lane = getLane(input.sessionId, input.observed);
-      lane.pending += 1;
-      const operation = lane.tail.then(async () => {
-        const previous = [...lane.accepted];
+      return update(input.sessionId, input.observed, (previous) => {
         const next = previous.filter((dir) => dir !== input.path);
-        if (sameDirectories(previous, next)) return previous;
-        const accepted = await input.apply(next, previous);
-        lane.accepted = [...accepted];
-        return accepted;
-      });
-      lane.tail = operation.then(
-        () => undefined,
-        () => undefined,
-      );
-      return operation.finally(() => {
-        lane.pending -= 1;
+        return sameDirectories(previous, next) ? Promise.resolve(previous) : input.apply(next, previous);
       });
     },
   };
@@ -1003,6 +1013,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  hideRuntimeControls = false,
   showRsbToggle = false,
   viewVisible = true,
   chatRealtime = true,
@@ -1078,6 +1089,7 @@ function CCAgentSessionContent({
   );
   const location = useLocation();
   useEffect(() => {
+    if (!window.electronAPI?.ghosts?.onSetupNavigate) return;
     return window.electronAPI.ghosts.onSetupNavigate((payload) => {
       // The session view owns the card even when it is embedded in a workdir
       // rail or Orca worker pane. Route parsing cannot identify those surfaces.
@@ -2839,6 +2851,7 @@ function CCAgentSessionContent({
         });
   const canSwitchToClaudeSubscription = useMemo(() => {
     if (
+      hideRuntimeControls ||
       remoteDeviceId ||
       session?.deviceLinkDeviceId ||
       agentDeviceId ||
@@ -2852,7 +2865,7 @@ function CCAgentSessionContent({
       (provider) =>
         provider.id === 'anthropic' && providerOffersModel(provider, session.model, 'claude-code'),
     );
-  }, [localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
+  }, [hideRuntimeControls, localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
   /**
    * 余额不足横幅的「查看余额」出口 —— 只在计费面对当前账号可见时提供（cloud +
    * personal，与设置页「用量和计费」同一判据）。org / local / 未登录账号在 Cindy 里
@@ -3119,7 +3132,7 @@ function CCAgentSessionContent({
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
-    !readOnly && !!error && !isLiveSafetyRefusalError
+    !hideRuntimeControls && !readOnly && !!error && !isLiveSafetyRefusalError
       && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (!!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
     errorPersistId ?? error,
@@ -3701,6 +3714,7 @@ function CCAgentSessionContent({
   }, [taskUpdates]);
 
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
@@ -4458,30 +4472,32 @@ function CCAgentSessionContent({
     [sessionId, session?.extraDirs, refreshServerSession, t],
   );
 
+  const writableDirRemovalQueueRef = useRef<ReturnType<
+    typeof createWritableDirRemovalQueue
+  > | null>(null);
+  const writableDirRemovalQueue = (writableDirRemovalQueueRef.current ??=
+    createWritableDirRemovalQueue());
   const handleWritableDirsChange = useCallback(
     async (next: string[]) => {
       if (!sessionId) return;
       try {
-        await applyDirectoryGrantUpdate({
-          next,
-          previous: session?.writableDirs ?? [],
-          activate: (dirs) => makerApiFor(sessionId).setWritableDirs(sessionId, dirs),
-          refresh: refreshServerSession,
-        });
+        await writableDirRemovalQueue.update(sessionId, session?.writableDirs ?? [], (previous) =>
+          applyDirectoryGrantUpdate({
+            next,
+            previous,
+            activate: (dirs) => makerApiFor(sessionId).setWritableDirs(sessionId, dirs),
+            refresh: refreshServerSession,
+          }),
+        );
       } catch (err) {
         log.warn('writableDirs update failed', err);
         toast.error(t('ccAgent.layout.extraDirsSaveFailed'));
         return;
       }
     },
-    [sessionId, session?.writableDirs, refreshServerSession, t],
+    [sessionId, session?.writableDirs, refreshServerSession, t, writableDirRemovalQueue],
   );
 
-  const writableDirRemovalQueueRef = useRef<ReturnType<
-    typeof createWritableDirRemovalQueue
-  > | null>(null);
-  const writableDirRemovalQueue = (writableDirRemovalQueueRef.current ??=
-    createWritableDirRemovalQueue());
   const handleWritableDirRemove = useCallback(
     async (path: string) => {
       if (!sessionId) return;
@@ -5820,6 +5836,7 @@ function CCAgentSessionContent({
   // handleSend(声明在前一个 effect 之后),且守卫更严 —— 必须精确命中本视图的
   // sessionId,防止多视图(orca split / 多窗口)同时挂载时重复发送。
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.command !== 'issue') return;
@@ -6813,6 +6830,8 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
+  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -6853,6 +6872,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6932,6 +6952,7 @@ function CCAgentSessionContent({
             {/* 只隐藏已有同一错误活动行的过载重试；认证、额度等操作入口照常保留。 */}
             {showLiveErrorBanner && (
               <ErrorBanner
+                onReselectFailedModel={reselectFailedModel}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -7895,7 +7916,7 @@ function CCAgentSessionContent({
                       : undefined
                   }
                   botMentions={composerBotMentions}
-                  hideRuntimeControls={false}
+                  hideRuntimeControls={hideRuntimeControls}
                 />
                 </>
               )}

@@ -874,7 +874,7 @@ function SettingsViewContent() {
                 <button data-settings-search-action="Return from settings or close the extensions subpage"
                   type="button"
                   onClick={handleClosePiExtensions}
-                  className="mb-5 inline-flex h-8 items-center gap-2 rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="mb-5 inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
                 >
                   <ArrowLeft size={16} />
                   {t('settings.piPackages.backToGeneral')}

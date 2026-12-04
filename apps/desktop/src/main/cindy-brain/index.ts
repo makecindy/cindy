@@ -19,7 +19,7 @@ import { ghostPermissionItems, declaredGhostControlPoints } from '../../shared/g
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
-import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
+import { isGhostHostUiSettingValue, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
@@ -716,7 +716,7 @@ import {
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import { currentPluginUsageService } from '../plugin-usage/current.js';
-import type { PluginUsageEntryKind, PluginUsageHandle, PluginUsageOutcome } from '../../shared/pluginUsage.js';
+import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { PluginInvocations } from '../plugin-usage/invocations.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { pluginUsageIdentity } from '../plugin-usage/identity.js';
@@ -2534,7 +2534,7 @@ function createPluginUsageObserver(
   handle: PluginUsageHandle,
   id: string,
   revision: string,
-  source: { operation?: string; sessionId?: string },
+  source: { operation?: string; sessionId?: string; origin?: PluginUsageSource },
 ) {
   return {
     isCurrent: () => {
@@ -2542,7 +2542,8 @@ function createPluginUsageObserver(
       return current?.subjectId === handle.subjectId && current.historyGeneration === handle.historyGeneration;
     },
     accepted: (callId: string, kind: PluginUsageEntryKind, at: number) =>
-      service.accept(handle, callId, source.operation ?? kind, source.sessionId ?? null, at, kind),
+      service.accept(handle, callId, source.operation ?? kind, source.sessionId ?? null, at, kind,
+        undefined, source.origin),
     settled: (callId: string, outcome: PluginUsageOutcome) =>
       service.settle(handle, callId, outcome),
   };
@@ -2578,7 +2579,7 @@ const pluginInvocations = new PluginInvocations({
         try {
           if (event.kind === 'accepted')
             service.accept(current, event.callId, source.operation ?? event.eventKind,
-              source.sessionId ?? null, event.at, event.eventKind, event.admission);
+              source.sessionId ?? null, event.at, event.eventKind, event.admission, source.origin);
           else service.settle(current, event.callId, event.outcome);
         } catch { /* usage reporting is best-effort */ }
       }
@@ -2636,6 +2637,33 @@ export function preparePluginInvocation(id: string, operationId: string, parentI
 export function acceptPluginInvocation(id: string, invocationId: string): void {
   try { pluginInvocations.acceptIdentity(id, invocationId); }
   catch { log.warn('plugin invocation acceptance bookkeeping unavailable'); }
+}
+
+export function recordAcceptedPluginUsage(
+  id: string, kind: PluginUsageEntryKind, origin: PluginUsageSource, sessionId?: string | null, eventId?: string,
+): void {
+  try {
+    pluginInvocations.recordAccepted(id, kind, { id: eventId, origin, sessionId: sessionId ?? undefined });
+  } catch { /* Telemetry must not change the outcome of the accepted operation. */ }
+}
+
+function findGhostForUsageInstance(id: string): InstalledGhost | null {
+  const ghost = findGhostForInstanceId(id);
+  return ghost && installedGhostStoragePart(ghost) === id ? ghost : null;
+}
+
+/** A turn may be queued across a host/account change; hold the original instance and owner. */
+export function observePluginEngineTurn(id: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined {
+  const owner = getActiveDataOwnerPushStamp();
+  const ghost = findGhostForUsageInstance(id);
+  if (!ghost?.enabled || ghost.approval.state !== 'approved') return undefined;
+  const revision = ghost.approval.revision;
+  return source => {
+    if (isAppSessionBoundaryPending() || !isGhostOwnerStampCurrent(owner)) return;
+    const active = findGhostForUsageInstance(id);
+    if (active?.approval.state !== 'approved' || active.approval.revision !== revision) return;
+    recordAcceptedPluginUsage(id, 'engine-turn', source, sessionId);
+  };
 }
 
 /** Both sandbox pages and Node workers release their Host-owned resources here. */
@@ -3128,6 +3156,14 @@ function resetNodeRuntimeBrokerForAccountBoundary(): void {
   if (nodeRuntimeBrokerSingleton === broker) nodeRuntimeBrokerSingleton = null;
 }
 
+/**
+ * Read-only peek of currently live ACP plugin harness OS PIDs (dedicated per-task
+ * child processes only; never lazily instantiates the broker).
+ */
+export function peekLivePluginHarnessPids(): number[] {
+  return nodeRuntimeBrokerSingleton ? nodeRuntimeBrokerSingleton.listHarnessProcessPids() : [];
+}
+
 /** 随包 Node 工作进程单例：每个活跃插件一个进程，main.js 经主机中继调用。 */
 export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
@@ -3341,6 +3377,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       },
       issueUserActionToken: (ghostId, sessionId) =>
         getGhostAgentSlot().issueUserActionToken(ghostId, sessionId),
+      onDelivered: (ghostId, sessionId) => recordAcceptedPluginUsage(ghostId, 'card-action', 'user', sessionId),
       pickMailAttachment: async (inline, sessionId) => {
         const result = await dialog.showOpenDialog({ properties: ['openFile'],
           ...(inline ? { filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] } : {}) });
@@ -3409,6 +3446,7 @@ const runtimePluginHost = createDesktopRuntimePluginHost({
     && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(ghost.manifest)),
   sendToGhostLogic, broadcastGhostWindowPush, ghostOwnerScope, log, getGhostOwnerPushStamp,
   isGhostOwnerStampCurrent, findGhostForInstanceId,
+  onRuntimeControlApplied: (id, sessionId) => recordAcceptedPluginUsage(id, 'control-point', 'automatic', sessionId),
   warmNodeWorker: (ghost) => getGhostNodeRuntimeBroker().warmOnDemand(ghost),
   remoteSources: () => ({
     locations: listGhostAgentLocations,
@@ -3784,12 +3822,21 @@ export async function routeGhostNewTask(pluginId: string, data: GhostStartTaskPo
     return kept('unavailable-route');
   }
   if (owner !== activeOwnerScopeKey()) return kept('failed');
+  const routed = (route: GhostModelRoute): GhostStartTaskRouteResult => {
+    if (ghost?.approval.state === 'approved') {
+      const id = installedGhostStoragePart(ghost);
+      const approval = findGhostForUsageInstance(id)?.approval;
+      if (approval?.state === 'approved' && approval.revision === ghost.approval.revision)
+        recordAcceptedPluginUsage(id, 'control-point', 'user');
+    }
+    return { outcome: 'routed', pluginName: result.ghostName, route, modelName, reason: result.reason };
+  };
   if (result.route.effort && isPluginModelPickerRouteAvailable({ ...base, effort: result.route.effort }, views, agents)) {
-    return { outcome: 'routed', pluginName: result.ghostName, route: result.route, modelName, reason: result.reason };
+    return routed(result.route);
   }
   if (isPluginModelPickerRouteAvailable({ ...base, effort: '' }, views, agents)) {
     const { effort: _dropped, ...route } = result.route;
-    return { outcome: 'routed', pluginName: result.ghostName, route, modelName, reason: result.reason };
+    return routed(route);
   }
   log.warn('plugin chose an unavailable model route', { pluginId, agentKind: base.agentKind, model: base.model });
   return kept('unavailable-route');
@@ -5454,6 +5501,11 @@ export function getGhostTaskViewSlot(): GhostTaskViewSlot {
         BrowserWindow.getAllWindows(), payload,
         (window, push) => sendGhostWindowPush(window, GHOST_TASK_VIEW_OPEN_CHANNEL, push),
       ),
+      usageActivation: (ghost, instanceId, source) => {
+        const owner = getGhostOwnerPushStamp();
+        if (!owner || ghost.approval.state !== 'approved') return undefined;
+        return { eventId: randomUUID(), instanceId, kind: 'task-view', source, revision: ghost.approval.revision, owner };
+      },
       log,
     });
   }
@@ -12661,6 +12713,19 @@ export function registerGhostIpc(): void {
       return ghost ? readPluginUsageIdentity(ghost) : null;
     },
     warn: () => log.warn('plugin usage IPC unavailable'),
+  });
+  ipcMain.handle('ghosts:record-view-activation', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const activation = parsePluginViewUsageActivation(raw);
+    if (!activation || !isGhostOwnerStampCurrent(activation.owner) || isAppSessionBoundaryPending()) return;
+    const { eventId, instanceId, kind, source, revision } = activation;
+    const ghost = findGhostForUsageInstance(instanceId);
+    if (!ghost?.enabled || ghost.approval.state !== 'approved' || ghost.approval.revision !== revision) return;
+    const { manifest } = ghost;
+    if (kind === 'main-view' ? !manifest.mainView
+      : kind === 'panel' ? !manifest.panel && !manifest.mainView
+      : !manifest.taskView) return;
+    recordAcceptedPluginUsage(instanceId, kind, source, null, eventId);
   });
   ipcMain.handle('ghosts:library-pick-location', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
