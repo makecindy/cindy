@@ -81,7 +81,6 @@ import {
   isOrganizationManagedProvider,
   modelProtocolComparison,
   pickRecommendedAgent,
-  PI_REASONING_EFFORTS,
 } from '@cindy/model-providers';
 import type {
   AgentKind,
@@ -359,15 +358,21 @@ export function ModelAdvancedDrawer({
     [chatAgents],
   );
   const declaredReasoningEfforts = useMemo<PiReasoningEffort[]>(() => {
-    // 显式开启推理但没存列表时，目录/接口/发现的投影档位仍应作为草稿起点；
-    // 否则界面显示全未勾选，勾一个再保存会把继承来的整组档位和默认值替换掉。
-    const configured = explicitReasoning
-      ? (primaryModel?.userModelConfig?.reasoningEfforts ?? primaryModel?.efforts)
-      : primaryModel?.userModelConfig?.reasoning === false
-        ? []
-        : primaryModel?.efforts;
-    return declarableReasoningEfforts.filter((effort) => configured?.includes(effort));
-  }, [explicitReasoning, primaryModel, declarableReasoningEfforts]);
+    // The checkboxes describe the whole row, so seed them from every engine's effective
+    // list. Seeding from the primary engine alone left tiers unique to a secondary engine
+    // unchecked while they were still written back, and made them impossible to clear.
+    const union = new Set<PiReasoningEffort>();
+    for (const agent of chatAgents) {
+      const model = row?.byAgent[agent];
+      if (!model) continue;
+      const configured = model.userModelConfig?.reasoningEfforts ?? model.efforts;
+      for (const effort of configured ?? []) {
+        if (declarableReasoningEfforts.includes(effort as PiReasoningEffort))
+          union.add(effort as PiReasoningEffort);
+      }
+    }
+    return declarableReasoningEfforts.filter((effort) => union.has(effort));
+  }, [chatAgents, row, declarableReasoningEfforts]);
   const declaredReasoningDefaultCandidate = explicitReasoning
     ? (primaryModel?.userModelConfig?.reasoningDefaultEffort ?? primaryModel?.defaultEffort)
     : primaryModel?.defaultEffort;
@@ -404,12 +409,23 @@ export function ModelAdvancedDrawer({
     setReasoningTouched(false);
     setReasoningDefaultTouched(false);
   }, [open, primaryModel?.id, declaredReasoningKey, initialReasoningDefault]);
+  const primarySavedDefaultCandidate =
+    primaryModel?.userModelConfig?.reasoningDefaultEffort ?? primaryModel?.defaultEffort;
+  const primarySavedDefault = primarySavedDefaultCandidate
+    && declarableReasoningEfforts.includes(primarySavedDefaultCandidate as PiReasoningEffort)
+    ? primarySavedDefaultCandidate as PiReasoningEffort
+    : null;
   const toggleReasoningEffort = (effort: PiReasoningEffort, enabled: boolean) => {
     const next = declarableReasoningEfforts.filter((value) =>
       value === effort ? enabled : reasoningDraft.includes(value));
     setReasoningDraft([...next]);
-    setReasoningDefault((previous) =>
-      previous && next.includes(previous) ? previous : next[0] ?? null);
+    setReasoningDefault((previous) => {
+      // Without an explicit selector action, the stored default wins whenever it is
+      // still valid; otherwise checking its tier back would show one value and save another.
+      if (!reasoningDefaultTouched && primarySavedDefault && next.includes(primarySavedDefault))
+        return primarySavedDefault;
+      return previous && next.includes(previous) ? previous : next[0] ?? null;
+    });
     setReasoningTouched(true);
   };
   const savedReasoningDefault = initialReasoningDefault;
@@ -426,26 +442,17 @@ export function ModelAdvancedDrawer({
     if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
       || configSaveInFlightRef.current) return;
     const clearingAll = reasoningTouched && reasoningDraft.length === 0;
-    // Do not rewrite another engine's own tier list from the primary engine's draft:
-    // apply only the tiers this save added or removed to each engine's effective list.
-    const added = reasoningDraft.filter((effort) => !declaredReasoningEfforts.includes(effort));
-    const removed = new Set(declaredReasoningEfforts.filter((effort) => !reasoningDraft.includes(effort)));
+    // The checkboxes describe the shared declaration; each engine receives the tiers it
+    // accepts (Pi-only tiers stay on Pi).
     // The default selector is shared, so a tier-only edit must not rewrite another
     // engine's own stored default (Pi minimal vs. Codex high, for example).
     const defaultWasEdited = reasoningDefaultTouched;
     const edits = chatAgents.flatMap((agent) => {
       const model = row.byAgent[agent];
       if (!model) return [];
-      const validForAgent = (effort: PiReasoningEffort) =>
-        agent === 'pi' || DECLARABLE_EFFORTS.includes(effort);
-      const agentBaseline = (model.efforts ?? []).filter((effort): effort is PiReasoningEffort =>
-        PI_REASONING_EFFORTS.includes(effort as PiReasoningEffort));
       const agentEfforts = clearingAll
         ? []
-        : [...new Set([
-            ...agentBaseline.filter((effort) => !removed.has(effort)),
-            ...added,
-          ])].filter(validForAgent);
+        : reasoningDraft.filter((effort) => agent === 'pi' || DECLARABLE_EFFORTS.includes(effort));
       const agentSavedDefault = model.userModelConfig?.reasoningDefaultEffort ?? model.defaultEffort;
       const agentDefault = !defaultWasEdited
         && agentSavedDefault
@@ -1479,8 +1486,10 @@ export function ModelAdvancedDrawer({
                             value={reasoningDefault ?? ''}
                             disabled={configSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
                             onValueChange={(value) => {
+                              // Radix reports a selection even when the current option is
+                              // clicked again; that is not an explicit default change.
+                              if (value !== reasoningDefault) setReasoningDefaultTouched(true);
                               setReasoningDefault(value as PiReasoningEffort);
-                              setReasoningDefaultTouched(true);
                             }}
                             options={reasoningDraft.map((effort) => ({
                               value: effort,

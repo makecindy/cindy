@@ -844,6 +844,8 @@ describe('model advanced editor', () => {
       render(<ModelAdvancedDrawer provider={source}
         row={{ id: piModel.id, name: piModel.name, avail: ['pi', 'codex'], byAgent: { pi: piModel, codex: codexModel } }}
         open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      // 次引擎独有的档位也出现在勾选状态里（行级联合视图），避免“未勾选却仍生效”。
+      expect((screen.getByRole('checkbox', { name: 'effortLevels.medium' }) as HTMLInputElement).checked).toBe(true);
       fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
       fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
       await waitFor(() => expect(update).toHaveBeenCalledOnce());
