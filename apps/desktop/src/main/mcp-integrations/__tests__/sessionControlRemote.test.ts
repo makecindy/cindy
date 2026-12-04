@@ -63,6 +63,7 @@ function createRoundTripFixture(
   let steeredItem: AgentInputQueuedMessage | null = null;
   const serviceDeps: SessionControlServiceDeps = {
     sessionExists: async (id) => id === 'studio-task',
+    isPluginEngineTask: async () => false,
     getLiveSession: (id) => (id === 'studio-task' ? live : null),
     getSessionActivitySnapshot: async (id) => ({
       sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,

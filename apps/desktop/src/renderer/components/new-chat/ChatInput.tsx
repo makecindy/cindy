@@ -1358,9 +1358,10 @@ export function ChatInput({
     return pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, active))?.permissionModes
       ?? PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES;
   }, [pluginEngineSession, pluginEngines, sessionId]);
-  // Keep the existing draft/editor mounted during a companion call, but reuse
-  // every disabled guard (typing, drop, button and hotkey sends) until it ends.
-  const disabled = disabledProp || voiceConversationActive;
+  // Keep the composer fully editable during a voice call so the user can type,
+  // attach files, and send/queue/steer messages normally alongside voice.
+  const disabled = Boolean(disabledProp);
+  const runtimeControlsDisabled = disabled;
   // device-link 远程会话:null = 已确认本地会话,undefined = 所有权尚未解析,string = 远程会话。
   // 预测守卫用原始值区分 null vs undefined,下游通路继续用 ?? undefined 归一化。
   const deviceLinkDeviceId = _deviceLinkDeviceId;
@@ -3630,10 +3631,15 @@ export function ChatInput({
   const voiceConversationButtonRef = useRef<HTMLButtonElement>(null);
   const wasVoiceConversationActive = useRef(voiceConversationActive);
   useEffect(() => {
-    if (wasVoiceConversationActive.current && !voiceConversationActive && onStartVoiceConversation)
+    if (
+      wasVoiceConversationActive.current &&
+      !voiceConversationActive &&
+      onStartVoiceConversation &&
+      !editor?.isFocused
+    )
       voiceConversationButtonRef.current?.focus();
     wasVoiceConversationActive.current = voiceConversationActive;
-  }, [voiceConversationActive, onStartVoiceConversation]);
+  }, [voiceConversationActive, onStartVoiceConversation, editor]);
   const handleVoiceInputStart = useCallback((): boolean => {
     // 同步 claim 录音后立刻返回是否占用；授权确认（beforeStart）与启动提示音
     // 由 useVoiceInput 的后台启动流程继续处理。
@@ -5764,7 +5770,7 @@ export function ChatInput({
     [closeComposerSuggestionPanel, composerMutationLocked, editor, trigger],
   );
   const composerSuggestionFocusTarget = useCallback(() => {
-    if (!editor || editor.isDestroyed) return null;
+    if (!editor || editor.isDestroyed || composerMutationLockedRef.current) return null;
     return editor.view.dom;
   }, [editor]);
 
@@ -9611,16 +9617,21 @@ export function ChatInput({
   // 禁用态 Send (见 sendButtonDisabled), 停止任务的能力由次槽 Stop 承担.
   const mainSlotIsStop =
     !queueEditActive &&
-    showStopButton && (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
+    showStopButton &&
+    (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
-    showStopButton && (canSend || voiceBusyOnCurrentComposer) && !sendDispatchInFlight;
+    showStopButton &&
+    (canSend || voiceBusyOnCurrentComposer) &&
+    !sendDispatchInFlight;
   // Companion-only idle action: keep the existing send/stop slots and voice-release
-  // target. Recording/refinement and queue editing must never become "start call".
+  // target. Recording/refinement, active call on this session, and queue editing
+  // must never become "start call".
   // A recommendation is still a suggestion: keep the call available until the
   // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
     onStartVoiceConversation &&
+      !voiceConversationActive &&
       !queueEditActive &&
       !mainSlotIsStop &&
       !hasComposerPayload &&
@@ -9671,6 +9682,11 @@ export function ChatInput({
   const pluginHeader = pluginUiCandidates.header && !remoteHostId && !deviceLinkDeviceId
     ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
 
+  const permissionControlsDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;
+  const planModeIndicatorDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
+
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
@@ -9690,7 +9706,7 @@ export function ChatInput({
         <div className="-mb-2 w-full">
           <PlanModeIndicator
             onExit={() => void onPlanModeChange?.(false)}
-            disabled={composerMutationLocked}
+            disabled={planModeIndicatorDisabled}
           />
         </div>
       )}
@@ -9952,8 +9968,9 @@ export function ChatInput({
                   <button
                     type="button"
                     aria-label={t('chat.browserComment.clear')}
+                    disabled={composerMutationLocked}
                     onClick={clearBrowserComments}
-                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full group-hover/bcomment:inline-flex"
+                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 group-hover/bcomment:inline-flex"
                     style={{
                       backgroundColor: 'var(--surface-chip)',
                       color: 'var(--text-secondary)',
@@ -10012,8 +10029,9 @@ export function ChatInput({
                         <button
                           type="button"
                           aria-label={t('chat.browserComment.removeOne')}
+                          disabled={composerMutationLocked}
                           onClick={() => removeBrowserComment(item.id)}
-                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
                           style={{
                             backgroundColor: 'var(--surface-chip)',
                             color: 'var(--text-secondary)',
@@ -10272,9 +10290,9 @@ export function ChatInput({
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}
                     deviceId={deviceLinkDeviceId ?? undefined}
-                    disabled={composerEditorLocked || settingsLocked || sharedGuest}
+                    disabled={permissionControlsDisabled}
                     shortcut={
-                      !isCreateAgentVariant && !composerEditorLocked && !settingsLocked && !sharedGuest
+                      !isCreateAgentVariant && !permissionControlsDisabled
                         ? cyclePermissionShortcut || undefined
                         : undefined
                     }
@@ -10576,7 +10594,7 @@ export function ChatInput({
                     switching={remoteSwitchInFlight}
                     switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
-                      disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
+                      runtimeControlsDisabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                     compactToolbar={useNarrowToolbar}
