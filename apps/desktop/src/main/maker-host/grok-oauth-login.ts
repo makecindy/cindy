@@ -851,6 +851,8 @@ function createGrokAccount(providerId: string) {
   /** 被上游拒绝后强制刷新的冷却窗口(见 recoverGrokAuthAfterRejection 的说明)。 */
   const FORCED_REFRESH_COOLDOWN_MS = 60_000;
   let _lastForcedRefreshAt = 0;
+  /** 本进程内被服务端以 invalid_grant 家族作废过的 refresh_token;只做等值比较,不落盘、不入日志。 */
+  let _rejectedRefreshToken: string | null = null;
 
   function isExpired(b: GrokTokenBlob): boolean {
     // 无 expiry 信息 → 不主动刷;真失效时由上游 401/403 经 recoverGrokAuthAfterRejection 收口。
@@ -955,6 +957,17 @@ function createGrokAccount(providerId: string) {
     }
     // 下面的 catch 吞掉异常(超时 / 网络)时保留这个初值:强制路径当临时失败,不误杀凭证。
     let result: GrokRefreshResult = { blob: current, outcome: force ? 'failed' : 'skipped' };
+    // 作废已成定论、但清凭证失败(额外账号删除失败、secret store 删除抛错)时的异常。它与网络类刷新失败性质
+    // 不同:回落旧 token 等于把已作废的凭证继续当可用,所以单独接住,锁释放后原样抛给调用方。
+    let invalidationFailure = null as { error: unknown } | null;
+    const settleRejected = async (rejected: GrokTokenBlob): Promise<void> => {
+      try {
+        const outcome = await invalidateCredential(rejected, 'rejected');
+        result = { blob: outcome === 'logged_out' ? rejected : (readBlob() ?? rejected), outcome };
+      } catch (error) {
+        invalidationFailure = { error };
+      }
+    };
     const run = _refreshChain.then(async () => {
       const fresh = readBlob();
       if (fresh === null) {
@@ -974,6 +987,11 @@ function createGrokAccount(providerId: string) {
       const refreshToken = fresh.refresh_token;
       if (!refreshToken) {
         result = { blob: fresh, outcome: force ? 'unrecoverable' : 'skipped' };
+        return;
+      }
+      if (refreshToken === _rejectedRefreshToken) {
+        // 服务端已作废过这一枚,只是上次没能清掉本机凭证:不再重放(RFC 9700 §4.14),直接重试收口。
+        await settleRejected(fresh);
         return;
       }
       // 刷新路径只需 token endpoint，直接用常量，避免 OIDC discovery fetch 挂起整条 _refreshChain。
@@ -1002,8 +1020,8 @@ function createGrokAccount(providerId: string) {
         // 用户已登出或重新登录时按 superseded 放过,绝不删掉刚建立的登录态。
         // 必须留在刷新锁内收口:排队的并发调用随后读到的是已清空的凭证,而不是再拿同一枚
         // 作废的 refresh_token 发一次请求(轮换型服务端可能把它当作重放,RFC 9700 §4.14)。
-        const outcome = await invalidateCredential(fresh, 'rejected');
-        result = { blob: outcome === 'logged_out' ? fresh : (readBlob() ?? fresh), outcome };
+        _rejectedRefreshToken = refreshToken;
+        await settleRejected(fresh);
         return;
       }
       const tok = (await res.json()) as TokenResponse;
@@ -1031,6 +1049,7 @@ function createGrokAccount(providerId: string) {
     await run.catch((err) =>
       log.warn('xai token 刷新异常', { err: err instanceof Error ? err.message : String(err) }),
     );
+    if (invalidationFailure) throw invalidationFailure.error;
     return result;
   }
 
@@ -1044,7 +1063,8 @@ function createGrokAccount(providerId: string) {
    * 取当前可用的 xAI access_token(过期则先刷新)。bridge 的 buildHeaders 调用。
    * 未登录 / 刷新后仍无 token → 抛错(bridge 据此回 502 authentication_error)。
    * 到期刷新被服务端作废时经 invalidateCredential 清凭证并通知 UI,本次按未登录失败,
-   * 之后的调用直接在未登录处失败,不再拿作废的 refresh_token 重刷。
+   * 之后的调用直接在未登录处失败,不再拿作废的 refresh_token 重刷;清凭证本身失败时把该异常
+   * 抛给调用方,绝不回落已作废的旧 token。
    * owner-boundary pending 或 await 期间 owner generation 变了时抛 OwnerBoundaryPendingError:
    * 订阅桥 catch 必须收成 503,不得写成 authentication_error。
    * peekGrokAccessToken 只读、不抛,失效等值用。
