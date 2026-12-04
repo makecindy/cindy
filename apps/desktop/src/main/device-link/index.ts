@@ -148,6 +148,7 @@ import {
   setControllerFallbackDisplayName,
   clearControllerDisplayNames,
   getControllerDisplayName,
+  setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
 } from './dispatch.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
@@ -2640,6 +2641,13 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   if (enabled) noteLocalNetworkControlEnabled();
 }
 
+/** 远程桌面观看/操控会话变化时同步被控活动级别（观看 = viewing，操控 = executing）。 */
+export function notifyRemoteDesktopSessionChanged(
+  session: { peer: string; controlling: boolean } | null,
+): void {
+  setRemoteDesktopSessionActivity(session);
+}
+
 /** 切换「允许远程桌面」开关后即时广播 presence-set，便于控制端直接短路探测。 */
 export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
   // 开关已先落盘；先同步快照基线再轮询外部变更，避免同一改动被 pollExternalSettingsChange
@@ -3024,14 +3032,18 @@ export async function openRemoteLink(
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    const hasControlSubscription = snapshotSubscriptions(deviceId).some((ref) =>
+      ref.topics.some((topic) => topic.startsWith('session:')),
+    );
     const accepted = await client.openLink(deviceId, {
       controllerName: deviceName(),
       protocolVersion: 1,
       appVersion: app.getVersion(),
-      // 本机不在控制对端(无订阅)时声明后台链路,对端不进入受控状态(见 backgroundLink)。
+      // 仅当本机实际订阅了具体任务实时流(`session:<id>`)时才省略后台链路能力；
+      // 侧边栏 `sessions` 列表或无订阅建链均声明后台链路，避免旧被控端预装 legacy `'*'` 误亮受控态。
       capabilities: linkOpenCapabilities(
         CONTROLLER_CAPABILITIES,
-        snapshotSubscriptions(deviceId).length > 0,
+        hasControlSubscription,
       ),
     });
     revokedByRemote.delete(deviceId);

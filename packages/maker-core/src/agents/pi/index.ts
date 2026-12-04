@@ -2861,7 +2861,16 @@ export class PiAgent extends BaseAgent {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
-        return native?.models.some((candidate) => candidate.id === nativeModel) ? native.id : PI_PROVIDER_ID;
+        if (native) {
+          // An explicit source is not interchangeable with the gateway. In
+          // particular, a saved ChatGPT model missing from this account's Pi
+          // catalog must not become cindy/openai-responses on old-task startup.
+          if (!native.models.some((candidate) => candidate.id === nativeModel)) {
+            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+          }
+          return native.id;
+        }
+        return PI_PROVIDER_ID;
       }
       if (providerId === null) return PI_PROVIDER_ID;
       // 旧会话/旧客户端没有 providerId 时，只能按启动快照做兼容回退。每个 provider

@@ -215,6 +215,8 @@ export interface StartRemoteAgentDeps {
    * 旧执行器关闭时的熄灭不会盖掉新执行器的点亮。
    */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  /** 远程插件引擎(ACP)连接因远端重启、闲置收回或让出名额释放远端进程时，清空旧运行实例遗留的后台活动态。 */
+  onRemotePluginEngineReset?(sessionId: string): void;
   /**
    * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
    * WebFetch 在对方电脑上已关闭)。缺省时不提供。
@@ -617,6 +619,7 @@ async function prepareAndStartRemoteAgentSession(
   const executor = new RemoteExecutor({
     // tools/list is stateless; use the task's current engine on each request.
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
+    get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
     gate,
     rgPath: deps.rgPath,
@@ -816,6 +819,15 @@ async function prepareAndStartRemoteAgentSession(
     closeRunMcpInstance(client.runId);
   }
 
+  const resetPluginEngineBackground = () => {
+    if (pluginEngine && opts.sessionId) deps.onRemotePluginEngineReset?.(opts.sessionId);
+  };
+  const queuePluginEngineBackgroundReset = () => {
+    if (!pluginEngine || !opts.sessionId || !deps.onRemotePluginEngineReset) return;
+    if (controller) controller.afterQueuedEvents(resetPluginEngineBackground);
+    else resetPluginEngineBackground();
+  };
+
   /** 结束对方的这个 Agent 进程，本机部分留着，状态回到已让出(调用前已置为 releasing)。 */
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
     try {
@@ -829,7 +841,10 @@ async function prepareAndStartRemoteAgentSession(
       // 对方的 Codex 已退出：本机为它起的 exec-server 一并关掉，连回来的 Agent 会重新连。
       relay?.reset();
       if (active === client) active = null;
-      if (linkState === 'releasing') linkState = 'released';
+      if (linkState === 'releasing') {
+        linkState = 'released';
+        queuePluginEngineBackgroundReset();
+      }
     }
   }
 
@@ -1079,7 +1094,10 @@ async function prepareAndStartRemoteAgentSession(
               if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
               // Reclaim is a live idle observation. The host stops its state
               // timer before closing, so its last snapshot may still be busy.
-              else controller?.onState({ turnRunning: false, preparing: false });
+              else {
+                resetPluginEngineBackground();
+                controller?.onState({ turnRunning: false, preparing: false });
+              }
             }
             if (releasing === pendingRelease) releasing = null;
             finishRelease();
@@ -1101,6 +1119,9 @@ async function prepareAndStartRemoteAgentSession(
               restartResumeRequired = true;
             });
           }
+          // 排在旧 run 已入队事件（以及 onInterrupted 的终态事件）之后再清后台活动态，
+          // 避免同一 poll 批次缓冲的 tool_use / done / background 事件在清空之后把已死远端进程重新点亮。
+          queuePluginEngineBackgroundReset();
           return;
         }
         linkState = 'closed';
