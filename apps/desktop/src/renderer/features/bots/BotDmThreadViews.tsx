@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -129,6 +130,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
+            hideRuntimeControls={isSidebarWindow()}
             focusComposerOnOpen={visible}
             viewVisible={visible}
             navigationMode="sidebar-embedded"

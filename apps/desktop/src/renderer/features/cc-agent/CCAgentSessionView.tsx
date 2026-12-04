@@ -642,6 +642,7 @@ interface CCAgentSessionViewProps {
    * 解耦。
    */
   compactToolbar?: boolean;
+  hideRuntimeControls?: boolean;
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -990,6 +991,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  hideRuntimeControls = false,
   showRsbToggle = false,
   viewVisible = true,
   chatRealtime = true,
@@ -2796,6 +2798,7 @@ function CCAgentSessionContent({
         });
   const canSwitchToClaudeSubscription = useMemo(() => {
     if (
+      hideRuntimeControls ||
       remoteDeviceId ||
       session?.deviceLinkDeviceId ||
       agentDeviceId ||
@@ -2809,7 +2812,7 @@ function CCAgentSessionContent({
       (provider) =>
         provider.id === 'anthropic' && providerOffersModel(provider, session.model, 'claude-code'),
     );
-  }, [localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
+  }, [hideRuntimeControls, localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
   /**
    * 余额不足横幅的「查看余额」出口 —— 只在计费面对当前账号可见时提供（cloud +
    * personal，与设置页「用量和计费」同一判据）。org / local / 未登录账号在 Cindy 里
@@ -3076,7 +3079,7 @@ function CCAgentSessionContent({
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
-    !readOnly && !!error && !isLiveSafetyRefusalError
+    !hideRuntimeControls && !readOnly && !!error && !isLiveSafetyRefusalError
       && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (!!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
     errorPersistId ?? error,
@@ -7804,7 +7807,7 @@ function CCAgentSessionContent({
                       : undefined
                   }
                   botMentions={composerBotMentions}
-                  hideRuntimeControls={false}
+                  hideRuntimeControls={hideRuntimeControls}
                 />
                 </div>
               )}

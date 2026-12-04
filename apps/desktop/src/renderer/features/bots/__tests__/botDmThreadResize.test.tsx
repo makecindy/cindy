@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
+  detached: false,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -49,8 +50,11 @@ vi.mock('../botDmThreads', () => ({
   useBotDmThreadList: () => ({ threads: new Map(), reload: vi.fn(), readVersion: 0 }),
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: () => <div data-thread-session="rendered" />,
+  CCAgentSessionView: ({ hideRuntimeControls }: { hideRuntimeControls?: boolean }) => <div data-thread-session="rendered">
+    {!hideRuntimeControls && <button type="button">Switch model</button>}
+  </div>,
 }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
   BotGroupTimelineItem: ({ content }: { content: string }) => <p>{content}</p>,
 }));
@@ -69,6 +73,7 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
@@ -107,6 +112,17 @@ afterEach(() => {
 });
 
 describe('private topic panel resize', () => {
+  it.each([false, true])('preserves embedded replies and only hides model switching in the detached window (%s)', async (detached) => {
+    h.detached = detached;
+    const view = render(
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' } as never} rootSessionId="chat" mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+    await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+    expect(Boolean(screen.queryByRole('button', { name: 'Switch model' }))).toBe(!detached);
+  });
   it('renders a drag handle that widens the panel past its CSS cap', async () => {
     render(
       <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' } as never} rootSessionId="chat"

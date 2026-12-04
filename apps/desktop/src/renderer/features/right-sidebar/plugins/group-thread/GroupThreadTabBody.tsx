@@ -290,7 +290,7 @@ export function GroupThreadTabBody({
   }
 
   const content = (
-    <GroupMaskProvider key={`${group.id}:${ownerKey}`} groupId={group.id}>
+    <GroupMaskProvider key={`${group.id}:${ownerKey}`} groupId={group.id} visible={visible}>
       <ChatThreadPanel
         key={`${group.id}:${state.rootId}:${ownerKey}`}
         embedded
@@ -333,7 +333,8 @@ export function GroupThreadListTabBody({
   const { t } = useTranslation();
   const groupId = state.groupId || groupIdFromBotGroupSidebarSessionId(ctx.sessionId) || '';
   const windowShown = useWindowShown();
-  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, true, active && shellVisible && windowShown);
+  const visible = active && shellVisible && windowShown;
+  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, true, visible);
   const filter: BotGroupThreadFilter = state.filter === 'all' ? 'all' : 'mine';
 
   const handleFilterChange = useCallback(
@@ -386,22 +387,21 @@ export function GroupThreadListTabBody({
   }
 
   const content = (
-    <GroupMaskProvider key={`${group.id}:${ownerKey}`} groupId={group.id}>
-      <ChatThreadListPanel
-        key={`${group.id}:list:${ownerKey}`}
-        embedded
-        groupId={group.id}
-        threads={group.threads ?? []}
-        members={group.members}
-        filter={filter}
-        onFilterChange={handleFilterChange}
-        syncing={group.threadsSyncing === true}
-        onOpenThread={handleOpenThread}
-        onLocateRoot={handleLocateRoot}
-        onRefresh={() => void reload()}
-        onClose={handleClose}
-      />
-    </GroupMaskProvider>
+    <ChatThreadListPanel
+      key={`${group.id}:list:${ownerKey}`}
+      embedded
+      visible={visible}
+      groupId={group.id}
+      threads={group.threads ?? []}
+      members={group.members}
+      filter={filter}
+      onFilterChange={handleFilterChange}
+      syncing={group.threadsSyncing === true}
+      onOpenThread={handleOpenThread}
+      onLocateRoot={handleLocateRoot}
+      onRefresh={() => void reload()}
+      onClose={handleClose}
+    />
   );
 
   if (isSidebarWindow()) {
