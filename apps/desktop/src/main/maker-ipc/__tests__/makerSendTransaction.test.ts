@@ -542,6 +542,39 @@ describe('MCP App next-turn context', () => {
     expect(next.endsWith('继续')).toBe(true);
   });
 
+  // Issue 11637 review (Codex P1): 手打的清单命令不产生 Composer 指令范围（键在、值为空数组），
+  // 计划对账 / 引用说明曾因此仍算「普通轮次」、把命令顶开。
+  it('treats a hand-typed catalog command as a command turn, not an ordinary one', async () => {
+    const session = createSession({
+      agentKind: 'claude-code',
+      readSessionCommandNames: async () => ['subtask-fork'],
+    });
+    const peekPlanReconcileNote = vi.fn(async () => ({ note: 'RECONCILE-NOTE' }));
+    const readReplyQuoteNote = vi.fn(async () => null);
+    const { deps } = createDeps({ getSession: () => session, peekPlanReconcileNote, readReplyQuoteNote });
+    const transaction = createMakerSendTransaction(deps);
+
+    // 信封里 slashCommandRanges 为空数组 = Composer 确认「没有指令」，但正文确是本会话命令。
+    await transaction.sendToAgentAccepted('session-1', '/subtask-fork ping', undefined, {
+      persistUserMessage: {
+        clientId: 'typed-command',
+        content: '{"text":"/subtask-fork ping","images":[],"files":[],"slashCommandRanges":[]}',
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[0][0]).toBe('/subtask-fork ping');
+    expect(peekPlanReconcileNote).not.toHaveBeenCalled();
+    expect(readReplyQuoteNote).not.toHaveBeenCalled();
+
+    // 下一条普通消息照常拿到对账说明（引用说明走同一个「普通轮次」判定）。
+    await transaction.sendToAgentAccepted('session-1', '继续', undefined, {
+      persistUserMessage: { clientId: 'next', content: '{"text":"继续","images":[],"files":[],"slashCommandRanges":[]}' },
+    });
+    const next = vi.mocked(session.send).mock.calls[1][0] as string;
+    expect(next).toContain('RECONCILE-NOTE');
+    expect(readReplyQuoteNote).toHaveBeenCalledTimes(1);
+    expect(next.endsWith('继续')).toBe(true);
+  });
+
   it('still notes a near-miss of a session command', async () => {
     const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
     const session = createSession({

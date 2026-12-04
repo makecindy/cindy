@@ -71,6 +71,7 @@ import {
   buildClientEnvironmentNote,
   readSessionCommandNamesForInput,
   shouldPrependMobileClientPromptNote,
+  startsWithSessionCommand,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
@@ -1833,6 +1834,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         reconcileSlashRanges !== undefined
           ? reconcileSlashRanges.some((range) => (range as { start?: unknown } | null)?.start === 0)
           : reconcilePersistText.startsWith('/');
+      // 手打的清单命令不产生 Composer 范围(键在、值为空数组),但同样是原生命令——
+      // 对账 / 引用 / 目标说明同样不能把它们顶开,否则这一轮命令派发不了。
+      const reconcileIsSessionCommand = startsWithSessionCommand(reconcilePersistText, sessionCommandNames);
       const isOrdinaryUserTurn =
         soForReconcile.origin === undefined &&
         soForReconcile.persistUserMessage?.autoResume !== true &&
@@ -1840,6 +1844,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         soForReconcile.persistUserMessage?.delivery !== 'steer' &&
         (reconcilePersistText.length > 0 || reconcileHasAttachments) &&
         !startsWithSlashCommand &&
+        !reconcileIsSessionCommand &&
         !reconcilePersistText.startsWith('[UI_ACTION_TRIGGER]');
       const planReconcile = isOrdinaryUserTurn
         ? ((await deps.peekPlanReconcileNote?.(sessionId).catch(() => null)) ?? null)
