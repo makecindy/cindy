@@ -81,6 +81,7 @@ function makeStore(
     bootTimeMs?: number | null;
     processStartedAtMs?: () => number | null;
     sleepSync?: (ms: number) => void;
+    platform?: NodeJS.Platform;
     warn?: (msg: string, err?: unknown) => void;
   } = {},
 ) {
@@ -95,6 +96,7 @@ function makeStore(
     isPidAlive: (pid) => (opts.alivePids ?? []).includes(pid),
     bootTimeMs: () => opts.bootTimeMs ?? null,
     sleepSync: opts.sleepSync ?? (() => {}),
+    platform: opts.platform,
     warn: opts.warn ?? (() => {}),
   });
 }
@@ -180,7 +182,7 @@ describe('RunMarkerStore state machine', () => {
    * - 最小失败输入：fsyncSync 分别抛 EINVAL/ENOTSUP/EROFS/EPERM（应降级完成）与 EIO/ENOSPC（应中止并清理 .tmp）。
    * - tier：unit（全部在 os.tmpdir 内隔离执行，无真实等待）。
    */
-  it('persist() calls fsyncSync before closeSync and renameSync, leaving no .tmp behind', () => {
+  it('persist() calls fsyncSync before closeSync and renameSync, leaving no .tmp behind (win32)', () => {
     const order: string[] = [];
     const origOpen = fs.openSync;
     const origFsync = fs.fsyncSync;
@@ -208,12 +210,130 @@ describe('RunMarkerStore state machine', () => {
         return origRename(from, to);
       });
 
-      const store = makeStore({ pid: 42 });
+      const store = makeStore({ pid: 42, platform: 'win32' });
       store.begin();
 
       expect(order).toEqual(['open', 'fsync', 'close', 'rename']);
       expect(readMarker(42).state).toBe('running');
       expect(fs.readdirSync(tmpDir)).toEqual(['run-42.json']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('persist() fsyncs the marker parent directory after rename on POSIX and closes dirFd even if dir fsync fails', () => {
+    const order: string[] = [];
+    const warnings: string[] = [];
+    const FAKE_DIR_FD = 999_001;
+    const origOpen = fs.openSync;
+    const origFsync = fs.fsyncSync;
+    const origClose = fs.closeSync;
+    const origRename = fs.renameSync;
+    let tmpFd: number | null = null;
+    try {
+      vi.spyOn(fs, 'openSync').mockImplementation((target, flags, ...rest) => {
+        if (target === tmpDir && flags === 'r') {
+          order.push('open-dir');
+          return FAKE_DIR_FD;
+        }
+        const fd = origOpen(target, flags, ...(rest as []));
+        tmpFd = fd;
+        order.push('open-tmp');
+        return fd;
+      });
+      vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (fd === FAKE_DIR_FD) {
+          order.push('fsync-dir');
+          throw Object.assign(new Error('EINVAL dir fsync'), { code: 'EINVAL' });
+        }
+        expect(fd).toBe(tmpFd);
+        order.push('fsync-tmp');
+        return origFsync(fd);
+      });
+      vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        if (fd === FAKE_DIR_FD) {
+          order.push('close-dir');
+          return;
+        }
+        if (fd === tmpFd) order.push('close-tmp');
+        return origClose(fd);
+      });
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        order.push('rename');
+        return origRename(from, to);
+      });
+
+      const store = makeStore({ pid: 45, platform: 'darwin', warn: (msg) => warnings.push(msg) });
+      store.begin();
+
+      expect(order).toEqual([
+        'open-tmp',
+        'fsync-tmp',
+        'close-tmp',
+        'rename',
+        'open-dir',
+        'fsync-dir',
+        'close-dir',
+      ]);
+      expect(readMarker(45).state).toBe('running');
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-45.json']);
+      expect(warnings).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('heartbeatAsync() syncs tmp handle before rename and aborts cleanly on fatal sync EIO without overwriting marker', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const warnings: string[] = [];
+    const store = makeStore({ pid: 46, now: () => t, platform: 'win32', warn: (msg) => warnings.push(msg) });
+    store.begin();
+
+    const order: string[] = [];
+    const origPromisesOpen = fs.promises.open;
+    const origRename = fs.renameSync;
+    try {
+      let failNextSync = false;
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const fh = await origPromisesOpen(...args);
+        order.push('open-async');
+        const origSync = fh.sync.bind(fh);
+        const origClose = fh.close.bind(fh);
+        fh.sync = async () => {
+          order.push('sync-async');
+          if (failNextSync) {
+            throw Object.assign(new Error(`disk failure at ${tmpDir}`), { code: 'EIO', path: tmpDir });
+          }
+          return origSync();
+        };
+        fh.close = async () => {
+          order.push('close-async');
+          return origClose();
+        };
+        return fh;
+      });
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        order.push('rename');
+        return origRename(from, to);
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      await store.heartbeatAsync();
+      expect(order).toEqual(['open-async', 'sync-async', 'close-async', 'rename']);
+      const afterSuccess = readMarker(46);
+      expect(afterSuccess.heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-46.json']);
+
+      order.length = 0;
+      failNextSync = true;
+      t = new Date('2026-07-07T12:01:00.000Z');
+      await store.heartbeatAsync();
+
+      expect(order).toEqual(['open-async', 'sync-async', 'close-async']);
+      expect(readMarker(46)).toEqual(afterSuccess);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-46.json']);
+      expect(warnings).toEqual(['failed to persist run marker (code=EIO; will not repeat)']);
+      expect(warnings[0]).not.toContain(tmpDir);
     } finally {
       vi.restoreAllMocks();
     }
@@ -484,18 +604,26 @@ describe('analyzePreviousRuns classification', () => {
     }
   });
 
-  it('cleans stale .tmp left by dead pid while preserving live-pid and own-pid .tmp files', () => {
+  it('cleans stale .tmp and .async.tmp left by dead pid while preserving live-pid and own-pid temp files', () => {
     const deadTmp = path.join(tmpDir, 'run-920.json.920.tmp');
+    const deadAsyncTmp = path.join(tmpDir, 'run-920.json.920.async.tmp');
     const aliveTmp = path.join(tmpDir, 'run-921.json.921.tmp');
+    const aliveAsyncTmp = path.join(tmpDir, 'run-921.json.921.async.tmp');
     const ownTmp = path.join(tmpDir, 'run-111.json.111.tmp');
-    for (const f of [deadTmp, aliveTmp, ownTmp]) fs.writeFileSync(f, '{"partial":');
+    const ownAsyncTmp = path.join(tmpDir, 'run-111.json.111.async.tmp');
+    for (const f of [deadTmp, deadAsyncTmp, aliveTmp, aliveAsyncTmp, ownTmp, ownAsyncTmp]) {
+      fs.writeFileSync(f, '{"partial":');
+    }
 
     const reports = makeStore({ pid: 111, alivePids: [921] }).analyzePreviousRuns();
 
     expect(reports).toEqual([]);
     expect(fs.existsSync(deadTmp)).toBe(false);
+    expect(fs.existsSync(deadAsyncTmp)).toBe(false);
     expect(fs.existsSync(aliveTmp)).toBe(true);
+    expect(fs.existsSync(aliveAsyncTmp)).toBe(true);
     expect(fs.existsSync(ownTmp)).toBe(true);
+    expect(fs.existsSync(ownAsyncTmp)).toBe(true);
   });
 
   it('own-pid marker and non-marker files are skipped', () => {

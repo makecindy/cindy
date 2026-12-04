@@ -109,6 +109,52 @@ function isBenignFsyncError(err: unknown): boolean {
   return BENIGN_FSYNC_ERROR_CODES.has(extractErrnoCode(err));
 }
 
+/**
+ * rename 成功后尽力刷盘父目录项(POSIX)。
+ * - POSIX(macOS/Linux):fsync(tmpFd) 只持久化文件内容,rename 更新的父目录项还需对目录 fd 做 fsync,
+ *   否则断电后新标记可能丢失或退回旧标记。
+ * - Windows:Node 的 openSync/promises.open(dir, 'r') 不支持以 FlushFileBuffers 方式打开目录
+ *   (会报 EISDIR/EPERM),而 NTFS 日志本身持久化目录 rename 元数据,故直接跳过。
+ * - rename 已提交:目录 fsync 遇到虚拟文件系统/容器/权限不支持时静默降级,不把已成功的落盘判为失败。
+ */
+function syncDirBestEffort(dir: string, platform: NodeJS.Platform): void {
+  if (platform === 'win32') return;
+  let dirFd: number | null = null;
+  try {
+    dirFd = fs.openSync(dir, 'r');
+    fs.fsyncSync(dirFd);
+  } catch {
+    // 见上方平台回退说明:rename 已完成,忽略目录 fsync 失败。
+  } finally {
+    if (dirFd !== null) {
+      try {
+        fs.closeSync(dirFd);
+      } catch {
+        // 清理阶段忽略关闭目录 fd 失败。
+      }
+    }
+  }
+}
+
+async function syncDirBestEffortAsync(dir: string, platform: NodeJS.Platform): Promise<void> {
+  if (platform === 'win32') return;
+  let dirHandle: fs.promises.FileHandle | null = null;
+  try {
+    dirHandle = await fs.promises.open(dir, 'r');
+    await dirHandle.sync();
+  } catch {
+    // 见 syncDirBestEffort 平台回退说明。
+  } finally {
+    if (dirHandle !== null) {
+      try {
+        await dirHandle.close();
+      } catch {
+        // 清理阶段忽略关闭目录句柄失败。
+      }
+    }
+  }
+}
+
 function isValidRunMarker(value: unknown): value is RunMarker {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const m = value as Record<string, unknown>;
@@ -257,6 +303,8 @@ export interface RunMarkerStoreDeps {
   processStartedAtMs?: () => number | null;
   /** 瞬态读锁重试的同步退避函数;默认使用 Atomics.wait,单测注入无等待桩。 */
   sleepSync?: (ms: number) => void;
+  /** 目标平台(用于区分 POSIX 目录 fsync 与 Windows 跳过路径);默认 process.platform,测试注入。 */
+  platform?: NodeJS.Platform;
   warn?: (msg: string, err?: unknown) => void;
 }
 
@@ -283,6 +331,7 @@ export class RunMarkerStore {
   private readonly bootTimeMs: () => number | null;
   private readonly processStartedAtMs: () => number | null;
   private readonly sleepSync: (ms: number) => void;
+  private readonly platform: NodeJS.Platform;
   private readonly warn: (msg: string, err?: unknown) => void;
   private current: RunMarker | null = null;
   private writeFailureLogged = false;
@@ -298,6 +347,7 @@ export class RunMarkerStore {
     this.bootTimeMs = deps.bootTimeMs ?? defaultBootTimeMs;
     this.processStartedAtMs = deps.processStartedAtMs ?? readProcessStartedAtMs;
     this.sleepSync = deps.sleepSync ?? defaultSleepSync;
+    this.platform = deps.platform ?? process.platform;
     this.warn = deps.warn ?? ((msg, err) => (err === undefined ? log.warn(msg) : log.warn(msg, err)));
   }
 
@@ -307,11 +357,12 @@ export class RunMarkerStore {
 
   /**
    * 落盘当前标记。同步写:调用点要么是低频状态转换,要么是 process 'exit'
-   * 钩子(只能同步)。使用 open → write → fsync → close → rename 保证原子性与
+   * 钩子(只能同步)。使用 open → write → fsync → close → rename → (POSIX)dir-fsync 保证原子性与
    * 掉电持久性:
    *  - 同目录 rename 在 macOS/Windows 均为原子替换,消除并存实例读到半写内容的窗口;
    *  - rename 前 fsyncSync 刷盘,防止 Windows NTFS 突然断电/蓝屏时目录项先于数据页
    *    落盘导致重启后 marker 变成 0 字节或全 `\0` 零填充;
+   *  - rename 后在 POSIX 上对父目录做 best-effort fsync 持久化目录项(Windows 跳过,见 syncDirBestEffort);
    *  - 对虚拟文件系统/只读卷不支持 fsync 返回的 EINVAL/ENOSYS/ENOTSUP/EOPNOTSUPP/
    *    EROFS/EPERM 做降级容错,但对真实介质/空间故障(EIO/ENOSPC 等)中止并清理 .tmp,
    *    确保不破坏既有 marker 文件且不泄漏文件句柄。
@@ -339,6 +390,7 @@ export class RunMarkerStore {
       fs.renameSync(tmp, this.markerPath);
       tmpCreated = false;
       this.writeFailureLogged = false;
+      syncDirBestEffort(this.dir, this.platform);
     } catch (err) {
       if (fd !== null) {
         try {
@@ -364,6 +416,7 @@ export class RunMarkerStore {
 
   /**
    * 异步原子落盘，仅供周期心跳调用（避免每 30s 在 Electron 主线程同步阻塞事件循环）。
+   * 与 persist() 保持同一掉电持久性（open → write → sync → close → rename → POSIX dir-fsync）与脱敏告警；
    * 若落盘途中发生了同步状态切换（shutdown/exit/suspend），persistSeq 递增，直接放弃覆盖并清理临时文件。
    */
   private async persistAsync(): Promise<void> {
@@ -372,23 +425,48 @@ export class RunMarkerStore {
     const payload = JSON.stringify(this.current);
     const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
     this.asyncPersistInFlight = true;
+    let fh: fs.promises.FileHandle | null = null;
+    let tmpCreated = false;
     try {
       await fs.promises.mkdir(this.dir, { recursive: true });
-      await fs.promises.writeFile(tmp, payload);
+      fh = await fs.promises.open(tmp, 'w');
+      tmpCreated = true;
+      await fh.writeFile(payload, 'utf8');
+      try {
+        await fh.sync();
+      } catch (syncErr) {
+        if (!isBenignFsyncError(syncErr)) throw syncErr;
+      }
+      const handle = fh;
+      fh = null;
+      await handle.close();
       if (this.persistSeq !== seq || this.current?.state !== 'running') {
         await fs.promises.unlink(tmp).catch(() => {});
+        tmpCreated = false;
         return;
       }
-      // Keep the heavy mkdir + writeFile off-thread while running the final sequence check
+      // Keep the heavy mkdir + writeFile + sync off-thread while running the final sequence check
       // and atomic rename in one JS turn so synchronous shutdown/suspend/exit markers can
       // never race with or be overwritten by an in-flight libuv rename (including Windows).
       fs.renameSync(tmp, this.markerPath);
+      tmpCreated = false;
       this.writeFailureLogged = false;
+      await syncDirBestEffortAsync(this.dir, this.platform);
     } catch (err) {
-      await fs.promises.unlink(tmp).catch(() => {});
+      if (fh !== null) {
+        try {
+          await fh.close();
+        } catch {
+          // 清理阶段忽略关闭句柄失败,仍继续尝试清理半写 .async.tmp。
+        }
+        fh = null;
+      }
+      if (tmpCreated) {
+        await fs.promises.unlink(tmp).catch(() => {});
+      }
       if (!this.writeFailureLogged) {
         this.writeFailureLogged = true;
-        this.warn('failed to persist run marker (will not repeat)', err);
+        this.warn(`failed to persist run marker (code=${extractErrnoCode(err)}; will not repeat)`);
       }
     } finally {
       this.asyncPersistInFlight = false;
@@ -496,8 +574,8 @@ export class RunMarkerStore {
     const reports: PreviousRunReport[] = [];
     let remainingRetryBudget = MARKER_SCAN_RETRY_BUDGET;
     for (const name of entries) {
-      // 清理已死实例遗留的孤立 .tmp 文件,避免崩溃残留长期堆积;活进程的 .tmp 绝不动。
-      const tmpMatch = /^run-(\d+)\.json\.(\d+)\.tmp$/.exec(name);
+      // 清理已死实例遗留的孤立 .tmp / .async.tmp 文件,避免崩溃残留长期堆积;活进程的临时文件绝不动。
+      const tmpMatch = /^run-(\d+)\.json\.(\d+)(?:\.async)?\.tmp$/.exec(name);
       if (tmpMatch) {
         const writerPid = Number(tmpMatch[2]);
         if (writerPid !== this.pid && !this.isPidAlive(writerPid)) {
