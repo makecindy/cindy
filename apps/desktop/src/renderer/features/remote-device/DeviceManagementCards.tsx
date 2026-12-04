@@ -990,6 +990,8 @@ export function DeviceManagementCards({
       : card.live
         ? 'var(--remote-status-ready)'
         : 'var(--remote-status-disconnected)';
+    // A cloud computer in transition (e.g. starting) can have nothing to offer on its card: no 「⋯」 then.
+    const menuRows = card.menuItems?.('card') || null;
 
     return (
       <div
@@ -1009,7 +1011,7 @@ export function DeviceManagementCards({
           }
         }}
         onContextMenu={(e) => {
-          if (!card.menuItems) return;
+          if (!menuRows) return;
           e.preventDefault();
           setMenuFor(`card:${card.deviceId}`);
         }}
@@ -1026,13 +1028,13 @@ export function DeviceManagementCards({
             <Cloud size={12} className="shrink-0" aria-hidden />
             <span className="truncate">{t('cloudComputer.badge')}</span>
           </span>
-          {card.menuItems ? (
+          {menuRows ? (
             <DeviceActionsMenu
               label={t('settings.devices.actions.menuAria', { name: card.name })}
               open={menuFor === `card:${card.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `card:${card.deviceId}` : null)}
             >
-              {() => card.menuItems?.('card')}
+              {() => menuRows}
             </DeviceActionsMenu>
           ) : null}
         </div>

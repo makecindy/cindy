@@ -376,6 +376,47 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     ]);
   });
 
+  it('leaves out the card menu of a standalone cloud computer that has nothing to offer there', () => {
+    const cloud: MyDevicesCloudSlot = {
+      isManaged: () => false,
+      remoteDesktopReady: () => false,
+      status: () => null,
+      extras: () => null,
+      extraRows: [],
+      notice: null,
+      standaloneCards: [
+        {
+          deviceId: 'cloud-starting',
+          name: 'Starting Cloud',
+          live: true,
+          progress: true,
+          statusLabel: 'Starting',
+          // While it starts, only the open details have something to offer.
+          menuItems: (place) => (place === 'details' ? <DropdownMenuItem>details-only</DropdownMenuItem> : null),
+        },
+        {
+          deviceId: 'cloud-stopped',
+          name: 'Stopped Cloud',
+          live: false,
+          statusLabel: 'Stopped',
+          menuItems: () => <DropdownMenuItem>cloud-start</DropdownMenuItem>,
+        },
+      ],
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={makeSettings([])} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" cloud={cloud} />
+      </MemoryRouter>,
+    );
+
+    expect(within(cardOf('cloud-starting')).queryByRole('button', { name: 'settings.devices.actions.menuAria' })).toBeNull();
+    fireEvent.contextMenu(cardOf('cloud-starting'));
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(cardOf('cloud-stopped'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['cloud-start']);
+  });
+
   it('renders official cloud hosts inside the same equal-size grid with CindyMark and gives regular computers uniform System/Specs detail rows', () => {
     const s = makeSettings([
       makeDevice('self', 'This Mac', { isSelf: true }),
