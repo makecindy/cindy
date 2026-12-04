@@ -12,6 +12,7 @@ import {
   AgentNetWebRtcOverlay,
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   parseAgentNetRtcSignal,
+  stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcPeerPort,
@@ -24,6 +25,7 @@ import {
   createAgentNetRtcBridge,
   createAgentNetRtcHost,
 } from '../webrtcBridge.js';
+import { createDomAgentNetRtcRuntime } from '../webrtcDomRuntime.js';
 
 /** Connected pair of in-memory WebRTC datagram sessions with configurable one-way latency. */
 function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServers?: () => Promise<readonly AgentNetIceServer[]> } = {}) {
@@ -1274,5 +1276,182 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
 
     initiator.close();
     responder.close();
+  });
+
+  it('strips ICE-TCP host candidates from offer/answer SDPs on both send and receive while preserving UDP and relay candidates', async () => {
+    const sampleOfferSdp = [
+      'v=0',
+      'o=- 1 2 IN IP4 127.0.0.1',
+      's=-',
+      'm=application 9 UDP/DTLS/SCTP webrtc-datagram',
+      'a=candidate:192837465 1 tcp 1518280447 172.19.0.1 51022 typ host tcptype passive generation 0',
+      'a=candidate:192837466 1 TCP 1518280446 172.19.0.1 9 typ HOST tcptype active generation 0',
+      'a=candidate:192837467 1 tcp 1518280445 fe80::1 51023 typ host tcptype so generation 0',
+      'a=candidate:1 1 udp 2122260223 192.168.1.20 51022 typ host generation 0',
+      'a=candidate:2 1 udp 1686052607 203.0.113.5 51022 typ srflx raddr 192.168.1.20 rport 51022 generation 0',
+      'a=candidate:3 1 udp 16777215 162.159.1.1 54321 typ relay raddr 203.0.113.5 rport 51022 generation 0',
+      'a=candidate:4 1 tcp 16777214 162.159.1.2 443 typ relay raddr 203.0.113.5 rport 51022 tcptype passive generation 0',
+      'a=end-of-candidates',
+      '',
+    ].join('\r\n');
+    const sampleAnswerSdp = [
+      'v=0',
+      'o=- 3 4 IN IP4 127.0.0.1',
+      's=-',
+      'a=candidate:292837465 1 tcp 1518280447 10.6.9.54 52001 typ host tcptype passive generation 0',
+      'a=candidate:10 1 udp 2122260223 10.6.9.54 52002 typ host generation 0',
+      'a=end-of-candidates',
+      '',
+    ].join('\r\n');
+
+    const sentOffers: string[] = [];
+    const sentAnswers: string[] = [];
+    const receivedOffers: string[] = [];
+    const receivedAnswers: string[] = [];
+
+    const initiatorRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        return {
+          async offer() { return sampleOfferSdp; },
+          async accept() { throw new Error('unused'); },
+          async answer(sdp) { receivedAnswers.push(sdp); },
+          send: () => false,
+          close: () => events.closed('closed'),
+        };
+      },
+    };
+    const responderRuntime: AgentNetRtcRuntime = {
+      create(_id, events): AgentNetRtcSession {
+        return {
+          async offer() { throw new Error('unused'); },
+          async accept(sdp) {
+            receivedOffers.push(sdp);
+            return sampleAnswerSdp;
+          },
+          async answer() { throw new Error('unused'); },
+          send: () => false,
+          close: () => events.closed('closed'),
+        };
+      },
+    };
+
+    const initiator = new AgentNetWebRtcOverlay({ runtime: initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
+    const responder = new AgentNetWebRtcOverlay({ runtime: responderRuntime, role: 'responder' });
+
+    initiator.attachPeer('peer-tcp-filter', {
+      sendControl: (m) => {
+        const sig = m.rtcSignal as { action?: string; sdp?: string } | undefined;
+        if (sig?.action === 'offer' && sig.sdp) sentOffers.push(sig.sdp);
+        responder.onControl('peer-tcp-filter', m);
+      },
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+    responder.attachPeer('peer-tcp-filter', {
+      sendControl: (m) => {
+        const sig = m.rtcSignal as { action?: string; sdp?: string } | undefined;
+        if (sig?.action === 'answer' && sig.sdp) sentAnswers.push(sig.sdp);
+        initiator.onControl('peer-tcp-filter', m);
+      },
+      deliverDatagram: () => {},
+      relayRttMs: () => 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(sentOffers).toHaveLength(1);
+      expect(sentAnswers).toHaveLength(1);
+      expect(receivedOffers).toHaveLength(1);
+      expect(receivedAnswers).toHaveLength(1);
+    });
+
+    // Outbound offer from initiator must strip TCP host candidates while keeping UDP + relay candidates.
+    expect(sentOffers[0]).not.toContain('172.19.0.1');
+    expect(sentOffers[0]).not.toContain('fe80::1');
+    expect(sentOffers[0]).toContain('192.168.1.20 51022 typ host');
+    expect(sentOffers[0]).toContain('203.0.113.5 51022 typ srflx');
+    expect(sentOffers[0]).toContain('162.159.1.1 54321 typ relay');
+    expect(sentOffers[0]).toContain('162.159.1.2 443 typ relay');
+
+    // Outbound answer from responder must strip TCP host candidates while keeping UDP host.
+    expect(sentAnswers[0]).not.toContain('52001 typ host');
+    expect(sentAnswers[0]).toContain('10.6.9.54 52002 typ host');
+
+    // Inbound protection against un-updated legacy peers sending raw TCP host candidates:
+    responder.onControl('peer-tcp-filter', {
+      rtcSignal: { v: 1, id: 'legacy-peer-offer', action: 'offer', sdp: sampleOfferSdp },
+    });
+    await vi.waitFor(() => expect(receivedOffers).toHaveLength(2));
+    expect(receivedOffers[1]).not.toContain('172.19.0.1');
+    expect(receivedOffers[1]).not.toContain('fe80::1');
+    expect(receivedOffers[1]).toContain('192.168.1.20 51022 typ host');
+    expect(receivedOffers[1]).toContain('162.159.1.2 443 typ relay');
+
+    // Line-ending preservation and no-op fast path on pure helper:
+    const lfSdp = 'v=0\na=candidate:1 1 tcp 100 172.19.0.1 51022 typ host tcptype passive\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host';
+    expect(stripTcpHostCandidatesFromSdp(lfSdp)).toBe('v=0\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host');
+    const udpOnlySdp = 'v=0\r\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host\r\n';
+    expect(stripTcpHostCandidatesFromSdp(udpOnlySdp)).toBe(udpOnlySdp);
+
+    initiator.close();
+    responder.close();
+  });
+
+  it('strips ICE-TCP host candidates inside createDomAgentNetRtcRuntime before setRemoteDescription and after gathering', async () => {
+    const rawRemoteSdp = [
+      'v=0',
+      'a=candidate:1 1 tcp 1518280447 172.19.0.1 51022 typ host tcptype passive generation 0',
+      'a=candidate:2 1 udp 2122260223 192.168.1.20 51022 typ host generation 0',
+      '',
+    ].join('\r\n');
+    const rawLocalSdp = [
+      'v=0',
+      'a=candidate:3 1 tcp 1518280447 10.6.9.54 53000 typ host tcptype passive generation 0',
+      'a=candidate:4 1 udp 2122260223 10.6.9.54 53001 typ host generation 0',
+      '',
+    ].join('\r\n');
+    const remoteDescriptions: RTCSessionDescriptionInit[] = [];
+
+    class FakeRTCPeerConnection {
+      iceGatheringState = 'complete';
+      connectionState = 'new';
+      iceConnectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      ondatachannel: null | ((ev: { channel: unknown }) => void) = null;
+      onconnectionstatechange: null | (() => void) = null;
+      oniceconnectionstatechange: null | (() => void) = null;
+      createDataChannel() {
+        return { label: 'agent-net-v1', ordered: false, maxRetransmits: 0, readyState: 'connecting', bufferedAmount: 0, close() {} };
+      }
+      async createOffer() { return { type: 'offer' as const, sdp: rawLocalSdp }; }
+      async createAnswer() { return { type: 'answer' as const, sdp: rawLocalSdp }; }
+      async setLocalDescription(desc: RTCSessionDescriptionInit) { this.localDescription = desc; }
+      async setRemoteDescription(desc: RTCSessionDescriptionInit) { remoteDescriptions.push(desc); }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {}
+    }
+
+    vi.stubGlobal('RTCPeerConnection', FakeRTCPeerConnection);
+    try {
+      const runtime = createDomAgentNetRtcRuntime();
+      const responderSession = runtime.create('dom-accept', { open() {}, datagram() {}, closed() {} });
+      const answerSdp = await responderSession.accept(rawRemoteSdp, DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(remoteDescriptions[0]?.sdp).not.toContain('172.19.0.1');
+      expect(remoteDescriptions[0]?.sdp).toContain('192.168.1.20 51022 typ host');
+      expect(answerSdp).not.toContain('53000 typ host');
+      expect(answerSdp).toContain('10.6.9.54 53001 typ host');
+      responderSession.close();
+
+      const initiatorSession = runtime.create('dom-offer', { open() {}, datagram() {}, closed() {} });
+      const offerSdp = await initiatorSession.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(offerSdp).not.toContain('53000 typ host');
+      expect(offerSdp).toContain('10.6.9.54 53001 typ host');
+      await initiatorSession.answer(rawRemoteSdp);
+      expect(remoteDescriptions[1]?.sdp).not.toContain('172.19.0.1');
+      expect(remoteDescriptions[1]?.sdp).toContain('192.168.1.20 51022 typ host');
+      initiatorSession.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

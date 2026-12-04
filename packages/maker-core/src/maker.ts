@@ -857,13 +857,13 @@ export class Maker {
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
         });
       } catch (err) {
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           error: String(err),
         });
       }

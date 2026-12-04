@@ -2440,7 +2440,15 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     } finally { broker.destroyAll(); }
   });
 
-  it('OAuth 无可用账号时不启动 Worker、不回退到静态凭据', async () => {
+  // #15490: exercise production credential resolution, not a copied error mapper.
+  // Unit tier; existing coverage only checked NO_ACCOUNT, missing transient failures.
+  it.each([
+    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试'],
+    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试'],
+    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
+    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
+    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts'],
+  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2452,15 +2460,22 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     }];
     const spawnProcess = vi.fn();
     const readSecret = vi.fn();
+    const resolveOauthSecret = vi.fn(async () => ({
+      ok: false as const, error,
+      detail: 'https://example.test/token?private=diagnostic-placeholder',
+      accessToken: 'test-redaction-placeholder-token',
+    }));
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost, readSecret, spawnProcess,
-      resolveOauthSecret: async () => ({ ok: false, error: 'NO_ACCOUNT' }),
+      resolveOauthSecret,
     });
-    const result = await broker.handleRequest('node-ghost', rpcRequest('mail/run'));
-    expect(result).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
-    expect(readSecret).not.toHaveBeenCalled();
-    expect(spawnProcess).not.toHaveBeenCalled();
-    broker.destroyAll();
+    try {
+      const result = await broker.handleRequest('node-ghost', rpcRequest('mail/run'));
+      expect(result).toEqual({ ok: false, errorCode, message });
+      expect(resolveOauthSecret).toHaveBeenCalledExactlyOnceWith('node-ghost', 'mail_account', undefined);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
   });
 
   it('已接收的悬空 OAuth 声明在运行时拒绝，不读取静态凭证或启动 Worker', async () => {
@@ -2481,7 +2496,9 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     } finally { broker.destroyAll(); }
   });
 
-  it('OAuth 刷新跨越停用再启用时不把旧调用交给新 Worker', async () => {
+  it.each([
+    ['success', 'stop'], ['network', 'stop'], ['network', 'owner'],
+  ] as const)('OAuth %s 跨越 %s 边界时拒绝旧结果', async (outcome, boundary) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2489,13 +2506,19 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
       oauth: { authorizeUrl: 'https://example.test/auth', tokenUrl: 'https://example.test/token', scopes: ['mail'] },
     }] };
     ghost.manifest.node!.secretBindings = [{ key: 'access_token', label: 'Mail', methods: ['run'], oauthSecret: 'mail_account' }];
-    let finish!: (value: { ok: true; accessToken: string }) => void;
-    const token = new Promise<{ ok: true; accessToken: string }>((resolve) => { finish = resolve; });
+    type Resolution = { ok: true; accessToken: string } | { ok: false; error: string };
+    let finish!: (value: Resolution) => void;
+    const token = new Promise<Resolution>((resolve) => { finish = resolve; });
     const spawnProcess = vi.fn();
-    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess, resolveOauthSecret: () => token });
+    let ownerGeneration = 1;
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost, spawnProcess, resolveOauthSecret: () => token,
+      ownerScope: { capture: () => ownerGeneration, isCurrent: snapshot => snapshot === ownerGeneration, isStable: () => true },
+    });
     const request = broker.handleRequest('node-ghost', rpcRequest('run'));
-    broker.stop('node-ghost');
-    finish({ ok: true, accessToken: 'fake-token' });
+    if (boundary === 'stop') broker.stop('node-ghost');
+    else ownerGeneration++;
+    finish(outcome === 'success' ? { ok: true, accessToken: 'fake-token' } : { ok: false, error: 'NETWORK' });
     expect(await request).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
     expect(spawnProcess).not.toHaveBeenCalled();
     broker.destroyAll();

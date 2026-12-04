@@ -185,6 +185,47 @@ export function validateAgentNetIceServers(value: unknown): AgentNetIceServer[] 
   return valid;
 }
 
+function isTcpHostCandidateLine(line: string): boolean {
+  if (!line.startsWith('a=candidate:')) return false;
+  // RFC 5245 §15.1 / RFC 6544:
+  // a=candidate:<foundation> <component-id> <transport> <priority> <addr> <port> typ <cand-type> ...
+  const parts = line.slice('a=candidate:'.length).trim().split(/\s+/);
+  if (parts.length < 8) return false;
+  return (
+    parts[2]!.toLowerCase() === 'tcp' &&
+    parts[6]!.toLowerCase() === 'typ' &&
+    parts[7]!.toLowerCase() === 'host'
+  );
+}
+
+/**
+ * Strips RFC 6544 ICE-TCP `host` candidates from an SDP while preserving all UDP
+ * candidates (host/srflx/prflx/relay) and any TURN `relay` candidates.
+ *
+ * Agent-Net direct paths use UDP and fall back to authenticated Relay / TURN over 443;
+ * peer-to-peer ICE-TCP host checks against unreachable remote private/TUN addresses
+ * (e.g. mobile VPN TUN `172.19.0.1`) emit active TCP SYNs to fresh ephemeral ports on
+ * every renegotiation and trigger EDR port-scan alerts.
+ */
+export function stripTcpHostCandidatesFromSdp(sdp: string): string {
+  if (!sdp.includes('a=candidate:')) return sdp;
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const hasTrailingEol = sdp.endsWith('\n');
+  const lines = sdp.split(/\r?\n/);
+  if (hasTrailingEol) lines.pop();
+  let changed = false;
+  const filtered: string[] = [];
+  for (const line of lines) {
+    if (isTcpHostCandidateLine(line)) {
+      changed = true;
+      continue;
+    }
+    filtered.push(line);
+  }
+  if (!changed) return sdp;
+  return filtered.join(eol) + (hasTrailingEol ? eol : '');
+}
+
 export function parseAgentNetRtcSignal(value: unknown): AgentNetRtcSignal | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
@@ -574,7 +615,7 @@ export class AgentNetWebRtcOverlay {
       if (this.options.role !== 'initiator') return;
       const attempt = peer.attempt;
       if (!attempt || attempt.closed || attempt.id !== signal.id) return;
-      void attempt.session.answer(signal.sdp).catch(() => {
+      void attempt.session.answer(stripTcpHostCandidatesFromSdp(signal.sdp)).catch(() => {
         this.failAttempt(peer, attempt, 'answer-failed');
       });
     }
@@ -617,7 +658,7 @@ export class AgentNetWebRtcOverlay {
         }
       }
       if (attempt.closed || peer.attempt !== attempt || this.closed) return;
-      const sdp = await attempt.session.offer(iceServers);
+      const sdp = stripTcpHostCandidatesFromSdp(await attempt.session.offer(iceServers));
       if (attempt.closed || peer.attempt !== attempt || this.closed) return;
       const sent = this.sendSignal(peer, {
         v: 1,
@@ -651,9 +692,14 @@ export class AgentNetWebRtcOverlay {
       ? peerIceServers
       : DEFAULT_CLOUDFLARE_STUN_SERVERS;
 
-    void attempt.session.accept(offerSdp, iceServers).then((answerSdp) => {
+    void attempt.session.accept(stripTcpHostCandidatesFromSdp(offerSdp), iceServers).then((answerSdp) => {
       if (attempt.closed || peer.attempt !== attempt || this.closed) return;
-      const sent = this.sendSignal(peer, { v: 1, id, action: 'answer', sdp: answerSdp });
+      const sent = this.sendSignal(peer, {
+        v: 1,
+        id,
+        action: 'answer',
+        sdp: stripTcpHostCandidatesFromSdp(answerSdp),
+      });
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', true);
       }
