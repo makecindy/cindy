@@ -821,6 +821,56 @@ describe('AiVirtualDisplayService', () => {
     );
     expect(verifiedXvfb.moved).toBe(true);
     expect(verifiedXvfb.x11Display).toBe(':99');
+
+    // Real Linux Chrome 157 clears DISPLAY and XAUTHORITY from main-process /proc/<pid>/environ:
+    // must still fail closed (moved: false) before a viewable X11 window exists on :99,
+    // and return moved: true once the isolated X11 probe proves viewable window ownership on :99.
+    const clearedEnvNoWindow = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () => parseProcEnviron('HOME=/home/user\0PATH=/usr/bin\0'),
+        verifyX11WindowOnDisplay: async () => false,
+      },
+    );
+    expect(clearedEnvNoWindow.moved).toBe(false);
+
+    const clearedEnvVerifiedWindow = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () => parseProcEnviron('HOME=/home/user\0PATH=/usr/bin\0'),
+        verifyX11WindowOnDisplay: async ({ display, xauthority, pid }) =>
+          display === ':99' && xauthority === launchEnv.XAUTHORITY && pid === 8002,
+      },
+    );
+    expect(clearedEnvVerifiedWindow.moved).toBe(true);
+    expect(clearedEnvVerifiedWindow.x11Display).toBe(':99');
+
+    // Missing launchEnv XAUTHORITY fails closed without attempting an unauthenticated X11 probe.
+    const probeSpy = vi.fn(async () => true);
+    const missingAuth = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      null,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () => ({}),
+        verifyX11WindowOnDisplay: probeSpy,
+      },
+    );
+    expect(missingAuth.moved).toBe(false);
+    expect(probeSpy).not.toHaveBeenCalled();
   });
 
   it('fails closed when managedUserDataDir is missing and re-checks authorization after async PID lookup', async () => {

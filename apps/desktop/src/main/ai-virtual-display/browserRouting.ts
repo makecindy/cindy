@@ -178,15 +178,32 @@ export async function routeManagedBrowserToVirtualDisplay(
       };
     }
 
+    if (!launchEnv?.XAUTHORITY) {
+      return {
+        moved: false,
+        target: 'browser',
+        displayId: display.displayId,
+        focusPreserved: true,
+        x11Display: display.x11Display,
+        detail: `Managed Xvfb display ${display.x11Display} is missing its isolated Xauthority cookie; refusing to verify browser window ownership.`,
+      };
+    }
+
+    // Real Linux Chrome (e.g. Chrome 157) may clear DISPLAY and XAUTHORITY from
+    // its main process /proc/<pid>/environ while still running on our isolated
+    // Xvfb. Reject immediately when /proc/<pid>/environ explicitly points at a
+    // different DISPLAY or XAUTHORITY; otherwise rely on the authenticated live
+    // X11 probe against the isolated Xvfb socket to prove window ownership.
     const readEnv = deps.readProcessEnv ?? defaultReadProcessEnv;
     const procEnv = await readEnv(pid);
     assertAuthorized?.();
 
-    const displayMatches = procEnv?.DISPLAY === display.x11Display;
-    const xauthMatches =
-      Boolean(launchEnv?.XAUTHORITY) && procEnv?.XAUTHORITY === launchEnv!.XAUTHORITY;
+    const hasExplicitDisplayMismatch =
+      Boolean(procEnv?.DISPLAY) && procEnv!.DISPLAY !== display.x11Display;
+    const hasExplicitXauthMismatch =
+      Boolean(procEnv?.XAUTHORITY) && procEnv!.XAUTHORITY !== launchEnv.XAUTHORITY;
 
-    if (!displayMatches || !xauthMatches) {
+    if (hasExplicitDisplayMismatch || hasExplicitXauthMismatch) {
       return {
         moved: false,
         target: 'browser',
@@ -200,7 +217,7 @@ export async function routeManagedBrowserToVirtualDisplay(
     const verifyWindow = deps.verifyX11WindowOnDisplay ?? hasViewableX11WindowForPid;
     const hasWindow = await verifyWindow({
       display: display.x11Display,
-      xauthority: launchEnv!.XAUTHORITY,
+      xauthority: launchEnv.XAUTHORITY,
       pid,
     });
     assertAuthorized?.();
@@ -216,13 +233,17 @@ export async function routeManagedBrowserToVirtualDisplay(
       };
     }
 
+    const envMatches =
+      procEnv?.DISPLAY === display.x11Display && procEnv?.XAUTHORITY === launchEnv.XAUTHORITY;
     return {
       moved: false,
       target: 'browser',
       displayId: display.displayId,
       focusPreserved: true,
       x11Display: display.x11Display,
-      detail: `Managed browser (pid ${pid}) is configured for ${display.x11Display}, but no viewable X11 window for this browser was found on the virtual display yet.`,
+      detail: envMatches
+        ? `Managed browser (pid ${pid}) is configured for ${display.x11Display}, but no viewable X11 window for this browser was found on the virtual display yet.`
+        : `No viewable X11 window for managed browser (pid ${pid}) was found on Xvfb ${display.x11Display}. Open a page or restart Browser Use if it is running on another display.`,
     };
   }
 

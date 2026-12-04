@@ -45,7 +45,9 @@ export { assertRecipeCommand } from './recipe-command.js';
 export { RecipeBrowserSessions, type RecipeTransport } from './recipe-sessions.js';
 export { DEFAULT_UPLOAD_DIR as browserUploadDirectory } from './_generated/extension/src/browser/paths.js';
 export {
+  managedCommandHasExactArg,
   managedProfilePidOwnsCdpPort,
+  parseLinuxProcCmdline,
   pidIsManagedChromeForProfile,
   readManagedProfileOwnerPid,
 } from './_generated/extension/src/browser/chrome.js';

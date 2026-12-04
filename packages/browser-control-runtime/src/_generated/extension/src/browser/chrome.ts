@@ -229,6 +229,28 @@ function readPsStartTime(pid: number): string | null {
   }
 }
 
+export function parseLinuxProcCmdline(
+  cmdline: Buffer | string,
+): { argv: string[] | null; text: string } | null {
+  const raw = typeof cmdline === "string" ? cmdline : cmdline.toString("utf8");
+  const argv = raw.split("\0").filter((arg) => arg.length > 0);
+  if (argv.length === 0) {
+    return null;
+  }
+  // Real Linux Chrome (e.g. Chrome 157) rewrites /proc/<pid>/cmdline via
+  // SetProcessTitleFromCommandLine into a single space-joined string instead of
+  // NUL-delimited argv tokens. Normalize collapsed cmdlines to argv: null so
+  // exact-flag matching uses boundary-checked flat-string parsing.
+  const collapsed =
+    argv.length === 1
+      ? /\s/.test(argv[0] ?? "")
+      : argv.some((arg) => /\s--[a-z0-9-]+(?:=|\s|$)/i.test(arg));
+  return {
+    argv: collapsed ? null : argv,
+    text: argv.join(" "),
+  };
+}
+
 function readManagedProcessCommandLine(pid: number): {
   argv: string[] | null;
   text: string;
@@ -243,9 +265,12 @@ function readManagedProcessCommandLine(pid: number): {
     if (!startTime) {
       return null;
     }
+    const parsed = parseLinuxProcCmdline(argv.join("\0"));
+    if (!parsed) {
+      return null;
+    }
     return {
-      argv,
-      text: argv.join(" "),
+      ...parsed,
       startTime,
     };
   }
@@ -504,24 +529,40 @@ export function pidIsManagedChromeForProfile(params: {
  * Exact-argument match for a process command line.
  *
  * NOT processCommandHasArg: that falls back to `text.includes` when argv is
- * unavailable, which it always is on Darwin (ps yields a flat string). A
- * substring test accepts `--user-data-dir=<dir>-backup` for `<dir>`, and this
- * result gates SIGTERM/SIGKILL — so an unrelated Chrome could be killed. Where
- * argv exists the element comparison is already exact; otherwise require a
- * whitespace or quote delimiter on both sides.
+ * unavailable, which is true on Darwin (ps yields a flat string) and on Linux
+ * Chrome builds that rewrite /proc/<pid>/cmdline into a single space-joined
+ * string. A substring test accepts `--user-data-dir=<dir>-backup` for `<dir>`,
+ * and this result gates SIGTERM/SIGKILL — so an unrelated Chrome could be killed.
+ * Where multi-token argv exists the element comparison is exact; otherwise
+ * require whitespace or quote delimiters on both sides and reject trailing
+ * non-flag path suffixes (e.g. `<dir> 2`).
  */
-function managedCommandHasExactArg(
+export function managedCommandHasExactArg(
   command: { argv: string[] | null; text: string },
   expected: string,
 ): boolean {
   if (command.argv) {
-    return command.argv.includes(expected);
+    if (command.argv.includes(expected)) return true;
+    const collapsed =
+      command.argv.length === 1
+        ? /\s/.test(command.argv[0] ?? "")
+        : command.argv.some((arg) => /\s--[a-z0-9-]+(?:=|\s|$)/i.test(arg));
+    if (!collapsed) return false;
   }
   let offset = command.text.indexOf(expected);
   while (offset >= 0) {
     const before = offset === 0 ? "" : command.text[offset - 1];
     const after = command.text[offset + expected.length] ?? "";
-    if ((!before || /[\s"']/.test(before)) && (!after || /[\s"']/.test(after))) return true;
+    if ((!before || /[\s"']/.test(before)) && (!after || /[\s"']/.test(after))) {
+      if (after && /\s/.test(after) && expected.startsWith("--")) {
+        const rest = command.text.slice(offset + expected.length).trimStart();
+        if (rest.length > 0 && !/^(?:-|["']|about:|https?:|file:|chrome:|data:)/i.test(rest)) {
+          offset = command.text.indexOf(expected, offset + 1);
+          continue;
+        }
+      }
+      return true;
+    }
     offset = command.text.indexOf(expected, offset + 1);
   }
   return false;

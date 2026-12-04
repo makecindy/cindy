@@ -5,7 +5,11 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { launchOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
+import {
+  launchOpenClawChrome,
+  managedCommandHasExactArg,
+  parseLinuxProcCmdline,
+} from '../_generated/extension/src/browser/chrome.js';
 import { setBrowserLaunchDisplayEnvProvider } from '../shim/chrome-launch-env.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
@@ -528,5 +532,83 @@ describe('managed Chrome startup failures', () => {
     expect(running.pid).toBe(proc.pid);
     proc.kill('SIGTERM');
     expect(proc.eventNames()).toEqual([]);
+  });
+});
+
+describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
+  it('matches both NUL-delimited argv and Chrome 157 space-collapsed single-string /proc/<pid>/cmdline', () => {
+    const userDataDir = '/tmp/cindy-xvfb/browser/Cindy/user-data';
+
+    // 1. Standard NUL-delimited Linux /proc/<pid>/cmdline
+    const nulCmdline = Buffer.from(
+      [
+        '/opt/google/chrome/chrome',
+        '--remote-debugging-port=18800',
+        `--user-data-dir=${userDataDir}`,
+        '--no-first-run',
+        '--no-startup-window',
+        '',
+      ].join('\0'),
+      'utf8',
+    );
+    const parsedNul = parseLinuxProcCmdline(nulCmdline);
+    expect(parsedNul?.argv).not.toBeNull();
+    expect(managedCommandHasExactArg(parsedNul!, '--remote-debugging-port=18800')).toBe(true);
+    expect(managedCommandHasExactArg(parsedNul!, `--user-data-dir=${userDataDir}`)).toBe(true);
+
+    // 2. Real Linux Chrome 157 SetProcessTitleFromCommandLine single space-joined string
+    const chrome157Collapsed = Buffer.from(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-first-run --no-startup-window\0`,
+      'utf8',
+    );
+    const parsedCollapsed = parseLinuxProcCmdline(chrome157Collapsed);
+    expect(parsedCollapsed).not.toBeNull();
+    expect(parsedCollapsed!.argv).toBeNull();
+    expect(managedCommandHasExactArg(parsedCollapsed!, '--remote-debugging-port=18800')).toBe(true);
+    expect(managedCommandHasExactArg(parsedCollapsed!, `--user-data-dir=${userDataDir}`)).toBe(true);
+
+    // 3. Also works if caller passes raw 1-element collapsed argv directly
+    const rawCollapsed = {
+      argv: [
+        `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-startup-window`,
+      ],
+      text: `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-startup-window`,
+    };
+    expect(managedCommandHasExactArg(rawCollapsed, `--user-data-dir=${userDataDir}`)).toBe(true);
+    expect(managedCommandHasExactArg(rawCollapsed, '--remote-debugging-port=18800')).toBe(true);
+
+    // 4. Space-containing userDataDir in collapsed cmdline
+    const spacedDir = '/home/user/My Cindy Profile/user-data';
+    const spacedCollapsed = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18801 --user-data-dir=${spacedDir} --no-first-run\0`,
+    )!;
+    expect(managedCommandHasExactArg(spacedCollapsed, `--user-data-dir=${spacedDir}`)).toBe(true);
+    expect(managedCommandHasExactArg(spacedCollapsed, '--remote-debugging-port=18801')).toBe(true);
+  });
+
+  it('rejects prefix collisions and unrelated paths in collapsed Linux cmdlines', () => {
+    const userDataDir = '/tmp/cindy-xvfb/user-data';
+
+    const backupProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir}-backup --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(backupProfile, `--user-data-dir=${userDataDir}`)).toBe(false);
+
+    const childProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir}/nested --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(childProfile, `--user-data-dir=${userDataDir}`)).toBe(false);
+
+    const spaceSuffixProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} 2 --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(spaceSuffixProfile, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
+    const wrongPort = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=188001 --user-data-dir=${userDataDir} --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(wrongPort, '--remote-debugging-port=18800')).toBe(false);
   });
 });
