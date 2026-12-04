@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "器物錄",
       "wall": "監工壁"
+    },
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "候其上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "未能喚醒「{{name}}」。"
+      }
     }
   },
   "common": {
@@ -474,7 +487,8 @@
       "orcaRemoteLead": "自 {{device}} 之協同",
       "createdByTask": "他差事所立",
       "createdByTaskNamed": "差事「{{title}}」所立",
-      "unknownDevice": "遠方之機"
+      "unknownDevice": "遠方之機",
+      "im": "即時通訊組"
     },
     "accounts": {
       "title": "易名籍",
@@ -631,7 +645,8 @@
       "groupHint": {
         "device": "最外之層",
         "dialogue": "無案之差事",
-        "automation": "自運所行之差事"
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
       },
       "sortByHint": {
         "priority": "待君者先",
@@ -647,12 +662,15 @@
       "hideOptions": {
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
-        "teammates": "同伴之務"
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
       },
       "taskInfoSection": {
         "identity": "差事之識",
         "meta": "右側之訊 · 依勾選之序"
-      }
+      },
+      "groupIm": "即時通訊",
+      "imFolder": "即時通訊"
     },
     "search": {
       "placeholder": "尋標題或內容…",

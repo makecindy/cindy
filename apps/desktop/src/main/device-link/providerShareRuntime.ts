@@ -129,6 +129,7 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
+  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
@@ -1541,10 +1542,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-credential-consent':
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     case 'set-credential-consent': {
-      // 只能对现在还在名单里的分享设置；分享的区域记下来，清理时按已确认区域判断。
+      // 只能对现在还在名单里的分享设置；记录它实际所属的权威名单区域，清理时按已确认区域判断。
       const share = findReceivedShare(command.shareId);
       if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, share.owner.region, command.skip);
+      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     }
   }

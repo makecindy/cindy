@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "デバイス一覧",
       "wall": "モニターウォール"
+    },
+    "wol": {
+      "wakeButton": "リモート起動",
+      "wakeA11y": "LAN 経由で {{name}} を起動",
+      "wakingShort": "起動中…",
+      "waitingShort": "接続待ち…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。"
+      }
     }
   },
   "common": {
@@ -474,7 +487,8 @@
       "orcaRemoteLead": "{{device}} からの協同",
       "createdByTask": "他のタスクから作成",
       "createdByTaskNamed": "タスク「{{title}}」から作成",
-      "unknownDevice": "別のコンピューター"
+      "unknownDevice": "別のコンピューター",
+      "im": "IM グループ"
     },
     "accounts": {
       "title": "アカウントを切り替え",
@@ -631,7 +645,8 @@
       "groupHint": {
         "device": "最上位",
         "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "sortByHint": {
         "priority": "要対応を先頭に",
@@ -647,12 +662,15 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "taskInfoSection": {
         "identity": "セッションの目印",
         "meta": "右側の情報 · 選択した順に表示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "タイトルまたは内容を検索…",

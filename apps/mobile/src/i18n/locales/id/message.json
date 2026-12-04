@@ -312,6 +312,7 @@
     "mediaDeviceLinkHint": "Sebelum dibuka, ponsel akan meminta perangkat jarak jauh mengunggah media ini.",
     "controlDelete": "Hapus pesan",
     "controlEdit": "Ubah",
+    "editQueuedBatchFollower": "Pesan ini dikirim pada giliran yang sama dengan pesan sebelumnya. Mundurkan giliran itu sebelum mengirim ulang.",
     "controlRewind": "Kembali ke sini",
     "controlFork": "Jalankan tugas baru dari sini",
     "markdownDocAriaLabel": "isi pesan",

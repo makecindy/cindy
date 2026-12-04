@@ -842,6 +842,7 @@ export interface AgentInputCoordinatorDeps {
     sessionId: string,
     items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
+    queuePausedByUser?: boolean,
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
@@ -2048,13 +2049,19 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  /** The original input is still queued because its working directory was unavailable before dispatch. */
-  getWorkdirBlockedQueueHead(sessionId: string): string | undefined {
+  /** Explain a still-blocked head to a caller that explicitly resumed the queue. */
+  getQueueBlockAfterResume(sessionId: string) {
     const state = this.states.get(sessionId);
-    if (state?.recovery?.kind !== 'queue-head' || !state.error?.startsWith('WORKDIR_MISSING: ')) return;
+    if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];
-    if (head?.clientId === state.recovery.clientId && !this.isDispatchBoundaryBusy(sessionId, state)) {
-      return head.clientId;
+    if (!head || head.clientId !== state.recovery.clientId) return;
+    if (state.error?.startsWith('WORKDIR_MISSING: ')) {
+      return { code: 'WORKDIR_MISSING', queuedMessageId: head.clientId, nextAction: 'retry',
+        message: 'Restore the working directory, then retry the queued message.' };
+    }
+    if (head.origin?.kind === 'session' && state.error === '[NOT_FOUND] Session does not exist') {
+      return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
   }
 
@@ -2176,9 +2183,11 @@ export class AgentInputCoordinator {
     }
     let items: SnapshotQueueItem[];
     let savedOrcaReportsStopped = false;
+    let savedQueuePausedByUser = false;
     try {
       const snapshot = await this.deps.loadQueueSnapshot!(sessionId);
       savedOrcaReportsStopped = !Array.isArray(snapshot) && snapshot.orcaReportsStopped;
+      savedQueuePausedByUser = !Array.isArray(snapshot) && snapshot.queuePausedByUser === true;
       items = (Array.isArray(snapshot) ? snapshot : snapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
@@ -2284,7 +2293,7 @@ export class AgentInputCoordinator {
     // 收口点直接跳过,避免每次打开会话都发一次冗余覆盖写/删除。只要有丢弃项就
     // 留空，让 maybePersistQueueSnapshot 把清理后的快照写回盘面。
     if (staleClearItems.length === 0) {
-      this.lastQueueSnapshotJson.set(sessionId, JSON.stringify([items, savedOrcaReportsStopped]));
+      this.lastQueueSnapshotJson.set(sessionId, JSON.stringify([items, savedOrcaReportsStopped, savedQueuePausedByUser]));
     } else {
       this.lastQueueSnapshotJson.delete(sessionId);
     }
@@ -2397,7 +2406,12 @@ export class AgentInputCoordinator {
       : [...restoredQueue, ...state.pendingQueue];
     // A cold Stop may finish aborting after this read. Keep recovered inputs
     // paused even while the old vendor turn still reports itself as running.
-    if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
+    // Preserve an explicit pre-restart user pause (Stop / Rewind) as non-restore
+    // pause so startup auto-resume or subsequent turn completions never unlock it.
+    if (savedQueuePausedByUser && !state.queuePaused && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
     }
@@ -2405,12 +2419,13 @@ export class AgentInputCoordinator {
       sessionId,
       restored: restoredQueue.length,
       paused: state.queuePaused,
+      userPaused: savedQueuePausedByUser,
     });
     // 清除 in-flight 标记 BEFORE scheduleDrain:drain 的微任务检查
     // queueRestorePromises,必须在此之前清掉否则 getDrainableHead 永远返回 null。
     this.queueRestorePromises.delete(sessionId);
     this.emit(sessionId);
-    if (!state.queuePaused || this.restoredOrcaReports.has(state.pendingQueue[0]))
+    if (!state.queuePaused || (state.queuePausedByRestore && this.restoredOrcaReports.has(state.pendingQueue[0])))
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
@@ -2539,6 +2554,48 @@ export class AgentInputCoordinator {
     }
     this.enqueue(sessionId, item, { [startupInterruptedContinuation]: true });
     return true;
+  }
+
+  /**
+   * Release a restore-only pause on startup for an active session whose pre-restart
+   * queued inputs were not explicitly paused by the user and have no interrupted turn
+   * or blocking recovery ahead of them.
+   */
+  resumeRestoredQueueForStartup(sessionId: string): boolean {
+    const state = this.getState(sessionId);
+    if (
+      !this.isQueueRestored(sessionId) ||
+      this.isDispatchBoundaryBusy(sessionId, state) ||
+      state.lastUserActionAt !== null ||
+      !this.canAutoReleaseRestorePausedQueue(state)
+    ) {
+      return false;
+    }
+    state.queuePaused = false;
+    state.queuePausedByRestore = false;
+    log.info('released restore-paused queue on startup', {
+      sessionId,
+      remainingQueued: state.pendingQueue.length,
+    });
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'startup-restored-queue');
+    return true;
+  }
+
+  private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
+    const head = state.pendingQueue[0];
+    return Boolean(
+      state.queuePaused &&
+      state.queuePausedByRestore &&
+      state.orcaReportsStopped !== true &&
+      head &&
+      !this.queuedRemoteCompatRefusals.has(head) &&
+      !state.recovery &&
+      !state.error &&
+      !state.autoResumePending &&
+      !state.queueAbortPending &&
+      state.queueInteractionLocks.length === 0,
+    );
   }
 
   /**
@@ -4154,14 +4211,18 @@ export class AgentInputCoordinator {
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
       state.activeTurn.continuationOwnerClientId = null;
     }
+    const wasUserPaused = state.queuePaused && !state.queuePausedByRestore;
+    const isServiceShutdown = lifecycle === 'service-shutdown';
     const shouldPause = Boolean(preserveQueue && opts?.pauseQueue && (
       state.pendingQueue.length > 0
       || (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId))
     ));
     state.queuePaused = shouldPause;
-    // Ordinary Stop remains explicit. Restart, like crash recovery, may be
-    // released by the next deliberate user input, never by background enqueue.
-    state.queuePausedByRestore = shouldPause && opts?.resumeOnUserInput === true;
+    // Ordinary Stop remains explicit. Service shutdown and restart, like crash recovery,
+    // preserve an existing explicit user pause while never turning an active queue into one.
+    state.queuePausedByRestore = shouldPause && (
+      opts?.resumeOnUserInput === true || (isServiceShutdown && !wasUserPaused)
+    );
     state.uncertainDeliveryClientId = null;
     state.queueAbortPending = shouldPause && this.isDispatchBoundaryBusy(sessionId, state);
     const abortBoundaryToken = Symbol('agent-input-abort-boundary');
@@ -4848,8 +4909,10 @@ export class AgentInputCoordinator {
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
       // A retry continues a turn that already started. Do not persist its original start deadline.
-      delete item.expiresAtMs;
-      for (const replayItem of [item, ...replayFollowers]) this.acceptedHistoryReplays.add(replayItem);
+      for (const replayItem of [item, ...replayFollowers]) {
+        delete replayItem.expiresAtMs;
+        this.acceptedHistoryReplays.add(replayItem);
+      }
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait || networkWait) {
@@ -4873,7 +4936,8 @@ export class AgentInputCoordinator {
       // Manual retry is a user takeover. The old scheduler waiter settles as
       // failed; its FireContext must not be inherited by the user's new turn.
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
-      if (opts?.beforeDelivery) bindTaskActionInput(sessionId, item, opts.beforeDelivery);
+      // Each replay copy is its own delivery of the same control retry: a revoked retry sends none of them.
+      if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
@@ -4952,9 +5016,13 @@ export class AgentInputCoordinator {
     return this.removeQueuedInput(sessionId, clientId);
   }
 
+  private isPendingSessionInputExpired(item: AgentInputQueuedMessage): boolean {
+    return item.expiresAtMs !== undefined && item.origin?.kind === 'session'
+      && (this.deps.now?.() ?? Date.now()) >= item.expiresAtMs;
+  }
+
   private expirePendingSessionInput(sessionId: string, item: AgentInputQueuedMessage): boolean {
-    if (item.expiresAtMs === undefined || item.origin?.kind !== 'session') return false;
-    if ((this.deps.now?.() ?? Date.now()) < item.expiresAtMs) return false;
+    if (!this.isPendingSessionInputExpired(item)) return false;
     this.removeQueuedInput(sessionId, item.clientId, false, true);
     return true;
   }
@@ -6204,6 +6272,18 @@ export class AgentInputCoordinator {
         !active.item.sharedTaskAuthor && !isSchedulerOriginItem(active.item)) {
       state.providerContinuationCandidate = { turn: active, sessionIdentity };
     }
+    // Pre-restart queued inputs that were not explicitly paused by the user should
+    // automatically unlock and continue once an active/resumed turn completes cleanly.
+    // Explicit user pauses (Stop / Rewind) keep queuePausedByRestore=false and stay paused;
+    // failed turns take the error branch above and never skip ahead to queued follow-ups.
+    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state)) {
+      state.queuePaused = false;
+      state.queuePausedByRestore = false;
+      log.info('released restore-paused queue after turn completed', {
+        sessionId,
+        remainingQueued: state.pendingQueue.length,
+      });
+    }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'turn-done');
   }
@@ -6444,12 +6524,15 @@ export class AgentInputCoordinator {
     if (!state) return;
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
-    const json = JSON.stringify([items, orcaReportsStopped]);
+    const queuePausedByUser = items.length > 0 && state.queuePaused && !state.queuePausedByRestore;
+    const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = orcaReportsStopped
-      ? this.deps.persistQueueSnapshot(sessionId, items, true)
-      : this.deps.persistQueueSnapshot(sessionId, items);
+    const result = queuePausedByUser
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
+      : orcaReportsStopped
+        ? this.deps.persistQueueSnapshot(sessionId, items, true)
+        : this.deps.persistQueueSnapshot(sessionId, items);
     if (result && typeof (result as Promise<void>).catch === 'function') {
       (result as Promise<void>).catch(() => {
         if (this.lastQueueSnapshotJson.get(sessionId) === json) {
@@ -6973,7 +7056,8 @@ export class AgentInputCoordinator {
     if (replay) {
       // Retry copies are never batch candidates by source; only the copies made together join.
       for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
-        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)) break;
+        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)
+          || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
         targets.push(item);
@@ -6987,7 +7071,8 @@ export class AgentInputCoordinator {
       || this.remoteAccountFallbackUsed.has(item) || this.priorityInputs.has(item);
     if (!source || individuallyDispatched(head)) return targets;
     for (const item of state.pendingQueue.slice(1)) {
-      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)) break;
+      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)
+        || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
       if (queuedTurnBatchSource(item) !== source || !sameQueueBatchDispatchOptions(head, item)) break;
@@ -7010,15 +7095,24 @@ export class AgentInputCoordinator {
 
   /** The single-input retry copy: dispatched on its own, it supersedes the original row
    * once the vendor accepts it (a row that never landed has nothing to supersede). */
-  private storedRowRetryCopy(member: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  private storedRowRetryCopy(sessionId: string, member: AgentInputQueuedMessage, confirmedPersisted: boolean): AgentInputQueuedMessage {
     const clientId = crypto.randomUUID();
-    const copy = acceptTaskActionRecoveryCopy(member, {
+    const draft: AgentInputQueuedMessage = {
       ...member,
       clientId,
       retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
       supersedesUserClientId: member.clientId,
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
-    });
+    };
+    // A write still in flight may fail. Do not infer a durable acceptance and
+    // waive the original delivery authorization or deadline for such a copy.
+    const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
+    if (confirmedPersisted) {
+      delete copy.expiresAtMs;
+    } else {
+      const guard = taskActionInputGuard(sessionId, member);
+      if (guard) bindTaskActionInput(sessionId, copy, guard);
+    }
     this.acceptedHistoryReplays.add(copy);
     return copy;
   }
@@ -7034,10 +7128,11 @@ export class AgentInputCoordinator {
   ): AgentInputQueuedMessage[] {
     const restored = members.map((member) => {
       if (!this.mayHoldStoredRow(active, member)) return member;
-      if (active.batchPersistedClientIds?.has(member.clientId)) {
+      const confirmedPersisted = active.batchPersistedClientIds?.has(member.clientId) === true;
+      if (confirmedPersisted) {
         this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
       }
-      return this.storedRowRetryCopy(member);
+      return this.storedRowRetryCopy(sessionId, member, confirmedPersisted);
     });
     this.restoreBatchRows(state, restored);
     return restored;
@@ -7070,6 +7165,10 @@ export class AgentInputCoordinator {
   private requeueAfterRevokedMember(sessionId: string, state: SessionInputState, active: ActiveTurn, revoked: AgentInputQueuedMessage): boolean {
     const items = active.batchItems;
     if (!items || items.length < 2) return false;
+    // Do not leave a startup lease attached to the revoked copy.
+    if (state.remoteStartupLease?.clientId === revoked.clientId) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
     state.activeTurn = null;
     this.clearCredentialSwitchWait(state);
     this.persistedBatchFollowers.delete(items[0]!);
@@ -7258,32 +7357,45 @@ export class AgentInputCoordinator {
     const batchAttempt: QueuedTurnBatchAttempt = { handedToVendor: false, accepted: false };
     let appMessageGuardRejected = false;
     let revokedBatchItem: AgentInputQueuedMessage | undefined;
-    const taskActionGuard = taskActionInputGuard(sessionId, head);
-    const logTaskActionRevocation = (error: unknown, stage: 'pre-check' | 'before-persistence'): boolean => {
+    const logTaskActionRevocation = (item: AgentInputQueuedMessage, error: unknown, stage: 'pre-check' | 'before-persistence'): boolean => {
       const errorCode = taskActionRevocationCode(error);
       if (!errorCode) return false;
-      // The guard may fail again immediately before persistence. Both exits need
-      // the same diagnostic; only host-defined codes, never arbitrary error text.
+      // Only host-defined codes, never arbitrary error text.
       log.info('discarding revoked task action input before dispatch', {
-        sessionId, clientId: head.clientId, reason: errorCode, errorCode, stage,
+        sessionId, clientId: item.clientId, reason: errorCode, errorCode, stage,
       });
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
     try {
-      if (taskActionGuard) {
-        // A revoked task action settles before screening, persistence or a vendor
-        // turn, so the receiving task never shows a failed reply for it. A check that
-        // merely failed is not a revocation: it takes the ordinary pre-accept failure
-        // path below, which keeps the message as a retryable queue head. The send
-        // transaction still rechecks the same guard at dispatch.
-        const rejection = await taskActionGuard().then(() => null, (error: unknown) => ({ error }));
+      // A shared engine turn does not share a grant. Validate each immutable
+      // admitted input before screening any row. Missing/restored grants fail
+      // closed through taskActionInputGuard, not through source attribution.
+      for (const item of [...items]) {
+        const guard = taskActionInputGuard(sessionId, item);
+        if (!guard) continue;
+        const rejection = await guard().then(() => null, (error: unknown) => ({ error }));
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
-        if (rejection) {
-          if (!logTaskActionRevocation(rejection.error, 'pre-check')) throw rejection.error;
-          this.discardRevokedAppInput(sessionId, active, head);
+        if (!rejection) continue;
+        // An unavailable check is not revocation; ordinary pre-accept handling
+        // restores all remaining members in their original order.
+        if (!logTaskActionRevocation(item, rejection.error, 'pre-check')) throw rejection.error;
+        if (items.length === 1) {
+          this.discardRevokedAppInput(sessionId, active, item);
           return;
         }
+        items.splice(items.indexOf(item), 1);
+        head = items[0]!;
+        active.item = head;
+        active.replyInputClientIds = items.map(member => member.clientId);
+        // A replayed head can hold the startup lease; release it as screening does.
+        const revokedState = this.getState(sessionId);
+        if (revokedState.remoteStartupLease?.clientId === item.clientId) {
+          this.cancelRemoteStartupLease(revokedState, { clearProjection: true });
+        }
+        this.notifyRejectedUserTurn(sessionId, item);
+        this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        this.emit(sessionId);
       }
       // 意识拦截钩(订阅槽①):落库/派发之前问一遍——block 即丢弃本项
       // (不入库不起 turn),通知宿主降级气泡,继续放行后续排队消息;
@@ -7410,6 +7522,7 @@ export class AgentInputCoordinator {
       // post-dispatch acknowledgements must remain older than that marker.
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
       const appMessageGuard = queuedAppMessageGuard(head);
+      const taskActionGuards = items.map(item => ({ item, guard: taskActionInputGuard(sessionId, item) }));
       const orcaGuard = head.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
       const reconnectTarget = this.localSessionReconnectTargets.get(head);
       const reconnectRecovery = this.manualUiInputs.has(head) || reconnectTarget ? new AbortController() : undefined;
@@ -7529,7 +7642,7 @@ export class AgentInputCoordinator {
       };
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
-        ...(appMessageGuard || taskActionGuard || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
+        ...(appMessageGuard || taskActionGuards.some(({ guard }) => guard) || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
             await appMessageGuard?.();
           } catch (error) {
@@ -7551,12 +7664,18 @@ export class AgentInputCoordinator {
           // leave a user row with a failed reply, and a queued task action cannot be retried (its
           // guard is bound to the original clientId), so the message is delivered instead.
           if (active.persisted) return;
-          try {
-            await taskActionGuard?.();
-          } catch (error) {
-            // Only a proven revocation discards; a failed check keeps the message retryable.
-            if (logTaskActionRevocation(error, 'before-persistence')) appMessageGuardRejected = true;
-            throw error;
+          for (const { item, guard } of taskActionGuards) {
+            try {
+              await guard?.();
+            } catch (error) {
+              // The composed input still includes this row. Do not hand any of
+              // it to the vendor; remove only the revoked row and rebuild.
+              if (logTaskActionRevocation(item, error, 'before-persistence')) {
+                appMessageGuardRejected = true;
+                revokedBatchItem = item;
+              }
+              throw error;
+            }
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),

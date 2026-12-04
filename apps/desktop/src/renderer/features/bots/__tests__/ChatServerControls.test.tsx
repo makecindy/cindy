@@ -494,6 +494,42 @@ describe('chat interaction controls', () => {
     expect(mocks.shareToMain).toHaveBeenCalledOnce();
   });
 
+  // bot-group-chat.md (2026-12-05 desktop thread bare layout), unit tier:
+  // Minimal failing input: a thread with root, self reply (with read receipt) and bot reply (with reaction).
+  // Guards against regressing self/bot thread messages back to bordered bubbles or missing self author/inline controls.
+  it('renders root, self and bot thread rows without outer bubbles, with inline read receipts and reactions', async () => {
+    const room: BotGroupDetail = {
+      ...group,
+      id: 'thread-bare-room',
+      supportsMessageReaders: true,
+      members: [
+        ...group.members,
+        { botId: 'me', name: 'Chris', displayName: 'Chris', avatar: '', avatarColor: '', isSelf: true, status: 'active' },
+      ],
+    };
+    mocks.thread.mockResolvedValue({
+      ok: true,
+      root: { ...message, id: 'root', content: 'Long root discussion' },
+      replies: [
+        { ...message, id: 'r-self', sequence: 2, authorKind: 'user', isSelf: true, authorBotId: null, authorName: '', content: 'Self thread reply', readByOthers: true },
+        { ...message, id: 'r-bot', sequence: 3, authorKind: 'bot', authorBotId: 'bot', authorName: 'Ann', content: 'Bot thread reply', reactions: [{ emoji: '👍', count: 1, me: true }] },
+      ],
+      hasMore: false,
+    });
+    render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} />);
+    await screen.findByText('Bot thread reply');
+    for (const id of ['root', 'r-self', 'r-bot']) {
+      const row = document.querySelector(`[data-bot-group-message-id="${id}"]`)!;
+      expect(row.querySelector('[data-thread-bare]')).not.toBeNull();
+      expect(row.querySelector('[data-bot-group-message-actions]')?.className).toContain('chat-thread-hover-toolbar');
+    }
+    const selfRow = document.querySelector('[data-bot-group-message-id="r-self"]')!;
+    expect(within(selfRow as HTMLElement).getByText('Chris')).toBeTruthy();
+    expect(within(selfRow as HTMLElement).getByTestId('read-receipt').getAttribute('data-read')).toBe('true');
+    const botRow = document.querySelector('[data-bot-group-message-id="r-bot"]')!;
+    expect(botRow.querySelector('[data-message-reactions][data-inline]')).not.toBeNull();
+  });
+
   // bot-group-chat.md §10「关注开关」: the server keeps the reader's last click.
   it('still sends the last follow click when an earlier save failed but may have been kept', async () => {
     mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false, following: false });

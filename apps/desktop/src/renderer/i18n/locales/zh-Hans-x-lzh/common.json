@@ -5,6 +5,8 @@
     "refresh": "更新验证码"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "主对话法器",
+    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此伙伴主对话的模型请求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之处不支持系统提示词片段。",
     "nativeHooksUnsupported": "工具钩子惟本机 Claude Code、Pi 可用。",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套额"
+    },
     "bailian": {
       "dashboard": "启百炼用量页",
       "title": "百炼账户余量",
@@ -1796,7 +1801,19 @@
       "deviceSub": "君之他机",
       "full": "满额",
       "notStarted": "尚未启计",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "周满额约估",
+      "monthlyCapacity": "月满额约估",
+      "windowCapacity": "期满额约估",
+      "capacitySub": "余 {{remaining}} · 约 {{tokens}} token",
+      "capacityTokensOnly": "约 {{tokens}} token",
+      "capacityLeftOnly": "余 {{remaining}}",
+      "capacityLocalOnly": "本机参估",
+      "capacityDetail": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%）推算，他机耗用不计入校准。",
+      "capacityDetailCache": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）推算，他机耗用不计入校准。",
+      "capacityWarmingProgress": "已采 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待续用以校准",
+      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",
@@ -1819,14 +1836,11 @@
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
-      "subscriptionEstimate": "订阅估值 {{amount}}",
-      "estimateNote": "订阅等值＝依 API 参考价折算订阅所耗之量，非帐单也。",
       "deviceSelf": "此 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "诸机＝{{list}}。",
-      "spendLine": "所记支出 {{spent}} · 订阅估值 {{value}}"
+      "allDevices": "诸机＝{{list}}。"
     },
     "manage": {
       "balance": "余资 · 不自回满",
@@ -1881,6 +1895,7 @@
       "back": "归",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此机",
       "scopeAll": "诸机",
       "noUsage": "无耗用",
@@ -1923,7 +1938,13 @@
       "needsInput_other": "{{n}} 件差事待君定夺",
       "unreadCount_other": "{{n}} 件未阅",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案体量",
+      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。"
+    },
+    "plans": {
+      "meta": "余 {{remaining}} · 约 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "余 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -2478,6 +2499,7 @@
         "visibilityHint": "0% 隐壁纸，100% 尽显壁纸。",
         "desktopVisibilityLabel": "桌面透明度",
         "desktopVisibilityHint": "透见 Cindy 后之桌面与窗口，文字控件仍清晰。",
+        "desktopVisibilityHintWindows": "透见 Cindy 后之桌面与窗口，文字控件仍清晰。启之而桌面未现，须重启应用方生效。",
         "desktopBlurLabel": "桌面模糊",
         "desktopBlurHint": "模糊窗后桌面；0 则关闭，值愈大则愈朦胧。系统若不可调，仍用预设之效。",
         "desktopBlurSwitchHint": "以 Windows 系统之效模糊窗后桌面；须 Windows 11 22H2 或更新之版。关之，须重启应用方生效。",
@@ -7878,7 +7900,8 @@
         "deleteFailed": "删除未成",
         "disconnected": "诸远程连接已断",
         "disconnectFailed": "断开远程连接未成",
-        "remoteSessionEnded": "远程设备已结此远程差事"
+        "remoteSessionEnded": "远程设备已结此远程差事",
+        "remotePowerControlToggleFailed": "更易遥眠重启之设未成"
       },
       "control": "控",
       "standbyHint": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
@@ -7957,6 +7980,31 @@
         "activityTasksAndBackground_one": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityTasksAndBackground_other": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityBackgroundOnly": "此机无在行对话事务，然有幕后指令、生成或定时之务方行，重启将径止之。"
+      },
+      "remotePowerControl": "允许远程休眠与重启",
+      "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
+      "wol": {
+        "wakeButton": "远程唤醒",
+        "wakeAria": "通过局域网远程唤醒 {{name}}",
+        "waking": "唤醒中…",
+        "waitingOnline": "候其上线…",
+        "sent": "已向“{{name}}”发唤醒包，候其上线…",
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。",
+        "sleepButton": "远程休眠",
+        "sleepAria": "让 {{name}} 进入休眠",
+        "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+        "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+        "sleepConfirmAction": "确认休眠",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepDisabled": "“{{name}}”未开启允许远程休眠与重启。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "trustedProxy": "代唤之机",
+        "trustedProxyAria": "许 {{name}} 存本机网口之籍以代发唤醒",
+        "trustedProxyFailed": "更易代唤授权未成。"
       }
     },
     "imBot": {
@@ -11617,6 +11665,7 @@
     "modelWeeklyLabel": "{{model}} 周限",
     "usedPercent": "已耗 {{percent}}%",
     "remainingPercent": "余 {{percent}}%",
+    "exhausted": "已尽",
     "resetIn": "{{duration}}后复初",
     "resetPending": "候重置数据更新",
     "resetAt": "{{at}} 复初",
@@ -11639,7 +11688,9 @@
     "paceTrendFast": "依今均速，偏快（约略之势）",
     "paceTrendNormal": "依今均速，如常（约略之势）",
     "paceTrendSlow": "依今均速，偏慢（约略之势）",
-    "includedLabel": "内含 {{name}}"
+    "includedLabel": "内含 {{name}}",
+    "capacityLine": "尚余 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
+    "capacityLineNoTokens": "尚余 {{remaining}} / 满额 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -16065,6 +16116,7 @@
       "addRemoteProject": "增远程之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文",
@@ -18188,6 +18240,18 @@
       "orcaFromWorker": "Worker 之讯",
       "orcaFromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之讯",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所报凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事毕，自动回报",
+        "autoFailed": "Worker 中辍 · 自动回报",
+        "openWorker": "于协同栏观之",
+        "openTask": "启此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 来",
       "deviceSentMobileNamed": "自手机「{{name}}」所遣",
       "deviceSentMobile": "自手机所遣",
@@ -18217,6 +18281,7 @@
       "editStopTimeout": "候差事停止逾时，请稍后再试",
       "editQueueNotEmpty": "差事有排队之讯，请先遣出或移除，再修",
       "editNotLast": "差事中已有更新之讯，此条非末条，不能修而重遣",
+      "editQueuedBatchFollower": "此讯与前诸讯同轮发出，请退此轮而重发。",
       "editPendingPersist": "此讯尚未遣出，暂不能修而重遣",
       "editFailed": "修而重遣未成，请再试",
       "editCancel": "罢",
@@ -18272,9 +18337,11 @@
         "summaryEmpty": "此讯以后未察案卷改动，续之则除后续言谈录。",
         "summaryEmptyWithNote": "后续之讯将弃。",
         "runningNotice": "差事犹方行。确认后先止差事，再依最新之状回退。",
+        "batchRunningNotice": "差事方行，请先止之，再回退此组消息。",
         "runningQueueNotice": "排队之讯留而暂停，不自遣。",
         "summaryPrefix": "凡 {{count}} 卷，",
         "linesSuffix": "行",
+        "queuedBatchMessages": "同轮以下诸讯将一并撤回：",
         "errorHint": "提示：可 fork 一新差事续修。",
         "cancel": "罢",
         "confirm": "确认回退",
@@ -19054,12 +19121,14 @@
         "flat": "平列",
         "device": "机",
         "dialogue": "言谈",
-        "automation": "自运"
+        "automation": "自运",
+        "im": "即时通讯"
       },
       "filterGroupByHint": {
         "device": "最外之层",
         "dialogue": "无案之差事",
-        "automation": "自运所行之差事"
+        "automation": "自运所行之差事",
+        "im": "即时通讯所来之差事"
       },
       "filterGroupByDeviceManualTip": "手动排序时，暂不能依设备分组",
       "deviceGroup": {
@@ -19119,7 +19188,8 @@
       "hideOptions": {
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
-        "teammates": "同伴之务"
+        "teammates": "同伴之务",
+        "im": "即时通讯之务"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已择 {{count}} 位",
@@ -19439,6 +19509,10 @@
         "rename": "案易名",
         "pin": "置顶此案",
         "unpin": "解置顶此案",
+        "hideProject": "隐项目",
+        "hideProjectTitle": "自项目录隐「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。",
+        "hideProjectFailed": "项目未能隐。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未归档之差事凡 {{count}}，仍可于「对话」续办。",
@@ -19475,7 +19549,8 @@
         "project": "案",
         "dialogue": "言谈",
         "automation": "自运",
-        "device": "机"
+        "device": "机",
+        "im": "即时通讯"
       },
       "taskStatusHeading": "差事状态",
       "taskStatus": {
@@ -23009,6 +23084,64 @@
           "contact": "联系人",
           "phone": "联系电话",
           "email": "邮箱"
+        },
+        "selfService": {
+          "subtitle": "具填发票诸项，呈递后自入开票之序。",
+          "orderSummaryLabel": "单据大略",
+          "titleTypeLabel": "抬头之别",
+          "personalTab": "个人抬头",
+          "companyTab": "企业抬头",
+          "titlePlaceholder": "填姓名或“个人”",
+          "deliveryEmail": "收票邮址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "联系人（可略）",
+          "contactPlaceholder": "联系人姓名",
+          "phoneOptional": "电话（可略）",
+          "phonePlaceholder": "电话号码",
+          "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
+          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "submitAction": "呈递开票",
+          "submitting": "呈递中…",
+          "detailTitle": "开票进度",
+          "statusLabel": "状态",
+          "invoiceNumber": "发票编号",
+          "copyNumber": "誊录编号",
+          "issuedAt": "开票之日",
+          "cancelAction": "撤回所请",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待开票",
+            "SENT": "开票中",
+            "ISSUED": "已开票",
+            "VOID_REQUESTED": "红冲中",
+            "VOIDED": "已作废",
+            "REJECTED": "已驳回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
+            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "ISSUED": "发票既成，已发至收票邮址。",
+            "VOID_REQUESTED": "方候司库红冲作废。",
+            "VOIDED": "此票已作废。",
+            "REJECTED": "此请未准，可复呈之。",
+            "CANCELED": "此请已撤，可复呈之。"
+          },
+          "toasts": {
+            "submitted": "开票之请已呈递",
+            "canceled": "开票之请已撤回",
+            "numberCopied": "发票编号已誊录",
+            "numberCopyFailed": "誊录编号未成，请重试"
+          },
+          "errors": {
+            "titleRequired": "请填发票抬头",
+            "emailInvalid": "请填有效之收票邮址",
+            "invalidParams": "请核抬头与邮址后再试",
+            "notAvailable": "此单现不可开票，请刷新后再试",
+            "submitFailed": "呈递未成，请少顷再试",
+            "cancelNotAllowed": "此请已入司库之序，今不可撤回",
+            "cancelFailed": "撤回未成，请刷新后再试"
+          }
         }
       },
       "states": {
@@ -25273,7 +25406,19 @@
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
     "quotaAverageHint": "周限额 · 诸账号等权均值",
-    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。"
+    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。",
+    "capacity": {
+      "weeklyLabel": "周满额参估",
+      "monthlyLabel": "月满额参估",
+      "readyFull": "{{full}}（尚余 {{remaining}} · 约 {{tokens}} token）",
+      "readyTokens": "{{full}}（约 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚余 {{remaining}}）",
+      "warmingProgress": "采录中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "采录中，续用乃估",
+      "provenance": "据本机 {{samples}} 次限额之变（累 {{delta}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "provenanceCache": "据本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "warmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其参估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此轮已毕，终答如下：",
@@ -25434,6 +25579,9 @@
       "back": "归智能路由",
       "name": "名",
       "nameHint": "择模型时显此名。",
+      "note": "用途之注",
+      "noteHint": "明记此路所宜，智械择模型时以为凭。",
+      "notePlaceholder": "如：繁难构架、疑难排障，或日常轻务",
       "routeType": "路径之类",
       "routeTypeModel": "自定之路",
       "routeTypeProvider": "合并之供应商",

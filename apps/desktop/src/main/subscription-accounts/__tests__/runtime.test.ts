@@ -443,6 +443,7 @@ import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/mo
 import { resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
 import { subscriptionPoolSources } from '../../menubar/collect.js';
+import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
@@ -3617,6 +3618,76 @@ describe('pooled Codex resets', () => {
   });
 });
 
+it.each([
+  { nextWorkspace: 'another-workspace', expected: 'warming' },
+  { nextWorkspace: 'original-workspace', expected: 'ready' },
+])('keeps Codex slot capacity only for the same verified workspace ($expected)', async ({ nextWorkspace, expected }) => {
+  h.pools.openai = { strategy: 'expiring', accounts: [account('second')] };
+  h.login.mockClear();
+  let workspace = 'original-workspace';
+  let usedPercent = 20;
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 86_400;
+  h.tokens.mockImplementation(async () => ({ chatgptAccountId: workspace, canDispatch: () => true }));
+  h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(), primary: null,
+    secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+  } } } }));
+  await readSubscriptionPool('openai');
+
+  const store = getSubscriptionCapacityStore();
+  const accountScopeKey = codexCapacityAccountKey('second');
+  const poolKey = 'weekly';
+  store.clearAccount(accountScopeKey);
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent: 0, atMs: now - 2_000,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  store.recordTurn({ accountScopeKey, poolKey, usd: 10, tokens: 100_000, cacheReadTokens: 0, atMs: now - 1_000 });
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent, atMs: now,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe('ready');
+
+  h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
+  await runSubscriptionAccountCommand({
+    providerId: 'openai', action: 'login', accountId: 'second', loginKey: 'capacity-relogin',
+  });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
+});
+
+it.each([
+  { nextWorkspace: 'another-workspace', expected: 'warming' },
+  { nextWorkspace: 'original-workspace', expected: 'ready' },
+])('applies the same verified-workspace rule to the native default Codex slot ($expected)', async ({ nextWorkspace, expected }) => {
+  h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+  h.login.mockClear();
+  let workspace = 'original-workspace';
+  let usedPercent = 20;
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 86_400;
+  h.tokens.mockImplementation(async () => ({ chatgptAccountId: workspace, canDispatch: () => true }));
+  h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(), primary: null,
+    secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+  } } } }));
+  await readSubscriptionPool('openai');
+
+  const store = getSubscriptionCapacityStore();
+  const accountScopeKey = codexCapacityAccountKey('default');
+  const poolKey = 'weekly';
+  store.clearAccount(accountScopeKey);
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent: 0, atMs: now - 2_000,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  store.recordTurn({ accountScopeKey, poolKey, usd: 10, tokens: 100_000, cacheReadTokens: 0, atMs: now - 1_000 });
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent, atMs: now,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe('ready');
+
+  h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
+  await runSubscriptionAccountCommand({
+    providerId: 'openai', action: 'login', accountId: 'default', loginKey: 'capacity-relogin-default',
+  });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
+});
+
 // Standard: explicit Claude re-login used to be a no-op for connected accounts.
 // Two independent profiles expose cross-account renewal and wrong-browser-account
 // regressions that the existing add/connect tests did not exercise.
@@ -6608,6 +6679,38 @@ describe('native account assignment on the executing computer', () => {
     await expect(runSubscriptionAccountCommand({ action: 'merge', providerId: kind, target: other! }))
       .rejects.toThrow('built-in');
     expect(await ids(kind)).toEqual(['second']);
+  });
+  // #15547, unit: two companion profiles choose the same model on different providers.
+  // A paused copy in the Team pool and a historical alias must not widen the Max selection.
+  it('dispatches the saved teammate Claude provider only, including when its Max account is paused', async () => {
+    const max = 'anthropic-sub-12345678';
+    const alias = 'anthropic-sub-87654321';
+    h.pools.anthropic = { strategy: 'order', accounts: [
+      account('default'), { ...account('second'), paused: true }, account('third'),
+    ] };
+    h.created[max] = { kind: 'anthropic', name: 'Claude Max', account: 'third' };
+    h.created[alias] = { kind: 'anthropic', name: 'Claude Max', account: 'second' };
+    h.placement['anthropic:third'] = max;
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({
+      authenticated: true, identity: directory.endsWith('default') ? 'team@example.test' : 'max@example.test',
+    }));
+    const calls: string[] = [];
+    const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession: async (opts: StartSessionOptions) => {
+      const directory = opts[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir;
+      return { id: opts.sessionId, send: async () => { calls.push(directory); }, close: async () => {} };
+    } } as unknown as BaseAgent);
+    const dispatch = async (providerId: string, sessionId: string) => {
+      const handle = await agent.startSession({ model: 'claude-sonnet', providerId, sessionId } as StartSessionOptions);
+      await handle.send({ type: 'user', content: 'fixture message' });
+      await handle.close();
+    };
+    await dispatch('anthropic', 'team-first');
+    await dispatch(max, 'max-first');
+    await expect(dispatch(alias, 'paused-historical-alias')).rejects.toThrow();
+    await runSubscriptionAccountCommand({ action: 'configure', providerId: max, accountId: 'third', paused: true });
+    await expect(dispatch(max, 'max-blocked')).rejects.toThrow();
+    await dispatch('anthropic', 'team-still-ready');
+    expect(calls).toEqual(['anthropic/default', 'anthropic/third', 'anthropic/default']);
   });
   // PR #10405, unit: merging an entire multi-account provider previously pinned every old task
   // to its first account. Start and fork must keep the native history's recorded second account.

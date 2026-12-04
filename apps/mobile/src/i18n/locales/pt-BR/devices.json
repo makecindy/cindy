@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "Dispositivos",
       "wall": "Mural de telas"
+    },
+    "wol": {
+      "wakeButton": "Acordar",
+      "wakeA11y": "Acordar {{name}} pela LAN",
+      "wakingShort": "Acordando…",
+      "waitingShort": "Aguardando…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy em um computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Muitas solicitações de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN pode acordar este dispositivo agora.",
+        "failed": "Não foi possível acordar “{{name}}”."
+      }
     }
   },
   "common": {
@@ -477,7 +490,8 @@
       "orcaRemoteLead": "Colaboração de {{device}}",
       "createdByTask": "Aberta por outra tarefa",
       "createdByTaskNamed": "Aberta pela tarefa “{{title}}”",
-      "unknownDevice": "outro computador"
+      "unknownDevice": "outro computador",
+      "im": "Grupo de IM"
     },
     "accounts": {
       "title": "Trocar de conta",
@@ -635,7 +649,8 @@
       "groupHint": {
         "device": "Nível externo",
         "dialogue": "Sessões sem projeto",
-        "automation": "Execuções de automações"
+        "automation": "Execuções de automações",
+        "im": "Tarefas de canais de IM"
       },
       "sortByHint": {
         "priority": "Primeiro as que aguardam você",
@@ -651,12 +666,15 @@
       "hideOptions": {
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
-        "teammates": "Tarefas de amigos"
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
       },
       "taskInfoSection": {
         "identity": "Identificadores da sessão",
         "meta": "Detalhes à direita · na ordem em que você seleciona"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Buscar títulos ou conteúdo…",

@@ -9,6 +9,7 @@
   "forcedTitle": "Actualización requerida",
   "goUpdate": "Actualizar",
   "openTestFlight": "Abrir TestFlight",
+  "openAppStore": "Abrir App Store",
   "newVersionTitle": "Nueva versión disponible",
   "later": "Más tarde",
   "upToDateTitle": "Estás actualizado",
@@ -38,5 +39,17 @@
     "cancel": "Cancelar actualización",
     "browser": "Descargar con el navegador",
     "browserFailed": "No se pudo abrir el enlace de descarga. Vuelve a intentarlo más tarde."
+  },
+  "notice": {
+    "updatedTitle": "Actualizado a la nueva versión",
+    "changelogTitle": "Notas de la versión",
+    "gotIt": "Entendido",
+    "expand": "Mostrar",
+    "collapse": "Ocultar",
+    "loading": "Cargando notas de la versión…",
+    "empty": "Aún no hay notas de la versión",
+    "loadFailedTitle": "No se pudieron cargar las notas de la versión",
+    "loadFailedBody": "Comprueba tu conexión e inténtalo de nuevo.",
+    "retry": "Reintentar"
   }
 }

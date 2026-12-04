@@ -181,6 +181,7 @@
     "readError": "Die Vorschau zum Zurücksetzen konnte nicht gelesen werden. Synchronisiere erneut und versuche es noch einmal.",
     "noFilesNote": "Nach dieser Nachricht wurden keine Änderungen an Projektdateien erkannt. Wenn du fortfährst, wird der spätere Chat entfernt.",
     "conversationOnlyNote": "Projektdateien können nicht wiederhergestellt werden, da kein Git-Sicherungspunkt verfügbar ist. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt; die Dateien werden nicht auf ihren früheren Stand zurückgesetzt.",
+    "queuedBatchMessages": "Diese Nachrichten aus demselben Durchlauf werden gemeinsam zurückgenommen:",
     "gitSafetyDisabledNote": "Git-Sicherungspunkte sind deaktiviert, daher können Projektdateien nicht wiederhergestellt werden. Aktiviere sie in den Einstellungen auf deinem Computer. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt.",
     "moreFiles": "{{count}} weitere Dateien",
     "stats": "{{count}} Dateien · +{{insertions}} / -{{deletions}} Zeilen",
@@ -213,6 +214,17 @@
     "fromWorkerNamed": "Nachricht von Worker „{{role}}“",
     "fromWorker": "Nachricht vom Worker",
     "fromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker-Berichte",
+      "task": "Andere Aufgabe",
+      "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+      "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+      "openTask": "Aufgabe öffnen",
+      "expand": "Ganze Nachricht anzeigen",
+      "collapse": "Einklappen"
+    },
     "emptyMessageBody": "(Leere Nachricht)"
   },
   "contextSheet": {

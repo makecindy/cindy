@@ -64,6 +64,7 @@ vi.mock('../../appCapabilities.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'test-owner',
   isAppSessionBoundaryPending: () => h.boundary,
+  onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),

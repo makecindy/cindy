@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "Dispositivos",
       "wall": "Muro de pantallas"
+    },
+    "wol": {
+      "wakeButton": "Activar",
+      "wakeA11y": "Activar {{name}} por LAN",
+      "wakingShort": "Activando…",
+      "waitingShort": "Esperando…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” ya está en línea.",
+        "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
+        "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
+        "failed": "No se pudo activar “{{name}}”."
+      }
     }
   },
   "common": {
@@ -477,7 +490,8 @@
       "orcaRemoteLead": "Colaboración desde {{device}}",
       "createdByTask": "Abierta por otra tarea",
       "createdByTaskNamed": "Abierta por la tarea «{{title}}»",
-      "unknownDevice": "otro ordenador"
+      "unknownDevice": "otro ordenador",
+      "im": "Grupo de IM"
     },
     "accounts": {
       "title": "Cambiar de cuenta",
@@ -635,7 +649,8 @@
       "groupHint": {
         "device": "Nivel exterior",
         "dialogue": "Sesiones sin proyecto",
-        "automation": "Ejecuciones de automatizaciones"
+        "automation": "Ejecuciones de automatizaciones",
+        "im": "Tareas de canales de IM"
       },
       "sortByHint": {
         "priority": "Primero las que te esperan",
@@ -651,12 +666,15 @@
       "hideOptions": {
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
-        "teammates": "Tareas de amigos"
+        "teammates": "Tareas de amigos",
+        "im": "Tareas de IM"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la sesión",
         "meta": "Detalles a la derecha · en el orden en que los eliges"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Buscar en títulos o contenido…",

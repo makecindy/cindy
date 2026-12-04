@@ -405,6 +405,7 @@
     "forkConfirmDescription": "Sesi terpisah akan dibuat dengan konteks pada titik ini. Sesi asli tidak berubah, dan pesan berikutnya di kedua sesi tidak saling memengaruhi.",
     "forkConfirm": "Mulai sesi baru",
     "forkCancel": "Batal",
+    "preparing": "Menyiapkan…",
     "modelSwitchPreparation": {
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",

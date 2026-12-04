@@ -181,6 +181,7 @@
     "readError": "Não foi possível ler a prévia da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Nenhuma alteração nos arquivos do projeto foi detectada após esta mensagem. Continuar removerá a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os arquivos do projeto porque não há um ponto de restauração do Git disponível. Continuar removerá a conversa após esta mensagem; os arquivos não voltarão ao estado anterior.",
+    "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas juntas:",
     "gitSafetyDisabledNote": "Os pontos de restauração de segurança do Git estão desativados, então não é possível restaurar os arquivos do projeto. Ative-os nas Configurações do seu computador; continuar removerá a conversa após esta mensagem.",
     "moreFiles": "Mais {{count}} arquivos",
     "stats": "{{count}} arquivos · +{{insertions}} / -{{deletions}} linhas",
@@ -213,6 +214,17 @@
     "fromWorkerNamed": "Mensagem do Worker “{{role}}”",
     "fromWorker": "Mensagem do Worker",
     "fromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} relatórios de Worker",
+      "task": "Outra tarefa",
+      "autoDone": "Devolvido automaticamente quando o Worker terminou",
+      "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+      "openTask": "Abrir tarefa",
+      "expand": "Ver mensagem completa",
+      "collapse": "Recolher"
+    },
     "emptyMessageBody": "(Mensagem vazia)"
   },
   "contextSheet": {

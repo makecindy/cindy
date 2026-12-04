@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "기기 목록",
       "wall": "모니터 월"
+    },
+    "wol": {
+      "wakeButton": "원격 깨우기",
+      "wakeA11y": "LAN으로 {{name}} 깨우기",
+      "wakingShort": "깨우는 중…",
+      "waitingShort": "연결 대기 중…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
+      }
     }
   },
   "common": {
@@ -474,7 +487,8 @@
       "orcaRemoteLead": "{{device}}에서 온 협업",
       "createdByTask": "다른 작업에서 생성됨",
       "createdByTaskNamed": "「{{title}}」 작업에서 생성됨",
-      "unknownDevice": "다른 컴퓨터"
+      "unknownDevice": "다른 컴퓨터",
+      "im": "IM 그룹"
     },
     "accounts": {
       "title": "계정 전환",
@@ -631,7 +645,8 @@
       "groupHint": {
         "device": "최상위",
         "dialogue": "프로젝트가 없는 세션",
-        "automation": "자동화 실행"
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
       },
       "sortByHint": {
         "priority": "확인이 필요한 항목 먼저",
@@ -647,12 +662,15 @@
       "hideOptions": {
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
-        "teammates": "동반자의 작업"
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
       },
       "taskInfoSection": {
         "identity": "세션 표시",
         "meta": "오른쪽 정보 · 선택한 순서대로 표시"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "제목 또는 내용 검색…",

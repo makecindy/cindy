@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "Devices",
       "wall": "Monitor Wall"
+    },
+    "wol": {
+      "wakeButton": "Wake",
+      "wakeA11y": "Wake {{name}} over LAN",
+      "wakingShort": "Waking…",
+      "waitingShort": "Waiting…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”."
+      }
     }
   },
   "common": {
@@ -474,7 +487,8 @@
       "orcaRemoteLead": "Collaboration from {{device}}",
       "createdByTask": "Opened by another task",
       "createdByTaskNamed": "Opened by task “{{title}}”",
-      "unknownDevice": "another computer"
+      "unknownDevice": "another computer",
+      "im": "IM group"
     },
     "accounts": {
       "title": "Switch account",
@@ -631,7 +645,8 @@
       "groupHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
       },
       "sortByHint": {
         "priority": "Waiting on you first",
@@ -647,12 +662,15 @@
       "hideOptions": {
         "automations": "Automation tasks",
         "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
       },
       "taskInfoSection": {
         "identity": "Session markers",
         "meta": "Right-side details · shown in the order you select"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Search titles or content…",

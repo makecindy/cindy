@@ -155,6 +155,19 @@
     "viewMode": {
       "list": "Perangkat",
       "wall": "Dinding Monitor"
+    },
+    "wol": {
+      "wakeButton": "Bangunkan",
+      "wakeA11y": "Bangunkan {{name}} melalui LAN",
+      "wakingShort": "Membangunkan…",
+      "waitingShort": "Menunggu…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” sudah online.",
+        "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
+        "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
+        "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
+        "failed": "Tidak dapat membangunkan “{{name}}”."
+      }
     }
   },
   "common": {
@@ -474,7 +487,8 @@
       "orcaRemoteLead": "Kolaborasi dari {{device}}",
       "createdByTask": "Dibuka oleh tugas lain",
       "createdByTaskNamed": "Dibuka oleh tugas “{{title}}”",
-      "unknownDevice": "komputer lain"
+      "unknownDevice": "komputer lain",
+      "im": "Grup IM"
     },
     "accounts": {
       "title": "Ganti akun",
@@ -631,7 +645,8 @@
       "groupHint": {
         "device": "Paling luar",
         "dialogue": "Sesi tanpa proyek",
-        "automation": "Eksekusi otomatisasi"
+        "automation": "Eksekusi otomatisasi",
+        "im": "Tugas dari kanal IM"
       },
       "sortByHint": {
         "priority": "Yang menunggu kamu lebih dulu",
@@ -647,12 +662,15 @@
       "hideOptions": {
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
-        "teammates": "Tugas teman"
+        "teammates": "Tugas teman",
+        "im": "Tugas IM"
       },
       "taskInfoSection": {
         "identity": "Penanda sesi",
         "meta": "Detail di sisi kanan - ditampilkan sesuai urutan yang kamu pilih"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Cari judul atau konten…",

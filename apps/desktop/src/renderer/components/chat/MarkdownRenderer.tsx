@@ -31,6 +31,7 @@ import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, us
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
+import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -255,6 +256,7 @@ function isCarouselCodeChild(child: ReactNode): boolean {
 // remarkLocalPathLinks(正文裸路径 → link)。remarkSessionLinks 产出的 cindy:// 深链带 scheme,被它的判据跳过,
 // 顺序无关。
 export const REMARK_PLUGINS: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
@@ -266,6 +268,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkPreserveRawLocalDestinations,
 ];
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
@@ -1137,7 +1140,7 @@ function FileTargetChip({
     return rewritten === localUrl ? null : rewritten;
   }, [chipRemoteOrigin, fileCtx.origin, fileCtx.workingDir, localKind, resolvedAbsPath]);
   const htmlWithSession =
-    localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) && sessionId ? sessionId : undefined;
+    !fileCtx.disableFileSidebar && localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) ? sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
     fileName: resolvedAbsPath,
@@ -1254,7 +1257,7 @@ function ResolvedLocalLink({
   // 与「在侧边栏浏览器中打开」并入右键菜单;其余文件左键直开预览。
   const fileCtx = useChatSessionFile();
   const htmlWithSession =
-    localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) && sessionId ? sessionId : undefined;
+    !fileCtx.disableFileSidebar && localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) ? sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
     fileName: resolvedAbsPath,
@@ -1392,7 +1395,7 @@ function useResolvedMarkdownTarget(
   // 外保持纯文本(与本机"存在且唯一才点亮"的语义对齐);链路断等无法判定时
   // 乐观点亮,点击链路自带 NOT_FOUND / stale 兜底。不做远程 BFS(monorepo 裸
   // 文件名自动搜子包是本机专属能力,远程按 join 结果判定)。
-  const { origin: fileOrigin } = useChatSessionFile();
+  const { origin: fileOrigin, disableFileSidebar } = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(fileOrigin) ? fileOrigin : null;
   const remoteHomePath = useRemoteHomePath(
     fileOrigin, workingDir, !isStreaming && target.kind === 'local-candidate' ? target.href : null,
@@ -1473,6 +1476,9 @@ function useResolvedMarkdownTarget(
   // A reused component can switch device/workdir with the same authored href.
   // Never expose the previous owner's resolved path while its effect catches up.
   const resolved = resolveFromCache();
+  if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
+    return { kind: 'plain-text', href: resolved.href, reason: 'not-a-target' };
+  }
   return isResolvedForTarget(resolved, target) ? resolved : target;
 }
 
@@ -1481,8 +1487,8 @@ async function activateResolvedLocalTarget(
   ctx: {
     origin: SessionFileOrigin;
     workingDir: string;
-    sessionId?: string;
     sidebarTargetSessionId?: string;
+    disableFileSidebar?: boolean;
   },
   setLightboxSrc: (src: string) => void,
   setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void,
@@ -1494,7 +1500,7 @@ async function activateResolvedLocalTarget(
   // 明确提示;无会话上下文(理论不可达,防御)同样走本地定位兜底。
   if (target.localKind === 'directory') {
     const rel = toWorkdirRel(ctx.workingDir, target.absPath);
-    const sidebarTargetSessionId = ctx.sidebarTargetSessionId ?? ctx.sessionId;
+    const { sidebarTargetSessionId } = ctx;
     if (rel && sidebarTargetSessionId) {
       await openDirInSidebarFileBrowser(sidebarTargetSessionId, rel);
       return;
@@ -1503,7 +1509,7 @@ async function activateResolvedLocalTarget(
       void window.electronAPI.showItemInFolder({ filePath: target.absPath });
       return;
     }
-    toast.error(i18n.t('chat.remoteFile.outsideWorkdir'));
+    toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.outsideWorkdir'));
     return;
   }
   if (target.localKind === 'image') {
@@ -1648,6 +1654,7 @@ function MarkdownTargetLink({
   // 走远程分流(取回缓存副本 / URL 改写),与 remoteMediaOrigin 的媒体改写同源。
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
+  const fileSidebarTargetSessionId = fileCtx.disableFileSidebar ? undefined : sidebarTargetSessionId;
   const initialTarget = useMemo(() => {
     const target = classifyMarkdownLinkTarget(href, localFileRefs);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
@@ -1714,13 +1721,13 @@ function MarkdownTargetLink({
           toast.error(t('chat.markdownRenderer.fileUnavailable'));
           return;
         }
-        if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && sidebarTargetSessionId) {
+        if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && fileSidebarTargetSessionId) {
           await openHtmlFileByPreference(
-            sidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
+            fileSidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
           );
         } else {
           await activateResolvedLocalTarget(
-            resolved, { ...fileCtx, sidebarTargetSessionId },
+            resolved, { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
             setLightboxSrc, setTextLightboxFile, setModelLightboxPath,
           );
         }
@@ -1763,7 +1770,7 @@ function MarkdownTargetLink({
     const openResolvedTarget = () =>
       activateResolvedLocalTarget(
         target,
-        { ...fileCtx, sidebarTargetSessionId },
+        { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
         setLightboxSrc,
         setTextLightboxFile,
         setModelLightboxPath,
@@ -1893,7 +1900,7 @@ function InlineCodeWithTarget({
 }) {
   // remote 时激活动作走远程分流(同 MarkdownTargetLink)。
   const fileCtx = useChatSessionFile();
-  const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
+  const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);
   const initialTarget = useMemo(() => classifyInlineCodeTarget(text), [text]);
   const target = useResolvedMarkdownTarget(
     initialTarget ?? { kind: 'plain-text', href: text, reason: 'not-a-target' },
@@ -2188,6 +2195,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                 remoteMediaOrigin,
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
+              if (!allowPrivilegedLinks && !normalized) return alt || null;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 // 远程会话里视频 URL 同样指向远端机器，先按来源改写到 cindy-remote-media://
                 // 再交给 ChatVideoView(与下面的图片分支同一条改写路径)。

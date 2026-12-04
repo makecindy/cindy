@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../../shared/interruptedTurn';
 import { InterruptedTasksResumeDialog } from '../InterruptedTasksResumeDialog';
 
-const sendUiTrigger = vi.hoisted(() => vi.fn(async () => {}));
+const sendUiTrigger = vi.hoisted(() => vi.fn<(id: string, prompt: string) => Promise<void>>(async () => {}));
+const toastError = vi.hoisted(() => vi.fn());
 // 弹窗按数据所有者缓存加载结果并记「已处理」,每个用例用独立所有者。
 const auth = vi.hoisted(() => ({ dataOwnerId: 'owner-1' }));
 
@@ -23,7 +24,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: () => {} }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendUiTrigger } }));
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: toastError } }));
 
 afterEach(cleanup);
 
@@ -120,5 +121,123 @@ describe('InterruptedTasksResumeDialog', () => {
     await screen.findByRole('alertdialog');
     expect(screen.getByText('伙伴主任务')).toBeTruthy();
     expect(screen.getByText(/workdir-name/)).toBeTruthy();
+  });
+
+  it('auto-continues still-interrupted tasks without opening the dialog when all succeed', async () => {
+    sendUiTrigger.mockReset().mockResolvedValue(undefined);
+    toastError.mockReset();
+    auth.dataOwnerId = 'owner-auto-ok';
+    const now = Date.now();
+    const session = (id: string, title: string) => ({
+      id,
+      title,
+      source: 'desktop',
+      agentKind: 'cc',
+      workingDir: `/code/${id}`,
+      workspaceKind: 'project',
+      createdAt: new Date(now).toISOString(),
+    });
+    const listCandidates = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { sessionId: 'auto-a', interruptedAt: now - 60_000, activity: null },
+        { sessionId: 'auto-b', interruptedAt: now - 30_000, activity: null },
+      ])
+      .mockResolvedValueOnce([
+        { sessionId: 'auto-a', interruptedAt: now - 60_000, activity: null },
+      ]);
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: listCandidates,
+            getMany: async () => [session('auto-a', '自动任务 A'), session('auto-b', '自动任务 B')],
+          },
+        },
+      },
+    });
+    const onPendingChange = vi.fn();
+    render(<InterruptedTasksResumeDialog autoContinue onPendingChange={onPendingChange} />);
+
+    await waitFor(() => expect(sendUiTrigger).toHaveBeenCalledTimes(1));
+    expect(sendUiTrigger).toHaveBeenCalledWith('auto-a', CONTINUE_AFTER_APP_EXIT_PROMPT);
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('shows an error toast and keeps manual recovery for tasks that fail automatic resume', async () => {
+    sendUiTrigger.mockReset().mockImplementation(async (id: string) => {
+      if (id === 'fail-b') throw new Error('trigger failed');
+    });
+    toastError.mockReset();
+    auth.dataOwnerId = 'owner-auto-partial-fail';
+    const now = Date.now();
+    const session = (id: string, title: string) => ({
+      id,
+      title,
+      source: 'desktop',
+      agentKind: 'cc',
+      workingDir: `/code/${id}`,
+      workspaceKind: 'project',
+      createdAt: new Date(now).toISOString(),
+    });
+    const rows = [
+      { sessionId: 'ok-a', interruptedAt: now - 60_000, activity: null },
+      { sessionId: 'fail-b', interruptedAt: now - 30_000, activity: null },
+    ];
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: vi.fn().mockResolvedValue(rows),
+            getMany: async () => [session('ok-a', '成功任务'), session('fail-b', '失败任务')],
+          },
+        },
+      },
+    });
+    const onPendingChange = vi.fn();
+    render(<InterruptedTasksResumeDialog autoContinue onPendingChange={onPendingChange} />);
+
+    await screen.findByRole('alertdialog');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('成功任务')).toBeNull();
+    expect(screen.getByText('失败任务')).toBeTruthy();
+    expect(onPendingChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('falls back to manual recovery when re-checking interrupted tasks fails during auto-continue', async () => {
+    sendUiTrigger.mockReset();
+    toastError.mockReset();
+    auth.dataOwnerId = 'owner-auto-recheck-fail';
+    const now = Date.now();
+    const listCandidates = vi
+      .fn()
+      .mockResolvedValueOnce([{ sessionId: 'recheck-a', interruptedAt: now - 60_000, activity: null }])
+      .mockRejectedValueOnce(new Error('db busy'));
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: listCandidates,
+            getMany: async () => [{
+              id: 'recheck-a',
+              title: '复查失败任务',
+              source: 'desktop',
+              agentKind: 'cc',
+              workingDir: '/code/recheck-a',
+              workspaceKind: 'project',
+              createdAt: new Date(now).toISOString(),
+            }],
+          },
+        },
+      },
+    });
+    render(<InterruptedTasksResumeDialog autoContinue />);
+
+    await screen.findByRole('alertdialog');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('复查失败任务')).toBeTruthy();
+    expect(sendUiTrigger).not.toHaveBeenCalled();
   });
 });
