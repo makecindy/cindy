@@ -6,10 +6,11 @@ import { useMobileReplyReadAloud } from '../useMobileReplyReadAloud';
 
 const h = vi.hoisted(() => ({
   subscribe: vi.fn(), play: vi.fn(), release: vi.fn(), write: vi.fn(), remove: vi.fn(),
+  listen: vi.fn((_event: string, _listener: (status: { didJustFinish: boolean }) => void) => ({ remove: vi.fn() })),
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'call' }));
 vi.mock('expo-audio', () => ({ createAudioPlayer: () => ({
-  play: h.play, release: h.release, addListener: () => ({ remove: vi.fn() }),
+  play: h.play, release: h.release, addListener: h.listen,
 }) }));
 vi.mock('expo-file-system', () => ({ Paths: { cache: 'cache' }, File: class {
   uri = 'cache/example'; exists = true; write = h.write; delete = h.remove;
@@ -17,11 +18,13 @@ vi.mock('expo-file-system', () => ({ Paths: { cache: 'cache' }, File: class {
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   subscribeRemoteVoiceCallEvent: h.subscribe, subscribeRemoteVoiceCallHostDisconnected: () => () => {},
 }));
-vi.mock('@/session/mobileRealtimeAudio', () => ({ decodeBase64ToArrayBuffer: () => new ArrayBuffer(2) }));
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  decodeBase64ToArrayBuffer: (data: string) => Uint8Array.from(Buffer.from(data, 'base64')).buffer,
+}));
 vi.mock('@/session/mobileVoiceCue', () => ({ buildWav: () => new Uint8Array(46) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanup: (() => void)[] = [];
-afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.clearAllMocks(); });
+afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.useRealTimers(); vi.clearAllMocks(); });
 
 async function mount(supported: boolean, recordingBusy = () => false) {
   let value: ReturnType<typeof useMobileReplyReadAloud> = null;
@@ -73,4 +76,26 @@ it('ignores an already open history menu when microphone acquisition starts', as
   const { current, invoke } = await mount(true, () => true);
   await act(async () => { await current()?.toggle('earlier'); });
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe']);
+});
+
+// #15509: transport may split a PCM sample, and local playback can outlast the host lease.
+it('keeps the host session alive across a long split PCM segment until the next segment', async () => {
+  vi.useFakeTimers();
+  h.subscribe.mockReturnValue(() => {});
+  const { current, invoke } = await mount(true);
+  await act(async () => { void current()?.toggle('earlier'); });
+  const frame = (seq: number, length: number, done: boolean) => h.subscribe.mock.calls[0][0]('phone-host', {
+    callId: 'call', event: { type: 'realtime-audio-chunk', seq, pcmBase64: Buffer.alloc(length).toString('base64'),
+      sampleRate: 8000, itemId: '0', done },
+  });
+  await act(async () => { frame(0, 799999, false); frame(1, 1, true); });
+  expect(h.play).toHaveBeenCalledOnce();
+  await act(async () => { await vi.advanceTimersByTimeAsync(50000); });
+  const requests = () => invoke.mock.calls.map(call => call[2][0]);
+  expect(requests().filter(req => req.op === 'ping')).toHaveLength(3);
+  await act(async () => { h.listen.mock.calls[0][1]({ didJustFinish: true }); });
+  expect(requests().at(-1)).toMatchObject({ op: 'read-segment', index: 1 });
+  await act(async () => { await current()?.toggle('earlier'); });
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(requests().at(-1)?.op).toBe('end');
 });
