@@ -383,7 +383,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     // 1. Self-hosted relay config persists into OS credentialStore and connects with CindyRelay scheme.
     const selfHostedHello = relay.nextFrame((e) => e.kind === 'hello');
     const seed = crypto.randomBytes(32).toString('base64');
-    await edgeManager.applyConfig({
+    const selfHostedConfig = {
       mode: 'self-hosted-relay',
       deviceName: 'Ubuntu-Box',
       relayId: 'relay-1',
@@ -393,11 +393,36 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       ownerPublicKey: '',
       credential: 'self-hosted-device-cred-1',
       signingSeed: seed,
-    });
+    } satisfies RemoteDaemonEdgeConfig;
+    await edgeManager.applyConfig(selfHostedConfig);
     await selfHostedHello;
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     expect(relay.authHeaders.at(-1)).toBe('CindyRelay self-hosted-device-cred-1');
     expect(credStore.stored?.mode).toBe('self-hosted-relay');
+
+    const link = relay.nextFrame((frame) => frame.kind === 'link-accept' && frame.dst === 'viewer-iphone');
+    relay.send({
+      v: PROTOCOL_VERSION, kind: 'link-open', id: 'legacy-open',
+      src: 'viewer-iphone', dst: 'daemon-edge-1',
+      payload: { controllerName: 'iPhone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities: [] },
+    });
+    await link;
+    const connectionsBeforeSync = relay.connections;
+    const writesBeforeSync = credStore.writes;
+    await edgeManager.applyConfig({ ...selfHostedConfig, wsUrl: selfHostedConfig.wsUrl + '/' });
+    expect(daemon.getStatus().deviceLinkConnected).toBe(true);
+    expect(relay.connections).toBe(connectionsBeforeSync);
+    expect(credStore.writes).toBe(writesBeforeSync);
+
+    const oldLinkClosed = relay.nextFrame((frame) => frame.kind === 'link-close' && frame.dst === 'viewer-iphone');
+    const rotatedHello = relay.nextFrame((frame) => frame.kind === 'hello');
+    await edgeManager.applyConfig({ ...selfHostedConfig, credential: 'rotated-device-credential' });
+    expect((await oldLinkClosed).payload).toMatchObject({ reason: 'shutdown' });
+    await rotatedHello;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    expect(relay.connections).toBe(connectionsBeforeSync + 1);
+    expect(relay.authHeaders.at(-1)).toBe('CindyRelay rotated-device-credential');
+    expect(credStore.stored).toMatchObject({ credential: 'rotated-device-credential' });
 
     // Restart edgeManager from store without Desktop online.
     edgeManager.dispose();

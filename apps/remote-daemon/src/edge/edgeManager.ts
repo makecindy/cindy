@@ -1,5 +1,6 @@
 import { createPrivateKey } from 'node:crypto';
 import os from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import {
   AgentNetSocket,
   type AgentNetAppSocket,
@@ -370,6 +371,10 @@ export class RemoteDaemonEdgeManager {
       this.activeConfig.fallbackWsUrl === next.fallbackWsUrl
     ) {
       this.activeConfig = next;
+      return;
+    }
+
+    if (this.activeEdge && next.mode === 'self-hosted-relay' && isDeepStrictEqual(this.activeConfig, next)) {
       return;
     }
 
