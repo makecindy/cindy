@@ -12,7 +12,7 @@ type Notes = ReadonlyMap<string, string>;
 const empty: Notes = new Map();
 const listeners = new Set<() => void>();
 let snapshot: { owner: DataOwnerGeneration; notes: Notes } | undefined;
-let request = 0;
+let pending: { owner: DataOwnerGeneration; dirty: boolean; done: Promise<void> } | undefined;
 let disconnect: (() => void) | undefined;
 
 function publish() {
@@ -23,15 +23,39 @@ function stamp(owner: DataOwnerGeneration) {
   return { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
 }
 
-async function refresh() {
+function refresh(invalidated = false): Promise<void> {
   const owner = getDataOwnerGeneration();
-  const seq = ++request;
   const api = window.electronAPI?.providerShare;
-  if (!owner.dataOwnerId || !api?.readReceivedNotes) return;
-  const result = await api.readReceivedNotes(stamp(owner));
-  if (seq !== request || !isDataOwnerGenerationCurrent(owner)) return;
-  snapshot = { owner, notes: new Map(Object.entries(result)) };
-  publish();
+  if (!owner.dataOwnerId || !api?.readReceivedNotes) return Promise.resolve();
+  if (pending && isDataOwnerGenerationCurrent(pending.owner)) {
+    if (invalidated) pending.dirty = true;
+    return pending.done;
+  }
+
+  const read = { owner, dirty: false, done: Promise.resolve() };
+  pending = read;
+  read.done = (async () => {
+    // A notification during the read can describe a later commit. Read once more
+    // after the current request settles, even if that superseded request failed.
+    try {
+      do {
+        read.dirty = false;
+        try {
+          const result = await api.readReceivedNotes(stamp(owner));
+          if (pending !== read || !isDataOwnerGenerationCurrent(owner)) return;
+          if (!read.dirty) {
+            snapshot = { owner, notes: new Map(Object.entries(result)) };
+            publish();
+          }
+        } catch (error) {
+          if (!read.dirty) throw error;
+        }
+      } while (read.dirty && pending === read && isDataOwnerGenerationCurrent(owner));
+    } finally {
+      if (pending === read) pending = undefined;
+    }
+  })();
+  return read.done;
 }
 
 function subscribe(listener: () => void) {
@@ -44,7 +68,7 @@ function subscribe(listener: () => void) {
       reload();
     });
     const offNotes = window.electronAPI?.providerShare?.onReceivedNotesChanged?.(owner => {
-      if (isDataOwnerPushStampCurrent(owner)) reload();
+      if (isDataOwnerPushStampCurrent(owner)) void refresh(true).catch(() => {});
     });
     disconnect = () => { offOwner(); offNotes?.(); };
     reload();
@@ -53,7 +77,7 @@ function subscribe(listener: () => void) {
     listeners.delete(listener);
     if (!listeners.size) {
       disconnect?.();
-      request++;
+      pending = undefined;
       snapshot = undefined;
     }
   };
@@ -81,5 +105,5 @@ export async function loadReceivedShareNote(owner: DataOwnerGeneration, shareId:
 export async function saveReceivedShareNote(owner: DataOwnerGeneration, shareId: string, value: string) {
   if (!owner.dataOwnerId || !isDataOwnerGenerationCurrent(owner)) throw new Error('Account changed');
   await window.electronAPI.providerShare.setReceivedNote(stamp(owner), shareId, value);
-  if (isDataOwnerGenerationCurrent(owner)) await refresh();
+  // Main notifies every subscribed window, including the writer.
 }

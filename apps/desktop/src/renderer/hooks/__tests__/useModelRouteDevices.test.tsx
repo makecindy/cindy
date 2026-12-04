@@ -65,3 +65,25 @@ it('overlays only the local recipient note on the host list and rejects a retire
   await act(async () => late({ '2': 'Retired' }));
   expect(result.current.devices?.[1]).toEqual({ deviceId: 'share:2', name: 'Second' });
 });
+
+it('coalesces note notifications during a pending read and shows the last committed name', async () => {
+  type Stamp = import('../../../shared/dataOwnerPush').DataOwnerPushStamp;
+  const owner = { dataOwnerId: 'A', ownerGeneration: 10 };
+  setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
+  host.mockReturnValue([{ agentDeviceId: 'share:2', name: 'Second' }]);
+  let release!: (notes: Record<string, string>) => void;
+  let notify!: (owner: Stamp) => void;
+  const read = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValueOnce({ '2': 'Latest' });
+  Object.assign(window, { electronAPI: { providerShare: {
+    readReceivedNotes: read,
+    onReceivedNotesChanged: (listener: typeof notify) => { notify = listener; return () => {}; },
+  } } });
+  const { result } = renderHook(() => useModelRouteDevices({ controlledDeviceId: 'host', leadAgentDeviceId: 'share:2' }));
+  act(() => { notify(owner); notify(owner); });
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => release({ '2': 'Old' }));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(result.current.devices).toEqual([{ deviceId: 'share:2', name: 'Latest' }]);
+});

@@ -153,7 +153,10 @@ mountPage({
       deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
       providerShare: {
         readReceivedNotes: async () => ({ ...notes }),
-        setReceivedNote: async (_owner: unknown, shareId: string, note: string) => { notes[shareId] = note; },
+        setReceivedNote: async (owner: unknown, shareId: string, note: string) => {
+          notes[shareId] = note;
+          (window as unknown as { __uiPage: { emit(name: string, value: unknown): void } }).__uiPage.emit('receivedNotesChanged', owner);
+        },
         onReceivedNotesChanged: subscription('receivedNotesChanged'),
         command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
           : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),

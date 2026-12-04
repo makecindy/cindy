@@ -128,10 +128,16 @@ describe('ProviderShareReceivedRailGroup', () => {
 describe('ProviderShareReceivedDetail', () => {
   it('renames only the second share across settings, picker routes, reloads and accounts', async () => {
     const notes = new Map<string, Record<string, string>>();
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    let notify: ((owner: Stamp) => void) | undefined;
+    const read = vi.fn(async ({ dataOwnerId }: Stamp) => ({ ...notes.get(dataOwnerId!) }));
     Object.assign(window.electronAPI.providerShare, {
-      readReceivedNotes: async ({ dataOwnerId }: { dataOwnerId: string }) => ({ ...notes.get(dataOwnerId) }),
-      setReceivedNote: async ({ dataOwnerId }: { dataOwnerId: string }, id: string, note: string) =>
-        notes.set(dataOwnerId, { ...notes.get(dataOwnerId), [id]: note }),
+      readReceivedNotes: read,
+      onReceivedNotesChanged: (fn: (owner: Stamp) => void) => { notify = fn; return () => { notify = undefined; }; },
+      setReceivedNote: async (owner: Stamp, id: string, note: string) => {
+        notes.set(owner.dataOwnerId!, { ...notes.get(owner.dataOwnerId!), [id]: note });
+        notify?.(owner);
+      },
     });
     setDataOwnerGeneration('invitee-A');
     const first = { ...share, status: 'active' as const };
@@ -174,7 +180,9 @@ describe('ProviderShareReceivedDetail', () => {
     try {
       const fallback = picker.result.current.devices[1].name;
       expect(fallback).toContain('"index":2');
+      read.mockClear();
       await edit('add', '办公用');
+      expect(read).toHaveBeenCalledTimes(1);
       verify('办公用');
       await edit('edit', '夜间测试');
       picker = await reopen('invitee-A');
