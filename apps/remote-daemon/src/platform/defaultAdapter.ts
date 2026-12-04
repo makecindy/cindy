@@ -344,10 +344,8 @@ export function createDefaultPlatformAdapter(
       }
       return null;
     },
-    async startInput(displayId) {
-      if (nativeInput.getBinaryPath()) {
-        await nativeInput.start(displayId);
-      }
+    async startInput(displayId, onFailure) {
+      if (!options.onInput) await nativeInput.start(displayId, onFailure);
     },
     injectInput(events) {
       if (options.onInput) {

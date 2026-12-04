@@ -187,7 +187,7 @@ export class NativeInputBridge {
     }
   }
 
-  async start(displayId: string): Promise<void> {
+  async start(displayId: string, onFailure?: () => void): Promise<void> {
     this.stop();
     const generation = this.generation;
     await this.stopping;
@@ -215,9 +215,12 @@ export class NativeInputBridge {
       windowsHide: true,
     });
     this.child = child;
-    child.stdin.on('error', () => {
-      if (this.child === child) this.stop();
-    });
+    const fail = () => {
+      if (this.generation !== generation || this.child !== child) return;
+      this.stop();
+      onFailure?.();
+    };
+    child.stdin.on('error', fail);
 
     let buf = '';
     let seenReady = false;
@@ -243,12 +246,8 @@ export class NativeInputBridge {
       }
     });
     child.stderr.resume();
-    child.on('error', () => {
-      if (this.child === child) this.stop();
-    });
-    child.on('exit', () => {
-      if (this.child === child) this.stop();
-    });
+    child.on('error', fail);
+    child.on('exit', fail);
 
     // Keep macos-input's 5s stdin-silence `releaseAll()` watchdog alive while a session is active.
     this.heartbeatTimer = setInterval(() => {

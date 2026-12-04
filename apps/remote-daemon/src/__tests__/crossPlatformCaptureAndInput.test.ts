@@ -7,6 +7,7 @@
  * - Bug／规则依据：PR #15119 review threads `PRRT_kwDOTgdRUs6_A6-O`、`PRRT_kwDOTgdRUs6_BBZg`、`PRRT_kwDOTgdRUs6_BBaL`。
  * - 现有覆盖缺口：此前 Windows/Linux 缺少显示器解析、采集源/快照和归一化输入契约单测。
  * - 最小失败输入：Windows 负原点副屏或 Linux X11 输入若传错像素坐标/缺帧源即导致点击漂移或远桌黑屏。
+ *   #15119 的输入助手异常退出必须将同一观看租约降为只看，并允许用户重新接管。
  * - tier：unit（本地纯解析断言 + POSIX 轻量 mock helper 子进程，无固定 sleep，运行 < 1s）。
  */
 import fs from 'node:fs/promises';
@@ -14,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteDesktopCursor, RemoteDesktopLease } from '@cindy/device-link';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
 import {
   buildLinuxCaptureSpawnSpec,
@@ -306,6 +308,45 @@ rl.on('line', (line) => {
 
     const firstInput = JSON.parse((await fs.readFile(inputLog, 'utf8')).trim().split('\n')[0]);
     expect(firstInput).toEqual([{ kind: 'move', x: -960, y: 640 }]);
+  });
+
+  it('releases control after the native input helper exits and reacquires on the same viewing lease', async () => {
+    if (process.platform === 'win32') return;
+    const inputScript = path.join(tmpRoot, 'exiting-input');
+    await fs.writeFile(inputScript, `#!${process.execPath}
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (JSON.parse(line).some((event) => event.kind === 'move')) process.exit(1);
+  process.stdout.write('ok\\n');
+});
+`, { mode: 0o755 });
+    const display: WindowsNativeDisplay = {
+      id: 'display:1', name: 'Primary', x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1, primary: true,
+    };
+    const adapter = createDefaultPlatformAdapter({
+      platform: 'win32',
+      inputBinaryPath: inputScript,
+      probeDisplaysOverride: async () => [display],
+    });
+    const service = new RemoteDesktopService({
+      adapter,
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    try {
+      const { lease, controlling } = await service.handleRequest('viewer', {
+        op: 'start', displayId: display.id, control: true,
+      }) as RemoteDesktopLease;
+      expect(controlling).toBe(true);
+      await expect(adapter.injectInput!([])).resolves.toBe(true);
+      await expect(adapter.injectInput!([{ kind: 'move', x: 0, y: 0 }])).resolves.toBe(false);
+      await expect(service.handleRequest('viewer', { op: 'heartbeat', lease })).resolves.toEqual({ controlling: false });
+      await expect(service.handleRequest('viewer', { op: 'control', lease, enabled: true })).resolves.toEqual({ controlling: true });
+      await expect(adapter.injectInput!([])).resolves.toBe(true);
+    } finally {
+      service.dispose();
+      await adapter.releaseInput?.();
+    }
   });
 
   it('returns only the requested macOS snapshot and rejects unavailable or invalid frames', async () => {
