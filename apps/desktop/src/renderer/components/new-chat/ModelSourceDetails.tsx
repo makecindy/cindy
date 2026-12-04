@@ -55,7 +55,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -63,9 +63,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
