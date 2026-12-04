@@ -9078,6 +9078,29 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
   });
 
+  // #15619: rebuilding a restored queue row used to lose its host-owned dispatch phase.
+  it.each(['preparing', 'unconfirmed'] as const)('keeps the %s batch fence across edits and another restart', async phase => {
+    const sid = 'edited-restored-batch';
+    const queuedAt = 1_700_000_000_000;
+    const h = createHarness();
+    h.setLoadQueueSnapshot(async () => ['A', 'B'].map(id => ({
+      ...makeOrcaBatchItem(id, id), hostAcceptedAtMs: queuedAt, orcaBatchDispatch: phase,
+    })));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.replaceQueuedMessage(sid, 'A', makeOrcaBatchItem('A', 'edited'))).toBe(true);
+    h.coordinator.updateQueuedWorkingDir(sid, '/new-dir');
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved.map(row => [row.clientId, row.orcaBatchDispatch, row.hostAcceptedAtMs]))
+      .toEqual(['A', 'B'].map(id => [id, phase, queuedAt]));
+    const next = createHarness();
+    next.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(saved)));
+    await next.coordinator.ensureQueueRestored(sid);
+    expect(next.coordinator.getProjection(sid).pendingQueue.map(row => [row.text, row.pendingBatchDispatch]))
+      .toEqual([['edited', true], ['B', true]]);
+    expect(next.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(next.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it.each(['confirmed-rejection', 'uncertain'] as const)(
     'does not confuse persisted rows with vendor acceptance: %s', async outcome => {
       const durable = vi.fn(async () => {});

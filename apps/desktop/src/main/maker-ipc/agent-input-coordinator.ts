@@ -1344,8 +1344,8 @@ export function isMatchingFencedStaleTerminal(
  * 允许的 enqueue 达到同样效果)。所以在每个外部入口剥掉它。
  */
 function stripHostOwnedQueueMarkers(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
-  if (item.held === undefined) return item;
-  const { held: _held, ...rest } = item;
+  if (item.held === undefined && item.pendingBatchDispatch === undefined) return item;
+  const { held: _held, pendingBatchDispatch: _pending, ...rest } = item;
   return rest;
 }
 
@@ -5324,6 +5324,12 @@ export class AgentInputCoordinator {
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
+      const batchPhase = this.orcaBatchDispatch.get(current);
+      if (batchPhase) {
+        this.orcaBatchDispatch.set(replacement, batchPhase);
+        replacement.hostAcceptedAtMs = current.hostAcceptedAtMs;
+        if (this.restoredUnconfirmedBatch.has(current)) this.restoredUnconfirmedBatch.add(replacement);
+      }
       const routeWait = this.botRouteIdleWaits.get(current);
       if (routeWait) this.botRouteIdleWaits.set(replacement, routeWait);
       const refreshWait = this.botCapabilityRefreshWaits.get(current);
@@ -6555,6 +6561,7 @@ export class AgentInputCoordinator {
       ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
+      if (this.orcaBatchDispatch.has(item)) projected.pendingBatchDispatch = true;
       if (wait === item.clientId) projected.waitingForRemoteAccount = true;
       return projected;
     });
@@ -6667,6 +6674,7 @@ export class AgentInputCoordinator {
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
     delete projected[HOST_ONLY_AGENT_PREFIX];
     delete projected.hostAcceptedAtMs;
+    delete projected.pendingBatchDispatch;
     delete projected.waitingForRemoteAccount;
     delete projected.orcaReportDelivery;
     delete projected.orcaReportDeliveryFence;

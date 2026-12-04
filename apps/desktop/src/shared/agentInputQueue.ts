@@ -328,6 +328,8 @@ export interface AgentInputQueuedMessage {
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  /** Projection only. The host still owns this queued batch member even if its user row exists. */
+  pendingBatchDispatch?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
   /** Main-owned delegation receipt; stripped from renderer/device-link input. */
