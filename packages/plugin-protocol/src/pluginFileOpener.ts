@@ -16,6 +16,11 @@ const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface GhostFileOpenerDecl {
   extensions: string[];
+  /**
+   * Optional named `mcpApps.host.views[].id` used to open matching local file
+   * links directly in the right sidebar instead of the built-in preview modal.
+   */
+  view?: string;
   /** Future fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -28,7 +33,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function parseGhostFileOpener(raw: unknown, node: unknown): GhostFileOpenerParse {
+export function parseGhostFileOpener(
+  raw: unknown,
+  node: unknown,
+  options?: { preserveHistorical?: boolean },
+): GhostFileOpenerParse {
   if (!isRecord(raw)) {
     return { ok: false, reason: 'fileOpener must be an object such as { "extensions": [".docx"] }' };
   }
@@ -53,10 +62,18 @@ export function parseGhostFileOpener(raw: unknown, node: unknown): GhostFileOpen
     }
     extensions.push(ext);
   }
+  let view: string | undefined;
+  if (raw.view !== undefined) {
+    if (typeof raw.view === 'string' && raw.view.trim().length > 0 && raw.view.length <= 64) {
+      view = raw.view;
+    } else if (!options?.preserveHistorical) {
+      return { ok: false, reason: 'fileOpener.view must be a non-empty view id string (1–64 chars)' };
+    }
+  }
   const extra = Object.fromEntries(
-    Object.entries(raw).filter(([key]) => key !== 'extensions' && !RESERVED_KEYS.has(key)),
+    Object.entries(raw).filter(([key]) => key !== 'extensions' && key !== 'view' && !RESERVED_KEYS.has(key)),
   );
-  return { ok: true, fileOpener: { ...extra, extensions } };
+  return { ok: true, fileOpener: { ...extra, extensions, ...(view !== undefined ? { view } : {}) } };
 }
 
 /** Whether the declaration covers this file name or path (case-insensitive suffix match). */

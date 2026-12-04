@@ -107,6 +107,7 @@ import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import { tryOpenLocalFileInPluginSidebar } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -1543,6 +1544,17 @@ async function activateResolvedLocalTarget(
       return;
     }
     setModelLightboxPath(target.absPath);
+    return;
+  }
+  if (
+    !remoteOrigin &&
+    (await tryOpenLocalFileInPluginSidebar({
+      filePath: target.absPath,
+      sessionId: ctx.sessionId,
+      workingDir: ctx.workingDir,
+      origin: ctx.origin,
+    }))
+  ) {
     return;
   }
   if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath))) return;

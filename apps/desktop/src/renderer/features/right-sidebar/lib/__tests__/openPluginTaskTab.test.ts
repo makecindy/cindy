@@ -170,9 +170,19 @@ describe('openPluginTaskTab', () => {
 
   it('leaves the tab to the detached sidebar window when the command is routed there', async () => {
     vi.mocked(routeSidebarCommand).mockResolvedValue('routed');
-    await openPluginTaskTab('task-1', 'sim', { userInitiated: false });
+    expect(await openPluginTaskTab('task-1', 'sim', { userInitiated: false })).toBe(true);
     expect(routeSidebarCommand).toHaveBeenCalledWith({ type: 'open-plugin-task', sessionId: 'task-1', instanceId: 'sim' }, { userInitiated: false });
     expect(ipc.upsert).not.toHaveBeenCalled();
     expect(visibility).toHaveBeenCalledWith('open', { sessionId: 'task-1', userInitiated: false });
+  });
+
+  it('reports declined task-scoped routes so callers like fileOpener can fall back', async () => {
+    installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      manifest: { schemaVersion: 3, id: 'sim', name: 'Sim', kind: 'chip', entry: 'main.js', version: '1',
+        mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }] } } } }];
+    vi.mocked(routeSidebarCommand).mockResolvedValue('stale-context');
+    expect(await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'board' })).toBe(false);
+    await expect(openPluginUiView('sim', 'board', 'task-1', { path: 'a.docx' })).rejects.toThrow('MCP_APP_HOST_NOT_READY');
   });
 });
