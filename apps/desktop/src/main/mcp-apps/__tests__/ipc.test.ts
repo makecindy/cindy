@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   handleDrop: undefined as undefined | ((event: unknown, payload: unknown) => Promise<void>),
   invoke: vi.fn(),
   open: vi.fn(),
+  allowCindyLinks: vi.fn(),
   dispatch: vi.fn(),
   action: vi.fn(),
   plugin: undefined as { host: GhostHostUi; config: AppServerConfig } | undefined,
@@ -70,6 +71,7 @@ vi.mock('../host.js', () => ({
   McpAppsHost: class {
     redeemComposerAttachmentDrag = state.redeem;
     open = state.open;
+    allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
     callPluginAction = state.action;
     constructor(deps: McpAppsHostDeps) {
@@ -633,8 +635,10 @@ describe('MCP App persistence and IPC wiring', () => {
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined);
-    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes })).toEqual(document);
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
+      context: { 'cindy/open-link': true } })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function));
+    expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });

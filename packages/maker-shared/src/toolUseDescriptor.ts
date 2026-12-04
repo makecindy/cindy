@@ -448,6 +448,15 @@ const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title'
 
 const DETAIL_MAX_CHARS = 80;
 
+export interface DescribeToolUseOptions {
+  /**
+   * 是否为命令工具解析结构化人话意图（`commandIntentFromActions` / `commandIntentFromCommand`）。
+   * 默认 `true`；仅读取结构分类 / 产出路径的调用方（如历史大纲、行事实投影）可传 `false`
+   * 跳过命令文本的完整词法/形态解析，避免主线程同步阻塞。
+   */
+  includeCommandIntent?: boolean;
+}
+
 /**
  * 解析一次工具调用为结构化描述符。
  *
@@ -455,8 +464,13 @@ const DETAIL_MAX_CHARS = 80;
  * 第三方 MCP、模型漏填），任何分支都不许抛异常 —— 拿不到关键参数时降级
  * generic（文件/搜索/Web 类）或空串回退（command 类）。
  */
-export function describeToolUse(toolName: string, input: unknown): ToolUseDescriptor {
+export function describeToolUse(
+  toolName: string,
+  input: unknown,
+  options?: DescribeToolUseOptions,
+): ToolUseDescriptor {
   ({ toolName, input } = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } }));
+  const includeCommandIntent = options?.includeCommandIntent !== false;
   const inp = readRecord(input);
 
   const parsed = parseToolName(toolName);
@@ -512,7 +526,8 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       const description = readNonEmptyString(inp?.description);
       const command = readNonEmptyString(inp?.command) ?? '';
       // description 缺失（模型漏填 / pi bash 无此字段）才兜底算 intent。
-      const intent = description ? undefined : commandIntentFromCommand(command);
+      const intent =
+        !includeCommandIntent || description ? undefined : commandIntentFromCommand(command);
       return {
         kind: 'command',
         toolName,
@@ -531,8 +546,9 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       // codex 官方 commandActions（translator 透传）优先,本地规则解析兜底。
       // 完整命令一并传入:commandActions 采纳前先过同一道形态安全闸
       // (防止 `cat a | tee b` 这类后段副作用绕过,见 commandIntent 注释)。
-      const intent =
-        commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command);
+      const intent = includeCommandIntent
+        ? commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command)
+        : undefined;
       return { kind: 'command', toolName, command, ...withCwd(inp), ...(intent ? { intent } : {}) };
     }
     case 'file_change':

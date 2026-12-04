@@ -1,16 +1,42 @@
-import { describe, expect, it, vi } from 'vitest';
-import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+
+// One registry for every temp directory this file creates, removed once at the end.
+const tempDirs: string[] = [];
+const tempDir = (prefix: string) => {
+  const created = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(created);
+  return created;
+};
+afterAll(() => {
+  for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
+});
 import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { createSchedulerMcpServer, createXdtHelperMcpServer, type SchedulerMcpDeps } from '@cindy/mcps';
+import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
+import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer.js';
+import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
+import { createBrowserMcpServer } from '../../../../../../packages/lizi-mcps/src/browser/server.js';
+import { createComputerMcpServer } from '../../../../../../packages/lizi-mcps/src/computer/server.js';
+import { createSshMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_sshMcpServer.js';
+import { createCindyDocsMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_docsMcpServer.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
 import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
+import { GhostPipeDispatcher } from '../pipeDispatcher.js';
+import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
+import { GhostErrandSlot } from '../errandSlot.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
 
 const uiPipe = createGhostProductionCallbacks<{
@@ -63,7 +89,181 @@ function fixture() {
   }, () => pageLive, ports);
   return { ports, invoke, result, call, closePage: () => { pageLive = false; }, get ghost() { return ghost!; }, remove: () => { ghost = null; }, changeOwner: () => { generation++; } };
 }
+
+// Unit with isolated input files: exercise each registered service handler
+// through the plugin gateway. Only backend effects are replaced. A regression
+// requiring a current task in any handler must fail despite correct admission.
+// Isolated file run: 7.02 s total, including 6.12 s of collection.
+const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
+const noEffect = async () => {};
+const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
+const sshHost: SshHostSnapshotLike = {
+  config: { id: 'x', hostname: 'fixture.test', user: 'fixture', port: 22, authMethod: 'agent', source: 'manual' },
+  status: 'ready', statusChangedAt: 0,
+};
+
+function createServiceFixture(group: (typeof serviceGroups)[number], root: string) {
+  const context = (hostCaller: Extract<HostToolCaller, { kind: 'plugin' }>) =>
+    ({ agentKind: 'claude-code' as const, workingDir: root, hostCaller });
+  const factories = {
+    scheduler: caller => createSchedulerMcpServer({
+      authorizeCall: authorizePluginHostToolCall,
+      getScheduler: () => ({
+        get: async () => schedule, list: async () => [schedule], create: async () => schedule,
+        updateFromCurrent: async () => schedule, pause: async () => schedule, resume: async () => schedule,
+        listRuns: async () => [], runNow: async () => 'fixture-run', delete: noEffect,
+        silenceRun: () => true, notifyRun: () => true,
+      }) as unknown as Scheduler,
+      hookScript: { install: async () => ({ command: 'fixture', filePath: 'fixture', content: 'fixture',
+        test: { status: 'passed', decision: 'run', exitCode: 0, durationMs: 0, stdout: '', stderr: '',
+          stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } }) },
+      webhookManagement: { list: async () => [], release: noEffect, restore: noEffect },
+      pluginEventSources: async () => [],
+      listModels: async () => ({ ok: true, agentDeviceId: null, locations: [] }),
+    }, context(caller)).hostTools,
+    browser: () => createBrowserMcpServer({
+      getRuntime: () => ({ call: async ({ action }) => ({ action, ok: true, data: {} }) }),
+    }).hostTools,
+    computer: caller => createComputerMcpServer({
+      getStatus: async () => ({ installed: true, executablePath: null, version: null, daemonRunning: true,
+        installCommand: '', docsUrl: '' }),
+      callTool: async () => ({ ok: true, status: 'satisfied', effect: 'confirmed', capture_id: 'fixture' }),
+    }, { getSessionContext: () => context(caller) }).hostTools,
+    ssh: () => createSshMcpServer({
+      getPool: async () => ({ list: () => [sshHost], get: () => ({
+        exec: async () => ({ stdout: 'fixture', stderr: '', exitCode: 0, signal: null }),
+      }) }),
+      ensureReady: noEffect, addHost: noEffect, listHosts: async () => [sshHost],
+      updateHost: async () => sshHost, removeHost: noEffect,
+      reloadConfig: async () => ({ diagnostic: null, warningCount: 0 }),
+      redactSensitiveText: (_host, value) => value,
+    }).hostTools,
+    docs: caller => createCindyDocsMcpServer({
+      writeDocsOutput: noEffect,
+      renderHtmlToPdf: async () => ({ buffer: Buffer.from('%PDF-1.4'), fontsReady: true }),
+      inspectPdf: async () => ({ numPages: 1, pagesInspected: 1, pages: [{
+        page: 1, width: 600, height: 800, rotation: 0, textChars: 7, textPreview: 'Fixture',
+        drawOps: 1, imageOps: 0, blank: false, visibilityUnverified: false,
+      }] }),
+    }, context(caller)).hostTools,
+  } satisfies Record<(typeof serviceGroups)[number], (caller: Extract<HostToolCaller, { kind: 'plugin' }>) => HostToolRuntime>;
+  return factories[group];
+}
+
+const pointer = { pid: 1, window_id: 2, x: 1, y: 2 };
+const serviceSamples: Record<string, Record<string, unknown>> = {
+  browser: { action: 'status' },
+  schedule_create: { prompt: 'Fixture', cronExpr: '0 9 * * *', timezone: 'UTC' },
+  schedule_set_pre_run_hook: { script: 'process.exit(0)' },
+  schedule_silence_current_run: { runId: 'fixture-run' },
+  schedule_notify_current_run: { runId: 'fixture-run' },
+  ssh_update_host: { user: 'fixture' },
+  click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
+  drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
+  set_value: { pid: 1, window_id: 2, element_index: 0 },
+  hotkey: { keys: ['cmd', 'c'] },
+  verify_state: { pid: 1, window_id: 2, expect: [{ window: { exists: true } }] },
+  start_recording: { output_dir: 'output' },
+  replay_trajectory: { dir: 'recording', delay_ms: 0 },
+  make_docx: { markdown: 'Fixture', outPath: 'fixture.docx' },
+  make_pptx: { slides: [{ title: 'Fixture' }], outPath: 'fixture.pptx' },
+  make_xlsx: { sheets: [{ name: 'Fixture', rows: [['fixture']] }], outPath: 'fixture.xlsx' },
+  read_sheet: { path: 'fixture.csv' },
+  render_pdf: { html: '<p>Fixture</p>', outPath: 'output.pdf' },
+  inspect_pdf: { path: 'fixture.pdf' },
+};
+
+it.each(serviceGroups)('enforces declared %s group admission and executes every registered handler', async group => {
+  const f = fixture();
+  const server = `cindy_${group}`;
+  const caller = { kind: 'plugin' as const, pluginId: 'dashboard', ...f.ports.owner() };
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-host-tool-fixture-')));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  if (group === 'docs') {
+    await writeFile(path.join(root, 'fixture.csv'), 'name,value\nfixture,1\n');
+    await writeFile(path.join(root, 'fixture.pdf'), '%PDF-1.4\n');
+  }
+  if (group === 'computer') {
+    const turn = path.join(root, 'recording', 'turn-00001');
+    await mkdir(turn, { recursive: true });
+    await writeFile(path.join(turn, 'action.json'), JSON.stringify({ tool: 'click', arguments: pointer }));
+  }
+  const create = createServiceFixture(group, root);
+  const runtime = create(caller);
+  const tools = runtime.list?.() ?? [];
+  await runtime.close();
+  expect(tools.length).toBeGreaterThan(0);
+
+  const representative = tools[0]!.name;
+  const request = (tool: string, args: Record<string, unknown>) => handlePluginHostToolRequest('dashboard',
+    { type: 'host-tool-request', server, tool, args }, () => true, f.ports);
+  const entered = vi.fn();
+  let snapshot: ReturnType<typeof getPluginHostToolCaller>;
+  f.ports.createRuntime = (_server, hostCaller) => {
+    const provider = create(hostCaller);
+    return { ...provider, call: (name, args, signal) => {
+      if (name === representative) snapshot = getPluginHostToolCaller();
+      entered(name);
+      return provider.call(name, args, signal);
+    } };
+  };
+  f.ghost.manifest.agent!.hostTools = [];
+  expect(code(await request(representative, {})), representative).toBe('PERMISSION_DENIED');
+  expect(entered, representative).not.toHaveBeenCalled();
+  f.ghost.manifest.agent!.hostTools = [group];
+
+  const failures: string[] = [];
+  for (const { name } of tools) {
+    const probe = payload(await request(name, { reach_probe: true }));
+    const schema = probe.data?.schema;
+    expect(probe.errorCode ?? probe.code, name).toBe('INVALID_ARGS');
+    expect(schema, name).toMatchObject({ type: 'object' });
+    const args = sampleToolArgs(schema!, serviceSamples[name]);
+    entered.mockClear();
+    const result = payload(await request(name, args));
+    expect(entered, name).toHaveBeenCalledExactlyOnceWith(name);
+    if (name === representative) {
+      expect(snapshot).toMatchObject({ caller, tool: name, server, argsJson: JSON.stringify(args) });
+    }
+    if (result.ok !== true && (result.errorCode ?? result.code) !== 'UNSUPPORTED_CAPABILITY') {
+      const reason = result.data?.validation_errors ?? result.data?.hint ?? result.data?.message ?? result.message;
+      failures.push(`${name}: ${result.errorCode ?? result.code} ${JSON.stringify(reason)}`);
+    }
+  }
+  expect(failures).toEqual([]);
+});
+
 const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
+
+// Unit / whole-install Host tool permissions: the real registry and gateway
+// must admit GitHub only for enabled, approved installs that declare it.
+// Existing non-GitHub groups cannot prove that this new group reaches the handler.
+it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
+  const f = fixture();
+  const call = vi.fn(async () => ({ ok: true, state: 'open' }));
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer({ github: { call }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const pr = { repo: 'example/repo', number: 1 };
+  const request = () => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'get_pr_status', args: { pr },
+  }, () => true, ports);
+  const approval = f.ghost.approval;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools!.push('github');
+  f.ghost.approval = { state: 'invalid' };
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).not.toHaveBeenCalled();
+
+  f.ghost.approval = approval;
+  expect(await request()).toMatchObject({ content: [{ type: 'text', text: '{"ok":true,"state":"open"}' }] });
+  expect(call).toHaveBeenCalledExactlyOnceWith(undefined, 'get_pr_status', { pr });
+  f.ghost.enabled = false;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).toHaveBeenCalledTimes(1);
+});
 
 // Unit: the quota endpoint is new; existing history tests cannot prove that settings
 // permission alone cannot read it. Exercise the actual helper registry through the plugin gateway.
@@ -527,6 +727,7 @@ describe('plugin scheduler command boundary', () => {
     const installed = vi.fn();
     let actualScheduler: Scheduler | undefined;
     let remote: SchedulerMcpDeps['remote'];
+    let getPluginPendingCallSessionIds: SchedulerMcpDeps['getPluginPendingCallSessionIds'];
     const install = vi.fn(async () => {
       const prepared = { command: 'node /fixture/project/precheck.mjs', filePath: '/fixture/project/precheck.mjs', content: 'process.exit(0)' };
       installed();
@@ -541,6 +742,7 @@ describe('plugin scheduler command boundary', () => {
         createSchedulerMcpServer({ getScheduler: () => actualScheduler ?? ({ create, updateFromCurrent: update, runNow, resume, get }) as never,
           authorizeCall: authorizePluginHostToolCall,
           getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
+          getPluginPendingCallSessionIds,
           remote,
           hookScript: { install } },
         { agentKind: 'codex', workingDir: '', hostCaller: caller }).hostTools,
@@ -548,11 +750,14 @@ describe('plugin scheduler command boundary', () => {
       createWindowGhostInstallConsentPrompt: vi.fn(), dialog, t: (key: string) => key, log: { info: vi.fn() },
       getPluginHostToolCaller,
     });
-    const call = (tool: string, args: Record<string, unknown>) => entry.requestPluginHostToolCall('dashboard',
-      { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+    const call = (tool: string, args: Record<string, unknown>, callId?: string) => entry.requestPluginHostToolCall('dashboard',
+      { type: 'host-tool-request', server: 'cindy_scheduler', tool, args, ...(callId !== undefined ? { callId } : {}) }, () => true);
     return { ...f, call, dialog, create, update, runNow, resume, get, installed,
       useScheduler: (scheduler: Scheduler) => { actualScheduler = scheduler; },
       useRemote: (value: NonNullable<SchedulerMcpDeps['remote']>) => { remote = value; },
+      usePendingCallSessionIds: (fn: NonNullable<SchedulerMcpDeps['getPluginPendingCallSessionIds']>) => {
+        getPluginPendingCallSessionIds = fn;
+      },
       setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
   }
 
@@ -667,5 +872,252 @@ describe('plugin scheduler command boundary', () => {
     expect(code(await f.call('schedule_set_pre_run_hook', { script: 'process.exit(0)', workingDir: '/fixture/project' }) as never)).toBe('UNSUPPORTED_CAPABILITY');
     expect(f.installed).not.toHaveBeenCalled();
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  // 回归(飞书 follow_card(finish=true) 收尾中断 + Greptile P1 / Codex P2 手动停止回归):
+  // 1) 工具调用内收尾(显式 callId 或存量插件未传 callId 且无手动交互)豁免本轮 run;
+  // 2) 工具尚未返回时用户从卡片(card-action)或面板(userGesture)手动停止 → 不得豁免,立即 abort;
+  // 3) 显式 callId 无效/不属于当前在途调用时不回退、立即 abort;无在途调用时照常 abort。
+  it.each(['schedule_delete', 'schedule_pause'] as const)(
+    'exempts self-cleanup during %s and still aborts on manual card/panel stop even while a plugin tool call is pending',
+    async (tool) => {
+      const f = schedulerFixture(false, true, false);
+      f.ghost.manifest.tools = [{ name: 'follow_card', description: 'finish follow-up', parameters: { type: 'object', properties: {} } }];
+      const freshSchedule = (): Schedule => ({
+        id: 'automation', name: 'Follow-up', prompt: 'continue', kind: 'cron',
+        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+        workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
+        targetSessionId: 'sess-1', notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      });
+      let stored: Schedule | null = freshSchedule();
+      const runs = new Map<string, Record<string, unknown>>();
+      const storage = {
+        get: vi.fn(async (id: string) => (stored?.id === id ? structuredClone(stored) : null)),
+        update: vi.fn(async (_id: string, patch: Partial<Schedule>) => (stored = stored ? { ...stored, ...patch } : null)),
+        delete: vi.fn(async () => { stored = null; }),
+        insertRun: vi.fn(async (run: Record<string, unknown>) => { runs.set(String(run.id), { ...run }); }),
+        updateRun: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+          const prev = runs.get(id);
+          if (prev) runs.set(id, { ...prev, ...patch });
+        }),
+      };
+      let aborted = false;
+      let finishTurn!: (value: { sessionId: string }) => void;
+      const scheduler = new Scheduler({
+        storage: storage as never,
+        runner: {
+          fire: (_s, ctx) => new Promise<{ sessionId: string }>((resolve, reject) => {
+            finishTurn = resolve;
+            ctx.onTurnActive?.('sess-1');
+            ctx.signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          }),
+        },
+      });
+      let pendingCallId = '';
+      const dispatcher = new GhostPipeDispatcher({
+        getGhost: (id) => (id === 'dashboard' ? f.ghost : null),
+        runtimeStateOf: () => 'running',
+        spawn: async () => ({ ok: true }),
+        sendToGhost: (_id, payload) => { pendingCallId = payload.callId; return true; },
+      });
+      let now = 1_000;
+      const activity = new GhostSessionActivityTracker({ broadcast: vi.fn() });
+      const errandSlot = new GhostErrandSlot({ getGhost: () => f.ghost, now: () => now });
+      f.useScheduler(scheduler);
+      f.usePendingCallSessionIds((pluginId) =>
+        resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, {
+          pendingCallSessionIdFor: (id, cid) => dispatcher.pendingCallSessionIdFor(id, cid),
+          pendingCallSessionIdsFor: (id) => dispatcher.pendingCallSessionIdsFor(id),
+          hasActiveUserGesture: (id) => errandSlot.hasActiveUserGesture(id),
+          isSessionCardActionBusy: (sid) => activity.isSessionBusy(sid),
+        }));
+
+      // 场景 1:存量插件(不传 callId)在定时轮次内收尾 → 豁免本轮 run,自然跑完
+      const run1 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool1 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(pendingCallId).not.toBe('');
+
+      const stop1 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop1.isError).not.toBe(true);
+      expect(aborted).toBe(false);
+      expect(scheduler.getInflightCount('automation')).toBe(1);
+
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: { done: true } });
+      expect(await tool1).toEqual({ ok: true, result: { done: true } });
+      finishTurn({ sessionId: 'sess-1' });
+      await run1;
+      expect(scheduler.getInflightCount('automation')).toBe(0);
+
+      // 场景 2(Greptile P1 / Codex P2):工具尚未返回时,用户点卡片手动停止(card-action 活跃) → 必须 abort 本轮
+      stored = freshSchedule();
+      aborted = false;
+      pendingCallId = '';
+      const run2 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool2 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      activity.begin('card-stop-click', 'sess-1');
+      const stop2 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop2.isError).not.toBe(true);
+      await run2;
+      expect(aborted).toBe(true);
+      activity.noteCardUpdate('card-stop-click', 'sess-1', 'done');
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool2;
+
+      // 场景 3(Codex P2):工具尚未返回时,用户在插件面板点击手动停止(userGesture 活跃) → 必须 abort 本轮
+      stored = freshSchedule();
+      aborted = false;
+      pendingCallId = '';
+      const run3 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool3 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      errandSlot.noteUserGesture('dashboard');
+      const stop3 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop3.isError).not.toBe(true);
+      await run3;
+      expect(aborted).toBe(true);
+      now += 10_000; // gesture expires
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool3;
+
+      // 场景 4:显式 callId 精确绑定 — 有效 callId 豁免本轮,无效 callId 不回退、照常 abort
+      stored = freshSchedule();
+      aborted = false;
+      pendingCallId = '';
+      const run4 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool4 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      errandSlot.noteUserGesture('dashboard'); // 即使有无关面板点击,显式 callId 仍精确识别本条在途调用
+      const stop4 = await f.call(tool, { id: 'automation' }, pendingCallId) as { isError?: boolean };
+      expect(stop4.isError).not.toBe(true);
+      expect(aborted).toBe(false);
+      // 传入未知 callId 时绝不回退到兜底豁免,立即 abort
+      stored = freshSchedule();
+      const stop5 = await f.call(tool, { id: 'automation' }, 'unknown-call-id') as { isError?: boolean };
+      expect(stop5.isError).not.toBe(true);
+      await run4;
+      expect(aborted).toBe(true);
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool4;
+    },
+  );
+});
+
+// Unit, plugin rules「工具结果大载荷」: only a plugin that declared and was approved for
+// `did-tool-result` may page an oversized result back out of Host memory, and an
+// out-of-range read answers with an empty page instead of an error.
+describe('retained tool result readback', () => {
+  const TOKEN = 'aaaaaaaaaaaaaaaa';
+  const dir = tempDir('cindy-lifecycle-');
+  let seq = 0;
+  // The Host keeps only the handle; the original is the bridge-written utf16le file.
+  const keepFile = (text: string) => {
+    const file = join(dir, `keep-${++seq}.txt`);
+    writeFileSync(file, Buffer.from(text, 'utf16le'));
+    return file;
+  };
+  const lifecycleCall = (
+    f: ReturnType<typeof fixture>,
+    store: ReturnType<typeof createToolResultRetention>,
+    args: Record<string, unknown> = { token: TOKEN },
+    tool = 'original',
+    selected = true,
+  ) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'lifecycle', tool, args,
+  }, () => true, {
+    ...f.ports,
+    retainedToolResults: () => store,
+    isControlPointSelected: () => selected,
+  });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('denies a plugin that never declared the result hook or is not selected on the task', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8 });
+    f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    // Declaring `did-tool-result` alone does not grant access to another task's retained output.
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
+  });
+
+  it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, {
+      sessionId: 'session-1',
+      toolUseId: '',
+      file: keepFile('context-payload'),
+      chars: 15,
+      point: 'will-model-request',
+    });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    expect(body(await lifecycleCall(f, store))).toEqual({
+      ok: true,
+      text: 'context-payload',
+      nextOffset: null,
+      chars: 15,
+    });
+
+    // Cross-owner entry returns an empty page without leaking handle existence.
+    const OTHER = 'cccccccccccccccc';
+    store.put(OTHER, {
+      sessionId: 'session-2',
+      toolUseId: '',
+      file: keepFile('other-owner-secret'),
+      chars: 18,
+      ownerId: 'different-owner-scope',
+      point: 'will-model-request',
+    });
+    expect(body(await lifecycleCall(f, store, { token: OTHER }))).toEqual({
+      ok: true,
+      text: '',
+      nextOffset: null,
+      chars: 0,
+    });
+  });
+
+  it('serves pages to the approved plugin and answers past the end with an empty page', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000 });
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+
+    const first = await lifecycleCall(f, store);
+    expect(body(first)).toMatchObject({ ok: true, chars: 25_000, nextOffset: 20_000 });
+    expect((body(first) as { text: string }).text).toHaveLength(20_000);
+
+    const tail = await lifecycleCall(f, store, { token: TOKEN, offset: 20_000 });
+    expect(body(tail)).toMatchObject({ ok: true, nextOffset: null, chars: 25_000 });
+    expect((body(tail) as { text: string }).text).toHaveLength(5_000);
+
+    // Out of range and evicted handles are not errors: the plugin tells the model
+    // what it already saw instead of retrying.
+    const past = await lifecycleCall(f, store, { token: TOKEN, offset: 999_999 });
+    expect(body(past)).toEqual({ ok: true, text: '', nextOffset: null, chars: 25_000 });
+    expect(body(await lifecycleCall(f, store, { token: 'bbbbbbbbbbbbbbbb' })))
+      .toEqual({ ok: true, text: '', nextOffset: null, chars: 0 });
+  });
+
+  it('rejects a malformed handle or an unsupported operation', async () => {
+    const f = fixture();
+    const store = createToolResultRetention();
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
   });
 });

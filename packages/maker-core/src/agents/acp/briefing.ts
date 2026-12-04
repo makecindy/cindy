@@ -11,6 +11,11 @@
 
 /** The Cindy MCP server that carries the installed-plugin gateway (ghost_list / ghost_info / ghost_call). */
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
+/** The Cindy MCP server that owns timers and recurring schedules outside the active turn. */
+export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
+
+const CINDY_SCHEDULER_TURN_GUIDANCE =
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 /** A Skill the task can use, as the host discovered it for the built-in Pi engine. */
 export interface PluginEngineBriefingSkill {
@@ -319,6 +324,14 @@ export interface PluginEngineCapabilityBriefingInput {
   skills: readonly PluginEngineBriefingSkill[];
 }
 
+export interface PluginEngineDirectoryGrantFormatOptions {
+  /**
+   * True when the session is in full-access (`bypassPermissions`) mode and the
+   * runtime permission gate allows writes outside `cwd` and `writableDirs`.
+   */
+  bypassPermissions?: boolean;
+}
+
 /**
  * Formats extra reference and writable directory grants for a plugin engine
  * briefing, matching the built-in Pi directory tags and keeping the host-owned
@@ -328,7 +341,9 @@ export function formatPluginEngineDirectoryGrants(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],
   libraryRoot?: string | null,
+  options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
+  const bypassPermissions = options?.bypassPermissions === true;
   const sections: string[] = [];
   const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
   if (dedupReadOnly.length > 0) {
@@ -346,7 +361,9 @@ export function formatPluginEngineDirectoryGrants(
   if (dedupWritable.length > 0) {
     sections.push(
       '<cindy-extra-writable-directories>',
-      'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
+      bypassPermissions
+        ? 'The user also listed additional writable locations for this task. Full access is enabled, so writes outside the task working directory are not restricted to this list; do not write the plugin library root.'
+        : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
       ...dedupWritable.map((dir) => `- ${dir}`),
       '</cindy-extra-writable-directories>',
     );
@@ -355,20 +372,25 @@ export function formatPluginEngineDirectoryGrants(
 }
 
 /**
- * Formats a mid-session directory grant update (including explicit revocations)
- * prepended to the next prompt after `setExtraDirs` / `setWritableDirs`.
+ * Formats a mid-session directory grant update (including explicit revocations
+ * and transitions into/out of full access) prepended to the next prompt after
+ * `setExtraDirs`, `setWritableDirs`, or `setPermissionMode`.
  */
 export function formatPluginEngineDirectoryGrantsUpdate(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],
   libraryRoot?: string | null,
+  options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
-  const formatted = formatPluginEngineDirectoryGrants(readOnlyDirs, writableDirs, libraryRoot);
+  const bypassPermissions = options?.bypassPermissions === true;
+  const formatted = formatPluginEngineDirectoryGrants(readOnlyDirs, writableDirs, libraryRoot, options);
   if (!formatted) {
     return [
       '<cindy-directory-grants-update>',
       'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      bypassPermissions
+        ? 'No extra reference directories are currently listed. Full access is enabled, so writes outside the task working directory are allowed.'
+        : 'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
   }
@@ -378,7 +400,11 @@ export function formatPluginEngineDirectoryGrantsUpdate(
     '<cindy-directory-grants-update>',
     'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
-    ...(dedupWritable ? [] : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    ...(bypassPermissions
+      ? ['Full access is enabled; writes outside the task working directory are not restricted to extra writable directory grants.']
+      : dedupWritable
+        ? []
+        : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
     '</cindy-directory-grants-update>',
   ];
   return `${notes.join('\n')}\n${formatted}`;
@@ -411,5 +437,8 @@ export function renderPluginEngineCapabilityBriefing(
       ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
       : '',
     formatPluginEngineSkillList(input.skills),
+    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+      ? CINDY_SCHEDULER_TURN_GUIDANCE
+      : '',
   ].filter(Boolean).join('\n\n');
 }

@@ -66,7 +66,7 @@ import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activ
 import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
-import { assertHostTaskExecutionSupported } from './send-preflight.js';
+import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
@@ -96,9 +96,13 @@ export interface HostGateway { readonly endpoint?: string; readonly credential?:
 export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string | null }
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;
 
+import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
+import type { createHostDeviceLink } from '../device-link.js';
+
 export interface HostAgentGraphOptions {
   userDataDir: string;
   providerConfig: HostProviderConfig;
+  deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
   /** The Claude and Pi loopback proxy (claude-proxy-runtime.ts). Without it the engines reach the gateway directly. */
@@ -621,13 +625,14 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: applyProjectDirectoriesForTurn,
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
-      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady);
+      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady,
+        Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
     },
@@ -778,7 +783,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // The process-wide usage bridge the loopback proxy (anthropicCompatProxyHostCore) fills, as on
     // the desktop: concurrent external-model subagents report their real usage.
     registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
-    getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),
+    getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
     // As the desktop: an explicit Agent/Task model is checked against the live account facts at
     // each call; only an authoritative XD snapshot can deny it.
     resolveClaudeSubagentModelAccess: createHostClaudeSubagentModelAccess({
@@ -1059,8 +1064,17 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
-    // Starting the agent on another computer of the account (B5): the Host refuses device tasks at entry.
-    startDeviceAgentSession: undefined,
+    startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
+      link: options.deviceLink,
+      rgPath: runtimeConfigs.getRipgrepBinaryPath,
+      codexPath: codexBinaryPath,
+      mcpProviders,
+      prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+      makerMemory: options.makerMemory,
+      managedSkills: options.getManagedSkills,
+      disabledSkillPaths: readRuntimeDisabledSkillPaths,
+      ghostRoster: options.getGhostRosterPrompt,
+    }),
     lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
     logger: LOGGER,
     // Pi and Codex sessions read the tool-loop reviewer from Maker, as on the desktop.

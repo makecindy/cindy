@@ -12,6 +12,7 @@ import {
   computeStage0IndexTree,
   hasActiveGitOperation,
   hasActiveGitOperationInDir,
+  hasPreservableGitDirStateInDir,
   liveConflictStateMatches,
   readUnmergedIndexEntries,
   resolveWorktreeIndexAndGitDir,
@@ -83,6 +84,37 @@ async function untrackedNestedRepositories(worktreePath: string, extraEnv: Recor
   return stdout.split('\0').filter((entry) => entry.endsWith('/')).map((entry) => entry.slice(0, -1));
 }
 
+async function* pathsMaskedByIndex(
+  worktreePath: string,
+  opts: GitExecOpts,
+  exec: typeof gitExec = gitExec,
+): AsyncGenerator<string> {
+  const deadline = opts.timeoutMs === undefined ? Infinity : performance.now() + opts.timeoutMs;
+  const { stdout } = await exec(['ls-files', '-v', '-z'], worktreePath, opts);
+  for (const entry of stdout.split('\0')) {
+    const tag = entry[0];
+    if (!tag || entry[1] !== ' ' || (tag === tag.toUpperCase() && tag !== 'S')) continue;
+    const file = entry.slice(2);
+    if (tag.toUpperCase() === 'S') {
+      if (performance.now() >= deadline) throw new Error('Timed out reading masked worktree paths');
+      try { await fs.lstat(path.join(worktreePath, file)); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+    }
+    yield file;
+  }
+}
+
+export async function hasTrackedPathsMaskedByIndex(
+  worktreePath: string,
+  opts: GitExecOpts,
+  exec: typeof gitExec,
+): Promise<boolean> {
+  for await (const _file of pathsMaskedByIndex(worktreePath, opts, exec)) return true;
+  return false;
+}
+
 /**
  * `git add` skips files marked assume-unchanged or skip-worktree, so local edits kept that way
  * would be neither saved nor noticed. Clear the marks in the temporary index only; the live
@@ -90,18 +122,8 @@ async function untrackedNestedRepositories(worktreePath: string, extraEnv: Recor
  * otherwise it would be recorded as deleted.
  */
 async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, string>): Promise<void> {
-  const { stdout } = await gitExec(['ls-files', '-v', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
   const marked: string[] = [];
-  for (const entry of stdout.split('\0')) {
-    const tag = entry[0];
-    if (!tag || entry[1] !== ' ' || (tag === tag.toUpperCase() && tag !== 'S')) continue;
-    const file = entry.slice(2);
-    if (tag.toUpperCase() === 'S') {
-      try { await fs.lstat(path.join(worktreePath, file)); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-    }
+  for await (const file of pathsMaskedByIndex(worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER })) {
     marked.push(file);
   }
   for (let start = 0; start < marked.length; start += 200) {
@@ -366,7 +388,7 @@ export async function captureWorktreeContent(
       indexTree = await computeStage0IndexTree(worktreePath, stage0Index, unmergedEntries);
     }
     let conflict: CapturedConflictState | null = null;
-    if (captureConflictState && (unmergedEntries.length > 0 || await hasActiveGitOperationInDir(gitDir))) {
+    if (captureConflictState && (unmergedEntries.length > 0 || await hasPreservableGitDirStateInDir(gitDir))) {
       try {
         conflict = await captureWorktreeConflictState(worktreePath, temp, unmergedEntries, head, identity, gitDir);
       } catch (error) {

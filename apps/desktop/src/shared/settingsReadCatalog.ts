@@ -211,7 +211,7 @@ const core = {
  * lists the newer ones in its `desktopGeneral` locale choices before a cloud page offers them.
  */
 export const SETTINGS_DISPLAY_LOCALES = [
-  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
+  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
 const desktop = {
   ...group('desktop', {
@@ -259,7 +259,7 @@ const im = family(SETTINGS_READ_IM_CHANNELS, channel => ({
 const shortcuts = family(SETTINGS_READ_SHORTCUT_IDS, id => ({
   [`shortcuts.${id}`]: { ...definition(z.array(settingsReadShortcutComboSchema).max(3), 'shortcuts', 'shortcuts',
     'KeyboardShortcutsSection', `shared/appShortcuts.ts#${id}`, 'profile', 'immediate', 'safeProjection',
-    id === 'region-screenshot' ? ['darwin', 'win32'] : id === 'open-settings' ? ['darwin'] : id.startsWith('zoom-') ? ['win32', 'linux'] : SETTINGS_READ_PLATFORMS), labelKey: `settings.shortcuts.items.${id}.label` },
+    id === 'open-settings' ? ['darwin'] : id.startsWith('zoom-') ? ['win32', 'linux'] : SETTINGS_READ_PLATFORMS), labelKey: `settings.shortcuts.items.${id}.label` },
 })) as { [K in typeof SETTINGS_READ_SHORTCUT_IDS[number] as `shortcuts.${K}`]: SettingsReadFieldDefinition<z.ZodArray<typeof settingsReadShortcutComboSchema>> };
 const worklouder = family(SETTINGS_READ_WORKLOUDER_MODELS, model => ({
   ...group(`worklouder.${model}`, { deviceEnabled: bool, lightingBrightness: integer(0, 100),

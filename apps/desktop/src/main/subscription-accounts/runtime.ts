@@ -85,9 +85,11 @@ import {
   placeSubscriptionAccount,
   providerAccounts,
   readProviderStrategy,
+  readSubscriptionAccountName,
   renameCreatedSubscriptionProvider,
   resolveSubscriptionPoolProvider,
   writeProviderStrategy,
+  writeSubscriptionAccountName,
   type SubscriptionPoolProviderRef,
 } from './placement.js';
 import {
@@ -219,6 +221,8 @@ interface CodexModelSnapshot {
   auth: AccountSnapshot['auth'];
   accountKey?: string;
   models: CatalogModel[];
+  /** Previously verified membership for display while a cacheless contraction is unconfirmed. */
+  retainedDisplay?: { models: CatalogModel[]; confirmedAt: number };
   confirmedAt?: number;
   failedAt?: number;
   /** The failed read could not reach the account service; the picker says so instead of "not updated". */
@@ -291,6 +295,8 @@ interface OwnerRuntime {
   }>;
   /** Actual account failures outrank optimistic cached quota for new assignments. */
   quotaCooling: Map<string, Record<string, number>>;
+  /** Account-wide cooldowns caused by auth errors (distinguished from transient overload cooling). */
+  authCoolingUntil: Map<string, number>;
   /**
    * Recent overload holdoff for proactive `plan-exhausted` failovers, keyed by `provider:accountId`
    * and normalized model scope. Separate from the 2-minute hard cooldown (`quotaCooling`).
@@ -330,7 +336,8 @@ function subscriptionCatalogForPublication(
 ): PublishedSubscriptionCatalog {
   const models = readModels(providerId);
   const unavailable = hasUnavailableSubscriptionPoolAccount(providerId);
-  if (!unavailable) return { models, unavailable };
+  const confirmedAt = lastConfirmedSubscriptionModelsAt(providerId);
+  if (!unavailable && confirmedAt === undefined) return { models, unavailable };
   // Either half can change independently when only some accounts are readable.
   return {
     models,
@@ -338,7 +345,7 @@ function subscriptionCatalogForPublication(
     unreachable: isSubscriptionPoolReadUnreachable(providerId),
     connected: hasConnectedSubscriptionPool(providerId),
     displayModels: readModels(providerId, { includeLastConfirmed: true }),
-    confirmedAt: lastConfirmedSubscriptionModelsAt(providerId),
+    confirmedAt,
   };
 }
 function publishClaudeCatalogChange(state: OwnerRuntime): void {
@@ -373,7 +380,7 @@ function publishCodexCatalogChange(state: OwnerRuntime, refreshId?: string): voi
       const previous = state.publishedCodexCatalog?.[providerId];
       if (!isDeepStrictEqual(previous, next)) log.debug('subscription provider model list published', {
         refreshId, providerId, previousCount: previous?.models?.length, modelCount: next.models?.length,
-        status: next.unreachable ? 'unreachable' : next.unavailable ? 'unconfirmed' : 'ready',
+        status: next.unreachable ? 'unreachable' : next.unavailable || next.confirmedAt !== undefined ? 'unconfirmed' : 'ready',
       });
     }
   }
@@ -420,6 +427,7 @@ function currentRuntime(): OwnerRuntime {
       storedLoginReadSeq: 0,
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
+      authCoolingUntil: new Map(),
       overloadProbation: new Map(),
       codexModels: new Map(),
       codexModelFlights: new Map(),
@@ -576,19 +584,30 @@ function persistCooling(state: OwnerRuntime): void {
   }
   void writeSubscriptionAccountCooling(cooling);
 }
-function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
-  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
-  let until = 0;
-  let modelLimited = false;
+function accountCoolingScopes(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const merged: Record<string, number> = {};
   for (const accountId of accountProfilePeers(state, provider, id)) {
     const key = keyOf(provider, accountId);
-    const scopes = currentCooling(state.quotaCooling.get(key), Date.now());
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
     if (Object.keys(scopes).length) state.quotaCooling.set(key, scopes);
     else state.quotaCooling.delete(key);
-    until = Math.max(until, scopes[''] ?? 0, scopes[scope] ?? 0);
-    if (scope && scopes[scope]) modelLimited = true;
+    for (const [scope, until] of Object.entries(scopes)) {
+      merged[scope] = Math.max(merged[scope] ?? 0, until);
+    }
   }
-  return until ? { until, modelLimited } : undefined;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
+  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
+  const scopes = accountCoolingScopes(state, provider, id);
+  if (!scopes) return undefined;
+  const until = Math.max(scopes[''] ?? 0, scopes[scope] ?? 0);
+  return until ? { until, modelLimited: Boolean(scope && scopes[scope]) } : undefined;
 }
 function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
   return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
@@ -1707,6 +1726,40 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
   return all;
 }
 
+/** Synchronous check of whether a pooled subscription account is currently in failure/limit cooling for a model. */
+export function isSubscriptionPoolAccountCooling(providerId: string, accountId: string, model?: string): boolean {
+  const found = poolFor(providerId);
+  if (!found || found.off) return false;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
+  return accountCooling(currentRuntime(), found.kind, accountId, model) !== undefined;
+}
+
+/** Synchronous read of active cooling scopes for a pooled subscription account (`''` = account-wide, else `claude:*` / `model:*`). */
+export function readSubscriptionPoolAccountCoolingScopes(
+  providerId: string,
+  accountId: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const found = poolFor(providerId);
+  if (!found || found.off) return undefined;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return undefined;
+  return accountCoolingScopes(currentRuntime(), found.kind, accountId, now);
+}
+
+/** Synchronous, side-effect-free read of an account's cached quota snapshot (cold-start fallback for Smart Routing). */
+export function readCachedSubscriptionPoolUsage(
+  providerId: string,
+  accountId: string,
+): SubscriptionAccountUsage | null {
+  const found = poolFor(providerId);
+  if (!found || found.off) return null;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return null;
+  if (disconnectedFor(found.pool, found.kind, accountId)) return null;
+  const cached = currentRuntime().cache.get(keyOf(found.kind, accountId));
+  if (!cached || !cached.auth.authenticated || cached.unavailable) return null;
+  return accountUsage(cached.usage).usage ?? null;
+}
+
 /** The account this task is bound to in a provider's pool (its saved `task:` binding), if any. */
 export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -1958,7 +2011,7 @@ export async function refreshSubscriptionPoolCodexModels(
     refreshId ??= randomUUID();
     const startedAt = Date.now();
     const sameAccount = sameCodexModelAccount(previous, info);
-    const lastVerified = async () => {
+    const lastSnapshot = async () => {
       if (sameAccount && previous?.confirmedAt !== undefined) return previous;
       if (info.accountKey) {
         try { return await restoreCodexModelSnapshot(id, info.accountKey); }
@@ -1970,11 +2023,10 @@ export async function refreshSubscriptionPoolCodexModels(
       try {
         // Publish only an owner/workspace-bound successful snapshot while the native
         // probe is pending. A CLI cache alone cannot establish this account's membership.
-        const restored = await lastVerified();
+        const restored = await lastSnapshot();
         if (!isCurrent()) return;
         if (restored && (!sameAccount || previous?.confirmedAt === undefined)) {
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: restored.models,
-            confirmedAt: restored.confirmedAt, failedAt: startedAt });
+          state.codexModels.set(id, { ...restored, auth, accountKey: info.accountKey, failedAt: startedAt });
           publishCodexCatalogChange(state, refreshId);
         }
         const models: CodexModelListItem[] = [];
@@ -2022,31 +2074,54 @@ export async function refreshSubscriptionPoolCodexModels(
         // a nonempty response; a later consistent response can confirm contraction.
         // An explicit empty RPC list retains its authoritative empty semantics.
         const reported = new Set(mapped.map(model => model.id));
+        // The last displayed catalog includes live additions discovered while older
+        // removals were still unconfirmed. Prefer current entries within the snapshot budget.
+        let displayBaseline = restored;
+        if (restored?.retainedDisplay) {
+          const currentIds = new Set(restored.models.map(model => model.id));
+          const historical = restored.retainedDisplay.models.filter(model => !currentIds.has(model.id));
+          displayBaseline = {
+            models: [...restored.models, ...historical].slice(0, CODEX_MODEL_MAX_ITEMS),
+            confirmedAt: restored.retainedDisplay.confirmedAt,
+          };
+        }
+        const priorIds = new Set(displayBaseline?.models.map(model => model.id));
+        const cachelessContraction = nativeCache === null && reported.size > 0
+          && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
         const differsFromDisk = mapped.length > 0 && [...cached.keys()].some(model => !reported.has(model));
         const needsConfirmation = differsFromDisk && (restored
           ? restored.models.some(model => cached.has(model.id) && !reported.has(model.id))
           : Number.isFinite(Date.parse(nativeCache?.fetched_at)));
+        const displayContradicted = differsFromDisk && restored?.retainedDisplay?.models
+          .some(model => cached.has(model.id) && !reported.has(model.id));
+        const retainedDisplay = displayBaseline?.confirmedAt !== undefined && (cachelessContraction || displayContradicted)
+          ? { models: displayBaseline.models, confirmedAt: displayBaseline.confirmedAt } : undefined;
         if (needsConfirmation) {
           // An uncertain removal does not invalidate additions present in both
           // the live reply and this profile's cache. Keep the durable baseline
           // until we can confirm the whole list.
-          const priorIds = new Set(restored?.models.map(model => model.id));
+          const restoredIds = new Set(restored?.models.map(model => model.id));
           const visible = restored
-            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !priorIds.has(model.id))]
+            ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !restoredIds.has(model.id))]
             : mapped;
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible,
+          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible, retainedDisplay,
             confirmedAt: restored?.confirmedAt, failedAt: confirmedAt });
           log.info('Codex model list differs from cached membership; awaiting confirmation', { refreshId,
             reportedCount: mapped.length, publishedCount: visible.length, confirmedAt: restored?.confirmedAt });
           return;
         }
-        const snapshot: CodexModelSnapshot = { auth, accountKey: info.accountKey, models: mapped, confirmedAt };
+        // Keep one previous catalog for display. The persisted top-level list is
+        // still the latest RPC membership, including after a restart or downgrade.
+        const snapshot: CodexModelSnapshot & { confirmedAt: number } = {
+          auth, accountKey: info.accountKey, models: mapped, confirmedAt, retainedDisplay,
+        };
         state.codexModels.set(id, snapshot);
         if (info.accountKey && (!sameAccount || !isDeepStrictEqual(previous?.models, mapped)
-          || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave)) {
+          || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave
+          || !isDeepStrictEqual(previous.retainedDisplay, retainedDisplay))) {
           // A live success and a durable save have separate outcomes. Retry only on an existing refresh.
           snapshot.needsSave = true;
-          flight.saving = saveCodexModelSnapshot(id, info.accountKey, mapped, confirmedAt, isCurrent)
+          flight.saving = saveCodexModelSnapshot(id, info.accountKey, snapshot, isCurrent)
             .then(saved => { if (saved) delete snapshot.needsSave; })
             .catch(() => { log.warn('could not save Codex model snapshot', { refreshId }); });
           await flight.saving;
@@ -2058,11 +2133,12 @@ export async function refreshSubscriptionPoolCodexModels(
         // Failure is retryable evidence, not an authoritative empty list. Only
         // this same login may retain its verified list or its last live report.
         if (!isCurrent()) return;
-        const retained = await lastVerified() ?? (sameAccount ? previous : undefined);
+        const retained = await lastSnapshot() ?? (sameAccount ? previous : undefined);
         if (!isCurrent()) return;
         const source = !retained ? 'unconfirmed' : retained === previous ? 'memory' : 'disk';
         const unreachable = isAccountServiceUnreachable(error);
         state.codexModels.set(id, { auth, accountKey: info.accountKey, models: retained?.models ?? [],
+          retainedDisplay: retained?.retainedDisplay,
           confirmedAt: retained?.confirmedAt, failedAt: Date.now(), ...(unreachable ? { unreachable: true as const } : {}) });
         log.warn('subscription account model read failed', {
           refreshId, source, publishedCount: retained?.models.length ?? 0, confirmedAt: retained?.confirmedAt,
@@ -2092,6 +2168,7 @@ export function readSubscriptionPoolCodexModels(
   if (!found || found.kind !== 'openai') return null;
   const state = currentRuntime();
   const models = new Map<string, CatalogModel>();
+  const retainedDisplayModels = new Map<string, CatalogModel>();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('openai', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
@@ -2102,8 +2179,14 @@ export function readSubscriptionPoolCodexModels(
     const shown = subscriptionCatalogSignIn(state.cache.get(keyOf('openai', account.id)), options);
     const snapshot = state.codexModels.get(account.id);
     if (!shown?.auth.authenticated || !snapshot || !sameCodexModelAccount(snapshot, shown)) continue;
+    const display = options.includeLastConfirmed && !options.includeBoundAccounts
+      ? snapshot.retainedDisplay : undefined;
     for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    for (const model of display?.models ?? []) {
+      if (!retainedDisplayModels.has(model.id)) retainedDisplayModels.set(model.id, model);
+    }
   }
+  for (const [id, model] of retainedDisplayModels) if (!models.has(id)) models.set(id, model);
   const next = [...models.values()];
   const catalogs = state.codexCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
@@ -2126,6 +2209,11 @@ export function lastConfirmedSubscriptionModelsAt(providerId: string): number | 
     if (!shown?.auth.authenticated) continue;
     if (found.kind === 'openai') {
       const models = state.codexModels.get(account.id);
+      const retained = models?.retainedDisplay;
+      if (retained && sameCodexModelAccount(models, shown)) {
+        times.push(retained.confirmedAt);
+        continue;
+      }
       if ((models?.failedAt !== undefined || info?.unavailable) && models?.confirmedAt !== undefined
         && sameCodexModelAccount(models, shown)) times.push(models.confirmedAt);
     } else {
@@ -2192,7 +2280,7 @@ async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info
   catch { log.warn('could not restore Codex model snapshot'); return; }
   if (!saved || !isCurrentRuntime(state) || state.cache.get(keyOf('openai', id)) !== info) return;
   state.codexModels.set(id, { auth: confirmed.auth, accountKey: confirmed.accountKey, models: saved.models,
-    confirmedAt: saved.confirmedAt, failedAt: Date.now() });
+    confirmedAt: saved.confirmedAt, retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
 }
 
 /** The saved list of a slot that is now signed out must not reappear as an offline sign-in. */
@@ -2365,8 +2453,10 @@ export function readSubscriptionAccountBlockReason(
   if (!pool || disconnectedFor(pool, provider, accountId)) return null;
   if (!pool.accounts.some((account) => account.id === accountId && !account.paused)) return null;
   const state = currentRuntime();
-  const siblings = accountSiblings(provider, pool.accounts, accountId);
-  const keys = provider === 'openai' ? apiKeyPoolMembers(accountProviderId(provider, accountId)) : [];
+  const siblings = accountSiblings(provider, pool.accounts, accountId).filter((account) => !account.paused);
+  const keys = provider === 'openai'
+    ? apiKeyPoolMembers(accountProviderId(provider, accountId)).filter((member) => !member.paused)
+    : [];
   // The allocator separately confirms the replacement's grants and admission.
   if (accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2) return null;
   if (accountCooling(state, provider, accountId, model)) return 'unusable';
@@ -2567,9 +2657,14 @@ export async function readSubscriptionSessionAccount(
   if (
     !config || index < 0 ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
-  )
+  ) {
+    const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
+      : options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
+    const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
+      && resolveBinding()?.accountId === binding.accountId;
     return { providerId: provider, state: 'unavailable', ...routeEcho,
-      ...(pinnedLegacyAccountId && await canReplace(binding.accountId) ? { replacementProviderId: accountProviderId(provider, binding.accountId) } : {}) };
+      ...(replacement ? { replacementProviderId: destination } : {}) };
+  }
   const info = await snapshot(state, provider, config.id);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
@@ -2638,8 +2733,12 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  return view.state === 'bound' && view.account.blocked === true && view.account.switchAvailable === true
-    && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  if (view.state === 'bound') {
+    return (view.account.blocked === true || view.account.paused === true)
+      && view.account.switchAvailable === true
+      && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  }
+  return view.state === 'unavailable' && view.replacementProviderId === providerId;
 }
 
 export async function readSubscriptionPoolUsage(
@@ -2880,11 +2979,13 @@ async function readSubscriptionPoolView(
         provider === 'openai' ? 'codex' : 'claude-code',
       );
       const { lastConfirmedIdentity: _lastIdentity, reloginIdentity: _renewalIdentity, linkedLogin: _linkedLogin, longLivedToken: tokenRecord, ...visibleAccount } = account;
+      const customLabel = !preview ? readSubscriptionAccountName(provider, account.id) : undefined;
       return {
         ...visibleAccount,
         directory: directoryFor(provider, account.id),
         ...(provider === 'openai' ? { codexResetProviderId: codexResetProviderIdForAccount(account.id) } : {}),
         ...(account.id === 'default' && legacyCodexDefault(provider) ? { legacy: true } : {}),
+        ...(customLabel ? { label: customLabel } : {}),
         identity: info.auth.identity,
         ...(info.auth.authenticated && !info.unavailable && info.accountKey ? { accountKey: info.accountKey } : {}),
         plan: info.auth.plan,
@@ -2920,6 +3021,12 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? (() => {
+              const coolingScopes = accountCoolingScopes(state, provider, account.id);
+              return coolingScopes ? { coolingScopes } : {};
+            })()
+          : {}),
       };
     }),
   );
@@ -3191,7 +3298,7 @@ export interface SubscriptionAccountLease {
  * binding or advancing either cursor. Quota previews deliberately remain separate. */
 export async function readSubscriptionPoolScheduling(
   providerId: string, model: string,
-  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind } = {},
+  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; excludeCreditsFallback?: boolean } = {},
 ): Promise<SubscriptionPoolScheduling | null> {
   let summary: SubscriptionPoolScheduling | null = null;
   await acquireSubscriptionAccount(providerId, model, [], false, {
@@ -3218,6 +3325,7 @@ interface AccountAcquireOptions {
      * quota left may take it. Without this, credits-only accounts are a last resort for new picks.
      */
     planQuotaOnly?: boolean;
+    excludeCreditsFallback?: boolean;
     /** Only check that the policy can select an account (throws otherwise); reserve nothing, return null. */
     dryRun?: boolean;
     /** Internal read-only projection, delivered only with dryRun before admission errors. */
@@ -3386,7 +3494,9 @@ export async function acquireSubscriptionAccount(
     const latest = readPool(provider);
     if (!latest || (latest.disconnected && selectionProvider === provider)) throw new Error('Subscription accounts changed');
     const group = accountsFor(latest.accounts, selectionProvider);
-    const distinctAccounts = accountProfileGroups(state, provider, group).length;
+    // Paused siblings cannot take over a cooled account; count only unpaused distinct accounts
+    // so pausing every sibling never lets cooling lock out the sole active account.
+    const distinctAccounts = accountProfileGroups(state, provider, group.filter((a) => !a.paused)).length;
     expirePendingStarts(state);
     const pendingKey = !control ? keys.map(key => keyOf(provider, key)).find(key => state.pendingStarts.has(key)) : undefined;
     const pending = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
@@ -3405,13 +3515,15 @@ export async function acquireSubscriptionAccount(
     const freshBlockedBinding = freshBlockReason !== null;
     // Leaving an account that could still spend credits only pays off for an account with plan quota.
     const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
-    const buildMembers = (rebind: boolean, credits: boolean) => group.map((a) => {
+    const buildMembers = (rebind: boolean, credits: boolean) => {
+      const now = Date.now();
+      return group.map((a) => {
       const api = provider === 'openai' ? apiKeyPoolMember(a.id) : undefined;
       if (api) {
         const usable = !planQuotaOnly && apiAllowed(api.connectionId, !!boundFork && a.id === pinnedTarget);
-        return { ...a, key: a.id, usable, auth: { authenticated: usable } as AuthState,
-          unavailable: !usable, loggingIn: false, cooling: undefined,
-          usage: providerGroupMemberUsageState({}, undefined, Date.now(), agent),
+        return { ...a, key: a.id, isApiKey: true, usable, auth: { authenticated: usable } as AuthState,
+          unavailable: !usable, loggingIn: false, cooling: undefined, planQuotaCooling: false,
+          usage: providerGroupMemberUsageState({}, undefined, now, agent),
           running: state.running.get(keyOf(provider, a.id))?.size ?? 0, limit: effectiveConcurrencyLimit(a) };
       }
       const imported = provider === 'openai' ? readLegacyCodexProviderId(a.id) : undefined;
@@ -3421,7 +3533,7 @@ export async function acquireSubscriptionAccount(
       const usage = providerGroupMemberUsageState(
         info?.usage ?? {},
         provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
-        Date.now(),
+        now,
         provider === 'openai' ? 'codex' : 'claude-code',
       );
       const loggingIn = [...state.logins].some(
@@ -3429,11 +3541,28 @@ export async function acquireSubscriptionAccount(
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
         ? accountCooling(state, provider, a.id, model) : undefined;
-      const overloadHold = !control && planQuotaOnly && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
+      const baseAdmissible = !loggingIn && info?.auth.authenticated === true
+        && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
+        && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
+        && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
+        && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
+          remote: options.remote === true, ownComputer: options.ownComputer === true,
+          newRoute: (!binding || rebind) && !options.resuming,
+        }) === true);
+      const authCooled = cooling !== undefined
+        && accountProfilePeers(state, provider, a.id).some(peer => (state.authCoolingUntil.get(keyOf(provider, peer)) ?? 0) > now);
+      // An authenticated ChatGPT account with plan quota remaining that is only in brief
+      // non-limit (overload) cooling must not trigger a fallback to spend credits on an
+      // exhausted sibling account and pin tasks onto it.
+      const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
+        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
+      const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
       return {
         ...a,
         cooling,
+        planQuotaCooling,
+        isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
         accountKey: known?.auth.authenticated && !known.unavailable ? known.accountKey : undefined,
@@ -3443,15 +3572,8 @@ export async function acquireSubscriptionAccount(
         usage,
         // A used-up ChatGPT plan window does not prove upstream rejects the request (it may spend
         // credits), so with `credits` such an account stays admissible; real failures still cool it.
-        usable: !loggingIn && info?.auth.authenticated === true && (control || ((!usage.limited
-          || (provider === 'openai' && credits)) && !cooling && !overloadHold))
-          && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
-          && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
-          && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
-          && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
-            remote: options.remote === true, ownComputer: options.ownComputer === true,
-            newRoute: (!binding || rebind) && !options.resuming,
-          }) === true),
+        usable: baseAdmissible && (control || ((!usage.limited
+          || (provider === 'openai' && credits)) && !cooling && !overloadHold)),
         running: state.running.get(keyOf(provider, a.id))?.size ?? 0,
         // Control leases reserve no slot. Pinned tasks never re-pick, so the limit only gates new assignments.
         limit: control ? Number.POSITIVE_INFINITY : effectiveConcurrencyLimit(a),
@@ -3461,6 +3583,7 @@ export async function acquireSubscriptionAccount(
         headroom: usage.headroom,
       };
     });
+    };
     // Reopening an old task without a recorded binding must keep its original default home.
     if (binding && options.accountId && binding.accountId !== options.accountId)
       throw new Error('The task subscription account changed');
@@ -3478,7 +3601,12 @@ export async function acquireSubscriptionAccount(
     const groupCandidates = (entries: typeof members) => ({ ...accountCandidates(state, provider, entries, candidateOptions),
       keepUnknownQuota: options.includeApiKeys === true && provider === 'openai' && apiKeyPoolMembers(selectionProvider).length > 0 });
     let grouped = groupCandidates(members);
+    // Do not fall back to spending credits on an exhausted account when another account still
+    // has plan quota left and is merely at its concurrency limit or in transient overload cooling.
+    const planQuotaProtected = routeMembersFull(grouped.candidates.filter(m => !m.isApiKey), grouped)
+      || members.some(m => m.planQuotaCooling);
     if (provider === 'openai' && !control && pinned === undefined
+      && !planQuotaProtected
       && routeSchedulingCandidates(grouped.candidates, strategy, grouped).length === 0) {
       const creditMembers = buildMembers(rebinding, true);
       const creditGroup = groupCandidates(creditMembers);
@@ -3495,7 +3623,7 @@ export async function acquireSubscriptionAccount(
           if (flight && state.cache.get(key)?.quotaPending) trackRead(flight.promise);
         }
       }
-      if (!planQuotaOnly && pendingReads.size === 0) {
+      if (!planQuotaOnly && !options.excludeCreditsFallback && pendingReads.size === 0) {
         members = creditMembers;
         grouped = creditGroup;
       }
@@ -3657,12 +3785,12 @@ export async function acquireSubscriptionAccount(
       return;
     }
     if (!current || disconnectedFor(current, provider, selected) || !current.accounts.some((a) => a.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     if (createdImage && (accountProviderId('openai', selected) !== providerId
       || !resolveSubscriptionPoolProvider(providerId)?.created))
       throw new Error('Subscription image account was moved or disconnected');
     if (selected === 'default' && !defaultAccountBound(provider))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     const imported = provider === 'openai' ? readLegacyCodexProviderId(selected) : undefined;
     if (imported && (options.remote || modelSwitch || createdImage)
       && !legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : targetModel, {
@@ -3682,7 +3810,7 @@ export async function acquireSubscriptionAccount(
       verifyLinkedLogin: async () => {
         assertCurrent();
         const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;
-        if (!linked) throw new Error('Subscription account was disconnected');
+        if (!linked) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
         const current = await readExistingLogin(provider, linked.directory);
         assertCurrent();
         if (!current || current.login.identity.toLowerCase() !== linked.identity.toLowerCase()
@@ -3698,7 +3826,7 @@ export async function acquireSubscriptionAccount(
       assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
       const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
       if (account?.paused)
-        throw new Error('The task subscription account is disabled; retry to switch accounts');
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
       if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
       if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
@@ -3710,6 +3838,25 @@ export async function acquireSubscriptionAccount(
         if (!confirmed?.auth.authenticated
           || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
           throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      // Claude Extra Usage / Usage Credits: never dispatch a new turn on a live handle whose
+      // plan window is already exhausted (100% or active overage). Anthropic does not return 429
+      // when Extra Usage is enabled, so pre-dispatch enforcement is required to avoid silent credit burn.
+      if (!control && !api && provider === 'anthropic') {
+        const cached = state.cache.get(keyOf(provider, selected));
+        if (cached && !cached.unavailable) {
+          const usage = providerGroupMemberUsageState(
+            cached.usage ?? {},
+            requestedModel ?? currentModel,
+            Date.now(),
+            'claude-code',
+          );
+          if (usage.limited) {
+            const reset = usage.resetAtMs;
+            throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+              + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
+          }
+        }
       }
     },
     accountId: selected,
@@ -3738,6 +3885,9 @@ export async function acquireSubscriptionAccount(
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
       state.quotaCooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      if (decision.cause === 'auth') {
+        state.authCoolingUntil.set(key, Math.max(state.authCoolingUntil.get(key) ?? 0, until));
+      }
       persistCooling(state);
       if (decision.cause === 'overload') {
         recordOverloadProbation(state, provider, selected, failedModel, now);
@@ -3978,6 +4128,8 @@ export async function runSubscriptionAccountCommand(
   let resultProviderId = owned;
   if (command.action === 'configure') {
     if (command.strategy && owned !== provider) await writeProviderStrategy(owned, command.strategy);
+    if (command.label !== undefined && managed.size > 0)
+      await writeSubscriptionAccountName(provider, [...managed], command.label);
     await updatePool(provider, (pool) => ({
       ...pool,
       ...(command.strategy && owned === provider ? { strategy: command.strategy } : {}),
@@ -4018,6 +4170,13 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
+    // The removal is already committed; a broken placement file must not skip the cleanup below.
+    await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
+      log.warn('failed to clear removed subscription account names', {
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     for (const id of managed) {
       assertOwner(state);
       state.cache.delete(keyOf(provider, id));
@@ -4026,6 +4185,7 @@ export async function runSubscriptionAccountCommand(
       await writeStoredAccountUsage(provider, id, null);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, id));
+      state.authCoolingUntil.delete(keyOf(provider, id));
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
@@ -4237,6 +4397,7 @@ export async function runSubscriptionAccountCommand(
       await clearSubscriptionAccountCooling(provider, accountId);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, accountId));
+      state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
       // A separate provider is named after its account once the official CLI confirms who it is.
       if (createdProviderId && verified.auth.identity?.trim()) {
@@ -4452,6 +4613,7 @@ async function changeAccountPlacement(
     await writeStoredAccountUsage(kind, id, null);
     assertOwner(state);
     state.quotaCooling.delete(keyOf(kind, id));
+    state.authCoolingUntil.delete(keyOf(kind, id));
     state.overloadProbation.delete(keyOf(kind, id));
     await clearSubscriptionAccountCooling(kind, id);
   }

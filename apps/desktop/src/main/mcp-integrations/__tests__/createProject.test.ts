@@ -400,7 +400,7 @@ describe('createProject', () => {
       process.platform,
       expect.any(Object),
     );
-    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner);
+    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner, expect.any(Function));
     expect(h.send).toHaveBeenCalledWith(
       'local-db:recent-workdirs:changed',
       { path: workingDir },
@@ -628,7 +628,7 @@ describe('createProject', () => {
         workingDir,
         removed: true,
       });
-      expect(h.visibility).toHaveBeenLastCalledWith(workingDir, true, h.owner);
+      expect(h.visibility).toHaveBeenLastCalledWith(workingDir, true, h.owner, expect.any(Function));
     }
     expect(h.rename).not.toHaveBeenCalled();
     expect(h.upsert).not.toHaveBeenCalled();
@@ -636,7 +636,7 @@ describe('createProject', () => {
       ok: true,
       workingDir,
     });
-    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner);
+    expect(h.restore).toHaveBeenCalledWith(workingDir, h.owner, expect.any(Function));
   });
   it('rejects metadata edits for unregistered projects', async () => {
     h.registered = [];

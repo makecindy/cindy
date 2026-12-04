@@ -424,9 +424,15 @@ export default {
       await showIcons();
       assert.equal(await header.getAttribute('aria-expanded'), 'false');
       await ui.capture('collapsed-icons');
+      await openDisplayMenu();
+      assert.equal(await avatarsOption.count(), 0);
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
+      await showIcons();
       await ui.capture('expanded-icons');
-      // Leave the published final capture on the new option and its avatar strip.
+      // Leave the published final capture on the list-mode collapsed-avatars option and strip.
+      await openDisplayMenu();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
       await openDisplayMenu();
       await avatarsOption.click();

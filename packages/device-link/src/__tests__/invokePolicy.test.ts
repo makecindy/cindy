@@ -123,6 +123,11 @@ describe('remote invoke policy boundaries', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:schedule:list', [], 'mobile')).toBe(40_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'mobile')).toBe(5_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'desktop')).toBe(59_000);
+    // The media retirement ACK must fit in the viewer's config window.
+    for (const platform of ['desktop', 'mobile'] as const) {
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice', retire: true }], platform)).toBe(8_000);
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
+    }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
@@ -163,8 +168,20 @@ describe('remote invoke policy boundaries', () => {
   // - tier：unit（纯函数表驱动，<5ms）。
   it('normalizes equivalent session listing args while isolating distinct filters and wire flags', () => {
     expect(isControllerCoalescibleListingChannel('local-db:sessions:list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:get-capabilities')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:schedule:list-sidebar-index-runs')).toBe(true);
-    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('local-db:sessions:get')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('maker:send')).toBe(false);
+
+    const claudeCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['claude-code']);
+    const codexCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['codex']);
+    expect(claudeCap).toEqual({ key: 'maker:get-capabilities\u0000["claude-code"]', fresh: false });
+    expect(codexCap?.key).not.toBe(claudeCap?.key);
+    const baseProviders = normalizeRemoteListingArgsKey('maker:provider:list', []);
+    const capProviders = normalizeRemoteListingArgsKey('maker:provider:list', [{ capabilities: ['provider-logo-kinds-v2'] }]);
+    expect(baseProviders).toEqual({ key: 'maker:provider:list\u0000[]', fresh: false });
+    expect(capProviders?.key).not.toBe(baseProviders?.key);
 
     const base = normalizeRemoteListingArgsKey('local-db:sessions:list', []);
     expect(base).toEqual({ key: 'local-db:sessions:list\u0000[20,"all",false]', fresh: false });

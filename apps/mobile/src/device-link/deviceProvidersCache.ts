@@ -7,6 +7,8 @@
  * 语义对齐桌面 `useDeviceProviders`:按 deviceId 隔离 + inflight 去重 + 代际驱逐
  * (evict 时自增代际,作废在途 fetch 的回写,防设备切换 / 重连后串旧供应商)。
  */
+import { getColdStartValue, metadataDiskDeadline, putColdStartValue } from '../session/mobileColdStartCache';
+import { displayProviderPayload } from '../session/coldStartProjection';
 import { actualSourceIdForModel, nativeDefaultSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { MetadataSnapshotExpiry, isProviderAccessDeniedError, type ProviderMetadataContinuity, type ProviderPickerModel } from '@cindy/device-link';
@@ -184,6 +186,7 @@ function notifyDeviceProvidersError(deviceId: string, error: unknown): void {
   // that device's snapshot; an empty success notification would incorrectly mark it ready.
   if (isDeviceProvidersUnsupportedError(error) || isProviderAccessDeniedError(error)
     || isPreconditionFailedRemoteError(error) || isDeviceProvidersVisibilityNotReadyError(error)) {
+    putColdStartValue('providers', deviceId, null);
     cache.delete(deviceId);
     displayCache.delete(deviceId);
     if (!isDeviceProvidersVisibilityNotReadyError(error)) expiry.forget(deviceId);
@@ -210,6 +213,10 @@ function notifyDeviceProviders(deviceId: string, payload: DeviceProvidersPayload
   for (const listener of listeners.get(deviceId) ?? []) listener(payload);
 }
 
+export function hasDeviceProvidersConsumers(deviceId: string): boolean {
+  return listeners.has(deviceId);
+}
+
 /** 订阅某设备缓存的新快照；provider revision push 刷新后通知已挂载 hook。 */
 export function subscribeDeviceProviders(
   deviceId: string,
@@ -230,7 +237,12 @@ export function getCachedDeviceProviders(
   options?: { allowRetainedDisplay?: boolean },
 ): DeviceProvidersPayload | undefined {
   if (!expiry.valid(deviceId)) return undefined;
-  return cache.get(deviceId) ?? (options?.allowRetainedDisplay ? displayCache.get(deviceId) : undefined);
+  const live = cache.get(deviceId);
+  if (live || !options?.allowRetainedDisplay) return live;
+  const retained = displayCache.get(deviceId);
+  if (retained) return retained;
+  const saved = getColdStartValue('providers', deviceId);
+  return saved ? displayProviderPayload(saved) : undefined;
 }
 
 /**
@@ -274,6 +286,7 @@ export async function fetchDeviceProviders(
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        putColdStartValue('providers', deviceId, payload, metadataDiskDeadline(payload, requestedAt));
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         inflight.delete(deviceId);
@@ -382,6 +395,7 @@ export async function fetchDeviceProvidersFresh(
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        putColdStartValue('providers', deviceId, payload, metadataDiskDeadline(payload, requestedAt));
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         notifyDeviceProviders(deviceId, payload);
@@ -413,6 +427,7 @@ export function markDeviceProvidersStale(deviceId: string): void {
 
 /** device-link:被控设备切换 / 下线时驱逐其供应商缓存(只清该设备 + 代际自增作废在途)。 */
 export function evictDeviceProviders(deviceId: string): void {
+  putColdStartValue('providers', deviceId, null);
   cache.delete(deviceId);
   displayCache.delete(deviceId);
   expiry.forget(deviceId);

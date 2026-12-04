@@ -15,7 +15,7 @@ import { AtSign, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } fro
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
 import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { groupAssistantComputerOptions, chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMentionDisplayName } from './botGroupMentions';
 import { useAuth } from '@/auth/AuthContext';
@@ -34,7 +34,7 @@ import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMenu } from './BotGroupMenu';
 import { botGroupActionErrorText } from './botGroupCopy';
 import { BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
-import { useRemoteDeviceIdentity } from './remoteSessionStore';
+import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 import { CompanionSheet } from './CompanionSheet';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
 import { GroupMaskAvatar } from './GroupMaskControls';
@@ -82,8 +82,7 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const { user, accountGeneration } = useAuth();
   const chat = useChatClient();
   const navigation = useTeammateNavigation();
-  const directory = useRemoteDeviceIdentity();
-  const computers = useMemo(() => groupAssistantComputerOptions(group.assistantComputers, directory, t('devices.cloudCompanion.unknownDevice')), [group.assistantComputers, directory, t]);
+  const { computers, menuOptionsFor: computerMenuOptionsFor, formatTriggerLabel: formatComputerLabel } = useAssistantComputerOptions(group);
   const direct = !!management;
   const membership = chatGroupMembership(group);
   const me = membership.self;
@@ -307,10 +306,13 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
               onPress={() => { setNickname(me.nickname ?? ''); setPage({ kind: 'profile' }); }} testID="botGroup.settings.profile" /> : null}
             {computers ? <BotGroupMenu testID="botGroup.settings.assistantComputer" title={k('assistantComputer')} accessibilityLabel={k('assistantComputer')}
               disabled={!online || archived || busy || (direct && !management?.ready) || !computers.length}
-              sections={[{ id: 'computer', options: computers.map(device => ({ id: device.id, title: device.name, selected: device.id === group.assistantDeviceId })) }]}
+              sections={[{ id: 'computer', options: computerMenuOptionsFor(group.assistantDeviceId) }]}
               onSelect={deviceId => { if (deviceId !== group.assistantDeviceId) void settings('assistantDevice', { deviceId }); }}>
-              {open => <ActionInfoRow label={k('assistantComputer')} accessibilityLabel={k('assistantComputer')}
-                value={computers.find(device => device.id === group.assistantDeviceId)?.name ?? k('chooseComputer')} onPress={open} />}
+              {open => {
+                const selectedComputer = computers.find(device => device.id === group.assistantDeviceId);
+                return <ActionInfoRow label={k('assistantComputer')} accessibilityLabel={k('assistantComputer')}
+                  value={selectedComputer ? formatComputerLabel(selectedComputer) : k('chooseComputer')} onPress={open} />;
+              }}
             </BotGroupMenu> : null}
             {onMentionHistory ? <ActionInfoRow testID="botGroup.settings.mentions" lead={<RowIcon><AtSign size={iconSize.md} color={colors.textSecondary} /></RowIcon>}
               label={t('groupChat.mask.catchup.title')} accessibilityLabel={t('groupChat.mask.catchup.title')} onPress={onMentionHistory} /> : null}
@@ -392,7 +394,8 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(group.members, botGroupMentionDisplayName), [group.members]);
+  const orderedMembers = useMemo(() => sortBotGroupMembers(group.members), [group.members]);
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(orderedMembers, botGroupMentionDisplayName), [orderedMembers]);
   const shown = useMemo(() => searchMembers(query), [searchMembers, query]);
   return <>
     <TextInput value={query} onChangeText={setQuery} accessibilityLabel={k('searchMembers')} placeholder={k('searchMembers')}
