@@ -104,6 +104,7 @@ export async function runHomeDeviceSyncBatch<T, R>(
   items: readonly T[],
   run: (item: T, index: number) => Promise<R>,
   maxConcurrent: number = HOME_DEVICE_SYNC_CONCURRENCY,
+  { stopOnError = false }: { stopOnError?: boolean } = {},
 ): Promise<R[]> {
   if (items.length === 0) return [];
   const normalizedMaxConcurrent = normalizeConcurrency(maxConcurrent);
@@ -114,12 +115,16 @@ export async function runHomeDeviceSyncBatch<T, R>(
   let failed = false;
 
   await Promise.all(Array.from({ length: concurrency }, async () => {
-    while (nextIndex < items.length) {
+    while (nextIndex < items.length && (!stopOnError || !failed)) {
       const index = nextIndex;
       nextIndex += 1;
       try {
         results[index] = await run(items[index], index);
       } catch (error) {
+        if (stopOnError) {
+          failed = true;
+          throw error;
+        }
         // An unexpected caller error must not strand devices still queued behind this
         // worker. Drain the batch, then preserve the original rejection semantics.
         if (!failed) firstError = error;

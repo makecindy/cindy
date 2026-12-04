@@ -100,6 +100,7 @@ export async function readTeammateTasks(input: {
         }
       },
       BOT_DELEGATIONS_CONCURRENCY,
+      { stopOnError: true },
     );
     if (!current()) return [];
     for (const result of delegationResults) {
