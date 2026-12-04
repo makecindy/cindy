@@ -951,6 +951,11 @@ interface PeerTransportState {
   acceptsReadDeadline?: boolean;
   /** 显式关闭后收到的 allowlisted legacy invoke；只放行与 requestId 配对的一次回程。 */
   unlinkedLegacyResponseIds: Set<string>;
+  /**
+   * 瞬态像素回复在可靠队列刚满（队首尚未重试、无法走拥塞旁路）时降级产生的有界无像素回包队列
+   * （仅存无像素 `fallbackPayload`，按 peer 有界，收到 ACK 腾出槽位后立即补发）。
+   */
+  deferredEphemeralFallbacks?: Map<string, InvokeResultPayload>;
   pending: Map<number, PendingReliableMessage>;
   pendingBytes: number;
   retryTimer: ReturnType<typeof setInterval> | null;
@@ -2564,6 +2569,8 @@ export class DeviceLinkClient {
     )).catch(logAdmissionError);
   }
 
+  private static readonly MAX_DEFERRED_EPHEMERAL_FALLBACKS_PER_PEER = 8;
+
   private hasSynchronousRelaySocket(): boolean {
     return this.status === 'online' && this.ws !== null && this.ws.asyncQueuedSend !== true;
   }
@@ -2573,6 +2580,65 @@ export class DeviceLinkClient {
     const direct = dst && peer ? this.directChannelForSend(dst, peer, true) : null;
     if (direct) return true;
     return this.hasSynchronousRelaySocket();
+  }
+
+  private queueDeferredEphemeralFallback(
+    peer: PeerTransportState,
+    requestId: string,
+    fallbackPayload: InvokeResultPayload,
+  ): void {
+    let queue = peer.deferredEphemeralFallbacks;
+    if (!queue) {
+      queue = new Map();
+      peer.deferredEphemeralFallbacks = queue;
+    }
+    queue.delete(requestId);
+    while (queue.size >= DeviceLinkClient.MAX_DEFERRED_EPHEMERAL_FALLBACKS_PER_PEER) {
+      const oldest = queue.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      queue.delete(oldest);
+    }
+    queue.set(requestId, fallbackPayload);
+  }
+
+  private sendOrDeferEphemeralFallback(
+    dst: string,
+    requestId: string,
+    fallbackPayload: InvokeResultPayload,
+  ): void {
+    try {
+      this.sendInvokeResult(dst, requestId, fallbackPayload);
+    } catch (err) {
+      if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
+        const peer = this.peerTransport.get(dst);
+        if (peer?.reliable && !peer.explicitlyClosed) {
+          this.queueDeferredEphemeralFallback(peer, requestId, fallbackPayload);
+          return;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private flushDeferredEphemeralFallbacks(dst: string, peer: PeerTransportState): void {
+    const queue = peer.deferredEphemeralFallbacks;
+    if (!queue || queue.size === 0) return;
+    if (!peer.reliable || peer.explicitlyClosed || !this.isPeerSendReady(peer)) return;
+    while (queue.size > 0 && peer.pending.size < MAX_TRANSPORT_PENDING_MESSAGES) {
+      const first = queue.entries().next().value as [string, InvokeResultPayload] | undefined;
+      if (!first) break;
+      const [requestId, fallbackPayload] = first;
+      queue.delete(requestId);
+      try {
+        this.sendInvokeResult(dst, requestId, fallbackPayload);
+      } catch (err) {
+        if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
+          this.queueDeferredEphemeralFallback(peer, requestId, fallbackPayload);
+          break;
+        }
+        this.log.debug(`deferred ephemeral fallback send failed dst=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`, err);
+      }
+    }
   }
 
   /** 被控端:回 invoke-result(对应入站 invoke 的 id) */
@@ -2591,7 +2657,7 @@ export class DeviceLinkClient {
     }
     const sendFallbackOrDrop = (): void => {
       if (options?.fallbackPayload) {
-        this.sendInvokeResult(dst, requestId, options.fallbackPayload);
+        this.sendOrDeferEphemeralFallback(dst, requestId, options.fallbackPayload);
         return;
       }
       this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
@@ -5073,7 +5139,7 @@ export class DeviceLinkClient {
     // Ephemeral pixel replies must never be retained in peer.pending for delayed initial send.
     if (resultOptions?.ephemeral && !willSendNow) {
       if (resultOptions.fallbackPayload && env.dst && env.id) {
-        this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+        this.sendOrDeferEphemeralFallback(env.dst, env.id, resultOptions.fallbackPayload);
       }
       return false;
     }
@@ -5115,9 +5181,9 @@ export class DeviceLinkClient {
         const sendFallback = (): void => {
           if (resultOptions?.fallbackPayload && env.dst && env.id) {
             try {
-              this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+              this.sendOrDeferEphemeralFallback(env.dst, env.id, resultOptions.fallbackPayload);
             } catch {
-              // Keep silent when the stalled backlog cannot admit the fallback frame either.
+              // Keep silent when the fallback frame cannot be admitted or deferred.
             }
           }
         };
@@ -5179,7 +5245,7 @@ export class DeviceLinkClient {
           peer.pendingBytes -= pending.bytes;
           if (peer.nextSeq === seq + 1) peer.nextSeq = seq;
           if (resultOptions?.fallbackPayload && env.dst && env.id) {
-            this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+            this.sendOrDeferEphemeralFallback(env.dst, env.id, resultOptions.fallbackPayload);
           }
           return false;
         }
@@ -6829,6 +6895,7 @@ export class DeviceLinkClient {
       // in-flight large responses every time a partial ACK arrives.
       this.retryPending(src, { ignoreInterval: false, onlyUnsent: true });
     }
+    this.flushDeferredEphemeralFallbacks(src, peer);
     if (peer.recoveryTrace?.replayThroughSeq !== null
       && peer.recoveryTrace?.replayThroughSeq !== undefined
       && ackSeq >= peer.recoveryTrace.replayThroughSeq) {
@@ -7799,6 +7866,7 @@ export class DeviceLinkClient {
       }
       peer.pending.clear();
       peer.pendingBytes = 0;
+      peer.deferredEphemeralFallbacks?.clear();
     }
     const err = new DeviceLinkError('NOT_CONNECTED', message);
     for (const [id, pending] of this.pending) {

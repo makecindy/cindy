@@ -16955,4 +16955,139 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步中继」下、
+  //   可靠队列刚满且队首尚未重试（`attempts === 1`，无法走拥塞旁路）时，断言瞬态像素零写出、零保留，
+  //   并在收到 ACK 腾出槽位后最终交付无像素 `unavailable`（控制端不超时）。
+  // - Bug／规则依据：PR #15383 复审指出，队首 `attempts === 1` 时 `trySendResultPastStalledWindow` 拒绝旁路，
+  //   无像素 `unavailable` 遇 `BACKPRESSURE` 被吞会导致回复永久丢失、控制端超时。
+  // - 现有覆盖缺口：此前满队列用例仅覆盖队首已重试（`attempts >= 2`）场景，未覆盖刚满未重试 + ACK 补发。
+  // - 最小失败输入：占满 `MAX_TRANSPORT_PENDING_MESSAGES`（不重试，队首 `attempts === 1`）+ 发送合成 JPEG 瞬态缩略图 + 收到 `ackSeq = 1`。
+  // - tier：unit（fake WebSocket + 内存同步直连通道 + fake timers）。
+  it('delivers pixel-free unavailable once an ACK frees capacity when the reliable queue is freshly full (head attempts === 1)', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 6,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-fresh-full', 1, 'ctrl-fresh');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const directSent: string[] = [];
+      const syncDirect: DeviceLinkDirectChannel = {
+        send: (text) => { directSent.push(text); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-fresh', syncDirect);
+
+      // Fill the reliable queue without any retry so head.sent === true and head.attempts === 1.
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('ctrl-fresh', `fill-${i}`, { ok: true, result: i });
+      }
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          streamId: string;
+          pending: Map<number, { sent: boolean; attempts: number; envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, InvokeResultPayload>;
+        }>;
+      }).peerTransport.get('ctrl-fresh')!;
+      const head = peerState.pending.values().next().value!;
+      expect(head.sent).toBe(true);
+      expect(head.attempts).toBe(1);
+      expect(h.client.getPeerLinkSnapshots().find((s) => s.deviceId === 'ctrl-fresh')?.path).toBe('direct');
+      ws.sent.length = 0;
+      directSent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_FRESH_FULL_QUEUE_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-fresh',
+        'req-fresh-full-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixels in async relay, direct channel, peer.pending, or deferred fallback map.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      expect(
+        Array.from(peerState.deferredEphemeralFallbacks?.values() ?? []).some((p) => JSON.stringify(p).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      expect(peerState.deferredEphemeralFallbacks?.get('req-fresh-full-thumb')).toEqual(fallbackPayload);
+
+      // Controller ACKs seq 1 -> frees one pending slot -> bounded pixel-free fallback moves into peer.pending.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-fresh',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: peerState.streamId, ackSeq: 1 },
+        },
+      });
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Controller ACKs the remaining earlier in-flight replies -> receive window advances -> pixel-free fallback leaves wire.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-fresh',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: peerState.streamId, ackSeq: MAX_TRANSPORT_PENDING_MESSAGES },
+        },
+      });
+
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+
+      const emittedReplies = [
+        ...ws.sent.map((env) => JSON.stringify(env)),
+        ...directSent,
+      ]
+        .map((raw) => JSON.parse(raw) as Envelope)
+        .filter((env) => env.kind === 'invoke-result' && env.id === 'req-fresh-full-thumb')
+        .map((env) => {
+          const wrapped = parseTransportPayload(env.payload);
+          return wrapped ? JSON.parse(wrapped.data) : env.payload;
+        });
+      expect(emittedReplies).toContainEqual(fallbackPayload);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });
