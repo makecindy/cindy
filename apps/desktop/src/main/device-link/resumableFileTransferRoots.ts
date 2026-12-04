@@ -12,10 +12,10 @@
  */
 
 import type { ProjectDirectory } from '@cindy/maker-shared/project-alias-sync';
-import { and, isNull, ne } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import { normalizeProjectKey } from '../../shared/projectKeys.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
+import { orcaWorkers, sessions } from '../localDb/schema.js';
 import { readProjectDirectories } from '../projectDirectoryStore.js';
 import { checkRemoteWorkingDir } from './remote-workdir-guard.js';
 import {
@@ -24,19 +24,57 @@ import {
   type TransferWorkdirAccessMode,
 } from './resumableFileTransferCore.js';
 
-export interface LocalTransferSessionRow {
+export interface SessionExecutionRow {
+  status?: string | null;
+  remoteHostId?: string | null;
+  agentDeviceId?: string | null;
+  executionDeviceId?: string | null;
+}
+
+export interface LocalTransferSessionRow extends SessionExecutionRow {
   workingDir?: string | null;
   projectDir?: string | null;
-  remoteHostId?: string | null;
-  status?: string | null;
   extraDirs?: string | null;
   writableDirs?: string | null;
+}
+
+/**
+ * Single authoritative execution-locality predicate shared by inbound root collection and
+ * MCP initiator authorization: returns true ONLY when the session is non-deleted and runs
+ * on THIS device (no SSH `remoteHostId`, and no other-device `agentDeviceId` / `executionDeviceId`).
+ * Fails closed when a remote device id is present and `selfDeviceId` is unknown.
+ */
+export function isSessionExecutedLocally(
+  row: SessionExecutionRow | null | undefined,
+  selfDeviceId?: string | null,
+): boolean {
+  if (!row || row.status === 'deleted') return false;
+  if (typeof row.remoteHostId === 'string' && row.remoteHostId.trim() !== '') {
+    return false;
+  }
+  const normalizedSelf =
+    typeof selfDeviceId === 'string' && selfDeviceId.trim() ? selfDeviceId.trim() : null;
+  const agentDeviceId =
+    typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
+      ? row.agentDeviceId.trim()
+      : null;
+  if (agentDeviceId && (!normalizedSelf || agentDeviceId !== normalizedSelf)) {
+    return false;
+  }
+  const executionDeviceId =
+    typeof row.executionDeviceId === 'string' && row.executionDeviceId.trim()
+      ? row.executionDeviceId.trim()
+      : null;
+  if (executionDeviceId && (!normalizedSelf || executionDeviceId !== normalizedSelf)) {
+    return false;
+  }
+  return true;
 }
 
 export interface CollectAuthorizedLocalTransferRootsInput {
   sessionRows: readonly LocalTransferSessionRow[];
   projectDirectories: Record<string, readonly ProjectDirectory[]>;
-  /** Current execution device id; required to accept `device:<selfDeviceId>:<dir>` project keys. */
+  /** Current execution device id; required to accept `device:<selfDeviceId>:<dir>` project keys and matching device sessions. */
   selfDeviceId?: string | null;
 }
 
@@ -78,8 +116,7 @@ export function collectAuthorizedLocalTransferRoots(
       : null;
 
   for (const row of input.sessionRows) {
-    if (row.remoteHostId != null && String(row.remoteHostId).trim() !== '') continue;
-    if (row.status === 'deleted') continue;
+    if (!isSessionExecutedLocally(row, selfDeviceId)) continue;
     addRootAccess(roots, row.workingDir, 'write');
     addRootAccess(roots, row.projectDir, 'write');
     for (const dir of parseJsonStringArray(row.writableDirs)) {
@@ -143,11 +180,14 @@ export async function listAuthorizedLocalTransferRoots(
         workingDir: sessions.workingDir,
         projectDir: sessions.projectDir,
         remoteHostId: sessions.remoteHostId,
+        agentDeviceId: sessions.agentDeviceId,
+        executionDeviceId: orcaWorkers.executionDeviceId,
         status: sessions.status,
         extraDirs: sessions.extraDirs,
         writableDirs: sessions.writableDirs,
       })
       .from(sessions)
+      .leftJoin(orcaWorkers, eq(orcaWorkers.sessionId, sessions.id))
       .where(and(isNull(sessions.remoteHostId), ne(sessions.status, 'deleted')));
   } catch {
     // Fail closed when local DB is not initialized for the current owner.

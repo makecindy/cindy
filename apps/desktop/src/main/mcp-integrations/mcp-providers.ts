@@ -1860,11 +1860,33 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       fileTransfer: {
         execute: async (context, params) => {
-          const { createMcpFileTransferExecutor } = await import('../device-link/mcpFileTransferExecutor.js');
+          const [{ createMcpFileTransferExecutor }, { getSelfDeviceId }, { orcaWorkers }] =
+            await Promise.all([
+              import('../device-link/mcpFileTransferExecutor.js'),
+              import('../device-link/index.js'),
+              import('../localDb/schema.js'),
+            ]);
           const run = createMcpFileTransferExecutor({
             isSessionSharedTaskActive,
             isAppSessionBoundaryPending,
-            getSessionSnapshot: (sessionId) => getSessionRowSnapshot(sessionId),
+            getSelfDeviceId,
+            getSessionSnapshot: async (sessionId) => {
+              const row = await getSessionRowSnapshot(sessionId);
+              if (!row) return null;
+              let executionDeviceId: string | null = null;
+              try {
+                const db = getDbClient().drizzle;
+                const [workerRow] = await db
+                  .select({ executionDeviceId: orcaWorkers.executionDeviceId })
+                  .from(orcaWorkers)
+                  .where(eq(orcaWorkers.sessionId, sessionId))
+                  .limit(1);
+                executionDeviceId = workerRow?.executionDeviceId ?? null;
+              } catch {
+                executionDeviceId = null;
+              }
+              return { ...row, executionDeviceId };
+            },
             getTransferManager: async () =>
               (await import('../device-link/resumableFileTransfer.desktop.js'))
                 .desktopResumableFileTransferManager,

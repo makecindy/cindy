@@ -8,6 +8,10 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+} from '@/auth/authOwnerGeneration';
+import {
   RESUMABLE_FILE_TRANSFER_CHANNEL,
   RESUMABLE_FILE_CHUNK_BYTES,
   RESUMABLE_FILE_MAX_BYTES,
@@ -218,12 +222,13 @@ export interface MobileResumableFileTransferDeps {
   /**
    * Matches `DeviceLinkContext.invoke`: resolves to the unwrapped business payload
    * and throws an Error on transport or remote handler failure.
+   * `opts.preSend` runs synchronously right before packet transmission on the wire.
    */
   invokePeer(
     peerDeviceId: string,
     channel: string,
     args: unknown[],
-    opts?: { background?: boolean; noResultCache?: boolean },
+    opts?: { background?: boolean; noResultCache?: boolean; preSend?: () => void },
   ): Promise<unknown>;
   /**
    * Optional viewer/device/account scope key (for example `${userId}:${deviceId}:${viewerEpoch}`).
@@ -233,11 +238,15 @@ export interface MobileResumableFileTransferDeps {
    */
   getScopeKey?: () => string;
   /**
-   * Optional cleanup-authorization key identifying the current account & active connection
-   * (for example `${userId}` while online, or `null` when signed out / offline).
-   * Separated from `generation` / `getScopeKey` so a normal viewer exit (`reset()`) can still
-   * cancel already-registered remote `transferId`s on the original account's connection while
-   * an account switch or logout sends zero remote invokes on the new connection.
+   * Captures a live connection-identity guard at transfer start (for example `DeviceLinkContext`'s
+   * ref-backed `getConnectionEpoch(peer)` and `getUserCloseEpoch(peer)`). Remains live even
+   * after the screen unmounts so a late cancel can NEVER ride a replaced connection.
+   */
+  captureConnectionGuard?: (peerDeviceId: string) => () => boolean;
+  /**
+   * Optional cleanup-authorization key override (for unit tests without auth owner setup).
+   * In production, module-level `getMobileAuthOwner()` / `isMobileAuthOwnerCurrent()` +
+   * `captureConnectionGuard` enforce account and connection binding even after unmount.
    */
   getCleanupAuthKey?: () => string | null;
   storage?: MobileFileStoragePort;
@@ -249,6 +258,8 @@ interface TransferEpoch {
   generation: number;
   scopeKey: string | undefined;
   cleanupAuthKey: string | null | undefined;
+  isAuthOwnerCurrent: () => boolean;
+  isConnectionCurrent: () => boolean;
 }
 
 interface InternalMobileTransfer {
@@ -273,14 +284,23 @@ export function createMobileResumableFileTransferManager(
   let generation = 0;
   let lastResetAllowsRemoteCancel = true;
 
-  const captureEpoch = (): TransferEpoch => ({
-    generation,
-    scopeKey: deps.getScopeKey?.(),
-    cleanupAuthKey: deps.getCleanupAuthKey?.(),
-  });
+  const captureEpoch = (peerDeviceId: string): TransferEpoch => {
+    const authOwner = getMobileAuthOwner();
+    const isConnectionCurrent = deps.captureConnectionGuard?.(peerDeviceId) ?? (() => true);
+    return {
+      generation,
+      scopeKey: deps.getScopeKey?.(),
+      cleanupAuthKey: deps.getCleanupAuthKey?.(),
+      isAuthOwnerCurrent: () =>
+        !getMobileAuthOwner().switching && isMobileAuthOwnerCurrent(authOwner),
+      isConnectionCurrent,
+    };
+  };
 
   const isEpochCurrent = (epoch: TransferEpoch): boolean => {
     if (epoch.generation !== generation) return false;
+    if (!epoch.isAuthOwnerCurrent()) return false;
+    if (!epoch.isConnectionCurrent()) return false;
     if (deps.getScopeKey && deps.getScopeKey() !== epoch.scopeKey) return false;
     return true;
   };
@@ -296,6 +316,10 @@ export function createMobileResumableFileTransferManager(
     allowRemoteCancel: boolean,
   ): boolean => {
     if (!allowRemoteCancel) return false;
+    // Authoritative module-level account generation + live connection guard remain accurate
+    // even after the viewer screen has unmounted and its React refs stopped updating.
+    if (!epoch.isAuthOwnerCurrent()) return false;
+    if (!epoch.isConnectionCurrent()) return false;
     if (deps.getCleanupAuthKey) {
       const currentAuth = deps.getCleanupAuthKey();
       return (
@@ -303,9 +327,6 @@ export function createMobileResumableFileTransferManager(
         currentAuth.length > 0 &&
         currentAuth === epoch.cleanupAuthKey
       );
-    }
-    if (deps.getScopeKey) {
-      return deps.getScopeKey() === epoch.scopeKey;
     }
     return true;
   };
@@ -321,9 +342,19 @@ export function createMobileResumableFileTransferManager(
       return;
     }
     await deps
-      .invokePeer(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [
-        { action: 'cancel', transferId } satisfies ResumableFileTransferRequest,
-      ])
+      .invokePeer(
+        peerDeviceId,
+        RESUMABLE_FILE_TRANSFER_CHANNEL,
+        [{ action: 'cancel', transferId } satisfies ResumableFileTransferRequest],
+        {
+          // Re-verify account generation and live connection right before packet dispatch.
+          preSend: () => {
+            if (!canSendRemoteCancel(epoch, allowRemoteCancel)) {
+              throw new Error('FILE_TRANSFER_CANCELLED');
+            }
+          },
+        },
+      )
       .catch(() => {});
   };
 
@@ -376,11 +407,14 @@ export function createMobileResumableFileTransferManager(
       assertEpochCurrent(epoch);
       assertSameAccountPeer(peerDeviceId);
       const isChunk = req.action === 'chunk';
+      const preSend = () => {
+        assertEpochCurrent(epoch);
+      };
       const result = (await deps.invokePeer(
         peerDeviceId,
         RESUMABLE_FILE_TRANSFER_CHANNEL,
         [req],
-        isChunk ? { background: true, noResultCache: true } : undefined,
+        isChunk ? { background: true, noResultCache: true, preSend } : { preSend },
       )) as T;
       if (req.action === 'init') {
         const returnedId = (result as { transferId?: unknown } | null)?.transferId;
@@ -422,7 +456,7 @@ export function createMobileResumableFileTransferManager(
     conflictPolicy?: FileConflictPolicy;
     chunkSize?: number;
   }): Promise<MobileFileTransferRecord> {
-    const epoch = captureEpoch();
+    const epoch = captureEpoch(params.peerDeviceId);
     assertEpochCurrent(epoch);
     assertSameAccountPeer(params.peerDeviceId);
     const safeName = sanitizeTransferFileName(params.fileName);
@@ -560,7 +594,7 @@ export function createMobileResumableFileTransferManager(
     conflictPolicy?: FileConflictPolicy;
     chunkSize?: number;
   }): Promise<MobileFileTransferRecord> {
-    const epoch = captureEpoch();
+    const epoch = captureEpoch(params.peerDeviceId);
     assertEpochCurrent(epoch);
     assertSameAccountPeer(params.peerDeviceId);
     const id = nextId();

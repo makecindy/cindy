@@ -24,6 +24,7 @@ import {
   resolveSafeSourceFile,
   type ManagedTransferRecord,
 } from './resumableFileTransferCore.js';
+import { isSessionExecutedLocally } from './resumableFileTransferRoots.js';
 
 export interface McpFileTransferContext {
   sessionId?: string;
@@ -46,6 +47,8 @@ export interface TrustedTransferSessionSnapshot {
   status?: string | null;
   workingDir?: string | null;
   remoteHostId?: string | null;
+  agentDeviceId?: string | null;
+  executionDeviceId?: string | null;
 }
 
 export interface McpFileTransferManagerLike {
@@ -71,6 +74,7 @@ export interface McpFileTransferExecutorDeps {
   isSessionSharedTaskActive(sessionId: string): boolean;
   isAppSessionBoundaryPending(): boolean;
   getSessionSnapshot(sessionId: string): Promise<TrustedTransferSessionSnapshot | null>;
+  getSelfDeviceId?: () => string | null | undefined;
   getTransferManager(): Promise<McpFileTransferManagerLike>;
 }
 
@@ -114,14 +118,15 @@ async function resolveTrustedLocalTaskWorkdir(
     };
   }
 
-  if (typeof snapshot.remoteHostId === 'string' && snapshot.remoteHostId.trim() !== '') {
+  const selfDeviceId = deps.getSelfDeviceId?.() ?? null;
+  if (!isSessionExecutedLocally(snapshot, selfDeviceId)) {
     return {
       ok: false,
       errorCode: 'UNSUPPORTED_CAPABILITY',
       message:
         direction === 'send'
-          ? 'Cross-device file transfer from an SSH remote working directory is not supported yet'
-          : 'Cross-device file transfer into an SSH remote working directory is not supported yet; use target_kind="inbox" or run from a local task',
+          ? 'Cross-device file transfer from a remote-executed task working directory is not supported on this device'
+          : 'Cross-device file transfer into a remote-executed task working directory is not supported on this device; use target_kind="inbox" or run from a local task',
     };
   }
 

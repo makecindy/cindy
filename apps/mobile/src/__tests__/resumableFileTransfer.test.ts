@@ -10,6 +10,11 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  __testing as authOwnerTesting,
+  invalidateMobileAuthOwnerForSwitch,
+  setMobileAuthOwner,
+} from '../auth/authOwnerGeneration';
+import {
   RESUMABLE_FILE_TRANSFER_CHANNEL,
   providerShareGuestPeer,
   sharedTaskGuestPeer,
@@ -761,5 +766,187 @@ describe('Mobile resumableFileTransfer adapter', () => {
       expect(memSwitch.files.has(switchStagingKey!)).toBe(false);
     });
     expect(postSwitchCalls).toEqual([]);
+  });
+
+  it('blocks late cancel on a new connection when account switches AFTER viewer unmount and enforces preSend re-check', async () => {
+    const LATE_UPLOAD_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const LATE_DOWNLOAD_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const sourceBytes = new Uint8Array(16 * 1024);
+    sourceBytes.fill(9);
+    const expectedHash = bytesToHex(sha256(sourceBytes));
+
+    authOwnerTesting.reset();
+    try {
+      // 1) Exit viewer -> switch account AFTER unmount (screen refs stay frozen!) -> old init resolves late.
+      setMobileAuthOwner('acct-a', 'global');
+      let liveConnectionEpoch = 1;
+      const newConnRequests: Array<{ action: string; transferId?: string }> = [];
+      let switchedToNewConn = false;
+
+      let resolveUpInit!: (val: ResumableTransferSnapshot) => void;
+      let resolveDlInit!: (val: ResumableTransferSnapshot) => void;
+      let upInitStarted!: () => void;
+      let dlInitStarted!: () => void;
+      const upInitEntered = new Promise<void>((r) => {
+        upInitStarted = r;
+      });
+      const dlInitEntered = new Promise<void>((r) => {
+        dlInitStarted = r;
+      });
+
+      const mem = createMemoryStorage({ 'file:///mobile/late-init.bin': sourceBytes });
+      const manager = createMobileResumableFileTransferManager({
+        storage: mem.storage,
+        // Intentionally frozen screen-like ref that NEVER updates after unmount!
+        getCleanupAuthKey: () => 'acct-a',
+        captureConnectionGuard: () => {
+          const startEpoch = liveConnectionEpoch;
+          return () => liveConnectionEpoch === startEpoch;
+        },
+        invokePeer: async (_peer, _channel, args, opts) => {
+          opts?.preSend?.();
+          const req = args[0] as ResumableFileTransferRequest;
+          if (switchedToNewConn) {
+            newConnRequests.push({
+              action: req.action,
+              transferId: 'transferId' in req ? req.transferId : undefined,
+            });
+          }
+          if (req.action === 'init' && req.direction === 'upload') {
+            upInitStarted();
+            return await new Promise<ResumableTransferSnapshot>((resolve) => {
+              resolveUpInit = resolve;
+            });
+          }
+          if (req.action === 'init' && req.direction === 'download') {
+            dlInitStarted();
+            return await new Promise<ResumableTransferSnapshot>((resolve) => {
+              resolveDlInit = resolve;
+            });
+          }
+          return {};
+        },
+      });
+
+      const upPromise = manager.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/late-init.bin',
+        fileName: 'late-init.bin',
+      });
+      const dlPromise = manager.receiveFile({
+        peerDeviceId: 'desktop-mac-1',
+        source: { kind: 'clipboard', token: VALID_UUID },
+      });
+
+      await Promise.all([upInitEntered, dlInitEntered]);
+      const dlStagingKey = [...mem.files.keys()].find((k) => k.startsWith('mem://staging/'));
+      expect(dlStagingKey).toBeDefined();
+
+      // Step 1: User exits RemoteDesktopScreen normally while still on acct-a.
+      manager.reset({ allowRemoteCancel: true });
+
+      // Step 2: AFTER unmount, user switches account (acct-a -> switching -> acct-b) and connection reconnects.
+      // Notice getCleanupAuthKey above is still frozen at 'acct-a', just like an unmounted screen ref.
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('acct-b', 'global');
+      liveConnectionEpoch = 2;
+      switchedToNewConn = true;
+
+      // Step 3: Both old init RPCs resolve late with newly assigned remote transferIds.
+      resolveUpInit({
+        transferId: LATE_UPLOAD_ID,
+        direction: 'upload',
+        fileName: 'late-init.bin',
+        size: sourceBytes.length,
+        sha256: expectedHash,
+        chunkSize: 16 * 1024,
+        receivedBytes: 0,
+        state: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 100_000,
+      });
+      resolveDlInit({
+        transferId: LATE_DOWNLOAD_ID,
+        direction: 'download',
+        fileName: 'late-dl.bin',
+        size: sourceBytes.length,
+        sha256: expectedHash,
+        chunkSize: 16 * 1024,
+        receivedBytes: 0,
+        state: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 100_000,
+      });
+
+      await expect(upPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      await expect(dlPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Zero cancel (or any other) requests may leave on Account B's connection, and staging is cleaned up.
+      expect(newConnRequests).toEqual([]);
+      expect(mem.files.has(dlStagingKey!)).toBe(false);
+
+      // 2) preSend check inside invokePeer aborts cancel if account switches right before packet write.
+      setMobileAuthOwner('acct-c', 'global');
+      let wireSentAfterSwitch = false;
+      let initDone!: () => void;
+      const initReady = new Promise<void>((r) => {
+        initDone = r;
+      });
+      let releaseChunk!: () => void;
+      const chunkHold = new Promise<void>((r) => {
+        releaseChunk = r;
+      });
+      const mem2 = createMemoryStorage({ 'file:///mobile/presend.bin': sourceBytes });
+      const mgr2 = createMobileResumableFileTransferManager({
+        storage: mem2.storage,
+        invokePeer: async (_peer, _channel, args, opts) => {
+          const req = args[0] as ResumableFileTransferRequest;
+          if (req.action === 'cancel') {
+            // Account switches while cancel is queued inside DeviceLinkContext.invoke before wire write!
+            setMobileAuthOwner('acct-d', 'global');
+            opts?.preSend?.();
+            wireSentAfterSwitch = true;
+            return { transferId: req.transferId, state: 'cancelled' };
+          }
+          opts?.preSend?.();
+          if (req.action === 'init' && req.direction === 'upload') {
+            initDone();
+            return {
+              transferId: LATE_UPLOAD_ID,
+              direction: 'upload',
+              fileName: req.fileName,
+              size: req.size,
+              sha256: req.sha256,
+              chunkSize: 16 * 1024,
+              receivedBytes: 0,
+              state: 'active',
+              createdAt: 1,
+              updatedAt: 1,
+              expiresAt: 100_000,
+            } satisfies ResumableTransferSnapshot;
+          }
+          await chunkHold;
+          return { transferId: LATE_UPLOAD_ID, receivedBytes: sourceBytes.length, state: 'active' };
+        },
+      });
+
+      const p2 = mgr2.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/presend.bin',
+        fileName: 'presend.bin',
+      });
+      await initReady;
+      mgr2.reset({ allowRemoteCancel: true });
+      releaseChunk();
+      await expect(p2).rejects.toThrow();
+      await Promise.resolve();
+      expect(wireSentAfterSwitch).toBe(false);
+    } finally {
+      authOwnerTesting.reset();
+    }
   });
 });

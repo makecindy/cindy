@@ -311,8 +311,6 @@ export function RemoteDesktopSession({
   const fileTransferLinkRef = useRef(link);
   fileTransferLinkRef.current = link;
   const authUserId = auth.user?.id ?? "";
-  const authUserIdRef = useRef(authUserId);
-  authUserIdRef.current = authUserId;
   const fileTransferScopeKey = `${authUserId}:${deviceId}`;
   const fileTransferScopeKeyRef = useRef(fileTransferScopeKey);
   fileTransferScopeKeyRef.current = fileTransferScopeKey;
@@ -330,10 +328,26 @@ export function RemoteDesktopSession({
         viewerLifecycleRef.current.active
           ? `${fileTransferScopeKeyRef.current}:${viewerLifecycleRef.current.epoch}`
           : `unmounted:${viewerLifecycleRef.current.epoch}`,
-      getCleanupAuthKey: () =>
-        fileTransferLinkRef.current.status === "online" && authUserIdRef.current
-          ? authUserIdRef.current
-          : null,
+      captureConnectionGuard: (peer) => {
+        // DeviceLinkContext's getConnectionEpoch / getUserCloseEpoch read provider-owned refs
+        // directly, so this guard stays live even after RemoteDesktopScreen unmounts.
+        const linkAtStart = fileTransferLinkRef.current;
+        const startEpoch = linkAtStart.getConnectionEpoch?.(peer);
+        const startCloseEpoch = linkAtStart.getUserCloseEpoch?.(peer);
+        return () => {
+          const liveLink = fileTransferLinkRef.current;
+          if (startEpoch !== undefined && liveLink.getConnectionEpoch?.(peer) !== startEpoch) {
+            return false;
+          }
+          if (
+            startCloseEpoch !== undefined &&
+            liveLink.getUserCloseEpoch?.(peer) !== startCloseEpoch
+          ) {
+            return false;
+          }
+          return true;
+        };
+      },
     });
   }
   const prevFileTransferScopeRef = useRef({

@@ -1117,5 +1117,265 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
     expect(second.finalName).toBe('report (1).bin');
     expect((await fs.readFile(second.savedPath)).equals(payload)).toBe(true);
     expect((await fs.readdir(destDir)).sort()).toEqual(['report (1).bin', 'report.bin']);
+
+    // 4) Concurrent cross-volume commits racing on the same filename never overwrite each other.
+    const raceDir = path.join(tmpRoot, 'cross-vol-race');
+    await fs.mkdir(raceDir, { recursive: true });
+    const partA = path.join(stagingRoot, 'race-a.part');
+    const partB = path.join(stagingRoot, 'race-b.part');
+    const bufA = Buffer.alloc(64 * 1024, 0x11);
+    const bufB = Buffer.alloc(64 * 1024, 0x22);
+    await fs.writeFile(partA, bufA);
+    await fs.writeFile(partB, bufB);
+    const exdevFromParts = async (src: string, dst: string) => {
+      if (src === partA || src === partB) {
+        const err = new Error('EXDEV') as NodeJS.ErrnoException;
+        err.code = 'EXDEV';
+        throw err;
+      }
+      await fs.link(src, dst);
+    };
+    const [rA, rB] = await Promise.all([
+      atomicCommitStagedFile(partA, raceDir, 'shared.bin', 'rename', sha256(bufA), bufA.length, {
+        linkFile: exdevFromParts,
+      }),
+      atomicCommitStagedFile(partB, raceDir, 'shared.bin', 'rename', sha256(bufB), bufB.length, {
+        linkFile: exdevFromParts,
+      }),
+    ]);
+    expect([rA.finalName, rB.finalName].sort()).toEqual(['shared (1).bin', 'shared.bin']);
+    expect((await fs.readdir(raceDir)).sort()).toEqual(['shared (1).bin', 'shared.bin']);
+
+    // 5) Destination volume rejecting hardlinks (ENOTSUP/EPERM) MUST fail explicitly and NEVER
+    //    fall back to overwriting rename during concurrent same-name races under 'rename' or 'reject'.
+    const noLinkDir = path.join(tmpRoot, 'no-hardlink-dest');
+    await fs.mkdir(noLinkDir, { recursive: true });
+    const refuseAllLinks = async () => {
+      const err = new Error('ENOTSUP: operation not supported on destination volume') as NodeJS.ErrnoException;
+      err.code = 'ENOTSUP';
+      throw err;
+    };
+    // Simulate another writer winning the final name right during the cross-volume copy.
+    for (const policy of ['rename', 'reject'] as const) {
+      const targetPath = path.join(noLinkDir, `target-${policy}.bin`);
+      await expect(
+        atomicCommitStagedFile(partA, noLinkDir, `target-${policy}.bin`, policy, sha256(bufA), bufA.length, {
+          linkFile: refuseAllLinks,
+          onCrossVolumeWriteChunk: async () => {
+            // Concurrent writer lands the file before our publish step.
+            await fs.writeFile(targetPath, Buffer.from('existing-winner-bytes'));
+          },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_UNAVAILABLE');
+      // Existing winner MUST NOT be overwritten, and zero hidden temp files may remain.
+      expect((await fs.readFile(targetPath)).toString('utf8')).toBe('existing-winner-bytes');
+    }
+    const leftovers = (await fs.readdir(noLinkDir)).filter((n) => n.startsWith('.cindy-commit-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('rejects sessions executed on another device (agentDeviceId / executionDeviceId) on both inbound and initiator paths', async () => {
+    const sharedDir = path.join(tmpRoot, 'other-device-exec-same-name');
+    const remoteWorkerDir = path.join(tmpRoot, 'remote-orca-worker-same-name');
+    const selfExecDir = path.join(tmpRoot, 'self-device-exec-dir');
+    for (const dir of [sharedDir, remoteWorkerDir, selfExecDir]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(sharedDir, 'local.txt'), 'desktop-local-file');
+    await fs.writeFile(path.join(remoteWorkerDir, 'worker.txt'), 'desktop-worker-collision');
+    await fs.writeFile(path.join(selfExecDir, 'mine.txt'), 'self-device-file');
+
+    // --- Part A: Inbound root collection + Host validation ---
+    const roots = collectAuthorizedLocalTransferRoots({
+      selfDeviceId: 'dev-self-1',
+      sessionRows: [
+        // Task whose agent executes on another computer, sharing a path name with Desktop.
+        {
+          workingDir: sharedDir,
+          remoteHostId: null,
+          agentDeviceId: 'dev-other-2',
+          status: 'active',
+        },
+        // Local proxy row for an Orca worker executing on another computer.
+        {
+          workingDir: remoteWorkerDir,
+          remoteHostId: null,
+          agentDeviceId: null,
+          executionDeviceId: 'dev-other-2',
+          status: 'active',
+        },
+        // Task whose agentDeviceId explicitly matches THIS execution device.
+        {
+          workingDir: selfExecDir,
+          remoteHostId: null,
+          agentDeviceId: 'dev-self-1',
+          status: 'active',
+        },
+      ],
+      projectDirectories: {},
+    });
+
+    const host = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'cloud:acct-a:1',
+        stagingRoot,
+        receiveRoot,
+        current: () => true,
+      }),
+      validateWorkdir: (dir, mode) =>
+        validateAuthorizedTransferWorkdir(dir, mode, {
+          probeDirectory: async () => ({ allowed: true }),
+          listAuthorizedRoots: () => roots,
+        }),
+      checkFreeSpace: async () => true,
+    });
+
+    // Inbound upload & download to other-device session dirs MUST be denied.
+    for (const [dir, rel] of [
+      [sharedDir, 'local.txt'],
+      [remoteWorkerDir, 'worker.txt'],
+    ] as const) {
+      await expect(
+        host.handle('ctrl-owner', {
+          action: 'init',
+          direction: 'upload',
+          fileName: 'nope.txt',
+          size: 4,
+          sha256: sha256(Buffer.from('nope')),
+          target: { kind: 'workdir', workdir: dir },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+      await expect(
+        host.handle('ctrl-owner', {
+          action: 'init',
+          direction: 'download',
+          source: { kind: 'workdir', workdir: dir, relPath: rel },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_DENIED');
+    }
+
+    // Matching self-device session dir IS allowed for both upload and download.
+    const selfDl = (await host.handle('ctrl-owner', {
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: selfExecDir, relPath: 'mine.txt' },
+    })) as ResumableTransferSnapshot;
+    expect(selfDl.fileName).toBe('mine.txt');
+    await host.dispose();
+
+    // --- Part B: MCP initiator executor bidirectional rejection ---
+    const sendFile = vi.fn(async () => ({
+      id: 'tx-self-send',
+      peerDeviceId: 'peer-2',
+      direction: 'upload' as const,
+      fileName: 'mine.txt',
+      size: 16,
+      sha256: sha256(Buffer.from('self-device-file')),
+      transferredBytes: 16,
+      speedBps: 0,
+      etaSeconds: 0,
+      state: 'completed' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const receiveFile = vi.fn(async () => ({
+      id: 'tx-self-recv',
+      peerDeviceId: 'peer-2',
+      direction: 'download' as const,
+      fileName: 'in.txt',
+      size: 2,
+      sha256: sha256(Buffer.from('in')),
+      transferredBytes: 2,
+      speedBps: 0,
+      etaSeconds: 0,
+      state: 'completed' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const execute = createMcpFileTransferExecutor({
+      isSessionSharedTaskActive: () => false,
+      isAppSessionBoundaryPending: () => false,
+      getSelfDeviceId: () => 'dev-self-1',
+      getSessionSnapshot: async (id) => {
+        if (id === 'sess-other-agent') {
+          return {
+            status: 'active',
+            workingDir: sharedDir,
+            remoteHostId: null,
+            agentDeviceId: 'dev-other-2',
+          };
+        }
+        if (id === 'sess-other-worker') {
+          return {
+            status: 'active',
+            workingDir: remoteWorkerDir,
+            remoteHostId: null,
+            agentDeviceId: null,
+            executionDeviceId: 'dev-other-2',
+          };
+        }
+        if (id === 'sess-self-agent') {
+          return {
+            status: 'active',
+            workingDir: selfExecDir,
+            remoteHostId: null,
+            agentDeviceId: 'dev-self-1',
+          };
+        }
+        return null;
+      },
+      getTransferManager: async () => ({
+        list: () => [],
+        get: () => null,
+        resume: () => false,
+        cancel: () => false,
+        sendFile,
+        receiveFile,
+      }),
+    });
+
+    for (const [sessionId, dir, file] of [
+      ['sess-other-agent', sharedDir, 'local.txt'],
+      ['sess-other-worker', remoteWorkerDir, 'worker.txt'],
+    ] as const) {
+      const sendRes = await execute(
+        { sessionId, workingDir: dir },
+        { action: 'send', deviceId: 'peer-2', localPath: file },
+      );
+      expect(sendRes.ok).toBe(false);
+      if (!sendRes.ok) expect(sendRes.errorCode).toBe('UNSUPPORTED_CAPABILITY');
+
+      const recvRes = await execute(
+        { sessionId, workingDir: dir },
+        {
+          action: 'receive',
+          deviceId: 'peer-2',
+          remoteWorkdir: '/remote/dir',
+          remoteRelPath: 'out.txt',
+        },
+      );
+      expect(recvRes.ok).toBe(false);
+      if (!recvRes.ok) expect(recvRes.errorCode).toBe('UNSUPPORTED_CAPABILITY');
+    }
+    expect(sendFile).not.toHaveBeenCalled();
+    expect(receiveFile).not.toHaveBeenCalled();
+
+    // Session matching selfDeviceId succeeds on both send & receive.
+    const okSend = await execute(
+      { sessionId: 'sess-self-agent', workingDir: selfExecDir },
+      { action: 'send', deviceId: 'peer-2', localPath: 'mine.txt' },
+    );
+    expect(okSend.ok).toBe(true);
+    const okRecv = await execute(
+      { sessionId: 'sess-self-agent', workingDir: selfExecDir },
+      {
+        action: 'receive',
+        deviceId: 'peer-2',
+        remoteWorkdir: '/remote/dir',
+        remoteRelPath: 'in.txt',
+      },
+    );
+    expect(okRecv.ok).toBe(true);
   });
 });

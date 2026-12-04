@@ -439,7 +439,8 @@ export async function atomicCommitStagedFile(
     }
 
     // Cross-volume fallback: stage and verify into a hidden temp file on destDir's volume first,
-    // then publish atomically without overwriting any existing destination file.
+    // then publish atomically and exclusively via `link` without overwriting any existing file.
+    // Never fall back to overwriting `rename` under `'rename'` or `'reject'` policies.
     const verifiedTemp = await ensureStagedDestTemp();
     try {
       await linkFile(verifiedTemp, candidatePath);
@@ -447,23 +448,13 @@ export async function atomicCommitStagedFile(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === 'EEXIST') return 'exists';
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
-        throw error;
+      if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+        throw new Error(
+          'FILE_TRANSFER_UNAVAILABLE: destination volume does not support atomic non-overwriting publish',
+        );
       }
+      throw error;
     }
-
-    // Destination filesystem does not support hardlinks (e.g. FAT32/exFAT):
-    // re-check candidate absence and atomically rename the verified temp file into place.
-    const recheck = await fs.lstat(candidatePath).catch(() => null);
-    if (recheck) {
-      if (recheck.isSymbolicLink() && conflictPolicy === 'overwrite') {
-        throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-      }
-      return 'exists';
-    }
-    await fs.rename(verifiedTemp, candidatePath);
-    stagedDestTempPath = null;
-    return 'placed';
   };
 
   try {
