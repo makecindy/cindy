@@ -78,7 +78,10 @@ import {
   tryEnableUncustomizedBetaAtomic,
   writeEnableBeta,
 } from './updateChannelStore';
-import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from './security/trustedAppRenderer';
 import {
   AUTO_UPDATE_IDLE_THRESHOLD_SECONDS,
   getAutoRelaunchBlockReason,
@@ -86,6 +89,7 @@ import {
 } from './updateAutoRelaunchPolicy';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
@@ -101,6 +105,7 @@ import { linuxPasswordStoreRelaunchArgs } from './linuxPasswordStore';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
+import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
 import {
   checkWindowsUpdaterPrerequisites,
@@ -111,6 +116,14 @@ import {
 
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
+let cancelStartupInterruptedResume: (() => void) | undefined;
+
+function cancelStartupUpdateMarkers(): void {
+  cancelStartupBinaryUpdateCheck?.();
+  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupInterruptedResume?.();
+  cancelStartupInterruptedResume = undefined;
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -1606,8 +1619,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 // ── Spawn failure handler ─────────────────────────────────────────────────
 
 function handleApplyFailure(reason: string): void {
-  cancelStartupBinaryUpdateCheck?.();
-  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
   removePatchInfo();
   readyVersion = undefined;
@@ -2114,8 +2126,7 @@ async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOption
     // not happen, so the fence must come down — including the early returns
     // inside the guarded body.
     if (!isRelaunching) {
-      cancelStartupBinaryUpdateCheck?.();
-      cancelStartupBinaryUpdateCheck = undefined;
+      cancelStartupUpdateMarkers();
       await clearSubagentLaunchFence();
     }
   }
@@ -2259,12 +2270,23 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
+  // Ask the next startup to continue every task this update may interrupt.
+  // Write it only after all relaunch gates pass and immediately before the
+  // platform updater starts, so cancelled updates do not consume the request.
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  if (!cancelStartupInterruptedResume) {
+    log.warn('could not write startup interrupted-task resume marker');
+  }
+
   // Keep the legacy marker for rollback compatibility. New startups adopt only
   // completed binary downloads and reuse usable local runtimes otherwise;
   // application-update readiness never waits for optional binary preparation.
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
+  // Notify the independent Cindy Remote Daemon (if attached) that Desktop is
+  // restarting for an upgrade so active remote desktop sessions stay untouched.
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
@@ -2557,7 +2579,7 @@ export function initUpdateService(): void {
     // Linux 分支会退出应用并触发 pkexec 系统授权,属于特权操作;
     // 按仓库规则先校验 sender 是 Cindy 顶层 frame,不给未来可能拿到
     // 该 channel 的副窗口 renderer 留强制退出/弹授权的口子。
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'update-relaunch')) return;
     // Defensive default: if an old preload is somehow loaded (or theme is
     // missing), fall back to dark — matches the renderer's getStoredTheme()
     // default and the .env'd-out look most users have.

@@ -571,7 +571,7 @@ function isModelSwitchRebuildRequiredError(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD'
+    (error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE')
   );
 }
 
@@ -1403,16 +1403,42 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
-    // Short-circuit before running preRunHook when a previous passed fire for this exact
-    // schedule is already waiting in the bound session's queue: running the hook again can only
-    // end in deferFire('already-queued') and wastes external API calls (e.g. PR gate polls).
-    if (
-      schedule.source !== 'bot' &&
-      schedule.targetSessionId &&
-      this.canDefer(schedule, ctx) &&
-      this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)
-    ) {
-      return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+    // Short-circuit before running preRunHook when the bound session cannot accept this fire
+    // right now: running the hook (e.g. PR gate GraphQL snapshots) only to immediately defer on
+    // already-queued / user-active / session-running wastes external API quota on every retry.
+    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+      if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
+        return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+      }
+      if (confirmedBoundSessionId && schedule.preRunHook?.command?.trim()) {
+        const lastUserActionAt = Math.max(
+          boundTarget?.userSendAt ?? 0,
+          this.deps.schedulerQueue?.getLastUserActionAt?.(confirmedBoundSessionId) ?? 0,
+        );
+        const recentlyUserDriven =
+          lastUserActionAt > 0 && Date.now() - lastUserActionAt < ACTIVE_YIELD_WINDOW_MS;
+        if (recentlyUserDriven && this.runtime.isSessionInTurn(confirmedBoundSessionId)) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'user-active');
+        }
+        const targetInTurn =
+          this.runtime.isSessionInTurn(confirmedBoundSessionId) ||
+          this.deps.maker.getSession(confirmedBoundSessionId)?.isTurnRunning?.() === true;
+        if (targetInTurn) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+        }
+        const hasExplicitSelection = Boolean(schedule.modelAgentKind && schedule.model?.trim());
+        const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+        if ((hasExplicitSelection || isPrStatusWatch) && this.deps.schedulerQueue) {
+          const restorePending = await this.restoreBoundQueue(schedule, ctx, confirmedBoundSessionId);
+          if (restorePending) return restorePending;
+          if (this.deps.schedulerQueue.hasQueuedPrompt(confirmedBoundSessionId, schedule.id)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'already-queued');
+          }
+          if (this.deps.schedulerQueue.isSessionBusy(confirmedBoundSessionId)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+          }
+        }
+      }
     }
 
     // 1.5 前置检查脚本(Pre-run Hook):放在 worktree 创建 / session 创建
@@ -2270,6 +2296,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             currentModel: liveSession.model,
             nextModel: model,
             currentCodexProxyActive: liveSession.codexProxyActive,
+            appliedClaudeToolSearch: liveSession.appliedClaudeToolSearch,
             currentCodexThreadModelProviderId: liveSession.codexThreadModelProviderId,
             currentCodexCindyRemoteCompactionCompatible:
               liveSession.codexCindyRemoteCompactionCompatible,
@@ -2345,12 +2372,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // 空闲直发可以安全关掉旧 handle，再让下面的 createSession 用新目录 cold resume；
         // 不能继续走 setModel 的 non-fatal fallback，否则本轮会静默沿用旧模型/窗口。
         try {
-          await prepareLocalSessionCredentialModeSwitch({
-            maker: this.deps.maker,
-            sessionId,
-            isSessionInTurn: this.runtime.isSessionInTurn,
-            signal: ctx.signal,
-          });
+          if (liveSession.remoteHostId && liveSession.agentKind === 'claude-code') {
+            throwIfFireAborted(ctx.signal, 'session creation');
+            if (this.runtime.isSessionInTurn?.(sessionId)) throw new CredentialModeSwitchBusyError([sessionId]);
+            const closed = await withRehydrateCloseSuppressed(sessionId, () =>
+              this.deps.maker.closeSessionIfCurrent(liveSession, 'runtime-refresh', { onlyIfIdle: true }));
+            if (closed !== 'closed') throw new CredentialModeSwitchBusyError([sessionId]);
+          } else {
+            await prepareLocalSessionCredentialModeSwitch({
+              maker: this.deps.maker,
+              sessionId,
+              isSessionInTurn: this.runtime.isSessionInTurn,
+              signal: ctx.signal,
+            });
+          }
         } catch (err) {
           if (err instanceof CredentialModeSwitchBusyError) {
             return this.failOrDeferSessionRunning(schedule, ctx, sessionId, isHeartbeat);
@@ -3028,7 +3063,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // 形态的改道热换即可生效(PR #744 review 第二十七轮)。
           if (
             effectiveAgentKind !== 'pi' &&
-            shouldCloseSessionForCredentialSwitch({
+            (shouldCloseSessionForCredentialSwitch({
               sessionId: session.id,
               agentKind: scheduledBuiltinAgentKind(session.agentKind),
               remoteHostId: session.remoteHostId,
@@ -3037,10 +3072,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentModel: runtimeModel,
               nextModel: runtimeModel,
               currentCodexProxyActive: session.codexProxyActive,
+              appliedClaudeToolSearch: session.appliedClaudeToolSearch,
               currentCodexThreadModelProviderId: session.codexThreadModelProviderId,
               currentCodexCindyRemoteCompactionCompatible:
                 session.codexCindyRemoteCompactionCompatible,
-            })
+            }) || (effectiveAgentKind === 'claude-code' && await session.requiresModelSwitchRebuild?.(runtimeModel, { providerId: verdict.providerId })))
           ) {
             throw new Error(
               `schedule route rerouted across credential modes after session creation; failing this run so the next fire rebuilds the session (model "${runtimeModel}" → provider "${verdict.providerId}")`,
@@ -4433,9 +4469,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (baseline.agentKind !== 'acp' || live.agentKind !== 'acp' || live.remoteHostId
         || (live.agentDeviceId ?? null) !== expectedAgentDeviceId
-        || getSessionProvider(live.id) !== schedule.providerId?.trim()
-        || (targetModel !== 'default' && targetModel !== live.model)) {
+        || getSessionProvider(live.id) !== schedule.providerId?.trim()) {
         throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine route changed before dispatch');
+      }
+      if (targetModel !== 'default' && targetModel !== live.model) {
+        throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine did not apply the scheduled model');
       }
       return;
     }
@@ -4493,6 +4531,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       currentModel: live.model,
       nextModel: targetModel,
       currentCodexProxyActive: live.codexProxyActive,
+      appliedClaudeToolSearch: live.appliedClaudeToolSearch,
       currentCodexThreadModelProviderId: live.codexThreadModelProviderId,
       currentCodexCindyRemoteCompactionCompatible: live.codexCindyRemoteCompactionCompatible,
     };

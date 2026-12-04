@@ -1153,9 +1153,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
   // Standard regression for PR #11549: exercise fire and the real dispatch callbacks.
   // The direct-send fixture bypassed both queue admission points for a fresh ACP task.
-  it.each([true, false])('dispatches a fresh ACP run only if its engine is still enabled (%s)', async (enabled) => {
+  // #15587: an admitted explicit model may be missing from a fresh session.
+  // Assert the run's failure reason and lack of dispatch through runner.fire (unit).
+  it.each(['enabled', 'disabled', 'model not applied'] as const)('checks a fresh ACP run before dispatch (%s)', async (scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
-    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    Object.assign(h.session, { agentKind: 'acp', model: scenario === 'model not applied' ? undefined : 'plugin-model' });
     mocks.setSessionProvider.mockImplementation((_id, providerId) => {
       mocks.getSessionProvider.mockReturnValue(providerId);
     });
@@ -1170,16 +1172,18 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }), ctx);
     const outcome = fire.then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
-    if (!enabled) admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
+    if (scenario === 'disabled') admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
     await queue.accept();
-    if (enabled) {
+    if (scenario === 'enabled') {
       await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
       h.emit({ type: 'done', data: {} });
       expect(await outcome).toMatchObject({ result: { sessionId: SESSION_ID } });
       expect(ctx.onTurnActive).toHaveBeenCalledOnce();
     } else {
-      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining('plugin disabled') } });
+      const message = scenario === 'disabled' ? 'plugin disabled' : 'the plugin engine did not apply the scheduled model';
+      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining(message) } });
       expect(ctx.onTurnActive).not.toHaveBeenCalled();
+      expect(h.session.send).not.toHaveBeenCalled();
     }
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
@@ -5574,6 +5578,103 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       sessionId: SESSION_ID,
       deferred: true,
       deferReason: 'already-queued',
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+    expect(queue.enqueueCalls).toHaveLength(0);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定目标会话正在运行 turn、或 pr-status watch / 显式模型选择撞忙时，
+  //   在执行 preRunHook 之前直接返回 deferred(session-running / user-active / queue-restore-pending)，executePreRunHook 0 次调用。
+  // - Bug／规则依据：修复 prFollowWatch 忙态顺延每 60s 重复执行 pr-heartbeat-gate.mjs 全量快照打爆 GitHub GraphQL 配额；
+  //   docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：既有测试仅覆盖 already-queued 在 preRunHook 之前短路，未覆盖目标会话 running turn 与 pr-status/显式模型撞忙路径。
+  // - 最小失败输入与 tier：unit，isSessionInTurn=true / pr-status trigger + busy queue / explicit model + busy queue，断言 deferred=true 且 preRunHook 0 次调用。
+  it.each([
+    {
+      label: 'bound session in active turn (timed cron)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'bound session with recent human turn (user-active)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: true,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'user-active',
+    },
+    {
+      label: 'pr-status watch hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'explicit model override hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: { modelAgentKind: 'claude-code' as const, model: 'claude-opus-4-6' },
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'pr-status watch while queue snapshot restore is still pending',
+      inTurn: false,
+      busy: true,
+      restored: false,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'queue-restore-pending',
+    },
+  ])('skips preRunHook and defers before running gate: $label', async ({
+    inTurn,
+    busy,
+    restored,
+    recentUser,
+    scheduleOverrides,
+    ctxOverrides,
+    expectedReason,
+  }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    queue.deps.ensureQueueRestored = vi.fn(async () => restored);
+    if (recentUser) queue.deps.getLastUserActionAt = () => Date.now();
+    mocks.isSessionInTurn.mockReturnValue(inTurn);
+    const f = createRunnerHarness(harness.session, queue.deps);
+
+    const result = await f.runner.fire(
+      heartbeatSchedule({
+        preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/o/r/pull/1' },
+        ...scheduleOverrides,
+      }),
+      { ...createFireContext(), ...ctxOverrides },
+    );
+
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: expectedReason,
     });
     expect(mocks.executePreRunHook).not.toHaveBeenCalled();
     expect(queue.enqueueCalls).toHaveLength(0);

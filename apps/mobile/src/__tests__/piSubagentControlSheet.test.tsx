@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
 vi.mock('@/components/AppText', async () => {
@@ -32,6 +33,10 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
+    },
     AppState: {
       get currentState() { return state.appState; },
       addEventListener: (_event: string, listener: (next: string) => void) => {

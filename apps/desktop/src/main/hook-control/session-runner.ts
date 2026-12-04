@@ -1,3 +1,4 @@
+import { beginOfficialCardTurn } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -170,6 +171,7 @@ export interface HookSessionRunnerPorts {
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   setSessionProviderIdInDb: typeof import('../localDb/ipc/sessions.js').setSessionProviderIdInDb;
   setSessionSourceInDb: typeof import('../localDb/ipc/sessions.js').setSessionSourceInDb;
+  setSessionImChannelInDb?: typeof import('../localDb/ipc/sessions.js').setSessionImChannelInDb;
   setWorktreePathInDb: typeof import('../localDb/ipc/sessions.js').setWorktreePathInDb;
   getWorktree: typeof import('../worktree/worktreeStoreCore.js').get;
   removeWorktree: typeof import('../worktree/WorktreeManager.js').removeWorktreeForSession;
@@ -1315,8 +1317,14 @@ export function createMakerHookSessionRunner(
           if (createOnlySessionSource !== null) {
             assertAccount?.();
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
+          } else if (req.source?.im?.trim()) {
+            assertAccount?.();
+            await ports.setSessionImChannelInDb?.(req.sessionId, req.source.im.trim());
           }
           assertAccount?.();
+          if (resolved?.modelGroupStart && accountStillCurrent()) {
+            getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+          }
           await recordNewTaskDefaultRoute(req.sessionId);
           assertAccount?.();
           await ports.touchUserSendInDb(req.sessionId).catch((err) => {
@@ -1370,6 +1378,13 @@ export function createMakerHookSessionRunner(
               createOpts.model = admitted.model;
               if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
               if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              // 须在 startSession 前按 req.sessionId 绑定智能路由（与引擎类型无关，含 acp）：
+              // 1) 让 withPluginEngineAccounts / withSubscriptionAccounts 在首轮启动时读到展开账号槽位；
+              // 2) 避免被下方仅面向内置 session-provider-store 的 `agentKind !== 'acp'` 守卫跳过，
+              //    导致首轮 ACP 撞配额时查不到路由绑定而无法换源。
+              if (resolved?.modelGroupStart && accountStillCurrent()) {
+                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+              }
               return startSession({
                 ...createOpts,
                 model: admitted.model,
@@ -1436,9 +1451,6 @@ export function createMakerHookSessionRunner(
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {
             setSessionProvider(session.id, sessionProviderId);
-          }
-          if (resolved?.modelGroupStart && accountStillCurrent()) {
-            getModelGroupStartBridge()?.attach(session.id, resolved.modelGroupStart);
           }
         } else {
           hydrateSessionProvider(session.id, rowProviderId);
@@ -1583,10 +1595,13 @@ export function createMakerHookSessionRunner(
         };
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
+      let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
       let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
+        releaseFeishuCards?.();
+        releaseFeishuCards = undefined;
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
         activeHookTurnScope = undefined;
@@ -1631,6 +1646,8 @@ export function createMakerHookSessionRunner(
         const newSessionSource = hookSessionSource(req.source?.im);
         if (newSessionSource !== null && accountStillCurrent()) {
           await ports.setSessionSourceInDb(session.id, newSessionSource);
+        } else if (req.source?.im?.trim() && accountStillCurrent()) {
+          await ports.setSessionImChannelInDb?.(session.id, req.source.im.trim());
         }
         if (accountStillCurrent()) await recordNewTaskDefaultRoute(session.id);
         if (accountStillCurrent()) ports.emitSessionCreated(session.id);
@@ -1953,6 +1970,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);
@@ -2422,12 +2440,16 @@ export function createMakerHookSessionRunner(
           let releaseRetryLock = (): void => {};
           let retryTurnChangeSetStarted = false;
           try {
+            const directSendLockOptions = {
+              ...(hasImages ? { hasImages: true } : {}),
+              ...(recovery.action === 'retry-same-source' ? { skipPrepareUnhealthySession: true } : {}),
+            };
             releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
               req.sessionId,
               undefined,
               undefined,
               undefined,
-              hasImages ? { hasImages: true } : undefined,
+              Object.keys(directSendLockOptions).length > 0 ? directSendLockOptions : undefined,
             );
               let retryHandoff: string | undefined;
               const retryOption = !useContinuationPrompt
@@ -2436,8 +2458,18 @@ export function createMakerHookSessionRunner(
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
                   }
                 : undefined;
-              const needsRouteRefresh = recovery.action === 'switch-model-group'
-                || await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption);
+              const preparedUnhealthy = recovery.action === 'retry-same-source'
+                ? await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption)
+                : false;
+              if (recovery.action === 'retry-same-source' && recovery.requireAccountSwitch && !preparedUnhealthy) {
+                log.warn(
+                  `hook account-switch retry aborted: replacement account no longer available (session=${session.id.slice(-8)})`,
+                );
+                releaseRetryLock();
+                releaseRetryLock = (): void => {};
+                return await failTerminally();
+              }
+              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
               if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);
@@ -2482,7 +2514,7 @@ export function createMakerHookSessionRunner(
                   if (runtimeOverride.model || recovered.effort !== undefined) {
                     setSessionEffort(req.sessionId, nextEffort);
                   }
-                  if (recovery.action === 'switch-model-group') {
+                  if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                     setSessionProvider(req.sessionId, nextProviderId);
                   }
                 }
@@ -2495,7 +2527,7 @@ export function createMakerHookSessionRunner(
               }
               session = await startSession(createOpts);
               if (session.agentKind !== 'acp') {
-                if (recovery.action === 'switch-model-group') {
+                if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                   setSessionProvider(session.id, sessionProviderId);
                 } else {
                   hydrateSessionProvider(session.id, sessionProviderId);

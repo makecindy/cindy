@@ -255,7 +255,16 @@ export function prepareCodexSmartSubagentConfig(args: {
   const built = buildCodexSmartModelCatalog(raw, candidates, args.oauthProviderId);
   if (!built || built.routes.length === 0) return null;
   const catalogPath = path.join(args.codexHome, SMART_CATALOG_FILE);
-  atomicWriteFileSync(catalogPath, `${JSON.stringify({ models: built.models }, null, 2)}\n`);
+  const nextContent = `${JSON.stringify({ models: built.models }, null, 2)}\n`;
+  let unchanged = false;
+  try {
+    unchanged = fs.readFileSync(catalogPath, 'utf8') === nextContent;
+  } catch {
+    // Missing or unreadable catalog falls through to atomicWriteFileSync.
+  }
+  if (!unchanged) {
+    atomicWriteFileSync(catalogPath, nextContent);
+  }
   return {
     catalogPath,
     modelCatalog: { models: built.models },

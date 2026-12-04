@@ -48,6 +48,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'manage_session_prs',
   'create_shared_task_invitation',
   'request_remote_control',
+  'wake_machine',
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',

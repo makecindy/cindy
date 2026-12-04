@@ -313,7 +313,7 @@ describe('ChatInput model source switching wiring', () => {
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
     // A highlighted same-model replacement must still emit the user's explicit source choice.
-    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}');
+    expect(selectorBlock).toContain("reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {

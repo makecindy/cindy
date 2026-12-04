@@ -29,6 +29,8 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
+  TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -115,6 +117,7 @@ interface PiPendingAssistantError {
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
     | typeof PI_GATEWAY_DROP_REASON
+    | typeof TLS_CERTIFICATE_ERROR_REASON
     | typeof UNSUPPORTED_REQUEST_OPTION_REASON
     | typeof PROVIDER_SAFETY_REFUSAL_REASON;
 }
@@ -1570,6 +1573,9 @@ function translatePiEventInternal(
       // auto_retry_end can omit finalError and fall back to the pending SSE
       // error. Never grant Host overload recovery on top of Pi's spent budget.
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
+      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+        finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
+      }
       const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
@@ -1649,10 +1655,8 @@ function translatePiEventInternal(
         const cost = compactUsage.cost?.total;
         const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
         if (hasBillableCompactUsage) {
-          const compactModel =
-            (typeof result?.model === 'string' && result.model.trim().length > 0
-              ? result.model.trim()
-              : undefined) ?? (compact ? compact.model : ctx.currentModel);
+          const reportedModel = typeof result?.model === 'string' ? result.model.trim() : '';
+          const compactModel = reportedModel || (compact ? compact.model : ctx.currentModel);
           const recordedAt = Date.now();
           ctx.requestUsageTracker.ingest({
             model: compactModel,
@@ -1664,6 +1668,7 @@ function translatePiEventInternal(
           const compactSegment: UsageSegment = {
             id: appendToTurn ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
             ...(compactModel ? { model: compactModel } : {}),
+            modelConfirmed: Boolean(reportedModel),
             inputTokens: input,
             outputTokens: output,
             ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),

@@ -90,9 +90,11 @@ export function useFileChipContextMenu({
   // 聊天流外 context 是 local 默认值。
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
-  const sidebarFileTargetSessionId = useSidebarTargetSessionId(sessionFileCtx.sessionId);
+  const sidebarFileTargetSessionId = useSidebarTargetSessionId(
+    sessionFileCtx.disableFileSidebar ? undefined : sessionFileCtx.sessionId,
+  );
   const sidebarBrowserTargetSessionId = useSidebarTargetSessionId(
-    sidebarOpenSessionId ?? sessionFileCtx.sessionId,
+    sessionFileCtx.disableFileSidebar ? undefined : sidebarOpenSessionId ?? sessionFileCtx.sessionId,
   );
   const copyLocation =
     location && sidebarFileBrowserKind === 'file'

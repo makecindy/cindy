@@ -105,7 +105,7 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsC
 
 function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTier: boolean }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier));
-  const options = useSourceOptions();
+  const { options, localProvidersLoaded } = useSourceOptions();
   const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier).sourceRoutes![0];
   return (
     <ConfirmDialogProvider>
@@ -114,6 +114,7 @@ function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTie
           route={route}
           config={config}
           options={options}
+          localProvidersLoaded={localProvidersLoaded}
           save={async (change) => {
             setConfig((current) => change(current));
             return true;

@@ -2185,6 +2185,7 @@ it.each([false, true])('team start drain excludes confirmation and includes nati
  const source = readFileSync(new URL('../register.ts',import.meta.url),'utf8');
  const helper = source.slice(source.indexOf('  const startOrcaTeamForCaller ='),source.indexOf('  const pluginPermissionRequests ='));
  const deps = {assertLeadCollabProjectEnabled:async()=>{},getWorkerPermissionModeFromCreationPrefs:()=> 'auto',
+  getCurrentDbClientSnapshot: () => ({ clientEpoch: 1 }),
   t:(key:string)=>key,orcaWorkerPermissionConfirmBridge:{request:()=>dialog},
   startOrcaTeamWithPermissionGate:async (params:unknown, handlers:{startTeam:(params:unknown)=>Promise<unknown>})=>{await dialog;return handlers.startTeam(params);},
   orcaLifecycleService:{startTeam:async()=>{entered();await native;await f.create();if(fails)throw new Error('failed');return {ok:true};}}};
@@ -2237,6 +2238,8 @@ describe('current plugin dispatch authority', () => {
     for (const mode of [...modes, 'unknown', undefined]) {
       expect(isPluginTaskPermissionAllowed(mode, configured)).toBe(modes.includes(mode!) && modes.indexOf(mode!) <= modes.indexOf(configured));
     }
+    // ACP tasks persist canonical ask as 'default'; rank it identically to 'ask'.
+    expect(isPluginTaskPermissionAllowed('default', configured)).toBe(modes.indexOf('ask') <= modes.indexOf(configured));
     expect(isPluginTaskPermissionAllowed('auto', undefined)).toBe(false);
   });
   it.each(['before', 'route', 'insert'])('blocks a new dispatch after revocation at %s', async point => {
@@ -2863,7 +2866,7 @@ it.each([
       // by its successful commit port. The real handler writes the binding/choice.
       const source = readFileSync(new URL('../../../renderer/features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8');
       const start = source.indexOf('  const switchTaskByModelGroup = useCallback(');
-      const callback = source.slice(start, source.indexOf('  const taskModelGroups =', start));
+      const callback = source.slice(start, source.indexOf('\n  const ', start));
       const compile = (text: string, deps: Record<string, unknown>) => new Function(...Object.keys(deps),
         ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));
       const result = { outcome: 'routed', supportsDeferredSessionSelection: true, route: b, groupName: 'New route', modelName: b.model, sourceName: b.providerId };

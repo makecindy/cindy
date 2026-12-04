@@ -268,6 +268,12 @@ export const sessions = sqliteTable(
      * 进入桌面 sidebar；feishu 仍由飞书模块独立查询，不混进桌面主列表。
      */
     source: text('source', { enum: SESSION_SOURCES }).notNull().default('desktop'),
+    /**
+     * 外部 IM 渠道标识（仅对 sessions.source 自身不足以表达 IM 来源的任务持久化，
+     * 例如保持 source='desktop' 的官方 Slack hook，或 source='plugin' 的 IM 插件任务）。
+     * 数据库瘦身清空 messages 后仍保留该字段，确保 IM 分组与隐藏不退化。
+     */
+    imChannel: text('im_channel'),
     /** Display an Orca lead as an independent task while retaining its side-chat provenance. */
     sideChatPromoted: integer('side_chat_promoted', { mode: 'boolean' }).notNull().default(false),
     sideChatClosePending: integer('side_chat_close_pending', { mode: 'boolean' }).notNull().default(false),
@@ -1693,6 +1699,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
