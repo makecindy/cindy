@@ -601,6 +601,13 @@ describe('menubar strings', () => {
     expect(strings.updatedMinutes_one).toBe(strings.updatedMinutes_other);
     expect(strings.updatedMinutes_one).not.toMatch(/Updated/);
   });
+
+  it('sends the localized usage history auxiliary label to the panel', () => {
+    const raw = (key: string) => rawMainString(key, 'zh-CN');
+    const label = raw('usageHistory.auxiliary.label');
+    expect(label).toBeTruthy();
+    expect(buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'zh-CN')['harness.auxiliary']).toBe(label);
+  });
 });
 
 // Unit: new monthly Kimi limits must remain monthly in the actual native-panel VM.

@@ -19,6 +19,7 @@ mountPage({
       }
     };
     flatten(i18n.getResourceBundle(ctx.locale, 'common').menubar.ui);
+    strings['harness.auxiliary'] = i18n.t('usageHistory.auxiliary.label');
     const days = Array.from({ length: 90 }, (_, i) => new Date(now - (89 - i) * 86400000).toISOString().slice(0, 10));
     const daily = days.map((_, i) => ({
       money: [i % 3, (i % 7) * 5, 0] as [number, number, number],
@@ -136,7 +137,7 @@ mountPage({
         const last = usage.daily[usage.daily.length - 1];
         last.money = [9_999.99, 10_000, 6_221.18];
         last.paid = 10_001;
-        last.tokens = [12_400_000, 48_600_000, 933_000, 0, 11_700_000];
+        last.tokens = [12_400_000, 48_600_000, 933_000, 2_000_000, 11_700_000];
         usage.models['7'] = [
           { name: 'Opus 5.5', harness: 'claude-code', money: 100.01, tokens: 48_600_000 },
           { name: 'Example fee model', harness: 'codex', money: 100.01, tokens: 0 },

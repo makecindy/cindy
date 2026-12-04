@@ -494,6 +494,7 @@ enum Palette {
     case "claude-code": return claude
     case "pi": return pi
     case "acp": return acp
+    case "auxiliary": return ink3
     default: return codex
     }
   }
@@ -3135,6 +3136,15 @@ struct UsagePoint: Identifiable {
 /// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
 let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
+let usageTokenOrder = usageMoneyOrder + [(index: 3, key: "auxiliary")]
+
+func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
+  usageTokenOrder.compactMap { harness in
+    let value = daily.reduce(0) { $0 + $1.tokenAt(harness.index) }
+    if (harness.index == 3 || harness.index == 4) && value <= 0 { return nil }
+    return (key: harness.key, value: value)
+  }
+}
 
 struct UsageChart: View {
   let days: [String]
@@ -3147,7 +3157,7 @@ struct UsageChart: View {
     let count = min(days.count, daily.count)
     let dates = days.suffix(count).map(Fmt.day)
     let rows = Array(daily.suffix(count))
-    let chartOrder = money ? usageMoneyOrder : usageMoneyOrder + [(index: 3, key: "auxiliary")]
+    let chartOrder = money ? usageMoneyOrder : usageTokenOrder
     let points = chartOrder.flatMap { harness in
       (0..<count).map { i in
         UsagePoint(
@@ -3754,10 +3764,10 @@ struct UsagePage: View {
         let date = Fmt.day(days[selection])
         bigTokenNumber(Fmt.tokens(row.totalTokens))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = usageMoneyOrder.filter { row.usage(at: $0.index, money: false) > 0 }
+        let present = harnessTokenTotals([row]).filter { $0.value > 0 }
         caption(present.isEmpty
           ? (row.totalTokens > 0 ? "\(Fmt.tokens(row.totalTokens)) \(store.s("tokenUnit"))" : store.s("noUsage"))
-          : present.map { "\(harnessName($0.key)) \(Fmt.tokens(row.usage(at: $0.index, money: false)))" }.joined(separator: " · "))
+          : present.map { "\(harnessName($0.key)) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
       } else {
         bigTokenNumber(Fmt.tokens(totalTokens))
         let hasTokenCaption = store.strings["wideCaptionTokens"] != nil
@@ -3809,18 +3819,7 @@ struct UsagePage: View {
     return parts.joined(separator: " · ")
   }
 
-  private func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
-    var items = harnessOrder.map { harness in
-      (key: harness.key, value: daily.reduce(0) { $0 + $1.tokenAt(harness.index) })
-    }
-    let acpTotal = daily.reduce(0) { $0 + $1.acpTokens }
-    if acpTotal > 0 {
-      items.append((key: "acp", value: acpTotal))
-    }
-    return items
-  }
-
-  /// One thin bar and harness token shares: 3 columns in one row, or a 2×2 grid when ACP is active.
+  /// One thin bar and harness token shares: 3 columns in one row, or a two-column grid with extra categories.
   @ViewBuilder
   private func harnessSplit(items: [(key: String, value: Double)]) -> some View {
     let shares = roundedSharePercents(items.map(\.value))

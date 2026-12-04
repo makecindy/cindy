@@ -31,6 +31,14 @@ function dayTokens(day: MenubarUsageScopeData['daily'][number]): number {
   return day.tokens.reduce((a, b) => a + b, 0);
 }
 
+const usageTokenSeries = [
+  { key: 'codex', slot: 1 },
+  { key: 'claude-code', slot: 0 },
+  { key: 'pi', slot: 2 },
+  { key: 'acp', slot: 4, hideWhenEmpty: true },
+  { key: 'auxiliary', slot: 3, hideWhenEmpty: true },
+] as const satisfies readonly { key: string; slot: number; hideWhenEmpty?: true }[];
+
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
   if (!time) return '';
   const minutes = Math.max(0, Math.floor((now - time) / 60_000));
@@ -56,13 +64,12 @@ export function Chart({ daily, onSelect }: {
   const max = Math.max(1, ...totals);
   const points = (series: number[]) => series.map((value, i) =>
     `${i * 100 / Math.max(1, series.length - 1)},${29 - 27 * value / max}`);
-  const layers: Array<{ name: string; pick: (day: MenubarUsageScopeData['daily'][number]) => number }> = [
-    { name: 'codex', pick: day => day.tokens[1] ?? 0 },
-    { name: 'claude', pick: day => day.tokens[0] ?? 0 },
-    { name: 'pi', pick: day => day.tokens[2] ?? 0 },
-    ...(daily.some(day => (day.tokens[4] ?? 0) > 0) ? [{ name: 'acp', pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[4] ?? 0 }] : []),
-    ...(daily.some(day => (day.tokens[3] ?? 0) > 0) ? [{ name: 'auxiliary', pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[3] ?? 0 }] : []),
-  ];
+  const layers = usageTokenSeries
+    .filter(series => !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0))
+    .map(({ key, slot }) => ({
+      name: key === 'claude-code' ? 'claude' : key,
+      pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[slot] ?? 0,
+    }));
   return <svg className="chart" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"
     onMouseLeave={() => onSelect?.(null)} onMouseMove={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
@@ -212,13 +219,10 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const totalTokens = shown.reduce((sum, day) => sum + dayTokens(day), 0);
   const paid = shown.reduce((sum, day) => sum + day.paid, 0);
   const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
-  const acpTokens = shown.reduce((sum, day) => sum + (day.tokens[4] ?? 0), 0);
-  const harnesses: Array<{ key: string; value: number }> = [
-    { key: 'codex', value: shown.reduce((a, day) => a + (day.tokens[1] ?? 0), 0) },
-    { key: 'claude-code', value: shown.reduce((a, day) => a + (day.tokens[0] ?? 0), 0) },
-    { key: 'pi', value: shown.reduce((a, day) => a + (day.tokens[2] ?? 0), 0) },
-    ...(acpTokens > 0 ? [{ key: 'acp', value: acpTokens }] : []),
-  ];
+  const harnesses = usageTokenSeries.flatMap(series => {
+    const value = shown.reduce((sum, day) => sum + (day.tokens[series.slot] ?? 0), 0);
+    return 'hideWhenEmpty' in series && value <= 0 ? [] : [{ key: series.key, value }];
+  });
   const models = [...scope.models[String(range) as '7' | '30' | '90']]
     .filter(model => model.tokens > 0 || model.money > 0)
     .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))

@@ -154,6 +154,12 @@ enum StatusButtonTests {
     let daily = try JSONDecoder().decode(MBDaily.self, from: dailyJson)
     check(abs(daily.totalTokens - 400) < 1e-9, "totalTokens must include all slots")
     check(abs(daily.acpTokens - 40) < 1e-9, "acpTokens reads index 4")
+    let split = harnessTokenTotals([daily, old])
+    let splitValues = split.map { $0.value }
+    check(split.first { $0.key == "auxiliary" }?.value == 10, "auxiliary tokens appear in the split")
+    check(splitValues.reduce(0, +) == daily.totalTokens + old.totalTokens, "token split matches the displayed total")
+    check(roundedSharePercents(splitValues).reduce(0, +) == 100, "extended shares sum to 100%")
+    check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
     print("PASS: usage harness shares, token formatting, and daily totals")
 
     // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
