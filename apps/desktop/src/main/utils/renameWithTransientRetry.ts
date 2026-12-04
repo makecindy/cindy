@@ -61,6 +61,8 @@ interface AnchorIdentity {
   dev: bigint;
   ino: bigint;
   kind: SourceIdentity['kind'];
+  /** 锚点本身是 junction/symlink 时，链接解析后的实际目标身份：退避期间目标被换而链接项不变也要识别。 */
+  resolved: { dev: bigint; ino: bigint; kind: SourceIdentity['kind'] } | null;
 }
 
 interface SourceIdentity {
@@ -93,7 +95,15 @@ async function readAnchorIdentity(anchorPath: string): Promise<AnchorIdentity | 
   try {
     const st = await fs.promises.lstat(anchorPath, { bigint: true });
     if (st.ino === 0n) return null;
-    return { path: anchorPath, dev: st.dev, ino: st.ino, kind: toSourceKind(st) };
+    const kind = toSourceKind(st);
+    if (kind !== 'symlink') return { path: anchorPath, dev: st.dev, ino: st.ino, kind, resolved: null };
+    // 链接项身份不随目标变化：再锚定解析后的实际目标，悬空或拿不到稳定身份时视为锚定不了。
+    const target = await fs.promises.stat(anchorPath, { bigint: true });
+    if (target.ino === 0n) return null;
+    return {
+      path: anchorPath, dev: st.dev, ino: st.ino, kind,
+      resolved: { dev: target.dev, ino: target.ino, kind: toSourceKind(target) },
+    };
   } catch {
     return null;
   }
@@ -104,6 +114,12 @@ async function areAnchorsCurrent(anchors: readonly AnchorIdentity[]): Promise<bo
     const current = await readAnchorIdentity(expected.path);
     if (current === null || current.kind !== expected.kind
       || current.dev !== expected.dev || current.ino !== expected.ino) {
+      return false;
+    }
+    if (expected.resolved !== null && (current.resolved === null
+      || current.resolved.kind !== expected.resolved.kind
+      || current.resolved.dev !== expected.resolved.dev
+      || current.resolved.ino !== expected.resolved.ino)) {
       return false;
     }
   }

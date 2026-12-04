@@ -1672,25 +1672,36 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', `字节数不完整(已收 ${stream.written} / 声明 ${stream.totalBytes})`);
       }
+      // 用量检查点落盘可能退避等待：等待前锚定暂存目录链，此后到发布前的流中止先复验链，
+      // 被换成库外链接时只撤销内存流、保留残片，不沿旧路径删 stream.tmpAbs（否则会删掉库外同名文件）。
+      const isStreamChainCurrent = await captureWin32RetryAnchors(toRetryAnchorChain(this.root, stream.tmpAbs));
+      const abortStreamBeforePublish = async (): Promise<void> => {
+        if (await isStreamChainCurrent()) {
+          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          return;
+        }
+        await this.abortStreamUnlocked(stream.streamId, { keepFile: true });
+        this.deps.log?.warn('library writeCommit stream abort cleanup skipped: directory chain replaced');
+      };
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
       if (checkpoint) {
         if (checkpoint.retryable === true) {
           stream.lastAt = this.now();
           return checkpoint;
         }
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return checkpoint;
       }
       // 暂存文件身份在 writeBegin/writeChunk 时已记下：用量检查点退避、两次提交之间等任何等待后，
       // 磁盘上的必须仍是收字节的那个文件，否则摘要不对应磁盘字节。
       if (!matchesStagedIdentity(await this.lstatTargetBigInt(stream.tmpAbs), stream.stagedIdentity)) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return fail('INTERNAL', '暂存文件在等待期间已变更，分块提交已中止');
       }
       const sha256 = stream.digestHex ?? stream.hash.digest('hex');
       stream.digestHex = sha256;
       if (stream.sha256Declared !== null && sha256 !== stream.sha256Declared) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return fail('STREAM_INVALID', 'sha256 校验失败(声明值与实际字节不一致)');
       }
       // fsync staging 后走与 write 相同的就位+复验路径。
@@ -1704,16 +1715,16 @@ export class LibraryVault {
           await fh.close();
         }
       } catch (err) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
       }
       if (!syncedStaged) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return fail('INTERNAL', '暂存文件在等待期间已变更，分块提交已中止');
       }
       const resolved = await this.resolveTarget(stream.relPath);
       if (!('target' in resolved)) {
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamBeforePublish();
         return resolved;
       }
       const prior = await this.lstatTarget(resolved.target);

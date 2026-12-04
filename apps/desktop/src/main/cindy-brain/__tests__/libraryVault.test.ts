@@ -2670,6 +2670,47 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
     });
 
+    it('win32 clean 重开后首次 writeCommit 的用量检查点退避期间元数据目录被换成库外链接时，中止流不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      await seed.write({ path: 'docs/seed.txt', content: 'seed' });
+      await seed.invalidate();
+      // 从 clean 账本重开:首次提交必先把脏标记写进 usage.json。
+      const vault = makeVault();
+      await vault.open();
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const usageFile = path.join(metaDir, 'usage.json');
+      const outside = path.join(tmpRoot, 'outside');
+      const outsideTwin = path.join(outside, 'tmp', `${begin.streamId}.stream`);
+      await fs.promises.mkdir(path.dirname(outsideTwin), { recursive: true });
+      await fs.promises.writeFile(outsideTwin, 'outside-original');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile) {
+          usageAttempts += 1;
+          if (usageAttempts === 1) {
+            // 检查点落盘遇锁；退避期间元数据目录被换成指向库外的链接，库外恰有同名暂存文件。
+            await realRename(metaDir, `${metaDir}-old`);
+            await fs.promises.symlink(outside, metaDir, 'junction');
+          }
+          throw errno('EPERM', 'usage ledger lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(usageAttempts).toBe(1);
+      expect(res.ok).toBe(false);
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+    });
+
     it('win32 writeCommit 首次搬运退避期间流暂存目录被换成库外链接时，中止流不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -2742,6 +2783,36 @@ describe('LibraryVault', () => {
       expect(outsideTwin).toMatch(/\.tmp$/);
       expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
       expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('win32 经库内目录别名写入时，退避期间别名指向的目录被换掉，不覆盖新目录里的用户文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'data/keep.txt', content: 'old' });
+      const actual = path.join(libraryRoot, 'data');
+      await fs.promises.symlink(actual, path.join(libraryRoot, 'alias'), 'junction');
+
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (path.basename(String(dst)) === 'keep.txt') {
+          attempts += 1;
+          if (attempts === 1) {
+            await realRename(actual, `${actual}-old`);
+            await fs.promises.mkdir(actual);
+            await fs.promises.writeFile(path.join(actual, 'keep.txt'), 'user-new');
+          }
+          throw errno('EPERM', 'defender lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.write({ path: 'alias/keep.txt', content: 'new!' }));
+      expect(attempts).toBe(1);
+      expect(res).toMatchObject({ ok: false });
+      expect(await fs.promises.readFile(path.join(actual, 'keep.txt'), 'utf8')).toBe('user-new');
     });
 
     it.each(['write', 'delete'] as const)(
