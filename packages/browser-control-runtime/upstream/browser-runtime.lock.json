@@ -28,7 +28,7 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
-      "desc": "share per-spawn Linux Xvfb display/XAUTHORITY env across pre-checks, args, and child spawn without mutating process.env"
+      "desc": "resolve fresh Linux Xvfb display/XAUTHORITY env at pre-check and spawn time without caching stale endpoints"
     },
     {
       "file": "extension/src/browser/chrome.ts",
@@ -164,7 +164,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "b204102bcada8e993b966514913e8d5c2c47ac07b33537671696029b2f619cb3",
+  "contentHash": "71427de9c45764645c6cd81ca0f08a29f8efe19c3c341d2e9a8e0464627615f0",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

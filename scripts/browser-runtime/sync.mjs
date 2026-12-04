@@ -1819,36 +1819,45 @@ async function pageTargetId(page: Page): Promise<string | null> {
   ],
   'extension/src/browser/chrome.ts': [
     {
-      desc: 'share per-spawn Linux Xvfb display/XAUTHORITY env across pre-checks, args, and child spawn without mutating process.env',
+      desc: 'resolve fresh Linux Xvfb display/XAUTHORITY env at pre-check and spawn time without caching stale endpoints',
       find: `  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
   const missingDisplayError = getManagedBrowserMissingDisplayError(
     resolved,
     profile,
     launchOptions,
   );`,
-      replace: `  const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
-  const effectiveEnv: NodeJS.ProcessEnv = {
-    ...omitChromeProxyEnv(process.env),
-    ...(launchDisplayEnv
-      ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
-      : {}),
-    // Reduce accidental sharing with the user's env.
-    HOME: os.homedir(),
+      replace: `  const resolveCurrentLaunchDisplay = () => {
+    const displayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const env: NodeJS.ProcessEnv = {
+      ...omitChromeProxyEnv(process.env),
+      ...(displayEnv
+        ? { DISPLAY: displayEnv.DISPLAY, XAUTHORITY: displayEnv.XAUTHORITY }
+        : {}),
+      // Reduce accidental sharing with the user's env.
+      HOME: os.homedir(),
+    };
+    if (process.platform === "linux") {
+      const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
+      env.XDG_CONFIG_HOME ??= chromiumStateDir;
+      env.XDG_CACHE_HOME ??= chromiumStateDir;
+    }
+    const effectiveOptions: ManagedBrowserHeadlessOptions = {
+      ...launchOptions,
+      env: launchOptions.env ?? env,
+    };
+    return { displayEnv, env, launchOptions: effectiveOptions };
   };
-  if (process.platform === "linux") {
-    const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
-    effectiveEnv.XDG_CONFIG_HOME ??= chromiumStateDir;
-    effectiveEnv.XDG_CACHE_HOME ??= chromiumStateDir;
-  }
-  const effectiveLaunchOptions: ManagedBrowserHeadlessOptions = {
-    ...launchOptions,
-    env: launchOptions.env ?? effectiveEnv,
-  };
-  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, effectiveLaunchOptions);
+  let activeLaunchDisplay = resolveCurrentLaunchDisplay();
+  const initialLaunchDisplayEnv = activeLaunchDisplay.displayEnv;
+  const headlessMode = resolveManagedBrowserHeadlessMode(
+    resolved,
+    profile,
+    activeLaunchDisplay.launchOptions,
+  );
   const missingDisplayError = getManagedBrowserMissingDisplayError(
     resolved,
     profile,
-    effectiveLaunchOptions,
+    activeLaunchDisplay.launchOptions,
   );`,
     },
     {
@@ -2371,7 +2380,7 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       stderrOutput,
       resolved,
       profile,
-      launchOptions: effectiveLaunchOptions,
+      launchOptions: activeLaunchDisplay.launchOptions,
     });
     const metadata = err as NodeJS.ErrnoException & {
       path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
@@ -2431,13 +2440,55 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       env.XDG_CONFIG_HOME ??= chromiumStateDir;
       env.XDG_CACHE_HOME ??= chromiumStateDir;
     }`,
-          `    const args = buildOpenClawChromeLaunchArgs({
+          `    // Re-read and verify the live virtual display endpoint right before spawning
+    // Chrome so a display exit or replacement during async preparation never spawns
+    // against stale DISPLAY/XAUTHORITY or spills onto the physical desktop.
+    activeLaunchDisplay = resolveCurrentLaunchDisplay();
+    if (initialLaunchDisplayEnv && !activeLaunchDisplay.displayEnv && !launchOptions.env) {
+      throw new BrowserProfileUnavailableError(
+        \`Browser profile "\${profile.name}" cannot launch: AI virtual display exited before Chrome started.\`,
+      );
+    }
+    if (activeLaunchDisplay.displayEnv?.verify && !launchOptions.env) {
+      let endpointValid = false;
+      try {
+        endpointValid = Boolean(await activeLaunchDisplay.displayEnv.verify());
+      } catch {
+        endpointValid = false;
+      }
+      if (!endpointValid) {
+        throw new BrowserProfileUnavailableError(
+          \`Browser profile "\${profile.name}" cannot launch: AI virtual display endpoint is no longer valid.\`,
+        );
+      }
+      // Re-read synchronously after async verify so an exit during verification fails closed.
+      const postVerify = resolveCurrentLaunchDisplay();
+      if (
+        !postVerify.displayEnv ||
+        postVerify.displayEnv.DISPLAY !== activeLaunchDisplay.displayEnv.DISPLAY ||
+        postVerify.displayEnv.XAUTHORITY !== activeLaunchDisplay.displayEnv.XAUTHORITY
+      ) {
+        throw new BrowserProfileUnavailableError(
+          \`Browser profile "\${profile.name}" cannot launch: AI virtual display changed during verification.\`,
+        );
+      }
+      activeLaunchDisplay = postVerify;
+    }
+    const spawnMissingDisplayError = getManagedBrowserMissingDisplayError(
+      resolved,
+      profile,
+      activeLaunchDisplay.launchOptions,
+    );
+    if (spawnMissingDisplayError) {
+      throw new BrowserProfileUnavailableError(spawnMissingDisplayError);
+    }
+    const args = buildOpenClawChromeLaunchArgs({
       resolved,
       profile,
       userDataDir,
-      ...effectiveLaunchOptions,
+      ...activeLaunchDisplay.launchOptions,
     });
-    const env = effectiveEnv;`,
+    const env = activeLaunchDisplay.env;`,
         ],
         [
           `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {

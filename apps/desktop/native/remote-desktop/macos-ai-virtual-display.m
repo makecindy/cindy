@@ -25,6 +25,7 @@ static unsigned int activeWidth = 0;
 static unsigned int activeHeight = 0;
 static dispatch_source_t terminationSource;
 static dispatch_source_t interruptSource;
+static dispatch_source_t parentExitSource;
 
 static dispatch_queue_t displayEventQueue(void) {
   static dispatch_queue_t queue;
@@ -43,18 +44,38 @@ static void cleanup(void) {
   }
 }
 
+static void scheduleShutdownWithWatchdog(
+  dispatch_queue_t commandQueue,
+  dispatch_queue_t signalQueue,
+  uint64_t watchdogMs,
+  void (^gracefulBlock)(void),
+  void (^watchdogBlock)(void)
+) {
+  dispatch_async(commandQueue, gracefulBlock);
+  dispatch_after(
+    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(watchdogMs * NSEC_PER_MSEC)),
+    signalQueue,
+    watchdogBlock
+  );
+}
+
 static void requestGracefulShutdown(dispatch_queue_t signalQueue) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    dispatch_async(dispatch_get_main_queue(), ^{
-      cleanup();
-      exit(0);
-    });
-    // Guarantee prompt exit on SIGTERM/SIGINT/stdin-EOF even if WindowServer
-    // wedged a CoreGraphics call on the main queue.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), signalQueue, ^{
-      _exit(0);
-    });
+    // Guarantee prompt exit on SIGTERM/SIGINT/stdin-EOF/parent-exit even if
+    // WindowServer wedged a CoreGraphics call on the main queue.
+    scheduleShutdownWithWatchdog(
+      dispatch_get_main_queue(),
+      signalQueue,
+      1000,
+      ^{
+        cleanup();
+        exit(0);
+      },
+      ^{
+        _exit(0);
+      }
+    );
   });
 }
 
@@ -73,39 +94,112 @@ static BOOL available(void) {
     NSClassFromString(@"CGVirtualDisplayMode");
 }
 
+static BOOL isStrictBooleanNumber(id value) {
+  return value != nil && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+}
+
 // Fail closed before invoking CGVirtualDisplay or CGCompleteDisplayConfiguration
-// whenever the macOS console session is locked, off-console, or has no active
-// display (e.g. built-in screen asleep with active=0). Otherwise WindowServer
-// can hang display reconfiguration and leave behind a leaked virtual display.
+// unless the macOS session dictionary explicitly confirms an unlocked, logged-in
+// GUI console session (both kCGSessionOnConsoleKey and kCGSessionLoginDoneKey
+// must be present CFBoolean true; missing or malformed keys fail closed) and,
+// when required, at least one display is active.
+static NSString *evaluateSessionDictionary(
+  NSDictionary *session,
+  BOOL requireActiveDisplay,
+  uint32_t activeDisplayCount
+) {
+  if (![session isKindOfClass:NSDictionary.class]) {
+    return @"NO_GUI_SESSION";
+  }
+
+  id onConsole = session[(__bridge NSString *)kCGSessionOnConsoleKey];
+  if (!isStrictBooleanNumber(onConsole) || ![onConsole boolValue]) {
+    return @"SESSION_NOT_ON_CONSOLE";
+  }
+
+  id loginDone = session[(__bridge NSString *)kCGSessionLoginDoneKey];
+  if (!isStrictBooleanNumber(loginDone) || ![loginDone boolValue]) {
+    return @"SESSION_LOGIN_INCOMPLETE";
+  }
+
+  id screenLocked = session[@"CGSSessionScreenIsLocked"];
+  if (screenLocked != nil && (!isStrictBooleanNumber(screenLocked) || [screenLocked boolValue])) {
+    return @"SCREEN_LOCKED";
+  }
+
+  if (requireActiveDisplay && activeDisplayCount == 0) {
+    return @"NO_ACTIVE_DISPLAY";
+  }
+  return nil;
+}
+
 static NSString *sessionUnavailableReason(BOOL requireActiveDisplay) {
   CFDictionaryRef rawSession = CGSessionCopyCurrentDictionary();
   if (!rawSession) {
     return @"NO_GUI_SESSION";
   }
   NSDictionary *session = CFBridgingRelease(rawSession);
-
-  id onConsole = session[(__bridge NSString *)kCGSessionOnConsoleKey];
-  if ([onConsole respondsToSelector:@selector(boolValue)] && ![onConsole boolValue]) {
-    return @"SESSION_NOT_ON_CONSOLE";
-  }
-
-  id loginDone = session[(__bridge NSString *)kCGSessionLoginDoneKey];
-  if ([loginDone respondsToSelector:@selector(boolValue)] && ![loginDone boolValue]) {
-    return @"SESSION_LOGIN_INCOMPLETE";
-  }
-
-  id screenLocked = session[@"CGSSessionScreenIsLocked"];
-  if ([screenLocked respondsToSelector:@selector(boolValue)] && [screenLocked boolValue]) {
-    return @"SCREEN_LOCKED";
-  }
-
+  uint32_t activeCount = 0;
   if (requireActiveDisplay) {
-    uint32_t activeCount = 0;
-    if (CGGetActiveDisplayList(0, NULL, &activeCount) != kCGErrorSuccess || activeCount == 0) {
-      return @"NO_ACTIVE_DISPLAY";
+    if (CGGetActiveDisplayList(0, NULL, &activeCount) != kCGErrorSuccess) {
+      activeCount = 0;
     }
   }
-  return nil;
+  return evaluateSessionDictionary(session, requireActiveDisplay, activeCount);
+}
+
+static int runSelfTest(void) {
+  NSString *onConsoleKey = (__bridge NSString *)kCGSessionOnConsoleKey;
+  NSString *loginDoneKey = (__bridge NSString *)kCGSessionLoginDoneKey;
+
+  if (![evaluateSessionDictionary(nil, YES, 1) isEqualToString:@"NO_GUI_SESSION"]) return 10;
+  if (![evaluateSessionDictionary(@{ loginDoneKey: @YES }, YES, 1) isEqualToString:@"SESSION_NOT_ON_CONSOLE"]) return 11;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @"true", loginDoneKey: @YES }, YES, 1) isEqualToString:@"SESSION_NOT_ON_CONSOLE"]) return 12;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @(1), loginDoneKey: @YES }, YES, 1) isEqualToString:@"SESSION_NOT_ON_CONSOLE"]) return 13;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @NO, loginDoneKey: @YES }, YES, 1) isEqualToString:@"SESSION_NOT_ON_CONSOLE"]) return 14;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES }, YES, 1) isEqualToString:@"SESSION_LOGIN_INCOMPLETE"]) return 15;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @"1" }, YES, 1) isEqualToString:@"SESSION_LOGIN_INCOMPLETE"]) return 16;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @NO }, YES, 1) isEqualToString:@"SESSION_LOGIN_INCOMPLETE"]) return 17;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @YES, @"CGSSessionScreenIsLocked": @YES }, YES, 1) isEqualToString:@"SCREEN_LOCKED"]) return 18;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @YES, @"CGSSessionScreenIsLocked": @"no" }, YES, 1) isEqualToString:@"SCREEN_LOCKED"]) return 19;
+  if (![evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @YES }, YES, 0) isEqualToString:@"NO_ACTIVE_DISPLAY"]) return 20;
+  if (evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @YES }, YES, 1) != nil) return 21;
+  if (evaluateSessionDictionary(@{ onConsoleKey: @YES, loginDoneKey: @YES, @"CGSSessionScreenIsLocked": @NO }, YES, 1) != nil) return 22;
+
+  // Verify independent shutdown watchdog fires on signalQueue while commandQueue is wedged.
+  dispatch_queue_t cmdQueue = dispatch_queue_create("app.cindy.selftest.cmd", DISPATCH_QUEUE_SERIAL);
+  dispatch_queue_t sigQueue = dispatch_queue_create("app.cindy.selftest.sig", DISPATCH_QUEUE_SERIAL);
+  dispatch_semaphore_t wedge = dispatch_semaphore_create(0);
+  dispatch_semaphore_t cmdEntered = dispatch_semaphore_create(0);
+  dispatch_semaphore_t watchdogFired = dispatch_semaphore_create(0);
+  __block BOOL gracefulRanWhileWedged = NO;
+
+  dispatch_async(cmdQueue, ^{
+    dispatch_semaphore_signal(cmdEntered);
+    dispatch_semaphore_wait(wedge, DISPATCH_TIME_FOREVER);
+  });
+  if (dispatch_semaphore_wait(cmdEntered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) != 0) {
+    return 30;
+  }
+
+  scheduleShutdownWithWatchdog(
+    cmdQueue,
+    sigQueue,
+    100,
+    ^{ gracefulRanWhileWedged = YES; },
+    ^{ dispatch_semaphore_signal(watchdogFired); }
+  );
+
+  BOOL watchdogOk =
+    dispatch_semaphore_wait(watchdogFired, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0 &&
+    !gracefulRanWhileWedged;
+  dispatch_semaphore_signal(wedge);
+  // Drain cmdQueue so the graceful block does not outlive the stack variable.
+  dispatch_sync(cmdQueue, ^{});
+  if (!watchdogOk) return 31;
+
+  emit(@{@"ok": @YES, @"selfTestPassed": @YES});
+  return 0;
 }
 
 static NSDictionary *geometryPayload(CGDirectDisplayID displayId) {
@@ -328,6 +422,9 @@ static NSDictionary *moveWindowWithoutFocus(pid_t pid, uint32_t targetWindowId, 
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--self-test") == 0) {
+      return runSelfTest();
+    }
     if (argc == 2 && strcmp(argv[1], "--probe") == 0) {
       BOOL spiAvailable = available();
       NSString *unavail = spiAvailable ? sessionUnavailableReason(YES) : @"SPI_UNAVAILABLE";
@@ -341,8 +438,9 @@ int main(int argc, const char *argv[]) {
     }
     if (!available()) return 2;
 
-    // Handle SIGTERM/SIGINT on an independent serial queue so a blocked
-    // CoreGraphics call on the main queue can never prevent prompt termination.
+    // Handle SIGTERM, SIGINT, and parent-process exit on an independent serial
+    // queue so a blocked CoreGraphics call on the main queue can never prevent
+    // prompt termination and virtual display cleanup.
     dispatch_queue_t signalQueue = dispatch_queue_create("app.cindy.ai-virtual-display.signal", DISPATCH_QUEUE_SERIAL);
     signal(SIGTERM, SIG_IGN);
     signal(SIGINT, SIG_IGN);
@@ -353,7 +451,32 @@ int main(int argc, const char *argv[]) {
     dispatch_source_set_event_handler(interruptSource, ^{ requestGracefulShutdown(signalQueue); });
     dispatch_resume(interruptSource);
 
+    // Watch the owning host process via kqueue DISPATCH_PROC_EXIT independently
+    // of both the main queue and stdin so an abrupt host crash always reaps the
+    // virtual display even if CoreGraphics is wedged.
+    pid_t parentPid = getppid();
+    if (parentPid > 1) {
+      parentExitSource = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_PROC,
+        (uintptr_t)parentPid,
+        DISPATCH_PROC_EXIT,
+        signalQueue
+      );
+      if (parentExitSource) {
+        dispatch_source_set_event_handler(parentExitSource, ^{
+          requestGracefulShutdown(signalQueue);
+        });
+        dispatch_resume(parentExitSource);
+        if (getppid() != parentPid) {
+          requestGracefulShutdown(signalQueue);
+        }
+      }
+    }
+
     // Display stays alive only while the owning Main process holds stdin open.
+    // Dispatch commands asynchronously onto the FIFO main queue so the stdin
+    // reader thread is NEVER blocked on CoreGraphics and immediately observes
+    // EOF when the host closes the pipe or crashes.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       char *line = NULL;
       size_t capacity = 0;
@@ -361,7 +484,7 @@ int main(int argc, const char *argv[]) {
         @autoreleasepool {
           NSData *data = [[NSString stringWithUTF8String:line] dataUsingEncoding:NSUTF8StringEncoding];
           NSDictionary *command = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-          dispatch_sync(dispatch_get_main_queue(), ^{
+          dispatch_async(dispatch_get_main_queue(), ^{
             @autoreleasepool {
               id reqId = ([command isKindOfClass:NSDictionary.class] &&
                           ([command[@"reqId"] isKindOfClass:NSNumber.class] ||

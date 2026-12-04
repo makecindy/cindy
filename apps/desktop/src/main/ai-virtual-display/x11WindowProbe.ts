@@ -1,15 +1,110 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
 const X11_PROBE_TIMEOUT_MS = 2_000;
+const X11_PEER_CRED_TIMEOUT_MS = 1_000;
 const X11_MAX_WINDOWS_TO_INSPECT = 512;
 const X11_CARDINAL_ATOM = 6;
 const X11_MAP_STATE_VIEWABLE = 2;
 const XAUTH_FAMILY_LOCAL = 256;
 const XAUTH_FAMILY_WILD = 65535;
 const XAUTH_MIT_MAGIC_COOKIE_1 = 'MIT-MAGIC-COOKIE-1';
+
+const PYTHON_SO_PEERCRED_SCRIPT = [
+  'import socket, struct',
+  's = socket.fromfd(3, socket.AF_UNIX, socket.SOCK_STREAM)',
+  'try:',
+  '    pid, uid, _gid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))',
+  '    print(f"{pid} {uid}")',
+  'finally:',
+  '    s.close()',
+].join('\n');
+
+/**
+ * Verifies the live connected AF_UNIX peer credentials (`SO_PEERCRED`) on an
+ * already-established `net.Socket` FD before any Xauthority bytes are written.
+ * Eliminates the pre-connect path-swap TOCTOU window. Fails closed (`false`)
+ * if peer credentials cannot be retrieved or do not match `expectedServerPid`
+ * (and current process UID when available).
+ */
+export async function isConnectedUnixSocketPeerOwnedByPid(params: {
+  socket: net.Socket;
+  expectedServerPid: number;
+  socketPath?: string;
+}): Promise<boolean> {
+  if (
+    process.platform !== 'linux' ||
+    !Number.isSafeInteger(params.expectedServerPid) ||
+    params.expectedServerPid <= 0
+  ) {
+    return false;
+  }
+  const fd = (params.socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+  if (typeof fd !== 'number' || !Number.isSafeInteger(fd) || fd < 0) {
+    return false;
+  }
+
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    let stdout = '';
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+
+    let child;
+    try {
+      child = spawn('python3', ['-c', PYTHON_SO_PEERCRED_SCRIPT], {
+        stdio: ['ignore', 'pipe', 'ignore', fd],
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore already-exited helper.
+      }
+      finish(false);
+    }, X11_PEER_CRED_TIMEOUT_MS);
+    timer.unref();
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.on('error', () => finish(false));
+    child.on('exit', (code) => {
+      if (code !== 0) {
+        finish(false);
+        return;
+      }
+      const parts = stdout.trim().split(/\s+/);
+      if (parts.length < 2) {
+        finish(false);
+        return;
+      }
+      const peerPid = Number(parts[0]);
+      const peerUid = Number(parts[1]);
+      if (peerPid !== params.expectedServerPid) {
+        finish(false);
+        return;
+      }
+      if (typeof process.getuid === 'function' && peerUid !== process.getuid()) {
+        finish(false);
+        return;
+      }
+      finish(true);
+    });
+  });
+}
 
 function pad4(len: number): number {
   return (len + 3) & ~3;
@@ -328,8 +423,14 @@ export interface X11WindowProbeParams {
   x11LockDir?: string;
   /** Optional explicit IPC endpoint override (allows cross-platform tests using Windows named pipes). */
   socketPath?: string;
-  /** Optional override for socket-ownership check (defaults to Linux kernel /proc/net/unix + lock verification). */
+  /** Optional override for pre-connect socket-ownership check (defaults to Linux kernel /proc/net/unix + lock verification). */
   verifySocketOwner?: (params: { pid: number; socketPath: string; lockPath?: string }) => Promise<boolean>;
+  /** Optional override for post-connect peer-credential check on the live socket FD (defaults to Linux SO_PEERCRED). */
+  verifyConnectedPeer?: (params: {
+    socket: net.Socket;
+    expectedServerPid: number;
+    socketPath: string;
+  }) => Promise<boolean> | boolean;
   timeoutMs?: number;
 }
 
@@ -337,8 +438,9 @@ export interface X11WindowProbeParams {
  * Connects directly to the target X11 Unix socket using the provided XAUTHORITY
  * cookie (never mutating `process.env`) and verifies that at least one currently
  * viewable (`IsViewable`) X11 window on that display carries `_NET_WM_PID === pid`.
- * When `expectedServerPid` is supplied, verifies socket ownership BEFORE connecting
- * or transmitting the Xauthority cookie. Fails closed (`false`) on any error.
+ * When `expectedServerPid` is supplied, verifies both pre-connect socket ownership
+ * AND post-connect live socket peer credentials (`SO_PEERCRED`) BEFORE transmitting
+ * any Xauthority cookie bytes. Fails closed (`false`) on any error.
  */
 export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): Promise<boolean> {
   const match = /^:(\d+)(?:\.\d+)?$/.exec(params.display.trim());
@@ -381,6 +483,25 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
         socket!.once('connect', resolve);
         socket!.once('error', reject);
       });
+
+      if (params.expectedServerPid !== undefined) {
+        const verifyPeer = params.verifyConnectedPeer ?? isConnectedUnixSocketPeerOwnedByPid;
+        let peerOwned = false;
+        try {
+          peerOwned = Boolean(
+            await verifyPeer({
+              socket,
+              expectedServerPid: params.expectedServerPid,
+              socketPath,
+            }),
+          );
+        } catch {
+          peerOwned = false;
+        }
+        if (!peerOwned || socket.destroyed) {
+          return false;
+        }
+      }
 
       socket.write(buildSetupPacket(cookie));
       const setupHead = await reader.readExact(8);

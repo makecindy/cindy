@@ -45,6 +45,7 @@ export {
 export {
   encodeXauthorityRecords,
   hasViewableX11WindowForPid,
+  isConnectedUnixSocketPeerOwnedByPid,
   isX11SocketOwnedByPid,
   parseListeningUnixSocketInodes,
   parseXauthorityCookie,

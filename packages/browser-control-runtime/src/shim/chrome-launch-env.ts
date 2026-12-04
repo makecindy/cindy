@@ -1,6 +1,8 @@
 export interface BrowserLaunchDisplayEnv {
   DISPLAY: string;
   XAUTHORITY: string;
+  /** Optional host-bound live validator invoked immediately before spawning Chrome. */
+  verify?: () => boolean | Promise<boolean>;
 }
 
 let launchDisplayEnvProvider: (() => BrowserLaunchDisplayEnv | null) | null = null;

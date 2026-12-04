@@ -425,6 +425,47 @@ describe('MacOsAiVirtualDisplayBackend', () => {
       vi.useRealTimers();
     }
   });
+
+  it('never publishes a dead macOS display if the helper exits during the final Electron settle wait', async () => {
+    const displays: Array<{ id: number; bounds: { x: number; y: number; width: number; height: number }; size: { width: number; height: number }; scaleFactor: number }> = [];
+    let helperProc: (EventEmitter & MacOsHelperProcess) | null = null;
+    const onUnexpectedExit = vi.fn();
+
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => '/Applications/Cindy.app/Contents/Resources',
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":true}\n', stderr: '' }),
+      spawnHelper: () => {
+        const helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line);
+          if (cmd.op === 'create') {
+            emit({ ok: true, id: 92, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
+          }
+        });
+        helperProc = helper.proc;
+        return helper.proc;
+      },
+      getAllDisplays: () => displays,
+      sleep: async () => {
+        // Simulate Electron enumerating the display right as the helper exits during the final sleep.
+        displays.push({
+          id: 92,
+          bounds: { x: 1512, y: 0, width: 1280, height: 800 },
+          size: { width: 1280, height: 800 },
+          scaleFactor: 1,
+        });
+        helperProc?.emit('exit', 1);
+      },
+      now: () => 1_700_000_000_000,
+    });
+
+    await expect(
+      backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, onUnexpectedExit),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    expect(backend.getActiveDisplay()).toBeNull();
+  });
 });
 
 describe('LinuxAiVirtualDisplayBackend', () => {
@@ -446,6 +487,7 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       mkdtemp: async () => path.join('/tmp', 'cindy-xvfb-test'),
       writeFile: async (target, data, mode) => {
         writtenFiles.push({ target, data, mode });
+        occupied.add(target);
       },
       rm: async (target) => {
         removed.push(target);
@@ -495,11 +537,14 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     expect(parseXauthorityCookie(writtenFiles[0]!.data as Buffer, '100')).toEqual(
       Buffer.from(cookieHex, 'hex'),
     );
-    expect(backend.getLaunchDisplayEnv()).toEqual({
+    const launchEnv = backend.getLaunchDisplayEnv();
+    expect(launchEnv).toMatchObject({
       DISPLAY: ':100',
       XAUTHORITY: path.join('/tmp', 'cindy-xvfb-test', 'Xauthority'),
       serverPid: 43210,
     });
+    expect(typeof launchEnv?.verify).toBe('function');
+    expect(await launchEnv!.verify!()).toBe(true);
 
     await expect(backend.routeWindow({ pid: 123 })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_ROUTE_FAILED',
@@ -789,6 +834,127 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('verifies connected peer credentials before writing Xauthority bytes even if ownership flips after pre-check', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-x11-peercred-'));
+    const authFile = path.join(tmpDir, 'Xauthority');
+    const cookie = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+    await fs.writeFile(authFile, encodeXauthorityRecords('99', cookie, 'test-host'), { mode: 0o600 });
+
+    const socketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\cindy-x11-peercred-${process.pid}-${Date.now()}`
+        : path.join(tmpDir, 'X99');
+    let receivedBytes = 0;
+    const server = net.createServer((sock) => {
+      sock.on('data', (chunk) => {
+        receivedBytes += chunk.length;
+        // Reject X11 auth immediately on positive control so probe terminates cleanly.
+        sock.end(Buffer.from([0, 0, 11, 0, 0, 0, 0, 0]));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+    try {
+      // Simulate TOCTOU: pre-check succeeded (true), but the connected peer belongs to a different PID.
+      const mismatched = await hasViewableX11WindowForPid({
+        display: ':99',
+        xauthority: authFile,
+        pid: 8002,
+        expectedServerPid: process.pid + 1,
+        socketPath,
+        verifySocketOwner: async () => true,
+        ...(process.platform !== 'linux' ? { verifyConnectedPeer: async () => false } : {}),
+      });
+      expect(mismatched).toBe(false);
+      // Zero bytes written -> Xauthority cookie was never sent to the foreign peer!
+      expect(receivedBytes).toBe(0);
+
+      // Positive control: when connected peer matches expectedServerPid, setup packet IS sent.
+      const matched = await hasViewableX11WindowForPid({
+        display: ':99',
+        xauthority: authFile,
+        pid: 8002,
+        expectedServerPid: process.pid,
+        socketPath,
+        verifySocketOwner: async () => true,
+        ...(process.platform !== 'linux' ? { verifyConnectedPeer: async () => true } : {}),
+      });
+      expect(matched).toBe(false);
+      expect(receivedBytes).toBeGreaterThan(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('never publishes a dead Xvfb display if the child exits during the final socket-owner verification', async () => {
+    let spawnedChild: (EventEmitter & LinuxHelperProcess) | null = null;
+    let verifyCalls = 0;
+    const socketDir = path.join(os.tmpdir(), `cindy-xvfb-exit-race-${process.pid}`);
+    const lockDir = socketDir;
+
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? 'Xvfb' : null),
+      exists: async (target) => spawnedChild !== null && target === path.join(socketDir, 'X99'),
+      mkdtemp: async () => path.join(socketDir, 'auth'),
+      writeFile: async () => undefined,
+      rm: async () => undefined,
+      spawnProcess: () => {
+        const helper = createFakeHelper(undefined, 6100);
+        spawnedChild = helper.proc;
+        return helper.proc;
+      },
+      verifyXvfbSocketOwner: async () => {
+        verifyCalls += 1;
+        // First call is inside the readiness loop; second call is the final pre-publish check.
+        if (verifyCalls === 2) {
+          // Child exits asynchronously DURING the final owner check.
+          spawnedChild?.emit('exit', 1);
+        }
+        return true;
+      },
+      sleep: async () => undefined,
+      x11SocketDir: socketDir,
+      x11LockDir: lockDir,
+    });
+
+    await expect(
+      backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn()),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    expect(verifyCalls).toBe(2);
+    expect(backend.getActiveDisplay()).toBeNull();
+    expect(backend.getLaunchDisplayEnv()).toBeNull();
+  });
+
+  it('never publishes a dead Hyprland display if the helper exits before publish', async () => {
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: { HYPRLAND_INSTANCE_SIGNATURE: 'sig-exit-race' },
+      isPackaged: true,
+      resourcesPath: () => path.join(os.tmpdir(), 'cindy-resources'),
+      isReadable: async () => true,
+      findExecutable: async (name) => (name === 'hyprctl' || name === 'python3' ? name : null),
+      spawnProcess: () => {
+        const helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line);
+          if (cmd.op === 'create') {
+            emit({ ok: true, id: 'hyprland:HEADLESS-9', x: 1920, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
+            // Simulate helper crashing immediately after emitting the create reply.
+            helper.proc.emit('exit', 1);
+          }
+        }, 6200);
+        return helper.proc;
+      },
+    });
+
+    await expect(
+      backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn()),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    expect(backend.getActiveDisplay()).toBeNull();
   });
 });
 

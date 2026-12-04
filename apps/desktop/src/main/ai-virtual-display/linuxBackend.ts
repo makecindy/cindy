@@ -161,20 +161,52 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     return this.authFile;
   }
 
-  /** Returns host-local X11 DISPLAY + XAUTHORITY (+ owning Xvfb PID) for launching managed apps onto Xvfb. */
+  /** Returns host-local X11 DISPLAY + XAUTHORITY (+ owning Xvfb PID & live verifier) for launching managed apps onto Xvfb. */
   getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
-    if (this.activeMode !== 'xvfb') return null;
+    if (this.closing || this.activeMode !== 'xvfb') return null;
+    const expectedChild = this.child;
     const display = this.activeDisplay?.x11Display;
     const xauthority = this.authFile;
-    if (!display || !xauthority) return null;
+    if (!expectedChild || !display || !xauthority) return null;
     const serverPid =
-      typeof this.child?.pid === 'number' && Number.isSafeInteger(this.child.pid) && this.child.pid > 0
-        ? this.child.pid
+      typeof expectedChild.pid === 'number' && Number.isSafeInteger(expectedChild.pid) && expectedChild.pid > 0
+        ? expectedChild.pid
         : undefined;
+    if (serverPid === undefined) return null;
+    const displayMatch = /^:(\d+)$/.exec(display);
+    const displayNum = displayMatch?.[1];
+    const socketPath = displayNum ? path.join(this.deps.x11SocketDir, `X${displayNum}`) : null;
+    const lockPath = displayNum ? path.join(this.deps.x11LockDir, `.X${displayNum}-lock`) : null;
     return {
       DISPLAY: display,
       XAUTHORITY: xauthority,
-      ...(serverPid !== undefined ? { serverPid } : {}),
+      serverPid,
+      verify: async () => {
+        if (
+          this.closing ||
+          this.activeMode !== 'xvfb' ||
+          this.child !== expectedChild ||
+          this.activeDisplay?.x11Display !== display ||
+          this.authFile !== xauthority ||
+          !socketPath ||
+          !lockPath
+        ) {
+          return false;
+        }
+        const [authPresent, socketOwned] = await Promise.all([
+          this.deps.exists(xauthority).catch(() => false),
+          this.deps.verifyXvfbSocketOwner({ pid: serverPid, socketPath, lockPath }).catch(() => false),
+        ]);
+        if (!authPresent || !socketOwned) return false;
+        // Synchronous post-await liveness re-check so an exit during verification fails closed.
+        return (
+          !this.closing &&
+          this.activeMode === 'xvfb' &&
+          this.child === expectedChild &&
+          this.activeDisplay?.x11Display === display &&
+          this.authFile === xauthority
+        );
+      },
     };
   }
 
@@ -318,7 +350,9 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.activeMode = 'hyprland';
     child.stderr?.resume();
 
+    let exitedEarly = false;
     const handleExit = () => {
+      exitedEarly = true;
       const wasActive = this.child === child;
       if (wasActive) {
         this.child = null;
@@ -340,6 +374,12 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         height: options.height,
       });
       assertAuthorized?.();
+      if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          'Hyprland virtual display helper exited before becoming active.',
+        );
+      }
       if (reply.ok !== true || typeof reply.id !== 'string' || !reply.id.startsWith('hyprland:')) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -361,6 +401,12 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         remoteDesktopDisplayId: reply.id,
       };
       assertAuthorized?.();
+      if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          'Hyprland virtual display helper exited before becoming active.',
+        );
+      }
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {
@@ -499,12 +545,22 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         await this.deps.sleep(XVFB_READY_INTERVAL_MS);
       }
       assertAuthorized?.();
+      const finalOwnerOk =
+        ready &&
+        !exitedEarly &&
+        !this.closing &&
+        this.child === child &&
+        this.authFile === authFile &&
+        (await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }));
+      assertAuthorized?.();
+      // Synchronous post-await liveness check: if Xvfb exited during the final
+      // verifyXvfbSocketOwner call, fail closed and never publish a dead display.
       if (
-        !ready ||
+        !finalOwnerOk ||
         exitedEarly ||
         this.closing ||
         this.child !== child ||
-        !(await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }))
+        this.authFile !== authFile
       ) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -527,6 +583,12 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         x11Display: displayStr,
       };
       assertAuthorized?.();
+      if (exitedEarly || this.closing || this.child !== child || this.authFile !== authFile) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          `Xvfb process ${childPid} exited before becoming active on ${displayStr}.`,
+        );
+      }
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {

@@ -506,6 +506,86 @@ describe('managed Chrome startup failures', () => {
     },
   );
 
+  it('aborts Chrome launch without spawning when the Linux virtual display exits during async preparation', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    let calls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      calls += 1;
+      // Preflight sees active virtual display; by spawnOnce the virtual display has exited.
+      if (calls === 1) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+        };
+      }
+      return null;
+    });
+    try {
+      plans = ['ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('aborts Chrome launch when live virtual display endpoint verification fails right before spawn', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    let verifyCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+      verify: async () => {
+        verifyCalls += 1;
+        return false;
+      },
+    }));
+    try {
+      plans = ['ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display endpoint is no longer valid/i,
+      );
+      expect(verifyCalls).toBe(1);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('uses the refreshed live DISPLAY and XAUTHORITY when the virtual display changes before spawn', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', '');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.stubEnv('XAUTHORITY', '');
+    const staleAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    const freshAuth = path.join(os.tmpdir(), 'cindy-xvfb-100', 'Xauthority');
+    let providerCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      providerCalls += 1;
+      if (providerCalls === 1) {
+        return { DISPLAY: ':99', XAUTHORITY: staleAuth, verify: async () => true };
+      }
+      return { DISPLAY: ':100', XAUTHORITY: freshAuth, verify: async () => true };
+    });
+    try {
+      plans = ['ready'];
+      const running = await launch(undefined, undefined, false);
+      expect(running.headless).toBe(false);
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':100');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe(freshAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {
     useLinux();
     plans = [{ exitCode: 127, removeExecutable: true, stderr: 'exec: Chrome: not found' }];

@@ -282,7 +282,9 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.helperRpc = rpc;
     child.stderr?.resume();
 
+    let exitedEarly = false;
     const handleExit = () => {
+      exitedEarly = true;
       const wasActive = this.child === child;
       if (wasActive) {
         this.child = null;
@@ -306,6 +308,12 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         label: options.label,
       });
       assertAuthorized?.();
+      if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          'macOS AI virtual display closed while initializing.',
+        );
+      }
       if (reply.ok !== true || typeof reply.id !== 'number' || !Number.isSafeInteger(reply.id) || reply.id <= 0) {
         const code = isAiVirtualDisplayErrorCode(reply.error)
           ? reply.error
@@ -326,7 +334,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       let settled = this.findElectronDisplay(displayNumericId);
       for (let i = 0; !settled && i < ELECTRON_DISPLAY_SETTLE_ATTEMPTS; i++) {
         assertAuthorized?.();
-        if (this.closing || this.child !== child) {
+        if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
           throw new AiVirtualDisplayError(
             'VIRTUAL_DISPLAY_UNAVAILABLE',
             'macOS AI virtual display closed while initializing.',
@@ -336,6 +344,14 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         settled = this.findElectronDisplay(displayNumericId);
       }
       assertAuthorized?.();
+      // Synchronous post-await liveness check: if the helper exited during the
+      // final Electron settle wait, fail closed and never publish a dead display.
+      if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          'macOS AI virtual display exited before becoming active.',
+        );
+      }
 
       const geometry = {
         x: settled?.bounds?.x ?? (typeof reply.x === 'number' ? reply.x : 0),
@@ -356,6 +372,12 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         remoteDesktopDisplayId: idStr,
       };
       assertAuthorized?.();
+      if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          'macOS AI virtual display exited before becoming active.',
+        );
+      }
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {
