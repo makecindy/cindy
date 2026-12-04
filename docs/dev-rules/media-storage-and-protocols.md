@@ -50,8 +50,7 @@
   `classifyInboundAttachment` 判定（MIME 或扩展名任一命中即可）：
   - 图片与音视频经 `IMHost.media` 进总仓（`cacheImage` 一律带 `staging: true`，另有
     `cacheMedia`），以可回收暂存写入。host 入仓前按真实字节核验类型（`im/shared/inboundMediaVerify.ts`），
-    消息落库时 pin 为用户附件；下载期间发生换代则回滚。连接换代或断开时同时用
-    `IMHost.media.fetchRemoteImage` 的 `signal` 中止在途下载，旧连接不再把没人要的文件读完。
+    消息落库时 pin 为用户附件；下载期间发生换代则回滚。
   - 非媒体文件经 `IMHost.files` 暂存到按账号隔离的 `im-attachments/<渠道>/staging/`。消息路由到任务后，
     由 `im/shared/turnRunner.ts` 调用 `adoptStagedInboundFiles`，把触发消息自己的附件移入
     `im-attachments/<渠道>/sessions/<任务ID>/`。群历史附件和受保护内容不落库，留在暂存区按龄回收。
@@ -61,8 +60,9 @@
   ——私聊图片与群聊 @ 机器人时收到的图片——都走总仓暂存：写入与缓存命中一律带
   `staging: true`，消息落库时 pin 为用户附件，未落库的仍可回收。群图片不与群文件一起
   排除，只是保留时机与私聊图片一致。钉钉私聊的文件／视频消息同样以 `staging: true`
-  写入（与上面四个渠道同一口径），换代或断开时按 `connectionVersion` 回滚并中止在途下载；
-  同代自动重连不换连接代次，在途下载与已接受但仍在 lane 队列里的消息继续跑完
+  写入（与上面四个渠道同一口径），换代或断开时按 `connectionVersion` 回滚，并用
+  `IMHost.media.fetchRemoteImage` 的 `signal` 中止在途下载；同代自动重连不换连接代次，
+  在途下载与已接受但仍在 lane 队列里的消息继续跑完
   （消息在入站回调时绑定接受它的 API 客户端）。微信暂未接入上述分流，由 `im/wechat/mediaStaging.ts` 在已知任务后直接 `ingestMedia` 媒体，
   并把文件写入同一棵 `im-attachments/wechat/sessions/<任务ID>/`。任务删除时，所有渠道统一由
   `removeImSessionAttachmentDirs` 清理附件目录；迁移既有路径前先对齐本条规则。
