@@ -41,12 +41,14 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
           {/* 尺寸与 ChromeActions 的折叠按钮同规格(h-7 / 图标 15 / rounded-full),
               与折叠态标题行图标(「…」h-7 / 15)视觉重量一致。 */}
           <button
+            data-menu-open={menuOpen ? 'true' : 'false'}
             className={cn(
               'flex items-center justify-center',
               'h-7 w-7 rounded-full',
               'text-titlebar-icon',
               'transition-colors',
               'hover:bg-titlebar-button-hover',
+              'data-[menu-open=true]:bg-titlebar-button-hover',
               'focus-visible:outline-none',
             )}
             aria-label={t('titleBar.menu')}

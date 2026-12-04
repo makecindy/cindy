@@ -4572,38 +4572,40 @@ function CollapsedView({
     >
       {/* rail 图标(新建/搜索/自动化)统一用 rail 配色,与展开态/Tabbar 同套 idle/hover/active。
           rail 保留圆钮形状(SIDEBAR_RAIL_ICON_BUTTON_CLASS),不引入自动隐藏托盘。 */}
-      <SidebarIconButton
-        icon={CirclePlus}
-        label={t('ccAgent.layout.new')}
-        onClick={handleNewCCS}
-        onContextMenu={newTaskMenu.onContextMenu}
-        onKeyDown={newTaskMenu.onKeyDown}
-        aria-haspopup="menu"
-        className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
-      />
-      {newTaskMenu.contextMenu}
-      {/* 自动化 / 插件 / 搜索按「自定义」的顺序与勾选排列,未勾选项收进「更多」
-          (与展开态 SidebarTopNav 同一份偏好)。搜索在 project-menu 锁定请求时临时出现。 */}
-      <SidebarRailNavigation
-        forceSearch={isCollapsed && projectFilterRequest != null}
-        renderSearch={({ defaultOpen, onOpenChange }) => (
-          <ConversationSearchBox
-            navigate={navigate}
-            allKnownProjects={allSearchProjects}
-            pinnedSessions={pinnedSearchSessions}
-            allowedSessionIds={searchableSessionIds}
-            pluginSources={pluginSources}
-            hiddenProjectKeys={hiddenProjectKeys}
-            projectFilterRequest={isCollapsed ? projectFilterRequest : null}
-            machineSelection={selectedMachineId}
-            searchDevices={searchDevices}
-            triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
-            defaultOpen={defaultOpen}
-            onOpenChange={onOpenChange}
-            taskMenu={searchResultTaskMenu}
-          />
-        )}
-      />
+      <div data-sidebar-icon-motion="" className="flex flex-col items-center gap-0.5">
+        <SidebarIconButton
+          icon={CirclePlus}
+          label={t('ccAgent.layout.new')}
+          onClick={handleNewCCS}
+          onContextMenu={newTaskMenu.onContextMenu}
+          onKeyDown={newTaskMenu.onKeyDown}
+          aria-haspopup="menu"
+          className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
+        />
+        {newTaskMenu.contextMenu}
+        {/* 自动化 / 插件 / 搜索按「自定义」的顺序与勾选排列,未勾选项收进「更多」
+            (与展开态 SidebarTopNav 同一份偏好)。搜索在 project-menu 锁定请求时临时出现。 */}
+        <SidebarRailNavigation
+          forceSearch={isCollapsed && projectFilterRequest != null}
+          renderSearch={({ defaultOpen, onOpenChange }) => (
+            <ConversationSearchBox
+              navigate={navigate}
+              allKnownProjects={allSearchProjects}
+              pinnedSessions={pinnedSearchSessions}
+              allowedSessionIds={searchableSessionIds}
+              pluginSources={pluginSources}
+              hiddenProjectKeys={hiddenProjectKeys}
+              projectFilterRequest={isCollapsed ? projectFilterRequest : null}
+              machineSelection={selectedMachineId}
+              searchDevices={searchDevices}
+              triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
+              defaultOpen={defaultOpen}
+              onOpenChange={onOpenChange}
+              taskMenu={searchResultTaskMenu}
+            />
+          )}
+        />
+      </div>
 
       <SidebarIconButton
         icon={Bot}

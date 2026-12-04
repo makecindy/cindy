@@ -118,6 +118,7 @@ export function SidebarInlineSearch({
       // 标记「搜索界面内部」:Provider 的 outside-pointerdown 监听据此判定——本行内点击不收起搜索,
       // 只有点到搜索行 + 结果 overlay 以外才收起(见 conversationSearchContext)。
       data-conversation-search-surface
+      data-sidebar-icon-motion="trigger"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocusCapture={() => setFocusWithin(true)}

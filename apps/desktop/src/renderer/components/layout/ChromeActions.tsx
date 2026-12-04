@@ -45,6 +45,7 @@ import type { SessionBrowseNavigation } from '@/features/cc-agent/useSessionBrow
 import { cn } from '@/lib/utils';
 
 import type { SidebarPeekTriggerProps } from '@/hooks/useSidebarPeek';
+import '@/components/sidebar/sidebar-icon-motion.css';
 import { CHROME_ACTIONS_GEOMETRY } from './chromeActionsGeometry';
 
 interface ChromeActionsProps {
@@ -85,6 +86,7 @@ export function ChromeActions({
     <div
       className="absolute top-0 z-page-float flex h-[46px] items-center gap-1"
       data-plugin-ui-element="header"
+      data-sidebar-icon-motion=""
       style={
         {
           left: x,

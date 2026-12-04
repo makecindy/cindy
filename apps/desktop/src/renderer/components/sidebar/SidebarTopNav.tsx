@@ -92,6 +92,7 @@ import {
   type SidebarNavigationEntryId,
   type SidebarNavigationItemId,
 } from './sidebarNavigationPrefs';
+import './sidebar-icon-motion.css';
 
 /** 列表行通用样式 —— 各行同款 pill 行。 */
 const ROW_CLASS =
@@ -274,6 +275,7 @@ function SidebarNavigationMoreMenu({
         sideOffset={8}
         collisionPadding={NAV_MENU_COLLISION_PADDING}
         className={NAV_MENU_CLASS}
+        data-sidebar-icon-motion=""
         {...menu.contentProps}
       >
         {hiddenIds.map((id) => {
@@ -650,7 +652,7 @@ export function SidebarTopNav({
             onDone={() => setCustomizing(false)}
           />
         ) : !showSearch ? (
-          <div className="flex flex-col gap-0.5 pr-0 pl-3">
+          <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">
             {orderedNavigationRows}
             {pluginRows}
             {customizeRow}
@@ -658,7 +660,7 @@ export function SidebarTopNav({
         ) : (
           <>
             {searchIndex > 0 && (
-              <div className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
+              <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
             )}
             <div
               className={cn(
@@ -672,7 +674,7 @@ export function SidebarTopNav({
             </div>
             {/* Entries after Search stay reachable while a query is pinned; the
                 results follow them instead of replacing them. */}
-            <div className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
+            <div data-sidebar-icon-motion="" className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
               {rowsAfterSearch}
               {pluginRows}
                 {customizeRow}
@@ -690,6 +692,7 @@ export function SidebarTopNav({
     // padding 保持同一套,两段拼起来的视觉与整块渲染一致。pinned 段不带 pb,
     // 让滚动段紧随其后(行距仍由滚动段容器的 gap 承担)。
     <div
+      data-sidebar-icon-motion=""
       className={cn(
         'flex flex-col gap-0.5 pt-1 pr-3 pl-3',
         section === 'pinned' ? 'pb-0.5' : 'pb-2.5',
