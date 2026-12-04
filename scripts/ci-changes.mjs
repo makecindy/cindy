@@ -515,13 +515,20 @@ export function classifyCiChanges(files, options = {}) {
 		if (file.startsWith("apps/host/")) {
 			host = true;
 			if (!isHostOnlyTestPath(file, deletedOrRenamedSet)) {
-				// Desktop parity and source-contract suites read/import apps/host/src/** directly.
-				if (file.startsWith("apps/host/src/") || file === "apps/host/package.json") {
+				// Desktop parity and source-contract suites read/import apps/host/src/** and apps/host/scripts/** directly.
+				if (
+					file.startsWith("apps/host/src/") ||
+					file.startsWith("apps/host/scripts/") ||
+					file === "apps/host/package.json"
+				) {
 					requireDesktopFull();
 				}
 				if (matchesAny(file, CROSS_APP_HOST_TO_MOBILE_PATTERNS)) {
 					requireMobileFull();
 				}
+			} else if (file.startsWith("apps/host/scripts/")) {
+				// hostDesktopSourceContracts.guard.test.ts traces all apps/host/scripts/*.e2e.mjs entrypoints.
+				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;
 		}
@@ -539,6 +546,12 @@ export function classifyCiChanges(files, options = {}) {
 		if (isPackageUnitTestOnly(file, ownerWorkspace, deletedOrRenamedSet)) {
 			// Pure unit-test edit inside a package cannot break other workspaces.
 			continue;
+		}
+		if (ownerCwd === "apps/remote-daemon") {
+			// Desktop main and Host import apps/remote-daemon/src/** directly without declaring
+			// @cindy/remote-daemon in their package.json manifests.
+			requireDesktopFull();
+			host = true;
 		}
 		if (ownerCwd === "packages/maker-pi-manager") {
 			piManagerIntegration = true;
@@ -563,6 +576,9 @@ export function classifyCiChanges(files, options = {}) {
 		for (const dep of dependents) {
 			if (dep === "apps/desktop") {
 				requireDesktopFull();
+				// Host directly loads apps/desktop/src/main/** (and its workspace dependencies)
+				// without declaring @cindy/desktop in apps/host/package.json.
+				host = true;
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();
 			} else if (dep === "apps/host") {

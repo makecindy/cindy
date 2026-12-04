@@ -585,14 +585,20 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		/(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/.test(file);
 	const desktopRawFiles = readAllFiles(path.join(ROOT, "apps/desktop")).map((file) => `apps/desktop/${file}`);
 	const mobileRawFiles = readAllFiles(path.join(ROOT, "apps/mobile")).map((file) => `apps/mobile/${file}`);
+	const remoteDaemonRawFiles = fs.existsSync(path.join(ROOT, "apps/remote-daemon"))
+		? readAllFiles(path.join(ROOT, "apps/remote-daemon")).map((file) => `apps/remote-daemon/${file}`)
+		: [];
 	const desktopKnown = new Set(desktopRawFiles);
 	const mobileKnown = new Set(mobileRawFiles);
+	const remoteDaemonKnown = new Set(remoteDaemonRawFiles);
 	const collectAppFiles = (appDir) =>
 		(appDir === "apps/desktop"
 			? desktopRawFiles
 			: appDir === "apps/mobile"
 				? mobileRawFiles
-				: readAllFiles(path.join(ROOT, appDir)).map((file) => `${appDir}/${file}`)
+				: appDir === "apps/remote-daemon"
+					? remoteDaemonRawFiles
+					: readAllFiles(path.join(ROOT, appDir)).map((file) => `${appDir}/${file}`)
 		).filter(isInspectableFile);
 
 	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix, { includeExplicitRepoPaths = true } = {}) => {
@@ -704,18 +710,39 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	const uncovered = [];
 	const desktopImportedMobileSeeds = new Set();
+	const desktopImportedRemoteDaemonSeeds = new Set();
 	const mobileImportedDesktopSeeds = new Set();
 	const hostImportedMobileSeeds = new Set();
 	const hostImportedRendererSeeds = new Set();
+	const hostImportedRemoteDaemonSeeds = new Set();
 	const remoteDaemonImportedDesktopSeeds = new Set();
 
-	// Single pass over apps/desktop: check both Desktop -> Mobile references and
-	// Desktop main -> renderer non-test imports (transitively consumed by Host).
+	const targetExistsOnDisk = (target) => {
+		const clean = target.replace(/\/+$/, "");
+		const abs = path.join(ROOT, ...clean.split("/"));
+		if (fs.existsSync(abs)) return true;
+		const stem = clean.replace(/\.(?:[cm]?js|jsx)$/, "");
+		return [".ts", ".tsx", ".mts", ".js", ".mjs", ".json"].some((ext) =>
+			fs.existsSync(path.join(ROOT, ...`${stem}${ext}`.split("/"))),
+		);
+	};
+
+	const triggersDesktopGuard = (probe) => {
+		const c = classifyCiChanges([probe]);
+		return (
+			c.verify_guards &&
+			(c.guard_workspaces === "" || c.guard_workspaces.split(",").includes("apps/desktop"))
+		);
+	};
+
+	// Single pass over apps/desktop: check Desktop -> Mobile, Desktop -> Remote Daemon,
+	// Desktop -> Host, and Desktop main -> renderer non-test imports (transitively consumed by Host).
 	for (const file of collectAppFiles("apps/desktop")) {
 		const isMainNonTest =
 			file.startsWith("apps/desktop/src/main/") &&
 			!file.includes("/__tests__/") &&
 			!/\.(?:test|spec)\./.test(file);
+		const isGuardTest = file.endsWith(".guard.test.ts") || file.endsWith(".guard.test.tsx");
 		const text = readText(file);
 		if (text.includes("mobile")) {
 			for (const target of extractCrossAppTargets(file, text, "apps/mobile/")) {
@@ -728,6 +755,33 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 				if (!spec.includes("mobile")) continue;
 				const resolved = resolveModuleInSet(file, spec, mobileKnown, "apps/mobile/src/");
 				if (resolved) desktopImportedMobileSeeds.add(resolved);
+			}
+		}
+		if (text.includes("remote-daemon")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/remote-daemon/")) {
+				if (!targetExistsOnDisk(target)) continue;
+				const probe = normalizeTargetForClassification(target);
+				const c = classifyCiChanges([probe]);
+				if (c.desktop_unit_mode !== "full" || !c.desktop_main_typecheck || !c.desktop_renderer_typecheck) {
+					uncovered.push(`desktop file ${file} references ${target} (probe ${probe}) without triggering full desktop`);
+				}
+			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("remote-daemon")) continue;
+				const resolved = resolveModuleInSet(file, spec, remoteDaemonKnown, null);
+				if (resolved) desktopImportedRemoteDaemonSeeds.add(resolved);
+			}
+		}
+		if (text.includes("apps/host/") || text.includes("../host/")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/host/")) {
+				if (!targetExistsOnDisk(target)) continue;
+				const probe = normalizeTargetForClassification(target);
+				const ok = isGuardTest
+					? triggersDesktopGuard(probe)
+					: classifyCiChanges([probe]).desktop_unit_mode !== "none";
+				if (!ok) {
+					uncovered.push(`desktop file ${file} references ${target} (probe ${probe}) without triggering desktop`);
+				}
 			}
 		}
 		if (isMainNonTest && text.includes("renderer/")) {
@@ -746,8 +800,14 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			uncovered.push(`desktop transitive mobile runtime dep ${dep} does not trigger desktop`);
 		}
 	}
+	for (const dep of traceRuntimeClosure(desktopImportedRemoteDaemonSeeds, remoteDaemonKnown, null)) {
+		const c = classifyCiChanges([dep]);
+		if (c.desktop_unit_mode !== "full" || !c.desktop_main_typecheck || !c.desktop_renderer_typecheck) {
+			uncovered.push(`desktop transitive remote-daemon runtime dep ${dep} does not trigger full desktop`);
+		}
+	}
 
-	// Single pass over apps/mobile: check both Mobile -> Desktop and Mobile -> Host references.
+	// Single pass over apps/mobile: check Mobile -> Desktop, Mobile -> Host, and Mobile -> Remote Daemon references.
 	for (const file of collectAppFiles("apps/mobile")) {
 		const text = readText(file);
 		if (text.includes("desktop")) {
@@ -771,6 +831,15 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 				}
 			}
 		}
+		if (text.includes("remote-daemon")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/remote-daemon/")) {
+				if (!targetExistsOnDisk(target)) continue;
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).mobile_unit) {
+					uncovered.push(`mobile file ${file} references ${target} (probe ${probe}) without triggering mobile`);
+				}
+			}
+		}
 	}
 	for (const dep of traceRuntimeClosure(mobileImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
 		if (!classifyCiChanges([dep]).mobile_unit) {
@@ -778,7 +847,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Host -> Desktop renderer AND Host -> Mobile (direct + runtime transitive closures).
+	// Host -> Desktop renderer, Mobile, Remote Daemon, and packages/* (direct + runtime transitive closures).
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
 		if (text.includes("renderer")) {
@@ -807,6 +876,29 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 				if (resolved) hostImportedMobileSeeds.add(resolved);
 			}
 		}
+		if (text.includes("remote-daemon")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/remote-daemon/")) {
+				if (!targetExistsOnDisk(target)) continue;
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).host) {
+					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
+				}
+			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("remote-daemon")) continue;
+				const resolved = resolveModuleInSet(file, spec, remoteDaemonKnown, null);
+				if (resolved) hostImportedRemoteDaemonSeeds.add(resolved);
+			}
+		}
+		if (text.includes("packages/")) {
+			for (const target of extractCrossAppTargets(file, text, "packages/")) {
+				if (!targetExistsOnDisk(target)) continue;
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).host) {
+					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
+				}
+			}
+		}
 	}
 	for (const dep of traceRuntimeClosure(hostImportedRendererSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
 		if (dep.startsWith("apps/desktop/src/renderer/") && !classifyCiChanges([dep]).host) {
@@ -816,6 +908,11 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	for (const dep of traceRuntimeClosure(hostImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {
 		if (!classifyCiChanges([dep]).host) {
 			uncovered.push(`host transitive mobile runtime dep ${dep} does not trigger host`);
+		}
+	}
+	for (const dep of traceRuntimeClosure(hostImportedRemoteDaemonSeeds, remoteDaemonKnown, null)) {
+		if (!classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive remote-daemon runtime dep ${dep} does not trigger host`);
 		}
 	}
 
@@ -828,21 +925,32 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		);
 	};
 
-	// Remote Daemon -> Desktop (direct + runtime transitive closure).
+	// Remote Daemon -> Desktop, Mobile, and Host (direct + runtime transitive closure).
 	if (fs.existsSync(path.join(ROOT, "apps/remote-daemon"))) {
 		for (const file of collectAppFiles("apps/remote-daemon")) {
 			const text = readText(file);
-			if (!text.includes("desktop")) continue;
-			for (const target of extractCrossAppTargets(file, text, "apps/desktop/")) {
-				const probe = normalizeTargetForClassification(target);
-				if (!triggersPackageWorkspace(probe, "apps/remote-daemon")) {
-					uncovered.push(`remote-daemon file ${file} references ${target} (probe ${probe}) without triggering apps/remote-daemon`);
+			if (text.includes("desktop")) {
+				for (const target of extractCrossAppTargets(file, text, "apps/desktop/")) {
+					const probe = normalizeTargetForClassification(target);
+					if (!triggersPackageWorkspace(probe, "apps/remote-daemon")) {
+						uncovered.push(`remote-daemon file ${file} references ${target} (probe ${probe}) without triggering apps/remote-daemon`);
+					}
+				}
+				for (const spec of extractRuntimeImportSpecs(text)) {
+					if (!spec.includes("desktop")) continue;
+					const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
+					if (resolved) remoteDaemonImportedDesktopSeeds.add(resolved);
 				}
 			}
-			for (const spec of extractRuntimeImportSpecs(text)) {
-				if (!spec.includes("desktop")) continue;
-				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
-				if (resolved) remoteDaemonImportedDesktopSeeds.add(resolved);
+			for (const prefix of ["apps/mobile/", "apps/host/"]) {
+				if (!text.includes(prefix.slice(5, -1))) continue;
+				for (const target of extractCrossAppTargets(file, text, prefix)) {
+					if (!targetExistsOnDisk(target)) continue;
+					const probe = normalizeTargetForClassification(target);
+					if (!triggersPackageWorkspace(probe, "apps/remote-daemon")) {
+						uncovered.push(`remote-daemon file ${file} references ${target} (probe ${probe}) without triggering apps/remote-daemon`);
+					}
+				}
 			}
 		}
 		for (const dep of traceRuntimeClosure(remoteDaemonImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {

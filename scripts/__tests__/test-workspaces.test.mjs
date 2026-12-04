@@ -273,13 +273,54 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(pkgUnitTest.pi_manager_integration, false);
 	assert.equal(pkgUnitTest.windows_runner_checks, false);
 
-	// Desktop-only package production source skips Mobile, Host, and unrelated packages.
+	// Desktop-depended package production source triggers Desktop + Host (which shares
+	// apps/desktop/src/main/**) while skipping Mobile and unrelated packages.
 	const desktopOnlyPkg = classifyCiChanges(["packages/maker-cc-manager/src/index.ts"]);
 	assert.equal(desktopOnlyPkg.packages_unit, true);
 	assert.equal(desktopOnlyPkg.packages_workspaces, "packages/maker-cc-manager");
 	assert.equal(desktopOnlyPkg.desktop_unit_mode, "full");
 	assert.equal(desktopOnlyPkg.mobile_unit, false);
-	assert.equal(desktopOnlyPkg.host, false);
+	assert.equal(desktopOnlyPkg.host, true);
+
+	for (const file of [
+		"packages/lizi-im/src/telegram/api.ts",
+		"packages/slack-hook-protocol/src/index.ts",
+	]) {
+		const pkgForHost = classifyCiChanges([file]);
+		assert.equal(pkgForHost.desktop_unit_mode, "full", file);
+		assert.equal(pkgForHost.host, true, file);
+		assert.equal(pkgForHost.mobile_unit, false, file);
+	}
+
+	// Remote Daemon production source triggers Remote Daemon, Desktop full + typechecks, and Host
+	// (Desktop main and Host import apps/remote-daemon/src/** directly), while skipping Mobile.
+	const remoteDaemonSrc = classifyCiChanges(["apps/remote-daemon/src/bridgeClient.ts"]);
+	assert.equal(remoteDaemonSrc.packages_unit, true);
+	assert.equal(remoteDaemonSrc.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonSrc.desktop_unit_mode, "full");
+	assert.equal(remoteDaemonSrc.desktop_main_typecheck, true);
+	assert.equal(remoteDaemonSrc.desktop_renderer_typecheck, true);
+	assert.equal(remoteDaemonSrc.host, true);
+	assert.equal(remoteDaemonSrc.mobile_unit, false);
+
+	// Pure unit test inside Remote Daemon runs ONLY Remote Daemon unit tests.
+	const remoteDaemonTest = classifyCiChanges(["apps/remote-daemon/src/__tests__/upgradeController.test.ts"]);
+	assert.equal(remoteDaemonTest.packages_unit, true);
+	assert.equal(remoteDaemonTest.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonTest.desktop_unit_mode, "none");
+	assert.equal(remoteDaemonTest.host, false);
+	assert.equal(remoteDaemonTest.mobile_unit, false);
+
+	// Host build script triggers Desktop full; Host e2e script triggers Desktop guards (hostImportGraph).
+	const hostBuild = classifyCiChanges(["apps/host/scripts/build.mjs"]);
+	assert.equal(hostBuild.host, true);
+	assert.equal(hostBuild.desktop_unit_mode, "full");
+
+	const hostE2eScript = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
+	assert.equal(hostE2eScript.host, true);
+	assert.equal(hostE2eScript.desktop_unit_mode, "none");
+	assert.equal(hostE2eScript.verify_guards, true);
+	assert.equal(hostE2eScript.guard_workspaces, "apps/desktop");
 
 	// Shared package production source propagates to Desktop, Mobile, Host, and dependent packages.
 	const sharedPkg = classifyCiChanges(["packages/model-providers/src/index.ts"]);
