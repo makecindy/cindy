@@ -340,6 +340,22 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
   });
 
+  it('does not let repeated connectivity confirmations postpone an earlier probe', async () => {
+    const h = createHarness({ probeConnectivity: vi.fn(async () => true) });
+    const token = h.nextToken();
+    expect(
+      await h.service.onRecoverableError('session-1', { message: 'connect ECONNREFUSED' }, token),
+    ).toBe(true);
+
+    h.service.notifyConnectivityConfirmed();
+    await h.advanceBy(300);
+    // Continuous healthy output confirms connectivity again while the first probe
+    // is already due in 200ms; the earlier wake must stay scheduled.
+    h.service.notifyConnectivityConfirmed();
+    await h.advanceBy(201);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
   it.each(['live', 'restored'])('wakes a %s shared-provider wait only for its current authorized peer', async (mode) => {
     let peer: string | null = null;
     const deviceId = 'share:provider-a';

@@ -261,6 +261,8 @@ export class NetworkRecoveryAutoResume {
   private readonly tracks = new Map<string, SessionAttemptTrack>();
   private readonly generations = new Map<string, number>();
   private probeTimer: unknown | null = null;
+  /** Earliest scheduled probe; later signals must not push it back. */
+  private probeDueAt: number | null = null;
   private probeInFlight = false;
   private probeStep = 0;
   private probeRequestedDuringFlight = false;
@@ -560,12 +562,20 @@ export class NetworkRecoveryAutoResume {
       this.probeRequestedDuringFlight = true;
       return;
     }
+    const dueAt = this.deps.now() + Math.max(0, delayMs);
+    // Continuous healthy output emits confirmations, but must never postpone an
+    // already scheduled earlier probe for other waiting sessions.
+    if (this.probeTimer !== null && this.probeDueAt !== null && this.probeDueAt <= dueAt) {
+      return;
+    }
     if (this.probeTimer !== null) {
       this.deps.clearTimer(this.probeTimer);
       this.probeTimer = null;
     }
+    this.probeDueAt = dueAt;
     this.probeTimer = this.deps.setTimer(() => {
       this.probeTimer = null;
+      this.probeDueAt = null;
       void this.runProbePass();
     }, Math.max(0, delayMs));
   }
@@ -759,6 +769,7 @@ export class NetworkRecoveryAutoResume {
       this.deps.clearTimer(this.probeTimer);
       this.probeTimer = null;
     }
+    this.probeDueAt = null;
     this.probeStep = 0;
     this.recoveryProbeSample = null;
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
@@ -780,6 +791,7 @@ export class NetworkRecoveryAutoResume {
     if (this.waits.size === 0 && this.probeTimer !== null) {
       this.deps.clearTimer(this.probeTimer);
       this.probeTimer = null;
+      this.probeDueAt = null;
       this.probeStep = 0;
     }
   }
