@@ -1733,7 +1733,7 @@ describe('Mobile resumableFileTransfer adapter', () => {
 
       const makeFakeExpoFs = (opts?: {
         onReceiveDirLoad?: () => Promise<void>;
-        failMoveFromUri?: (srcUri: string, dstUri: string) => boolean;
+        onMove?: (srcUri: string, dstUri: string) => Promise<void> | void;
       }) => {
         const fsFiles = new Map<string, Uint8Array>();
         const joinUri = (base: string, seg: string) => `${base.replace(/\/$/, '')}/${seg}`;
@@ -1767,14 +1767,20 @@ describe('Mobile resumableFileTransfer adapter', () => {
           delete() {
             fsFiles.delete(this.uri);
           }
-          move(dest: FakeFile) {
-            if (opts?.failMoveFromUri?.(this.uri, dest.uri)) {
-              throw new Error('EIO: simulated move failure');
+          // Matches Expo FileSystem 58.0.13 SDK contract: async Promise<void>, rejects EEXIST
+          // when destination already exists, and mutates `this.uri` to `dest.uri` on completion.
+          async move(dest: FakeFile): Promise<void> {
+            const srcUri = this.uri;
+            const dstUri = dest.uri;
+            await opts?.onMove?.(srcUri, dstUri);
+            if (fsFiles.has(dstUri)) {
+              throw new Error(`EEXIST: destination already exists: ${dstUri}`);
             }
-            const data = fsFiles.get(this.uri);
-            if (!data) throw new Error(`ENOENT: ${this.uri}`);
-            fsFiles.set(dest.uri, new Uint8Array(data));
-            fsFiles.delete(this.uri);
+            const data = fsFiles.get(srcUri);
+            if (!data) throw new Error(`ENOENT: ${srcUri}`);
+            fsFiles.set(dstUri, new Uint8Array(data));
+            fsFiles.delete(srcUri);
+            this.uri = dstUri;
           }
           open() {
             const uri = this.uri;
@@ -1918,20 +1924,119 @@ describe('Mobile resumableFileTransfer adapter', () => {
         }
       }
 
-      // Part B: Explicit `overwrite` when `source.move(dest)` fails preserves the original destination
-      //         file content intact and rolls back commitLocked so cancel() succeeds afterwards.
+      // Part B: Default `rename` waits for async File.move(); pending move locks cancel,
+      //         async rejection does NOT report savedUri or send finalize, rolls back commitLocked,
+      //         and leaves staging cleanable via cancel().
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-rename-async-fail');
+        let enteredMove!: () => void;
+        const movePaused = new Promise<void>((r) => {
+          enteredMove = r;
+        });
+        let rejectMove!: (err: Error) => void;
+        const moveGate = new Promise<void>((_res, rej) => {
+          rejectMove = rej;
+        });
+        let moveHits = 0;
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri) => {
+            if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/default-fail.bin') {
+              moveHits += 1;
+              enteredMove();
+              await moveGate;
+            }
+          },
+        });
+        const seenActions: string[] = [];
+        const baseInvoke = makeInvoke('51111111-1111-4111-8111-111111111111', 'default-fail.bin');
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (peer, channel, args, opts) => {
+            const req = args[0] as ResumableFileTransferRequest;
+            seenActions.push(req.action);
+            return baseInvoke(peer, channel, args, opts);
+          },
+        });
+
+        let settled = false;
+        const dlPromise = mgr
+          .receiveFile({
+            peerDeviceId: 'desktop-mac-1',
+            source: { kind: 'workdir', workdir: '/repo', relPath: 'default-fail.bin' },
+            conflictPolicy: 'rename',
+          })
+          .finally(() => {
+            settled = true;
+          });
+        await movePaused;
+        expect(moveHits).toBe(1);
+        // Move is still pending: transfer MUST NOT have settled, savedUri MUST NOT be set,
+        // remote finalize MUST NOT have been sent, and cancel() is locked while move is in flight.
+        expect(settled).toBe(false);
+        expect(seenActions).not.toContain('finalize');
+        const inFlight = mgr.list()[0];
+        expect(inFlight?.savedUri).toBeUndefined();
+        expect(mgr.cancel(inFlight!.id)).toBe(false);
+
+        rejectMove(new Error('EIO: async rename move failed'));
+        await expect(dlPromise).rejects.toThrow(/async rename move failed/);
+        expect(seenActions).not.toContain('finalize');
+        expect(fake.fsFiles.has('file:///doc/cindy-received/default-fail.bin')).toBe(false);
+        const failed = mgr.list()[0];
+        expect(failed?.state).toBe('failed');
+        expect(failed?.savedUri).toBeUndefined();
+        // Staging `.part` is still present and cancel() now succeeds and cleans it up.
+        expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(true);
+        expect(mgr.cancel(failed!.id)).toBe(true);
+        await vi.waitFor(() => {
+          expect(seenActions).toContain('cancel');
+          expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
+        });
+      }
+
+      // Part C: Explicit `overwrite` SUCCEEDS with async URI-mutating + EEXIST-enforcing File.move(),
+      //         replacing the target at its pinned URI and removing the hidden backup.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-overwrite-ok');
+        const originalBytes = new TextEncoder().encode('OLD-OVERWRITE-CONTENT');
+        const fake = makeFakeExpoFs();
+        fake.fsFiles.set('file:///doc/cindy-received/overwrite-ok.bin', new Uint8Array(originalBytes));
+
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: makeInvoke('52222222-2222-4222-8222-222222222222', 'overwrite-ok.bin'),
+        });
+
+        const done = await mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'overwrite-ok.bin' },
+          conflictPolicy: 'overwrite',
+        });
+        expect(done.state).toBe('completed');
+        expect(done.savedUri).toBe('file:///doc/cindy-received/overwrite-ok.bin');
+        expect(fake.fsFiles.get('file:///doc/cindy-received/overwrite-ok.bin')).toEqual(payload);
+        expect([...fake.fsFiles.keys()].filter((k) => k.includes('.cindy-backup-'))).toEqual([]);
+      }
+
+      // Part D: Explicit `overwrite` when `source.move(dest)` asynchronously rejects (after `dest` was
+      //         moved to hidden backup and its File instance URI mutated) restores the original file
+      //         at its pinned URI, removes backup, and rolls back commitLocked so cancel() succeeds.
       {
         authOwnerTesting.reset();
         setMobileAuthOwner('mobile-owner-overwrite-fail');
         const originalBytes = new TextEncoder().encode('ORIGINAL-MOBILE-FILE-CONTENT');
         let moveFailHits = 0;
         const fake = makeFakeExpoFs({
-          failMoveFromUri: (srcUri, dstUri) => {
+          onMove: async (srcUri, dstUri) => {
             if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/target.bin') {
               moveFailHits += 1;
-              return true;
+              await Promise.resolve();
+              throw new Error('EIO: simulated async move failure');
             }
-            return false;
           },
         });
         fake.fsFiles.set('file:///doc/cindy-received/target.bin', new Uint8Array(originalBytes));
@@ -1947,9 +2052,9 @@ describe('Mobile resumableFileTransfer adapter', () => {
           source: { kind: 'workdir', workdir: '/repo', relPath: 'target.bin' },
           conflictPolicy: 'overwrite',
         });
-        await expect(dlPromise).rejects.toThrow(/simulated move failure/);
+        await expect(dlPromise).rejects.toThrow(/simulated async move failure/);
         expect(moveFailHits).toBe(1);
-        // Original destination file is preserved and readable with exact original bytes!
+        // Original destination file is restored and readable at its exact pinned URI!
         expect(fake.fsFiles.get('file:///doc/cindy-received/target.bin')).toEqual(originalBytes);
         // No backup temp file left behind.
         expect([...fake.fsFiles.keys()].filter((k) => k.includes('.cindy-backup-'))).toEqual([]);

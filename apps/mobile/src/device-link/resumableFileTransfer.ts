@@ -167,60 +167,72 @@ export function createExpoFileStoragePort(
       const dir = await receiveDir();
       hooks?.assertAllowed();
       const source = new File(stagedUri);
-      const pickDest = (): { dest: InstanceType<typeof File>; finalName: string } => {
+      const pickDest = (): { destUri: string; finalName: string; targetExists: boolean } => {
         if (conflictPolicy === 'overwrite') {
-          return { dest: new File(dir, safeName), finalName: safeName };
+          const target = new File(dir, safeName);
+          return { destUri: target.uri, finalName: safeName, targetExists: target.exists };
         }
         const first = new File(dir, safeName);
-        if (!first.exists) return { dest: first, finalName: safeName };
+        if (!first.exists) {
+          return { destUri: first.uri, finalName: safeName, targetExists: false };
+        }
         if (conflictPolicy === 'reject') throw new Error('FILE_TRANSFER_EXISTS');
         const { stem, ext } = splitFileName(safeName);
         for (let i = 1; i <= 9999; i++) {
           const candidateName = `${stem} (${i})${ext}`;
           const candidate = new File(dir, candidateName);
-          if (!candidate.exists) return { dest: candidate, finalName: candidateName };
+          if (!candidate.exists) {
+            return { destUri: candidate.uri, finalName: candidateName, targetExists: false };
+          }
         }
         throw new Error('FILE_TRANSFER_EXISTS');
       };
-      const { dest, finalName } = pickDest();
+      const { destUri, finalName, targetExists } = pickDest();
       hooks?.assertAllowed();
-      if (conflictPolicy === 'overwrite' && dest.exists) {
-        const backup = new File(
+      if (conflictPolicy === 'overwrite' && targetExists) {
+        const backupUri = new File(
           dir,
           `.cindy-backup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`,
-        );
+        ).uri;
         hooks?.enterPublish();
         let movedOriginalToBackup = false;
         try {
-          dest.move(backup);
+          // Use fresh File instances from pinned URIs because Expo File.move() is async and
+          // mutates the source File's `uri` property to the destination URI on completion.
+          await new File(destUri).move(new File(backupUri));
           movedOriginalToBackup = true;
-          source.move(dest);
+          await source.move(new File(destUri));
         } catch (error) {
-          if (movedOriginalToBackup && !dest.exists && backup.exists) {
-            try {
-              backup.move(dest);
-            } catch {
-              /* best-effort restore */
+          if (movedOriginalToBackup) {
+            const pinnedTarget = new File(destUri);
+            const pinnedBackup = new File(backupUri);
+            if (!pinnedTarget.exists && pinnedBackup.exists) {
+              try {
+                await pinnedBackup.move(new File(destUri));
+              } catch {
+                /* best-effort restore */
+              }
             }
           }
           hooks?.rollbackPublish();
           throw error;
         }
         try {
-          if (backup.exists) backup.delete();
+          const pinnedBackup = new File(backupUri);
+          if (pinnedBackup.exists) pinnedBackup.delete();
         } catch {
           /* best-effort backup cleanup */
         }
-        return { savedUri: dest.uri, finalName };
+        return { savedUri: destUri, finalName };
       }
       hooks?.enterPublish();
       try {
-        source.move(dest);
+        await source.move(new File(destUri));
       } catch (error) {
         hooks?.rollbackPublish();
         throw error;
       }
-      return { savedUri: dest.uri, finalName };
+      return { savedUri: destUri, finalName };
     },
   };
 }
