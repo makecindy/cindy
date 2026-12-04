@@ -286,7 +286,8 @@ describe("DingTalkIM", () => {
     ['[docs](../guide.md "*note*")', false], ["[docs](mailto:reader@example.com '_note_')", false],
     ['[docs](../*part*)', false], ['[*docs*](../guide.md "*note*")', true],
     ['*[docs](../guide.md "*note*")*', true], ['[docs](../guide.md "\\*note\\*")', false],
-  ] as const)("only detects visible emphasis in %s", async (text, markdown) => {
+    ['[docs](../guide.md "tip\n# hidden")', false], ['[docs](../guide.md "tip\n* hidden")', false],
+  ] as const)("only detects visible formatting in %s", async (text, markdown) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });

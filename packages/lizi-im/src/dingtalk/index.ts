@@ -1260,7 +1260,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
 } {
   const { code, links: linksFound, opaque } = scanMarkdownInline(text, blocks);
   const blockBoundaries = blocks.boundaries;
-  const syntax = maskMarkdownCode(text, code);
+  const syntax = maskMarkdownCode(text, [...code, ...opaque]);
 
   const formatting: MarkdownChunkSpan[] = [];
   const delimiterRuns: Array<{ start: number; end: number }> = [];
