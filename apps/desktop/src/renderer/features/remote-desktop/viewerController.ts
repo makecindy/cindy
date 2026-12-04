@@ -263,6 +263,7 @@ export class DesktopViewerController {
       request: this.request,
       send: (message) => this.runtime.receive(message),
       loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
           ? {

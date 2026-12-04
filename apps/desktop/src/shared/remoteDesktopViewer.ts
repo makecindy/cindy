@@ -55,7 +55,12 @@ export interface LiveScreenEmbedBridge {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(embedId: string, generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
+  ice(
+    embedId: string,
+    generation: number,
+    mediaAttempt: string,
+    direct?: boolean,
+  ): Promise<DesktopVideoIceConfig>;
   close(embedId: string): Promise<void>;
   channelReply(
     embedId: string,
@@ -196,7 +201,7 @@ export interface RemoteDesktopViewerApi {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
+  ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;

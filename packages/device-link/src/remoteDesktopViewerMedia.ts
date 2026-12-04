@@ -55,6 +55,8 @@ export class RemoteDesktopViewerMedia {
     private readonly deps: {
       request: DesktopViewerRequest;
       loadIce: (attemptId: string) => Promise<DesktopVideoIceConfig>;
+      /** Registers a direct (STUN-only) media attempt with the host bridge when `loadIce` is skipped. */
+      beginDirect?: (attemptId: string) => Promise<unknown> | void;
       send: (message: object) => void;
       current: () => {
         lease: RemoteDesktopLease;
@@ -238,8 +240,22 @@ export class RemoteDesktopViewerMedia {
         if (route === "direct") {
           attempt.iceTransportPolicy = "all";
           attempt.offerIceRoute = "direct";
-          send({ type: "iceConfig", iceServers: desktopStunServers() });
-          return true;
+          if (this.deps.beginDirect) {
+            await this.deps.beginDirect(id);
+            if (!valid() || attempt.offerStarted) return true;
+            const latest = this.deps.current();
+            if (!latest || latest.lease.lease !== lease) return true;
+            const activeRoute = latest.route ?? route;
+            if (activeRoute !== "direct") {
+              attempt.route = activeRoute;
+            } else {
+              send({ type: "iceConfig", iceServers: desktopStunServers() });
+              return true;
+            }
+          } else {
+            send({ type: "iceConfig", iceServers: desktopStunServers() });
+            return true;
+          }
         }
         const config = await this.deps.loadIce(id);
         // The receiver already started with its STUN deadline if it offered first.

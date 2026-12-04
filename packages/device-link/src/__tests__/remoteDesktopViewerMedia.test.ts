@@ -433,16 +433,19 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   };
   const send = vi.fn();
   const loadIce = vi.fn(() => resolveDesktopVideoIceConfig(async () => grouped()));
+  const beginDirect = vi.fn(async () => {});
   const media = new RemoteDesktopViewerMedia({
     request: transport as unknown as DesktopViewerRequest,
     send,
     loadIce,
+    beginDirect,
     current: () => state,
     onIceAvailability,
   });
 
-  // Manual direct: never fetches TURN config, omits iceRegion, sends iceRoute='direct'.
+  // Manual direct: registers the attempt via beginDirect, never fetches TURN config, omits iceRegion, sends iceRoute='direct'.
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d1" });
+  expect(beginDirect).toHaveBeenCalledExactlyOnceWith("d1");
   expect(loadIce).not.toHaveBeenCalled();
   expect(send).toHaveBeenLastCalledWith(
     expect.objectContaining({ type: "iceConfig", attemptId: "d1" }),
@@ -454,6 +457,29 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
     expect.any(Function),
   );
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRegion");
+
+  // If route switches off direct while beginDirect is awaiting, fall through to loadIce instead of sending STUN-only direct.
+  let releaseDirect!: () => void;
+  beginDirect.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseDirect = resolve;
+      }),
+  );
+  const switching = media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d2" });
+  state.route = "relay";
+  releaseDirect();
+  await switching;
+  expect(loadIce).toHaveBeenCalledExactlyOnceWith("d2");
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "d2",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  state.route = "direct";
+  loadIce.mockClear();
 
   // Manual relay: forces relay locally and sends iceRoute='relay'.
   state.route = "relay";

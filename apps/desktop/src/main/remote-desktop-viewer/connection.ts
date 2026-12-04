@@ -429,9 +429,13 @@ export class RemoteViewerConnection {
       if (!this.deps.savePreferences) throw new Error('DESKTOP_UNAVAILABLE');
       const value = await this.deps.savePreferences(this.target!.deviceId, patch);
       this.check(generation);
+      const safetyChanged =
+        value.privacyScreen !== this.preferencesValue.privacyScreen ||
+        value.hostMute !== this.preferencesValue.hostMute ||
+        value.clipboardSync !== this.preferencesValue.clipboardSync;
       const reset = value.clipboardSync !== this.preferencesValue.clipboardSync;
       this.preferencesValue = value;
-      this.safetyState.invalidate(reset);
+      if (safetyChanged) this.safetyState.invalidate(reset);
       if (
         (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
         this.lease
