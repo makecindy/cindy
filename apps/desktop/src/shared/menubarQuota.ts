@@ -245,8 +245,14 @@ export interface MenubarUsageScopeData {
   }[];
   /** Model totals for the last 7, 30 and 90 days. */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
-  /** Footnote describing which devices the scope covers. */
+  /** The value note under the usage page: one line saying what the total is, never a list. */
   note: string;
+  /**
+   * Which devices "All devices" covers and how fresh each one's data is. Only for the all-devices
+   * scope with more than one device, and shown as the tooltip of the scope caption, not on the page
+   * (owner decision, 2026-12-05).
+   */
+  devicesNote?: string;
 }
 
 export interface MenubarUsage {

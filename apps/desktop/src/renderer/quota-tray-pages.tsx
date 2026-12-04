@@ -177,7 +177,7 @@ export function Usage({ view }: { view: MenubarView }) {
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
     <b className="usage-total metric">{money(view, total)}</b>
     <p className="secondary">{selected === null ? text(view, 'wideCaptionMoney', { n: range }) : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {money(view, total / Math.max(1, shown.length))}</small>
+    <small title={scope.devicesNote}>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {money(view, total / Math.max(1, shown.length))}</small>
     <p className="secondary"><small>{view.strings.paid} {money(view, shown.reduce((sum, day) => sum + day.paid, 0))} · {
       new Intl.NumberFormat(view.locale, { notation: 'compact' }).format(shown.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0))
     } {view.strings.tokenUnit}</small></p>

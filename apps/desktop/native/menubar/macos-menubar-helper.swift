@@ -207,6 +207,8 @@ struct MBScopeData: Decodable, Equatable {
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
   let note: String
+  /// Which devices "All devices" covers and how fresh each is: the tooltip of the scope caption.
+  let devicesNote: String?
 }
 
 struct MBUsage: Decodable, Equatable {
@@ -5058,6 +5060,8 @@ struct UsagePage: View {
       } else {
         bigNumber(Fmt.money(total))
         caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
+          // Which devices the total covers is a tooltip here, never a list under the page.
+          .help(scope == "local" ? "" : scopeData?.devicesNote ?? "")
         caption(stats(daily: daily, total: total))
       }
     }

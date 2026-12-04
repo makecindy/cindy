@@ -430,6 +430,24 @@ describe('buildMenubarView', () => {
     expect(isLowOnEverything(input([emptyBailian]))).toBe(false);
   });
 
+  // Rule: docs/design-rules/macos-menu-bar-quota.md, usage page (the value note is one line; which
+  // devices "All devices" covers is the tooltip of the scope caption; owner decision 2026-12-05).
+  // Real entry: buildMenubarView → usage.scopes, which the Mac usage page and the Windows card
+  // draw as they come. Gap: nothing read the note, and the device list was its second line, one
+  // entry per device under the page. Minimal failing input: two devices in the all-devices scope.
+  // Tier: unit.
+  it('keeps the usage note to one line and names the devices in a separate tooltip', () => {
+    const data = input([]);
+    data.usage.scopes.all = { ...data.usage.scopes.all, devices: [
+      { name: 'Mac', isSelf: true, syncedAtMs: null }, { name: 'iMac', isSelf: false, syncedAtMs: null },
+    ] };
+    const { all, local } = buildMenubarView(data).usage.scopes;
+    expect(all.note).toBe('Subscription value = what the usage would cost at API reference prices. It is not a bill.');
+    expect(all.devicesNote).toBe('All devices = this Mac (live) + iMac (not synced yet).');
+    expect(local.note).toBe(all.note);
+    expect(local.devicesNote).toBeUndefined();
+  });
+
   it('localizes the headline', () => {
     const view = buildMenubarView(input([codex('alpha', 80), codex('beta', 20)], { locale: 'zh-CN' }));
     expect(view.headlinePrimary).toBe('beta 余量最足。');

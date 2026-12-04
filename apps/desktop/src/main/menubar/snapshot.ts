@@ -1834,7 +1834,7 @@ class Builder {
       const amount = (value: number | undefined) => value === undefined ? '—'
         : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
       scopes[scope] = {
-        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        daily: data.daily, models: data.models, note: this.t('usage.estimateNote'), ...this.usageDevicesNote(scope, data.devices),
         monthSummary: [
           this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
           this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
@@ -1847,21 +1847,23 @@ class Builder {
     return { days: this.input.usage.days, scopes };
   }
 
-  private usageNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): string {
-    const lines = [this.t('usage.estimateNote')];
-    if (scope === 'all' && devices.length > 1) {
-      const list = devices
-        .map((device) =>
-          device.isSelf
-            ? this.t('usage.deviceSelf', { name: device.name })
-            : device.syncedAtMs
-              ? this.t('usage.deviceSynced', { name: device.name, date: this.dateFormat.format(device.syncedAtMs) })
-              : this.t('usage.deviceNotSynced', { name: device.name }),
-        )
-        .join(this.t('usage.deviceJoiner'));
-      lines.push(this.t('usage.allDevices', { list }));
-    }
-    return lines.join('\n');
+  /**
+   * Which devices the all-devices total covers and how fresh each is. A tooltip, not part of the
+   * note on the page: the list grows with every device and crowded the bottom of the usage page
+   * (owner decision, 2026-12-05).
+   */
+  private usageDevicesNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): { devicesNote?: string } {
+    if (scope !== 'all' || devices.length <= 1) return {};
+    const list = devices
+      .map((device) =>
+        device.isSelf
+          ? this.t('usage.deviceSelf', { name: device.name })
+          : device.syncedAtMs
+            ? this.t('usage.deviceSynced', { name: device.name, date: this.dateFormat.format(device.syncedAtMs) })
+            : this.t('usage.deviceNotSynced', { name: device.name }),
+      )
+      .join(this.t('usage.deviceJoiner'));
+    return { devicesNote: this.t('usage.allDevices', { list }) };
   }
 
   // ── Manage & status ───────────────────────────────────────────────────────
