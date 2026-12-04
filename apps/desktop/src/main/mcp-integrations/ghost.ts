@@ -127,7 +127,7 @@ import { getGhostSetupCoordinator as desktopSetupCoordinator } from '../cindy-br
 import { createGhostVisibility } from '../cindy-brain/ghostVisibility.js';
 import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupGhostToolName } from '../cindy-brain/startupGhostTool.js';
 
-import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
+import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-brain/ghostManualLookup.js';
 
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
@@ -2411,9 +2411,45 @@ function getCindyGhostsMcpDeps(
         message: GHOST_NO_AGENT_SURFACE_MESSAGE,
       };
     },
-    async readGhostManual({ ghostId, namespace, path: manualPath }) {
+    async readGhostManual(request) {
+      const { ghostId, namespace, path: manualPath, query, section, toc, offset, limit } = request;
+      if ((offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+          (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
+        return invalidManualArgument('offset 须为非负整数，limit 须为正整数。');
+      }
+      if ((!ghostId && (query === undefined || manualPath !== undefined || namespace !== undefined)) ||
+          (query !== undefined && (section !== undefined || toc)) || (toc && (section !== undefined || offset !== undefined || limit !== undefined))) {
+        return invalidManualArgument('跨插件只传 query 和可选分页参数；读目录、章节或指定 path 请传 ghost_id，query、toc 和 section 不能混用。');
+      }
       const workdir = resolveSessionContext()?.workingDir ?? null;
+      if (query !== undefined && (!workdir || pageCall)) {
+        return { ok: true, content: '', manual: [], hits: [], message: '当前上下文没有可供检索的任务手册。' };
+      }
       const installed = await listInstalledGhostsAsync();
+      const visibleManual = (ghost: InstalledGhost): InstalledGhost => {
+        const hidden = pageControlHidden(ghost)?.manual;
+        return hidden?.size && ghost.manifest.manual ? { ...ghost, manifest: { ...ghost.manifest,
+          manual: { ...ghost.manifest.manual, items: ghost.manifest.manual.items.filter(item => !hidden.has(item.name)) },
+        } } : ghost;
+      };
+      if (query !== undefined) {
+        const visible = visibleChipGhosts(workdir, installed.filter(ghost => ghost.approval.state === 'approved'), false)
+          .map(visibleManual).filter(ghostHasManual);
+        let targets = preferLatestLocalOrPublicGhosts(visible);
+        if (ghostId) {
+          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => visible }, namespace);
+          if (!found.ok) return { ok: false, content: '', manual: [], errorCode: found.errorCode, message: found.message };
+          targets = [found.ghost];
+        }
+        const result = await searchManuals(targets, request);
+        if ((resolveSessionContext()?.workingDir ?? null) !== workdir || targets.some(target => {
+          const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+          return !current.ok || current.ghost.approval.state !== 'approved' ||
+            JSON.stringify(visibleManual(current.ghost).manifest.manual) !== JSON.stringify(target.manifest.manual);
+        })) return { ok: true, content: '', manual: [], hits: [], message: '会话可用手册已变化，请重新查询。' };
+        return result;
+      }
+      if (!ghostId) return invalidManualArgument('请传 ghost_id 或 query。');
       const visibility = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) {
         return {
@@ -2435,7 +2471,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return readInstalledGhostManual(visibility.ghost, manualPath);
+      return lookupManual(visibleManual(visibility.ghost), request);
     },
     async callGhostTool({
       ghostId,
