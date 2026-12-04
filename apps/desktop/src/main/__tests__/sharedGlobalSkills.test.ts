@@ -1417,4 +1417,84 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     await handoff.ensureCodexSkillsReloaded(dirB, reload);
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  // PR #15457 Codex P2 (sibling-refresh-completes-before-listSkills):
+  // - Production entry: createProjectSkillLinksPrepHandoff().trackCodexSkillsReload + ensureCodexSkillsReloaded.
+  // - Existing gap: prior test only joined an in-flight reload, not a sibling refresh that already
+  //   completed and pruned the dirty state before Bot hydration called trackCodexSkillsReload.
+  // - Minimal failing input: markCodexReloadNeeded(dir) -> sibling completes ensureCodexSkillsReloaded
+  //   -> Bot calls trackCodexSkillsReload(dir, fetchSkills) (previously passed forceReload=true).
+  // - Tier: unit (in-memory Promise gates, no I/O or timers).
+  it('reuses a sibling-completed Codex refresh with forceReload=false and forces again only on newer link changes', async () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'sibling-fresh');
+
+    handoff.markCodexReloadNeeded(projectDir);
+    const siblingReload = vi.fn(async () => {});
+    await handoff.ensureCodexSkillsReloaded(projectDir, siblingReload);
+    expect(siblingReload).toHaveBeenCalledTimes(1);
+    expect(handoff.needsCodexReload(projectDir)).toBe(false);
+
+    // Bot hydration reaches listSkills after sibling already refreshed: must read cache (forceReload=false).
+    const botFetch = vi.fn(async (force: boolean) => (force ? ['reloaded'] : ['cached']));
+    await expect(handoff.trackCodexSkillsReload(projectDir, botFetch)).resolves.toEqual(['cached']);
+    expect(botFetch.mock.calls).toEqual([[false]]);
+
+    // Post-eviction path: sibling refresh records dir in knownFresh so Bot still reuses it,
+    // while a subsequent markCodexReloadNeeded forces a fresh reload.
+    const bounded = createProjectSkillLinksPrepHandoff({ maxTrackedReloadDirs: 1 });
+    const dirA = path.resolve(path.sep, 'projects', 'evict-a');
+    const dirB = path.resolve(path.sep, 'projects', 'evict-b');
+    bounded.markCodexReloadNeeded(dirA);
+    bounded.markCodexReloadNeeded(dirB);
+    await bounded.ensureCodexSkillsReloaded(dirB, siblingReload);
+    expect(bounded.needsCodexReload(dirB)).toBe(false);
+
+    const postEvictFetch = vi.fn(async (force: boolean) => (force ? ['reloaded'] : ['cached']));
+    await expect(bounded.trackCodexSkillsReload(dirB, postEvictFetch)).resolves.toEqual(['cached']);
+    expect(postEvictFetch.mock.calls).toEqual([[false]]);
+
+    bounded.markCodexReloadNeeded(dirB);
+    await expect(bounded.trackCodexSkillsReload(dirB, postEvictFetch)).resolves.toEqual(['reloaded']);
+    expect(postEvictFetch.mock.calls).toEqual([[false], [true]]);
+
+    // When two Bots await an in-flight reload and a newer link mutation arrives before it finishes,
+    // only one waking Bot runs forceReload=true and the second joins it then reads forceReload=false.
+    handoff.markCodexReloadNeeded(projectDir);
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstReload = handoff.trackCodexSkillsReload(projectDir, async (force) => {
+      expect(force).toBe(true);
+      await firstGate;
+      return ['v1'];
+    });
+
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const waiterCalls: Array<{ bot: string; force: boolean }> = [];
+    const bot1 = handoff.trackCodexSkillsReload(projectDir, async (force) => {
+      waiterCalls.push({ bot: 'bot1', force });
+      if (force) await secondGate;
+      return ['v2'];
+    });
+    const bot2 = handoff.trackCodexSkillsReload(projectDir, async (force) => {
+      waiterCalls.push({ bot: 'bot2', force });
+      if (force) await secondGate;
+      return ['v2'];
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    handoff.markCodexReloadNeeded(projectDir);
+    releaseFirst();
+    await expect(firstReload).resolves.toEqual(['v1']);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(waiterCalls).toEqual([{ bot: 'bot1', force: true }]);
+
+    releaseSecond();
+    await expect(Promise.all([bot1, bot2])).resolves.toEqual([['v2'], ['v2']]);
+    expect(waiterCalls).toEqual([
+      { bot: 'bot1', force: true },
+      { bot: 'bot2', force: false },
+    ]);
+  });
 });

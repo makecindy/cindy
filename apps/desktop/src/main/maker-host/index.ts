@@ -2551,26 +2551,24 @@ export function getMaker(): Maker {
       routedAccount: readModelGroupRoutedAccount,
     });
 
-    const buildBotRuntimeDeps = (skillLinksChanged = false): BotProfileRuntimeDeps => ({
+    const buildBotRuntimeDeps = (): BotProfileRuntimeDeps => ({
       getUserName: () => getAuthState().user?.name,
       prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
       listSkills: async ({ agentKind: engineKind, workingDir, remoteHostId }) => {
         if (!_maker) throw new Error('Maker is not ready while hydrating Bot runtime');
         const agentKind = companionToolAgentKind(engineKind);
-        const forceReload = agentKind === 'codex' && (
-          skillLinksChanged
-          || (!remoteHostId && !!workingDir && projectSkillLinksPrepHandoff.needsCodexReload(workingDir))
-        );
-        const fetchSkills = (refresh = forceReload) => _maker!.listAgentSkills(agentKind, {
+        const fetchSkills = (forceReload: boolean) => _maker!.listAgentSkills(agentKind, {
           workingDir,
           remoteHostId,
-          forceReload: refresh,
+          forceReload,
         });
-        // Acknowledge a local Codex forceReload done during Bot hydration so the
-        // immediately following onBeforeStart barrier does not issue a second scan.
-        const result = forceReload && !remoteHostId && workingDir
+        // Route local Codex hydration through the shared reload barrier so it forces
+        // a reload only while this workingDir is still dirty, joins or reuses a
+        // sibling refresh when already completed, and acknowledges its own refresh
+        // so the immediately following onBeforeStart barrier does not scan again.
+        const result = agentKind === 'codex' && !remoteHostId && workingDir
           ? await projectSkillLinksPrepHandoff.trackCodexSkillsReload(workingDir, fetchSkills)
-          : await fetchSkills();
+          : await fetchSkills(false);
         return markCindyOfficialSkills(result.skills, remoteHostId);
       },
       listMcpServers: (input) => listBotRuntimeMcpServers({
@@ -2836,13 +2834,11 @@ export function getMaker(): Maker {
             assertPrecreatedSessionNotCancelled(sessionId);
           }
           let preparedSkillLinksDir: string | null = null;
-          let skillLinksChanged = false;
           if (!createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
             preparedSkillLinksDir = createOpts.workingDir;
-            skillLinksChanged = result.changed;
             if (result.changed) {
               // Links are already on disk: mark this workingDir dirty immediately so
               // any concurrent or subsequent Codex startup reloads skills/list even if
@@ -2861,14 +2857,16 @@ export function getMaker(): Maker {
           // 取了会先写一次再被覆盖,平白多一次赋值和一条读不懂的重复逻辑。
           const botRuntimeSnapshot = await hydrateBotProfileRuntime(
             createOpts,
-            buildBotRuntimeDeps(skillLinksChanged),
+            buildBotRuntimeDeps(),
           );
           if (botRuntimeSnapshot) {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
+          let ranAsyncPostLinkPrep = Boolean(botRuntimeSnapshot);
           // A group's Cindy task starts with Cindy's 「群协作」 Skill, mounted for that task alone
           // (bot-group-chat.md §9). A missing Skill never keeps the task from starting.
           if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+            ranAsyncPostLinkPrep = true;
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });
               return null;
@@ -2886,9 +2884,11 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
-          if (preparedSkillLinksDir) {
-            // Offer the skip-scan token right before returning to onBeforeStart (after
-            // all awaits in prepareStartOptions) so concurrent startups do not reorder it.
+          if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
+            // Offer the skip-scan token only when no slow async preparation (Bot
+            // hydration or group Skill mounting) ran after prepareSharedProjectSkillLinks,
+            // so external Skills added during that window are still linked and
+            // force-reloaded for Codex in onBeforeStart.
             pendingProjectSkillLinksTokens.set(
               opts,
               projectSkillLinksPrepHandoff.offerPreparedScan(createOpts.agentKind, preparedSkillLinksDir),
