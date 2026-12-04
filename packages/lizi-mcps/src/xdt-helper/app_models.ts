@@ -114,7 +114,7 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
     } catch { return errorPayload('MODEL_SETTINGS_FAILED', '模型设置操作未确认完成。请重新查询；账号变化、组织管理策略或型号已不可用时不能保存。'); }
   };
   registry.register({ name: 'list_model_providers', category: 'settings',
-    description: '读取这台电脑的模型供应商与型号，包括停用的供应商和未启用的型号。省略 providerId 返回全部供应商的摘要：准确 ID、连接与启停状态、供应商顺序、各引擎与媒体类别的型号数量。传 providerId 返回该供应商的型号（对话型号按引擎列出，含 mode、modalities、上下文窗口、档位、停用与选择器显示状态；媒体型号含 mode、modalities），可用 agent、query 筛选，按 offset、limit 分页，nextOffset 非空表示还有。不返回密钥或鉴权请求头。当前任务选模用任务控制工具，全局默认模型用 get_app_default_model。',
+    description: '读取这台电脑的模型供应商与型号，包括停用的供应商和未启用的型号。省略 providerId 返回全部供应商的摘要：准确 ID、连接与启停状态、供应商顺序、各引擎与媒体类别的型号数量。传 providerId 返回该供应商的型号（对话型号按引擎列出，含 mode、modalities、目录窗口 contextWindow、档位、停用与选择器显示状态；媒体型号含 mode、modalities），可用 agent、query 筛选，按 offset、limit 分页，nextOffset 非空表示还有。对话型号设置了窗口覆盖时另列 contextLimitOverride，优先于目录值；用 get_model_configuration 的 context.limit 核对。不返回密钥或鉴权请求头。当前任务选模用任务控制工具，全局默认模型用 get_app_default_model。',
     inputShape: { providerId: id.optional(), agent: agent.optional().describe('只列这个引擎的型号；需要 providerId。'),
       query: z.string().trim().min(1).max(120).optional().describe('按型号 ID 或名称筛选；需要 providerId。'),
       offset: z.number().int().min(0).max(100_000).optional(), limit: z.number().int().min(1).max(200).optional() },

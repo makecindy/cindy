@@ -1521,6 +1521,7 @@ import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descr
 import {
   isModelContextLimitCustomized,
   readModelContextLimit,
+  readModelContextLimits,
   readModelCompactionPct,
   stageProviderModelCompactionClear,
   resolveModelCompactionPct,
@@ -8424,6 +8425,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const piTargets = targets.filter(target => target.agent === 'pi');
       if (piTargets.length) await refreshContextSettings(piTargets);
     }),
+    readModelContextLimits,
     readModelContextLimit: (target) => ({
       limit: readModelContextLimit(target.agent, target.providerId, target.modelId),
       isCustomized: isModelContextLimitCustomized(
