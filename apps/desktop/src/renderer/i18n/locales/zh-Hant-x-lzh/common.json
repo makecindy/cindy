@@ -7773,7 +7773,7 @@
         "hostNote": "Cindy 背景服務須於本機以套件管治或命令列更新；若欲更 Pi 核心，請赴遠端設定。",
         "openRemoteSettings": "啟遠端設定",
         "availableNote": "可自 {{current}} 升至 {{target}}。即刻更新將下載安裝包並重啟彼端 Cindy。",
-        "busyHint": "彼器尚有方行差事，即刻更新將中斷之。",
+        "busyHint": "此機方有事務或幕後之務在行，即刻更新將暫止之。對話事務待更新畢可點「續行」復續。",
         "downloadingNote": "方於彼器下載 {{version}}，竣後自重啟，可先闔此窗。",
         "relaunchingNote": "方重啟以施 {{version}}，連線將暫斷。",
         "upToDateNote": "今已裝 {{version}}，乃該道最新之版。",
@@ -7786,7 +7786,13 @@
         "legacyPolicyNote": "待彼器 Cindy 升至新版後，即可於此遙定自動更新與時辰。",
         "policySaveFailed": "未能存彼器之自動更新設定",
         "installNow": "即刻升至 {{version}}",
-        "done": "畢"
+        "done": "畢",
+        "activityIdle": "此機今無在行事務，可徑行更新。",
+        "activityTasksOnly_one": "此機方有 {{count}} 項事務在行。重啟更新將暫止之，更新畢可於該事務中點「續行」復續。",
+        "activityTasksOnly_other": "此機方有 {{count}} 項事務在行。重啟更新將暫止之，更新畢可於各事務中點「續行」復續。",
+        "activityTasksAndBackground_one": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
+        "activityTasksAndBackground_other": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
+        "activityBackgroundOnly": "此機無在行對話事務，然有幕後指令、生成或定時之務方行，重啟將徑止之。"
       }
     },
     "imBot": {
@@ -10864,9 +10870,11 @@
     "indicator": {
       "tooltipOnline": "狀態 · {{count}} 台裝置在線",
       "tooltipNone": "狀態 · 目前沒有其他裝置在線",
-      "tooltipControllingOne": "{{name}} 正在連線至本機",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在連線至本機",
-      "tooltipManage": "點擊開啟裝置管理"
+      "tooltipManage": "點擊開啟裝置管理",
+      "tooltipViewingOne": "{{name}} 方閱本機差事",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 臺方閱本機差事",
+      "tooltipExecutingOne": "{{name}} 方於本機行差事",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 臺方於本機行差事"
     },
     "newDeviceNotice": {
       "title": "新裝置已連線",
@@ -10901,15 +10909,19 @@
         "connected": "已連線",
         "revoked": "已撤銷存取",
         "remoteControlOff": "未開遠控",
-        "controllingThisMac": "連入本機",
         "newBadge": "新裝置",
-        "controllingBadge": "連入本機"
+        "viewingThisMac": "閱本機",
+        "viewingBadge": "方閱",
+        "executingThisMac": "本機方行",
+        "executingBadge": "本機方行"
       },
       "drawer": {
         "ariaLabel": "裝置詳情：{{name}}",
         "close": "關閉詳情",
         "status": "狀態",
-        "permissions": "存取權限"
+        "permissions": "存取權限",
+        "viewingThisMac": "方閱本機差事",
+        "executingThisMac": "方於本機行差事"
       },
       "thisDeviceTitle": "本器之設",
       "thisDeviceDisabledHint": "啟上方「許同籍諸器遙御本器」後，方可續設遙觀桌面與 SSH 之途。",
@@ -11186,7 +11198,14 @@
     "confirm": "續",
     "migrating": "方遷資料，請稍候…",
     "failedTitle": "遷移未畢",
-    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}，下次登入時將自動再試。"
+    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}，下次登入時將自動再試。",
+    "continueUsing": "續用",
+    "stage": {
+      "db": "方遷資料庫…",
+      "media": "方遷影音卷帙…",
+      "dialogues": "方遷舊日言談…",
+      "browser": "方遷瀏覽器登入狀態…"
+    }
   },
   "splash": {
     "tips": {
@@ -13369,6 +13388,7 @@
         "threadRecent": "話題近言",
         "threadNew": "話題新言",
         "replyingTo": "答「{{name}}」：{{text}}",
+        "filesUnavailable": "部分連結指向目錄、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "所擇之模不在此機，今以 {{model}} 應之。",
         "modelFallbackUnnamed": "所擇之模不在此機，今以本機可用之模應之。",
@@ -24438,7 +24458,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
       "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
       "partialSections": "彼機有部分內容此番未能讀取（{{sections}}），下方僅列已讀者。",
-      "skillLocalTransfer": "將自「{{name}}」密傳至此機（須於彼機允之）"
+      "skillLocalTransfer": "將自「{{name}}」密傳至此機（須於彼機允之）",
+      "expandDetails": "展詳情",
+      "collapseDetails": "收詳情"
     },
     "permissions": {
       "title": "確認法器權限",
@@ -24446,13 +24468,15 @@
       "description_other": "下面 {{count}} 個法器安裝後會取得這些權限。確認後會一起安裝。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允許並安裝 {{count}} 個法器",
-      "confirm_other": "允許並安裝 {{count}} 個法器"
+      "confirm_other": "允許並安裝 {{count}} 個法器",
+      "skipAll": "略過法器並續行"
     },
     "running": {
       "progress": "方遷移，已畢 {{completed}} / {{total}} 項",
       "label": "方遷移…",
       "confirm": "請在「{{name}}」上點「允許」。",
-      "confirmCode": "兩台電腦顯示的驗證碼應一致："
+      "confirmCode": "兩台電腦顯示的驗證碼應一致：",
+      "confirmRemaining": "餘 {{time}}"
     },
     "done": {
       "summary_one": "已自「{{name}}」遷入 {{count}} 項",
@@ -24465,7 +24489,9 @@
       "checklistDescription": "此清單日後亦可於「規制 → 通則」中查看。",
       "restartHint": "部分規制須重啟 Cindy 後方生效。",
       "finish": "畢",
-      "finishReload": "完成並重載"
+      "finishReload": "完成並重載",
+      "retryFailed_one": "再試未成項（{{count}} 項）",
+      "retryFailed_other": "再試未成項（{{count}} 項）"
     },
     "failure": {
       "generic": "未能遷移（{{code}}）",
@@ -24584,6 +24610,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已畢 {{count}} 項",
+      "completedGroup_other": "已畢 {{count}} 項",
+      "android-automation": {
+        "title": "開啟 Android 裝置自動化",
+        "detail": "需要在這台電腦上設定 ADB 並授權 Android 裝置",
+        "action": "前往開啟"
       }
     },
     "settingsGroups": {
@@ -24723,7 +24756,8 @@
     "legacy": {
       "title": "舊版之資料已攜至",
       "body": "歷史差事、媒體檔案與 Agent 瀏覽器之登入狀態已遷至新版，可續用。",
-      "note": "已授權之第三方金鑰與憑證不隨資料而遷，須於設定中重新授權或填寫。"
+      "note": "已授權之第三方金鑰與憑證不隨資料而遷，須於設定中重新授權或填寫。",
+      "openSettings": "赴規制檢視憑證"
     },
     "intro": {
       "lead": "Cindy 乃助你心想事成之 AI 助手。",
@@ -24748,7 +24782,28 @@
       "manualBody": "若曾在另一台電腦上用過 Cindy，遷移助理可把它的法器、技藝、設定和連線複製到這台電腦。",
       "done": "已自「{{name}}」遷移",
       "from": "舊電腦",
-      "to": "這台電腦"
+      "to": "這台電腦",
+      "readyBody": "察得君名籍下之「{{name}}」已設妥。遷移助理可錄其配置至此機；金鑰僅於君在彼機點「允許」後方行複製。",
+      "unavailableBody": "君名籍下尚有他機，惟方離線或未啟遠端連線。可於舊機啟 Cindy 後復察，或徑啟遷移助理。",
+      "startFrom": "自「{{name}}」遷移",
+      "chooseOther": "另擇他機",
+      "recheck": "復察",
+      "finishChecklist_one": "依次辦理餘下 {{count}} 項",
+      "finishChecklist_other": "依次辦理餘下 {{count}} 項",
+      "summary": {
+        "plugins_one": "{{count}} 法器",
+        "plugins_other": "{{count}} 法器",
+        "skills_one": "{{count}} 技藝",
+        "skills_other": "{{count}} 技藝",
+        "providers_one": "{{count}} 供方",
+        "providers_other": "{{count}} 供方",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "sshHosts_one": "{{count}} SSH 伺服器",
+        "sshHosts_other": "{{count}} SSH 伺服器",
+        "settings_one": "{{count}} 組規制",
+        "settings_other": "{{count}} 組規制"
+      }
     },
     "models": {
       "title": "為 Cindy 接上模型",
@@ -24809,6 +24864,12 @@
       "title": "起步引導",
       "description": "重覽識 Cindy、自舊電腦遷移、連模型與納已有之物的引導。",
       "open": "開啟引導"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已備，可將配置遷至此機。",
+      "generic": "畢此機之初設。",
+      "migrate": "啟遷",
+      "open": "啟引導"
     }
   },
   "openAiAccountGroup": {

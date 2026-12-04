@@ -7883,7 +7883,7 @@
         "hostNote": "Mettez à jour le service d’arrière-plan de Cindy avec le gestionnaire de paquets ou la ligne de commande de l’ordinateur. Pour mettre à jour le noyau Pi, ouvrez les paramètres distants.",
         "openRemoteSettings": "Ouvrir les paramètres distants",
         "availableNote": "Mise à jour disponible de {{current}} vers {{target}}. Lancer maintenant télécharge la version sur cet appareil et redémarre Cindy.",
-        "busyHint": "Cet appareil a des tâches en cours d'exécution ou un travail en arrière-plan. Mettre à jour maintenant les interrompra.",
+        "busyHint": "Cet appareil exécute actuellement des tâches ou des traitements en arrière-plan. Mettre à jour maintenant les interrompra ; les tâches de conversation pourront être reprises ensuite via « Continuer la tâche ».",
         "downloadingNote": "Téléchargement de {{version}} sur cet appareil. Cindy redémarrera automatiquement une fois prêt. Vous pouvez fermer cette fenêtre.",
         "relaunchingNote": "Redémarrage pour appliquer {{version}}. La connexion sera brièvement interrompue.",
         "upToDateNote": "La version {{version}} est déjà la dernière sur le canal de cet appareil.",
@@ -7896,7 +7896,15 @@
         "legacyPolicyNote": "Mettez à jour Cindy sur cet appareil vers une version plus récente pour configurer les mises à jour automatiques et leur plage horaire à distance.",
         "policySaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
         "installNow": "Mettre à jour vers {{version}}",
-        "done": "Terminé"
+        "done": "Terminé",
+        "activityIdle": "Aucune tâche en cours. Prêt pour la mise à jour.",
+        "activityTasksOnly_one": "{{count}} tâche est actuellement en cours. Le redémarrage la mettra en pause temporairement ; vous pourrez la reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksOnly_other": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_one": "{{count}} tâche et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. La tâche pourra être reprise après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityTasksAndBackground_other": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
+        "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
       }
     },
     "imBot": {
@@ -10986,9 +10994,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} consulte des tâches sur cet ordinateur",
+      "tooltipViewingMany": "{{count}} appareils (dont {{name}}) consultent des tâches sur cet ordinateur",
+      "tooltipExecutingOne": "{{name}} exécute une tâche sur cet ordinateur",
+      "tooltipExecutingMany": "{{count}} appareils (dont {{name}}) exécutent des tâches sur cet ordinateur"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -11023,15 +11033,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Consultation",
+        "viewingBadge": "Consultation",
+        "executingThisMac": "Exécution ici",
+        "executingBadge": "Exécution ici"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Consulte des tâches sur cet ordinateur",
+        "executingThisMac": "Exécute une tâche sur cet ordinateur"
       },
       "thisDeviceTitle": "Cet appareil",
       "thisDeviceDisabledHint": "Activez le contrôle à distance ci-dessus pour configurer le Bureau à distance et l’accès SSH.",
@@ -11308,7 +11322,14 @@
     "confirm": "Continuer",
     "migrating": "Migration des données, veuillez patienter…",
     "failedTitle": "Migration incomplète",
-    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion."
+    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion.",
+    "continueUsing": "Continuer à utiliser",
+    "stage": {
+      "db": "Migration de la base de données…",
+      "media": "Migration des fichiers multimédias…",
+      "dialogues": "Migration de l’historique des discussions…",
+      "browser": "Migration du profil du navigateur…"
+    }
   },
   "splash": {
     "tips": {
@@ -13521,6 +13542,7 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
@@ -24649,7 +24671,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
       "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
       "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
-      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)",
+      "expandDetails": "Afficher les détails",
+      "collapseDetails": "Masquer les détails"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24659,13 +24683,15 @@
       "pluginTitle": "{{name}} · Version {{version}}",
       "confirm_one": "Autoriser et installer {{count}} plugin",
       "confirm_other": "Autoriser et installer {{count}} plugins",
-      "confirm_many": "Autoriser et installer {{count}} plugins"
+      "confirm_many": "Autoriser et installer {{count}} plugins",
+      "skipAll": "Ignorer les plugins et continuer"
     },
     "running": {
       "progress": "Transfert : {{completed}} sur {{total}} terminés",
       "label": "Transfert en cours…",
       "confirm": "Choisissez Autoriser sur « {{name}} ».",
-      "confirmCode": "Les deux ordinateurs doivent afficher le même code :"
+      "confirmCode": "Les deux ordinateurs doivent afficher le même code :",
+      "confirmRemaining": "Expire dans {{time}}"
     },
     "done": {
       "summary_one": "{{count}} élément transféré depuis « {{name}} »",
@@ -24680,7 +24706,10 @@
       "checklistDescription": "Vous retrouverez aussi cette liste plus tard dans Paramètres → Général.",
       "restartHint": "Certains réglages prennent effet après la réouverture de Cindy.",
       "finish": "Terminé",
-      "finishReload": "Terminer et recharger"
+      "finishReload": "Terminer et recharger",
+      "retryFailed_one": "Réessayer {{count}} élément en échec",
+      "retryFailed_other": "Réessayer {{count}} éléments en échec",
+      "retryFailed_many": "Réessayer {{count}} éléments en échec"
     },
     "failure": {
       "generic": "Transfert impossible ({{code}})",
@@ -24801,6 +24830,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} élément terminé",
+      "completedGroup_other": "{{count}} éléments terminés",
+      "completedGroup_many": "{{count}} éléments terminés",
+      "android-automation": {
+        "title": "Activer l’automatisation Android",
+        "detail": "Configurez ADB et autorisez votre appareil Android sur cet ordinateur",
+        "action": "Activer"
       }
     },
     "settingsGroups": {
@@ -24941,7 +24978,8 @@
     "legacy": {
       "title": "Vos données de la version précédente sont là",
       "body": "Les sessions passées, les fichiers multimédias et les connexions du navigateur de l’Agent ont été transférés vers cette version et sont prêts à l’emploi.",
-      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages."
+      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages.",
+      "openSettings": "Vérifier les identifiants dans Réglages"
     },
     "intro": {
       "lead": "Cindy est l’assistant IA qui vous aide à concrétiser ce que vous avez en tête.",
@@ -24966,7 +25004,35 @@
       "manualBody": "Si vous avez utilisé Cindy sur un autre ordinateur, l’Assistant de migration peut copier ses plugins, skills, réglages et connexions sur cet ordinateur.",
       "done": "Migré depuis « {{name}} »",
       "from": "Ancien ordinateur",
-      "to": "Cet ordinateur"
+      "to": "Cet ordinateur",
+      "readyBody": "« {{name}} » est déjà configuré sur votre compte. L’assistant de migration peut copier sa configuration vers cet ordinateur ; les clés ne sont copiées qu’après avoir choisi Autoriser sur cet autre ordinateur.",
+      "unavailableBody": "Les autres ordinateurs de votre compte sont hors ligne ou leur connexion à distance est désactivée. Ouvrez Cindy sur l’autre ordinateur et vérifiez à nouveau, ou ouvrez l’assistant de migration.",
+      "startFrom": "Migrer depuis « {{name}} »",
+      "chooseOther": "Choisir un autre ordinateur",
+      "recheck": "Vérifier à nouveau",
+      "finishChecklist_one": "Terminer {{count}} élément restant",
+      "finishChecklist_other": "Terminer {{count}} éléments restants",
+      "finishChecklist_many": "Terminer {{count}} éléments restants",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "plugins_many": "{{count}} plugins",
+        "skills_one": "{{count}} skill",
+        "skills_other": "{{count}} skills",
+        "skills_many": "{{count}} skills",
+        "providers_one": "{{count}} fournisseur",
+        "providers_other": "{{count}} fournisseurs",
+        "providers_many": "{{count}} fournisseurs",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "mcpServers_many": "{{count}} MCP",
+        "sshHosts_one": "{{count}} serveur SSH",
+        "sshHosts_other": "{{count}} serveurs SSH",
+        "sshHosts_many": "{{count}} serveurs SSH",
+        "settings_one": "{{count}} groupe de réglages",
+        "settings_other": "{{count}} groupes de réglages",
+        "settings_many": "{{count}} groupes de réglages"
+      }
     },
     "models": {
       "title": "Donner un modèle à Cindy",
@@ -25034,6 +25100,12 @@
     "settings": {
       "title": "Guide de démarrage",
       "description": "Revoir comment découvrir Cindy, migrer depuis un autre ordinateur, connecter un modèle et importer l’existant.",
+      "open": "Ouvrir le guide"
+    },
+    "offerBanner": {
+      "ready": "« {{name}} » est prêt à être migré vers cet ordinateur.",
+      "generic": "Terminez la configuration de Cindy sur cet ordinateur.",
+      "migrate": "Migrer maintenant",
       "open": "Ouvrir le guide"
     }
   },

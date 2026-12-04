@@ -1840,6 +1840,7 @@ import {
 } from './autoResumeBookkeeping.js';
 import {
   shouldPreserveWaitingContinuationOnlyAutoResume,
+  shouldPreserveWaitingRuntimeRebuildAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
@@ -2605,6 +2606,7 @@ const {
  * still cancel via teardown.
  */
 const pendingContinuationOnlyAutoResumeRebuilds = new WeakMap<Session, number>();
+const pendingRuntimeRebuildAutoResumes = new WeakMap<Session, number>();
 const pendingSessionRuntimeFallbackRebuilds = new WeakMap<Session, number>();
 const preSendAutoResumeRebuildDepth = new Map<string, number>();
 
@@ -5029,6 +5031,27 @@ function shouldPreserveContinuationOnlyAutoResume(
  * lease; explicit closes outside the suppression window, unrelated concurrent
  * closes, and unexpected crashes still tear it down.
  */
+function shouldPreserveRuntimeRebuildAutoResume(
+  session: WiredSession,
+  closeReason: ReturnType<typeof getWiredSessionCloseReason>,
+): boolean {
+  const attemptToken = pendingRuntimeRebuildAutoResumes.get(session);
+  const coordinator = agentInputCoordinatorHolder;
+  return shouldPreserveWaitingRuntimeRebuildAutoResume({
+    closeReason,
+    closedByRuntime: session.wasClosedByRuntime(),
+    leasedAttemptToken: attemptToken,
+    guardIsCurrentAttempt:
+      attemptToken !== undefined &&
+      interruptedTurnAutoResumeGuard.isCurrentAttempt(session.id, attemptToken),
+    bookIsCurrentAttempt:
+      attemptToken !== undefined && autoResumeBookkeeping.isCurrentAttempt(session.id, attemptToken),
+    coordinatorAttemptToken: coordinator?.getAutoResumeAttemptToken(session.id),
+    hasLiveSchedule:
+      attemptToken !== undefined && autoResumeBookkeeping.hasLiveSchedule(session.id, attemptToken),
+  });
+}
+
 function shouldPreservePreSendAutoResume(
   session: WiredSession,
   closeReason: ReturnType<typeof getWiredSessionCloseReason>,
@@ -6569,6 +6592,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     const closedDirectAbortBoundary = getDirectAbortBoundaryForClosingSession(session.id, session);
     const preserveAutoResumeIntent =
       shouldPreserveContinuationOnlyAutoResume(session, closeReason) ||
+      shouldPreserveRuntimeRebuildAutoResume(session, closeReason) ||
       shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason) ||
       shouldPreservePreSendAutoResume(session, closeReason) ||
       (closeReason === 'unexpected' && session.wasClosedByRuntime() &&
@@ -6587,6 +6611,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       closeReason === 'agent-switch' &&
       (agentInputCoordinatorHolder?.hasProviderGroupSwitchHold(session.id) === true || preserveScheduledGroupRecovery);
     pendingContinuationOnlyAutoResumeRebuilds.delete(session);
+    pendingRuntimeRebuildAutoResumes.delete(session);
     return {
       closeReason,
       closedDirectAbortBoundary,
@@ -8700,7 +8725,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const route = await reconcileBotModelRoute.preview(sessionId, chain);
       if (!route) return null;
       const meta = await maker.getSessionMeta(sessionId);
-      return meta ? { agentKind: route.agentKind === 'acp' ? 'pi' : route.agentKind, remoteHostId: meta.remoteHostId } : null;
+      return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
@@ -12977,6 +13002,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionId, targetAgentKind: route.agentKind, model: route.model,
         agentDeviceId: route.agentDeviceId,
         providerId: route.providerId, effort: route.effort, fastMode: route.fastMode,
+        ...(route.agentKind === 'pi' && route.thinking !== undefined ? { thinking: route.thinking } : {}),
         ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
         applyNow: true, configStaged: true, scheduledModelSwitch: true, signal,
       });
@@ -12989,8 +13015,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     applyModel: async (route) => {
       if (signal?.aborted) throw new Error('Scheduled model selection aborted');
+      const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
       const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
-        { effort: route.effort, fastMode: route.fastMode },
+        { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
         { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true }).catch(error => {
         if (isCredentialModeSwitchBusyError(error)) {
           throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
@@ -13000,6 +13027,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
       if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
         throw new Error('Scheduled model selection could not be applied');
+      }
+      if (thinking !== undefined && !maker.getSession(sessionId)) {
+        agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
       }
       if (route.permissionMode) {
         const live = maker.getSession(sessionId);
@@ -21491,7 +21521,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     saveTurnStartedAtForDeferred,
     beginSchedulerAutoResume,
     getStableSessionForTurnBoundary: (sessionId) => getStableSessionForTurnBoundary(sessionId),
-    pendingContinuationOnlyAutoResumeRebuilds, maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
+    pendingContinuationOnlyAutoResumeRebuilds,
+    pendingRuntimeRebuildAutoResumes,
+    closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
   });
@@ -25483,6 +25516,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     canApplyAutomaticRuntimeSelection,
     applyAgentDeviceRuntimeSelection,
     assertModelRouteUsable,
+    readUsableAgentDeviceProviders,
     agentSwitchDeps,
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,

@@ -36,7 +36,11 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
-import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+} from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
@@ -6406,6 +6410,102 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
   assert.equal(r.errorRows()[0].content.reconnectHandoff, 'exhausted');
   t.mock.timers.reset();
   await r.h.queue.dispose();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：Node Host 事件链路（turn-executor.mjs -> noteAutoResumeProgress /
+//   handTerminalToCoordinator -> auto-resume.ts -> input-queue.mjs）；验证 Antigravity ACP
+//   瞬态 404 在全新无进展会话首拍立即失败、在已有实质输出（经 turn-executor noteAutoResumeProgress
+//   记录）或 resumedFromNativeSession 时自动续跑（上限 2 次）并通过 closeRuntime 重建运行时且保留
+//   sessionProvider。
+// - Bug／规则依据：PR #15093 review 要求实证 Host 侧 progress 记录、首拍拦截与中段续跑重建闭环。
+// - 现有覆盖缺口：既有 Host auto-resume 测试未覆盖 Antigravity 404 上下文门槛、noteAutoResumeProgress
+//   打通以及 closeRuntime 重建。
+// - 最小失败输入：Antigravity providerId 的 Host 会话收到 acp-request-failed 404（无进展 vs 已有文本输出）。
+// - tier：unit。
+test('auto-resume Antigravity transient 404: Host fails fast on fresh first beat and rebuilds after observed progress or native resume', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_404 = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+
+  // 1) Brand-new Host session with zero progress: first-beat 404 fails fast (no auto-resume).
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    fresh.session.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat 404 must fail fast');
+    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
+    assert.equal(fresh.errorRows().length, 1);
+    assert.equal(fresh.session.sent.length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  // 2) Fresh Host session after substantive output (recorded via turn-executor noteAutoResumeProgress):
+  //    mid-turn 404 auto-resumes with cap=2, rebuilds runtime via closeRuntime, and preserves providerId.
+  const progressed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = progressed.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(progressed.response.writableEnded, false, 'mid-turn 404 after output must auto-resume');
+    const pending = progressed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS);
+
+    for (let i = 0; i < 100; i += 1) {
+      const current = progressed.h.maker.sessions.get('r');
+      if (current && current !== firstSession && current.sent.length >= 1) break;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    const rebuiltSession = progressed.h.maker.sessions.get('r');
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale runtime must be closed and rebuilt on retry');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(progressed.response.writableEnded, true);
+    assert.deepEqual(progressed.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await progressed.h.queue.dispose();
+  }
+
+  // 3) Reopened / resumed native Host session (resumedFromNativeSession=true) before new output:
+  //    first-beat 404 still auto-resumes.
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    resumed.session.resumedFromNativeSession = true;
+    resumed.session.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session 404 must auto-resume');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
 });
 
 // Rule: a person's message is written through the one user-row entry (register.ts
