@@ -472,7 +472,7 @@ it.each([
     // 编译并执行真实发布回调，隔离侧栏组件依赖，检查实际传给 publishTasks 的载荷。
     const callback = extractBetween(
       sidebarUpperSource,
-      'const publishSidebarTasks = useCallback(',
+      'const publishSidebarTasks = useStableCallback(',
       '  useEffect(() => {',
     );
     runInNewContext(
@@ -489,7 +489,7 @@ it.each([
               ? [special]
               : visible.map((row) => row.id),
         isSecondaryWindow: () => false,
-        useCallback: (publish: () => void) => publish,
+        useStableCallback: (publish: () => void) => publish,
         // 发布器用真实的实现，这样载荷的截断与去重都在沙箱里同样生效。
         taskPublisherRef: { current: null },
         createSidebarTaskPublisher,

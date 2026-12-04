@@ -82,16 +82,24 @@ export function realtimeHeaders(
   return headers;
 }
 
+/**
+ * Default server-side VAD silence threshold (ms). 1200ms absorbs natural
+ * mid-sentence thinking pauses (~0.9–1.1s in Chinese/bilingual decisions)
+ * without triggering premature false commits.
+ */
+export const DEFAULT_REALTIME_VAD_SILENCE_MS = 1_200;
+
 const handoff = {
   name: 'handoff_task',
   description:
-    'Dispatch work to this chat\'s agent (files, commands, logs, plugins, web, cross-task work). Pass delivery="steer" to inject mid-turn, or "queue" (default).',
+    'Dispatch a NEW user instruction/task to this chat\'s agent (files, commands, logs, plugins, web, cross-task). Use delivery="steer" for a new mid-turn instruction while busy, or "queue" (default). Never use manage_queue for new instructions.',
   parameters: {
     type: 'object',
     properties: {
       request: {
         type: 'string',
-        description: 'Faithful user request preserving exact names, paths, PRs, and time ranges.',
+        description:
+          'Faithful user request preserving exact names, paths, PRs, time ranges, and action boundaries (execute/send now vs draft/confirm first).',
       },
       supplement: {
         type: 'string',
@@ -100,7 +108,7 @@ const handoff = {
       delivery: {
         type: 'string',
         enum: ['queue', 'steer'],
-        description: '"steer" injects into active turn; "queue" (default) starts or enqueues.',
+        description: '"steer" injects a new instruction into active turn; "queue" (default) starts or enqueues.',
       },
     },
     required: ['request'],
@@ -182,14 +190,14 @@ const stopChatTool = {
 const manageQueueTool = {
   name: 'manage_queue',
   description:
-    'Manage pending queued messages: steer now, move to 0-based position, update text, or cancel.',
+    'Modify or promote an EXISTING pending queued message by exact message_id. Never use for new instructions (use handoff_task delivery="steer").',
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['steer', 'move', 'update', 'cancel'],
-        description: 'Queue action.',
+        enum: ['promote', 'move', 'update', 'cancel'],
+        description: 'Queue action: promote (run existing item now), move, update, or cancel.',
       },
       message_id: {
         type: 'string',
@@ -313,7 +321,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
   const { model, voice } = options;
   const call = options.kind === 'call';
   const instructions = call ? { instructions: options.instructions } : {};
-  const vad = { type: 'server_vad', silence_duration_ms: 850 };
+  const vad = { type: 'server_vad', silence_duration_ms: DEFAULT_REALTIME_VAD_SILENCE_MS };
   let session;
   switch (protocol) {
     case 'openai-realtime': {

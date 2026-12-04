@@ -1553,6 +1553,19 @@ export async function listRemoteSshHostAliases(): Promise<Map<string, string | n
   ]));
 }
 
+/**
+ * The IdentityFile of the host Cindy keeps in its own file under `alias`, read from disk (another Cindy profile on this
+ * computer writes the same file), or null when there is no such host or it names no key.
+ */
+export async function readPinnedDeviceHostIdentityFile(alias: string): Promise<string | null> {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const latest = await readLatestSshConfigOrThrow();
+    const host = latest.hosts.find((entry) => entry.id === alias);
+    return host?.managedByCindy && host.identityFile ? host.identityFile : null;
+  });
+}
+
 export interface PinnedDeviceHostSpec {
   alias: string;
   displayName: string;
@@ -1576,6 +1589,9 @@ export type PinnedDeviceHostOutcome = 'created' | 'updated' | 'unchanged' | 'mis
  * Adds or updates the host for one of the person's own devices in ~/.ssh/cindy.conf (one block serves Cindy's SSH
  * list and the terminal alias) with its host key pinned. A host the person deleted is reported as `missing` and
  * never written again here; an alias that belongs to any other host (theirs, or another device's) is never touched.
+ * Neither is the same device's host that another Cindy profile on this computer keeps (`expectPresent: false` and its
+ * key file, not this one, is still here): decided on the file as read now, so a host that profile added after the
+ * caller listed the aliases is not taken over either.
  */
 export async function upsertPinnedDeviceHost(
   spec: PinnedDeviceHostSpec,
@@ -1587,6 +1603,10 @@ export async function upsertPinnedDeviceHost(
     const existing = latest.hosts.find((host) => host.id === spec.alias);
     if (!existing && options.expectPresent) return 'missing';
     if (existing && (!existing.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias)) return 'alias-taken';
+    if (existing && !options.expectPresent && existing.identityFile && existing.identityFile !== spec.identityFile
+      && await fs.access(existing.identityFile).then(() => true, () => false)) {
+      return 'alias-taken';
+    }
     const cfg: HostConfig = {
       id: spec.alias,
       hostname: spec.hostname,
