@@ -16,6 +16,7 @@ import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
+import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -128,12 +129,13 @@ export function useProviderAccountUsage(
   const commandCode = isCommandCodeProviderView(provider, agent);
   const bailian = !deviceId && !reader && isBailianPersonalProviderView(provider, agent);
   const structuredQuota = kimi || opencodeGo;
-  const watchProviderChanges = structuredQuota || bailian || (commandCode && !deviceId);
+  const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
+  const watchProviderChanges = structuredQuota || stepFun || bailian || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,

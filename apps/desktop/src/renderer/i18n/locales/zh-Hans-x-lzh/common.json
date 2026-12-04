@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套额"
+    },
     "bailian": {
       "dashboard": "启百炼用量页",
       "title": "百炼账户余量",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
-      "subscriptionEstimate": "订阅估值 {{amount}}",
-      "estimateNote": "订阅等值＝依 API 参考价折算订阅所耗之量，非帐单也。",
       "deviceSelf": "此 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "诸机＝{{list}}。",
-      "spendLine": "所记支出 {{spent}} · 订阅估值 {{value}}"
+      "allDevices": "诸机＝{{list}}。"
     },
     "manage": {
       "balance": "余资 · 不自回满",
@@ -1859,6 +1859,7 @@
       "back": "归",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此机",
       "scopeAll": "诸机",
       "noUsage": "无耗用",
@@ -16078,6 +16079,7 @@
       "addRemoteProject": "增远程之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文",

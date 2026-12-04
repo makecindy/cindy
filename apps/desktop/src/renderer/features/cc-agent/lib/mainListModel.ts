@@ -595,11 +595,12 @@ export function buildMainListEntries({
     if (!groupDialogue) {
       entries.push(...flatEntries);
     } else {
-      const dialogueSessionIds = new Set(dialogues.map((session) => session.id));
+      // 按设备 + id 判定(与 sessionRowKey 同口径):另一台电脑上同 id 的项目任务不能被收进对话组。
+      const dialogueRowKeys = new Set(dialogues.map(sessionRowKey));
       const groupedDialogues: Session[] = [];
       for (const entry of flatEntries) {
         const sessions = getMainListEntrySessions(entry);
-        if (sessions.every((session) => dialogueSessionIds.has(session.id))) {
+        if (sessions.every((session) => dialogueRowKeys.has(sessionRowKey(session)))) {
           groupedDialogues.push(...sessions);
         } else {
           entries.push(entry);

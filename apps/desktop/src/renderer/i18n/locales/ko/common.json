@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "요금제 한도"
+    },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
       "title": "바이롄 계정 잔여 한도",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
-      "subscriptionEstimate": "구독 추정 가치 {{amount}}",
-      "estimateNote": "구독 환산 = 구독에서 쓴 양을 API 참고 가격으로 환산한 금액이며, 청구서가 아니에요.",
       "deviceSelf": "이 {{name}}(실시간)",
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}.",
-      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
+      "allDevices": "모든 기기 = {{list}}."
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1859,6 +1859,7 @@
       "back": "뒤로",
       "usageTitle": "사용량",
       "wideCaptionMoney_other": "최근 {{n}}일 · 구독 환산",
+      "wideCaptionTokens_other": "최근 {{n}}일 · 토큰 사용량",
       "scopeLocal": "이 컴퓨터",
       "scopeAll": "모든 기기",
       "noUsage": "사용량 없음",
@@ -16078,6 +16079,7 @@
       "addRemoteProject": "원격 프로젝트 추가"
     },
     "modelSelector": {
+      "accountPoolAlias": "계정 풀 별칭",
       "displayPricing": {
         "components": {
           "text": "텍스트",

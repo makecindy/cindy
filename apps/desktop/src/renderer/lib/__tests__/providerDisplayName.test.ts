@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
-import { providerDisplayName, providerDisplayNameById } from '../providerDisplayName';
+import { providerAccountLabel, providerDisplayName, providerDisplayNameById } from '../providerDisplayName';
 
 const t = (key: string) =>
   ({
+    'newChat.modelSelector.accountPoolAlias': 'Account pool alias',
     'settings.providers.xd.title': 'Cindy AI',
     'settings.providers.anthropic.title': 'Anthropic',
   })[key] ?? key;
@@ -42,4 +43,22 @@ it('uses the renamed connection in both selector and history display', () => {
   const provider = { id: 'openai', name: 'Personal ChatGPT' } as ProviderView;
   expect(providerDisplayName(provider, t)).toBe('Personal ChatGPT');
   expect(providerDisplayNameById('openai', [provider], t)).toBe('Personal ChatGPT');
+});
+
+// #15547, unit: a historical alias and a selectable standalone provider have the same saved name.
+it('distinguishes the saved pool alias from a standalone Claude provider', () => {
+  const alias = { id: 'alias', name: 'Claude Max', subscriptionPoolAlias: true as const };
+  expect(providerDisplayName(alias, t)).toBe('Claude Max · Account pool alias');
+  expect(providerDisplayName({ id: 'standalone', name: alias.name }, t)).toBe('Claude Max');
+});
+
+// #15553, unit: the alias suffix must not hide an identity already in a generated name.
+it.each([true, false])('deduplicates generated account names and preserves custom labels (alias=%s)', alias => {
+  const identity = 'long-synthetic-account-for-display-tests@example.invalid';
+  const full = `Anthropic · ${identity}`;
+  const suffix = alias ? ' · Account pool alias' : '';
+  for (const name of [full, full.slice(0, 50), full.slice(0, 50) + ' (2)', identity, 'Work']) {
+    const label = providerDisplayName({ id: 'fixture', name, subscriptionPoolAlias: alias ? true : undefined }, t);
+    expect(providerAccountLabel(label, identity, t)).toBe(name + suffix + (name === 'Work' ? ' · ' + identity : ''));
+  }
 });

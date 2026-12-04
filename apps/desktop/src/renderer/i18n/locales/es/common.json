@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Cuota del plan"
+    },
     "bailian": {
       "dashboard": "Abrir el panel de uso de Bailian",
       "title": "Cuota de la cuenta de Bailian",
@@ -1853,14 +1856,11 @@
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
-      "subscriptionEstimate": "Valor estimado de suscripción {{amount}}",
-      "estimateNote": "Valor de la suscripción = cuánto costaría el uso a los precios de referencia API. No es una factura.",
       "deviceSelf": "este {{name}} (en vivo)",
       "deviceSynced": "{{name}} (sincronizado {{date}})",
       "deviceNotSynced": "{{name}} (aún no sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos los dispositivos = {{list}}.",
-      "spendLine": "{{spent}} gastado · valor de suscripción {{value}}"
+      "allDevices": "Todos los dispositivos = {{list}}."
     },
     "manage": {
       "balance": "Saldo · no se recarga solo",
@@ -1965,6 +1965,9 @@
       "updatedDays_many": "Actualizado {{n}} hace días",
       "moreTasks_many": "{{n}} más tareas",
       "wideCaptionMoney_many": "Últimos días de {{n}} · Valor de suscripción",
+      "wideCaptionTokens_one": "Último día {{n}} · Uso de tokens",
+      "wideCaptionTokens_other": "Últimos {{n}} días · Uso de tokens",
+      "wideCaptionTokens_many": "Últimos {{n}} días · Uso de tokens",
       "listModels_many": "Modelos · {{n}} días",
       "needsInput_one": "{{n}} tarea necesita tu respuesta",
       "needsInput_other": "{{n}} tareas necesitan tu respuesta",
@@ -16272,6 +16275,7 @@
       "addRemoteProject": "Agregar proyecto remoto"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias del pool de cuentas",
       "displayPricing": {
         "components": {
           "text": "Texto",
