@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const native = requireOptionalNativeModule<{
@@ -68,31 +69,13 @@ function describeNativeError(error: unknown): string {
   return 'unknown';
 }
 
-function bestEffortDiscardRawSnapshot(snapshot: string): void {
-  rejectedSnapshot = snapshot;
+function bestEffortClearRawSnapshot(snapshot: string): void {
+  // Self-healing must never write or retire an account fence. Compare only
+  // against the captured bytes, even when waiting for the native lock.
   try {
-    if (native?.discardSnapshot) {
-      native.discardSnapshot(snapshot);
-      rejectedSnapshot = null;
-      return;
-    }
-    if (native?.clearSnapshot(snapshot)) {
-      rejectedSnapshot = null;
-      return;
-    }
+    native?.clearSnapshot(snapshot);
   } catch {
-    // Fall through to async lock-waiting cleanup when supported.
-  }
-  if (native?.discardSnapshot) {
-    if (native.completeDiscardSnapshotAsync) {
-      void Promise.resolve(native.completeDiscardSnapshotAsync(snapshot))
-        .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
-        .catch(() => undefined);
-    }
-  } else if (native?.clearSnapshotAsync) {
-    void Promise.resolve(native.clearSnapshotAsync(snapshot))
-      .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
-      .catch(() => undefined);
+    void native?.clearSnapshotAsync?.(snapshot).catch(() => undefined);
   }
 }
 
@@ -164,7 +147,10 @@ export function getSharedPayloads(): SharePayload[] {
 
 /** Routine receipt waits off the JS thread; old installed binaries keep working. */
 export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
-  return parseSnapshot(native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot());
+  const owner = getMobileAuthOwner();
+  const snapshot = native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot();
+  // Parsing may itself clean up a corrupt or empty snapshot.
+  return isMobileAuthOwnerCurrent(owner) ? parseSnapshot(snapshot) : [];
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
@@ -185,7 +171,7 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
     decoded = JSON.parse(snapshot);
   } catch {
     mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid JSON)');
-    bestEffortDiscardRawSnapshot(snapshot);
+    bestEffortClearRawSnapshot(snapshot);
     return [];
   }
   const legacy = Array.isArray(decoded);
@@ -194,7 +180,7 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
     : null;
   if (!legacy && (!envelope || envelope.version !== 1 || typeof envelope.id !== 'string' || !Array.isArray(envelope.payloads))) {
     mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid schema)');
-    bestEffortDiscardRawSnapshot(snapshot);
+    bestEffortClearRawSnapshot(snapshot);
     return [];
   }
   const rawItems = (legacy ? decoded : envelope!.payloads) as Array<{ value?: unknown; type?: unknown; mimeType?: unknown }>;
@@ -261,7 +247,7 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     const current = native?.readSnapshot();
     if (current !== snapshot) {
       if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
-        bestEffortDiscardRawSnapshot(current!);
+        bestEffortClearRawSnapshot(current!);
         throw new Error('INCOMING_SHARE_CANCELLED');
       }
       return;
@@ -288,7 +274,7 @@ export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promis
       const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
       if (current !== snapshot) {
         if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
-          bestEffortDiscardRawSnapshot(current!);
+          bestEffortClearRawSnapshot(current!);
           throw new Error('INCOMING_SHARE_CANCELLED');
         }
         return;

@@ -297,12 +297,13 @@ it('rejects acknowledgement or discard of a non-empty array with no captured nat
 it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiting clear/discard', async () => {
   native.readSnapshot.mockReturnValueOnce('{broken-json');
   expect(getSharedPayloads()).toEqual([]);
-  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith('{broken-json');
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith('{broken-json');
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
 
   const badSchema = JSON.stringify({ version: 2, payloads: [] });
   native.readSnapshot.mockReturnValueOnce(badSchema);
   expect(getSharedPayloads()).toEqual([]);
-  expect(native.discardSnapshot).toHaveBeenCalledWith(badSchema);
+  expect(native.clearSnapshot).toHaveBeenCalledWith(badSchema);
 
   const createdAt = 1_796_000_000_000;
   const snapshot = JSON.stringify({
@@ -464,6 +465,52 @@ it('preserves a newer unknown-slot account fence while a delayed discard for an 
     expect(tombstone).toBeNull();
   } finally {
     stopWatching();
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});
+
+// #15369，unit：真实适配器、切号观察者及收件箱。旧异步读捕获坏快照后切号读失败，
+// 旧解析不能重写新账号围栏；下一次读取必须拦截旧账号尚未入队的分享。
+it('does not let a stale corrupt read replace a newer account fence', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const corrupt = '{broken-json';
+  const oldShare = JSON.stringify({ version: 1, id: 'old-account', createdAt: Date.now(),
+    payloads: [{ type: 'text', value: 'old account share' }] });
+  let slot: string | null = oldShare;
+  let fenced = false;
+  let finishRead!: (value: string) => void;
+  native.readSnapshotAsync.mockImplementationOnce(() => new Promise<string>((resolve) => { finishRead = resolve; }));
+  native.readSnapshot.mockImplementation(() => { throw new Error('EWOULDBLOCK'); });
+  native.rejectUnreadableSnapshot.mockImplementation(() => { fenced = true; });
+  native.discardSnapshot.mockImplementation((expected: string) => {
+    fenced = false;
+    if (slot !== expected) return false;
+    slot = null;
+    return true;
+  });
+
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  const stop = watchIncomingShareAccount(adapter);
+  try {
+    const staleRead = receiveIncomingShare(adapter);
+    setMobileAuthOwner('account-b');
+    expect(fenced).toBe(true);
+    finishRead(corrupt);
+    await staleRead;
+
+    expect(fenced).toBe(true);
+    native.readSnapshotAsync.mockImplementation(async () => {
+      if (fenced) { slot = null; fenced = false; }
+      return slot;
+    });
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+  } finally {
+    stop();
     __resetIncomingShareForTest();
     authOwnerTesting.reset();
   }
