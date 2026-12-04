@@ -36,11 +36,14 @@ import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpResumeUnavailableError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import { asRecord, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
@@ -214,14 +217,17 @@ const NOTES = resolve('attachments', 'notes.md');
 // the endpoint's whole-line budget. Use a small injected budget and the normal send path.
 it('refuses oversized image prompts before writing and accepts a smaller retry', async () => {
   const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
-  const { session } = await open(agent, { imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
+  const onPromptSent = vi.fn();
+  const { session } = await open(agent, { onPromptSent, imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
   const image = { type: 'image' as const, path: SHOT };
   try {
     await expect(session.send({ type: 'user', content: [image, image] }))
       .rejects.toMatchObject({ diagnostic: 'acp-image-prompt-too-large' });
     expect(agent.prompts).toHaveLength(0);
-    await session.send({ type: 'user', content: [image] });
+    expect(onPromptSent).not.toHaveBeenCalled();
+    await session.send({ type: 'user', content: [image] }, { origin: { kind: 'user' } });
     expect(agent.prompts).toHaveLength(1);
+    expect(onPromptSent).toHaveBeenCalledExactlyOnceWith('user', undefined, undefined);
     const wire = agent.sent.find(request => request.method === 'session/prompt')!;
     const bytes = Buffer.byteLength(JSON.stringify(wire));
     for (const imagePromptByteLimit of [bytes, bytes - 1]) {
@@ -384,6 +390,42 @@ describe('openAcpSession handshake', () => {
     expect(session.resumeOutcome).toBe('new');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession 写进 session/new、session/load、session/resume 的 cwd；
+  //   引擎把 cwd 当字符串比较，所以新建任务与冷恢复必须拿到同一个写法，否则恢复被拒。
+  // - Bug／规则依据：#15262（插件引擎冷恢复报 PLUGIN_ENGINE_RESUME_UNAVAILABLE）；
+  //   规则见 docs/dev-rules/acp-plugin-harness.md §4「进程、传输与 MCP 工具桥不变量」。
+  // - 现有覆盖缺口：既有握手用例只断言 POSIX 路径原样透传，没有覆盖 Windows 反斜杠、
+  //   长路径前缀、尾部斜杠、盘符根目录与 POSIX 目录名里的空白。
+  // - 最小失败输入：新建时 cwd `D:\Cindy\task\`，恢复时 cwd `D:/Cindy/task`——同一目录，引擎判为不同。
+  // - tier：unit（进程内假对端，纯字符串，无平台依赖）。
+  it.each([
+    { name: 'a Windows path with a trailing separator', cwd: 'D:\\Cindy\\task\\', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'the same task spelled with forward slashes', cwd: 'D:/Cindy/task', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'a Windows path on session/load', cwd: 'D:\\Cindy\\task', method: 'session/load', expected: 'D:/Cindy/task' },
+    { name: 'a Windows path on session/resume', cwd: 'D:\\Cindy\\task', method: 'session/resume', expected: 'D:/Cindy/task' },
+    { name: 'a Windows long-path prefix', cwd: '\\\\?\\D:\\Cindy\\task', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'a drive root keeps its slash', cwd: 'C:\\', method: 'session/new', expected: 'C:/' },
+    { name: 'a POSIX path drops only the trailing slash', cwd: '/work/project/', method: 'session/new', expected: '/work/project' },
+    { name: 'a POSIX directory whose name ends with a space', cwd: '/repo ', method: 'session/new', expected: '/repo ' },
+  ])('sends one canonical cwd to the engine for $name', async ({ cwd, method, expected }) => {
+    const isNew = method === 'session/new';
+    const agent = createFakeAgent({
+      agentCapabilities: {
+        loadSession: method === 'session/load',
+        sessionCapabilities: method === 'session/resume' ? { resume: {} } : {},
+      },
+      handlers: isNew ? {} : { [method]: () => ({}) },
+    });
+    const { session } = await open(agent, { cwd, ...(!isNew ? { resumeSessionId: 'old-1' } : {}) });
+    try {
+      expect(agent.methods()).toEqual(['initialize', method]);
+      expect((agent.sent[1]!.params as AcpRecord).cwd).toBe(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
   // Unit: ACP v1 Session Setup requires capability gating. Exercise the real handshake
   // with a one-character instruction to catch missing or misplaced lifecycle fields.
   it.each([
@@ -461,6 +503,165 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在 session/new 与 session/resume 遇到网络或代理错误时抛出 AcpNetworkError（而非 AcpAccountError 或 AcpResumeUnavailableError），并脱敏 proxy 凭据、立即收尾进程。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md「引擎账号」错误类型（2026-12-04 追加 network-error）。
+  // - 现有覆盖缺口：此前仅覆盖 usage-limit / auth-required / overloaded；session/resume 遇连接失败会被误包成 AcpResumeUnavailableError。
+  // - 最小失败输入与 tier：unit，session/new 或 session/resume 返回带 _meta.cindy.kind='network-error' 或 ECONNREFUSED 的 JSON-RPC 错误。
+  it.each([
+    {
+      name: 'session/new with classified proxy error redacts userinfo in both proxy and message and avoids account cooling',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error("connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620"), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'http://alice:secret@127.0.0.1:54620/path' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'http://127.0.0.1:54620',
+      expectNetworkish: true,
+      forbidWords: ['alice', "se'cret"],
+    },
+    {
+      name: 'session/new strips account/policy keywords (HTTP 407 / quota / overload) from network-error detail',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('Proxy Authentication Required: unauthorized quota currently overloaded'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://alice:secret@127.0.0.1:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'socks5://127.0.0.1:1080',
+      expectNetworkish: true,
+      forbidWords: ['authentication', 'unauthorized', 'quota', 'overloaded'],
+    },
+    {
+      name: 'session/new accepts IPv6 proxy and drops invalid opaque/port-0 proxy values',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy unreachable'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://unauthorized,quota:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+      forbidWords: ['unauthorized', 'quota'],
+    },
+    {
+      name: 'session/new preserves valid IPv6 authority proxy',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('connect ECONNREFUSED [::1]:54620'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '[::1]:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '[::1]:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/new rejects port 0 proxy value cleanly',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy connect failed'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:0' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with classified network-error does not misreport AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '127.0.0.1:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with raw ECONNREFUSED preserves connectivity failure instead of AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54620'), { code: -32603 }),
+      expectClass: Error,
+      expectProxy: undefined,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with non-network failure still throws AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('session not found'), { code: -32002 }),
+      expectClass: AcpResumeUnavailableError,
+      expectProxy: undefined,
+      expectNetworkish: false,
+    },
+  ])('handles connectivity errors on session open: $name', async ({ method, caps, openOpts, rpcError, expectClass, expectProxy, expectNoProxy, expectNetworkish, forbidWords }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: caps,
+      handlers: { [method]: () => { throw rpcError; } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, ...openOpts,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(expectClass);
+    expect(failure).not.toBeInstanceOf(AcpAccountError);
+    if (expectClass !== AcpResumeUnavailableError) {
+      expect(failure).not.toBeInstanceOf(AcpResumeUnavailableError);
+    }
+    const message = (failure as Error).message;
+    expect(message).not.toContain('secret');
+    expect(message).not.toContain('alice');
+    for (const word of forbidWords ?? []) {
+      expect(message.toLowerCase()).not.toContain(word);
+    }
+    if (expectProxy !== undefined) {
+      expect((failure as AcpNetworkError).proxy).toBe(expectProxy);
+      expect(message).toContain(expectProxy);
+    }
+    if (expectNoProxy) {
+      expect((failure as AcpNetworkError).proxy).toBeUndefined();
+    }
+    expect(isNetworkishErrorMessage(message)).toBe(expectNetworkish);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+          });
+        },
+      },
+    });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpNetworkError);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.closedByClient).toBe(true);
   });
 
   it('refuses to silently start fresh when the agent cannot resume', async () => {
@@ -1296,6 +1497,293 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
   });
 });
 
+// 测试价值
+// - 生产入口与可观察结果：openAcpSession / AcpSession 在对端自己压缩上下文后产出的 AgentEvent：一条与内置
+//   引擎自动压缩同形的 `compact_boundary`（`trigger: 'auto'`，带可信的压缩前后 token）。回合中途压缩时留在
+//   当前回合、插在当时的位置（不出 done、回合继续）；回合之间为后台事件。
+// - Bug／规则依据：2026-12-04 维护者要求插件引擎自动压缩在任务里出分隔线。agy 不发显式信号，本机长会话的
+//   上下文涨到约 40–50 万 token 后自动降到 3–5 万（窗口 1,048,576）；此前 markCompacted 只在后台刷新
+//   briefing，界面上没有任何痕迹。见 docs/dev-rules/acp-plugin-harness.md §5「插件引擎自动压缩分隔线」。
+// - 现有覆盖缺口：「durable briefing recovery」只断言压缩后的补注，「native compaction」只覆盖手动 /compact，
+//   都不断言自动压缩的事件；也没有用例防止恢复、回放、切模型时把骤降当成压缩显示出来。
+// - 最小失败输入：一轮里 usage_update 486,723 → 45,177（改前没有 compact_boundary）；同样的骤降出现在
+//   加载回放、恢复后首个读数、切模型或思考档位后、review 模式、关闭中或手动 /compact 之后，不得出分隔线。
+// - tier：unit（进程内假 ACP 对端，无真实等待）。
+describe('AcpSession automatic compaction divider (the agent compacts on its own)', () => {
+  const AGY_WINDOW = 1_048_576;
+  const reading = (used: number, extra: AcpRecord = {}): AcpRecord => ({ sessionUpdate: 'usage_update', used, size: AGY_WINDOW, ...extra });
+  const boundaries = (events: AgentEvent[]) => events
+    .filter((event) => event.type === 'compact_boundary')
+    .map(({ turnScope, data }) => ({ turnScope, data }));
+  const SELECTION = [
+    {
+      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro',
+      options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }, { value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+    },
+    {
+      id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'high',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    },
+  ];
+
+  /** An agent that applies selection changes, as agy does. */
+  function selectingAgent(): FakeAgent {
+    let current: AcpRecord[] = SELECTION;
+    return createFakeAgent({
+      configOptions: SELECTION,
+      handlers: {
+        'session/set_config_option': (params) => {
+          current = current.map((option) => option.id === params.configId ? { ...option, currentValue: params.value } : option);
+          return { configOptions: current };
+        },
+      },
+    });
+  }
+
+  it('shows each compaction mid-turn where it happened, with the context before and after, and keeps the turn going', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'refactor the parser' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(452_310));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading the remaining files.' } });
+    agent.update(reading(486_723));
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
+    const at = events.findIndex((event) => event.type === 'compact_boundary');
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    // The reply so far closes above the divider; the context ring follows the smaller context.
+    expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
+    await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
+    expect(session.isTurnRunning()).toBe(true);
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Continuing from the summary.' } });
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    // The same reading again is not another compaction.
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    ]);
+    expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+  });
+
+  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'summarize the logs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const mark = events.length;
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
+    expect(session.isTurnRunning()).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+    expect(events.slice(mark)).toEqual([
+      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+    ]);
+  });
+
+  it('shows an explicit compaction signal once, with only the numbers it can trust', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    // No reading with it: the size after is unknown.
+    agent.update({ sessionUpdate: 'context_compacted' });
+    // The same compaction flagged again on its reading: not a second divider.
+    agent.update(reading(45_177, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(120_000));
+    agent.update(reading(18_000, { _meta: { cindy: { compacted: true } } }));
+    agent.update(reading(30_000));
+    // A flagged reading that did not go down may be the summarizing request: no numbers.
+    agent.update(reading(31_000, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723 },
+      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { trigger: 'auto' },
+    ]);
+  });
+
+  // PR #15424 review (Greptile): a drop followed by `context_compacted`, or the flagged reading sent
+  // twice, showed two dividers for one compaction. Only a context that grew again can be compacted again.
+  const FLAGGED = { _meta: { cindy: { compacted: true } } };
+  it.each([
+    { name: 'a drop, then context_compacted', updates: [reading(45_177), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'the flagged reading sent twice', updates: [reading(45_177, FLAGGED), reading(45_177, FLAGGED)], first: { postTokens: 45_177 } },
+    { name: 'a flagged reading, then context_compacted', updates: [reading(45_177, FLAGGED), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'context_compacted, then the drop', updates: [{ sessionUpdate: 'context_compacted' }, reading(45_177), reading(45_177, FLAGGED)], first: {} },
+  ])('shows one divider when the same compaction is reported as $name', async ({ updates, first }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    for (const update of updates) agent.update(update);
+    // The context grows again, and the next compaction still shows.
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723, ...first },
+      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+    ]);
+  });
+
+  it.each([
+    { name: 'the smaller context', during: 45_177 },
+    { name: 'only the summarizing request', during: 490_112 },
+  ])('shows only the manual divider for the agent\'s own /compact when it reports $name', async ({ during }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] });
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(during));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    // The next turn reports that compaction again (its size, a late signal, a flagged reading): already shown.
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.update(reading(45_177));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.update(reading(45_177, FLAGGED));
+    agent.update(reading(47_000));
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => (data as AcpRecord).trigger)).toEqual(['manual']);
+  });
+
+  it.each([
+    { name: 'a model switch', change: (session: AcpSession) => session.setModel('gemini-3-flash') },
+    { name: 'a thinking level switch', change: (session: AcpSession) => session.setEffort('low') },
+  ])('does not take the first drop after $name for a compaction', async ({ change }) => {
+    const agent = selectingAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await change(session);
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(45_177));
+    // Later compactions under the new selection still show.
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+  });
+
+  it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const refresh = vi.fn(async () => ({ text: 'RESTORED_MEMORY' }));
+    const { session, events, ended } = await open(agent, {
+      resumeSessionId: 'old-1',
+      refreshDurableBriefing: refresh,
+      initialContextWatermark: { peakContextTokens: 499_066, contextWindow: AGY_WINDOW, briefingRefreshPending: false },
+    });
+    agent.update(reading(33_244), 'old-1');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect((agent.prompts[0]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('does not show compactions replayed while loading a session', async () => {
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: {
+        'session/load': () => {
+          agent.update(reading(486_723), 'old-1');
+          agent.update(reading(45_177), 'old-1');
+          agent.update({ sessionUpdate: 'context_compacted' }, 'old-1');
+          return {};
+        },
+      },
+    });
+    const { session, events, ended } = await open(agent, { resumeSessionId: 'old-1' });
+    expect(session.resumeOutcome).toBe('loaded');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(46_000), 'old-1');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('shows nothing in a read-only review or while the session closes', async () => {
+    const review = createFakeAgent({ handlers: { initialize: () => ({
+      protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { permissionGate: { supported: true } },
+    }) } });
+    const reviewing = await open(review, { reviewMode: true });
+    await reviewing.session.send({ type: 'user', content: 'review the diff' });
+    await vi.waitFor(() => expect(review.prompts).toHaveLength(1));
+    review.update(reading(486_723));
+    review.update(reading(45_177));
+    review.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(reviewing.session.isTurnRunning()).toBe(false));
+    await reviewing.session.close();
+    await reviewing.ended;
+    expect(boundaries(reviewing.events)).toEqual([]);
+
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { close: {} } },
+      handlers: { 'session/close': () => { agent.update(reading(45_177)); return {}; } },
+    });
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(agent.methods()).toContain('session/close');
+    expect(boundaries(events)).toEqual([]);
+  });
+});
+
 describe('AcpSession permissions', () => {
   it.each([
     { name: 'allow once', mode: 'ask' as const, decision: { kind: 'permission', behavior: 'allow' }, optionId: 'yes', asked: true },
@@ -1661,15 +2149,66 @@ describe('AcpSession stop and failure', () => {
       expected: { reason: 'acp-overloaded', message: 'upstream busy', errorStatus: 529 },
     },
     { kind: 'auth-required', message: 'upstream said no', expected: { reason: 'acp-auth-required' } },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'proxy connect refused',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy 127.0.0.1:54620' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy 127.0.0.1:54620 (ECONNREFUSED)',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://alice:secret@127.0.0.1:54620',
+      message: 'Post "http://alice:secret@127.0.0.1:54620": Proxy Authentication Required (unauthorized quota)',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy http://127.0.0.1:54620',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://quota.proxy.example:8080',
+      message: 'proxy connect failed',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '[::1]:54620',
+      message: "connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620 (HTTP 401)",
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy [::1]:54620 (ECONNREFUSED)' },
+      forbidAccountSignals: true,
+    },
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },
-  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, message, expected }) => {
+  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, proxy, message, expected, forbidAccountSignals }) => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603, data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}) } } } }));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
+      code: -32603,
+      data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } } },
+    }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
-    expect(events.at(-1)?.data).toMatchObject({ isTerminal: true, ...expected });
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({ isTerminal: true, ...expected });
+    if (forbidAccountSignals) {
+      expect(data.usageLimit).toBeUndefined();
+      expect(data.errorStatus).toBeUndefined();
+      expect(String(data.message)).not.toContain('secret');
+      expect(isNetworkishErrorMessage(String(data.message))).toBe(true);
+    }
   });
 
   it('close() ends a running turn, closes the agent session and waits for the endpoint', async () => {
@@ -1823,6 +2362,38 @@ describe('AcpSession model and effort', () => {
     const { session } = await open(agent, { model: 'retired-model' });
     expect(session.model).toBe('v4-flash');
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在新建会话显式指定模型却拿不到任何模型选项且无默认模型时立即以 AcpModelCatalogUnavailableError 失败并关闭进程，不再静默放行到 session/prompt 撞出底层 "plan model not specified"；default / 空模型与 session/resume 省略 configOptions 仍正常放行。
+  // - 规则依据：2026-12-04 真实事故复盘（断网/代理不可达导致 agy session/new 无 model 选项，applyInitialSelection 吞错后发 prompt 报误导性错误）。
+  // - 现有覆盖缺口：此前仅有「代理已有默认模型时旧模型下架回退默认」用例，未覆盖「无任何可用模型且无默认模型」场景。
+  // - 最小失败输入与 tier：unit，session/new 返回空 configOptions 或 options: [] 且传入 model: 'gemini-4-neon'。
+  it.each([
+    { name: 'no model option in session/new', config: [] },
+    { name: 'empty model options and empty currentValue', config: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '', options: [] }] },
+  ])('fails fast with AcpModelCatalogUnavailableError when explicit model requested and $name', async ({ config }) => {
+    const agent = createFakeAgent({ configOptions: config });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpModelCatalogUnavailableError);
+    expect((failure as Error).message).toContain('gemini-4-neon');
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.prompts).toHaveLength(0);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'default model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: 'default' } },
+    { name: 'whitespace-only model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: '   ' } },
+    { name: 'explicit model on session/resume omitting configOptions', caps: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) }, openOpts: { resumeSessionId: 'old-1', model: 'gemini-4-neon' } },
+  ])('still opens cleanly for $name', async ({ caps, handlers, openOpts }) => {
+    const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
+    const { session } = await open(agent, openOpts);
+    expect(session.model).toBe('');
+    await session.close();
   });
 });
 
@@ -5299,10 +5870,9 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const writableDir = join(root, 'writable');
       mkdirSync(workDir);
       mkdirSync(writableDir);
-      const link = join(workDir, 'linked');
-      symlinkSync(writableDir, link);
-      const target = join(link, 'race.ts');
-      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const target = join(workDir, 'race.ts');
+      const resolvedTarget = join(writableDir, 'race.ts');
+      writeFileSync(resolvedTarget, 'initial\n');
       const agent = createFakeAgent({ configOptions: modeConfigOptions });
       const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
       const { session } = await open(agent, {
@@ -5318,7 +5888,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const realRealpath = fsPromises.realpath.bind(fsPromises);
       let revoked = false;
       const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
-        const resolved = await realRealpath(path, ...rest);
+        const resolved = await realRealpath(String(path) === target ? resolvedTarget : path, ...rest);
         if (String(path) === target && !revoked) {
           revoked = true;
           await session.setWritableDirs([]);

@@ -1,3 +1,4 @@
+import { CHAT_CODE_CLASS } from '@/components/chat/chatChrome';
 import { Button } from '@/components/ui/button';
 import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -138,12 +139,12 @@ function UnifiedLineRow({
   wordWrap: boolean;
 }) {
   return (
-    <div className={cn('flex min-h-[20px] w-full font-mono text-11 leading-5', lineClass(line.type))}>
+    <div className={cn('flex min-h-[20px] w-full', lineClass(line.type))}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line.oldLineNumber ?? ''}
+        <span className="text-11">{line.oldLineNumber ?? ''}</span>
       </span>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line.newLineNumber ?? ''}
+        <span className="text-11">{line.newLineNumber ?? ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{prefix(line.type)}</span>
       <CodeContent line={line} html={html} inlineRanges={inlineRanges} noNewlineLabel={noNewlineLabel} wordWrap={wordWrap} />
@@ -169,7 +170,7 @@ function SplitLineRow({
   wordWrap: boolean;
 }) {
   return (
-    <div className="grid min-h-[20px] w-full grid-cols-2 font-mono text-11 leading-5">
+    <div className="grid min-h-[20px] w-full grid-cols-2">
       <SplitCell
         cell={left}
         side="left"
@@ -213,7 +214,7 @@ function SplitCell({
   return (
     <div className={cn('flex min-w-0 overflow-hidden border-r border-[var(--border-default)]', className)}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line ? side === 'left' ? line.oldLineNumber ?? '' : line.newLineNumber ?? '' : ''}
+        <span className="text-11">{line ? side === 'left' ? line.oldLineNumber ?? '' : line.newLineNumber ?? '' : ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{line ? prefix(line.type) : ''}</span>
       {line ? (
@@ -442,7 +443,7 @@ export function PlainUnifiedDiff({
         )}
       >
         <div
-          className="relative min-w-full"
+          className={cn('relative min-w-full', CHAT_CODE_CLASS)}
           style={{ height: virtualizer.getTotalSize(), minWidth: minWidthCh ? `${minWidthCh}ch` : undefined }}
         >
           {virtualizer.getVirtualItems().map((item) => {
@@ -473,7 +474,7 @@ export function PlainUnifiedDiff({
       )}
     >
       <div
-        className={cn('min-w-full', useHorizontalMinWidth && 'w-max')}
+        className={cn('min-w-full', CHAT_CODE_CLASS, useHorizontalMinWidth && 'w-max')}
         style={{ minWidth: minWidthCh ? `${minWidthCh}ch` : undefined }}
       >
         {rows.map((row) => (

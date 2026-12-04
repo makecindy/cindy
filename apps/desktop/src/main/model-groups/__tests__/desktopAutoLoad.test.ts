@@ -96,7 +96,11 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
     ],
   }),
 }));
-vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: () => host.engines, onPluginEnginesChanged: () => {} }));
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
+  listPluginEngineViews: () => host.engines.map(({ reportedModelDetails: _details, ...rest }) => rest),
+  listPluginEngineViewsWithDetails: () => host.engines,
+  onPluginEnginesChanged: () => {},
+}));
 vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
   readWorkerAgentLocations: async () => ({ locations: host.locations }),
 }));
@@ -1025,4 +1029,32 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   const afterGroupChange = await resolver.resolve({ selection, dryRun: true });
   expect(afterGroupChange).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
+});
+
+// 测试价值：desktopResolver 必须通过 listPluginEngineViewsWithDetails 读取本机 ACP 实报能力，
+// 否则运行中会话上报的 promptCapabilities.image 会被 listPluginEngineViews 剥离导致解析器误判视觉能力。tier: unit。
+it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
+  const providerId = 'acp-plugin:custom-acp:custom';
+  host.engines = [
+    {
+      key: 'custom-acp:custom',
+      providerId,
+      ghostId: 'custom-acp',
+      harnessId: 'custom',
+      name: 'Custom ACP',
+      availability: { state: 'available' },
+      models: [{ id: 'custom-acp-model', displayName: 'Custom Model', efforts: ['high'] }],
+      reportedModelDetails: [{ modelId: 'custom-acp-model', imageInput: true }],
+      permissionModes: [{ id: 'default' }],
+      defaultPermissionMode: 'default',
+    } as never,
+  ];
+  host.pluginPoolSources.set(providerId, [{ id: 'default', label: 'Default', usable: true, paused: false, running: 0 }]);
+  const factsResult = await resolver.candidateFacts({
+    ...route,
+    id: 'acp-reported-details',
+    strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId, model: 'custom-acp-model' }],
+  });
+  expect(factsResult[0]?.acceptsImage).toBe(true);
 });

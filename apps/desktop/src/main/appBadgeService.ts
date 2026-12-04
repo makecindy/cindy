@@ -96,7 +96,8 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     projectedAttentionCount = count;
     // 曾进入普通目录的任务始终归投影管理，删除/断连后不能被旧通知重新计入。
     for (const sessionId of uniqueSessionIds) projectedSessionIds.add(sessionId);
-    const flash = process.platform === 'win32' && (windowsHasNewAttention ?? count > previousCount);
+    const supportsTaskbarFlash = process.platform === 'win32' || process.platform === 'linux';
+    const flash = supportsTaskbarFlash && (windowsHasNewAttention ?? count > previousCount);
     if (count !== previousCount || (count > 0 && flash)) {
       applyBadge(count === 0 || flash);
     }
@@ -137,8 +138,10 @@ export function clearSessionAttention(
   if (
     hadAppBadgeAttention &&
     (projectedAttentionCount === null || !projectedSessionIds.has(sessionId))
-  )
-    applyBadge();
+  ) {
+    // 清除只会减少未读：仍有未读时只更新数字，不重新闪烁；归零时才停止闪烁。
+    applyBadge(getAttentionCount() === 0);
+  }
   onSessionAttentionCleared?.(sessionId, intent);
   broadcastSessionAttentionCleared(sessionId, intent);
 }
@@ -177,13 +180,64 @@ export function hasSessionAttention(sessionId: string): boolean {
   return attentionSessionIds.has(sessionId);
 }
 
-function applyBadge(updateWindowsFlash = true): void {
+function applyBadge(updateFlash = true): void {
   const count = getAttentionCount();
   if (process.platform === 'win32') {
-    applyWindowsBadge(count, updateWindowsFlash);
+    applyWindowsBadge(count, updateFlash);
+    return;
+  }
+  if (process.platform === 'linux') {
+    applyLinuxBadge(count, updateFlash);
     return;
   }
   applyCountBadge(count);
+}
+
+/**
+ * GNOME Shell turns window urgency into its own "<app> is ready" banner, which would
+ * duplicate Cindy's message notification. Other desktops only highlight the taskbar entry,
+ * matching Windows, so only they get the attention flash; the badge count is set everywhere.
+ */
+function linuxUrgencyStaysInTaskbar(env: NodeJS.ProcessEnv = process.env): boolean {
+  const desktops = `${env.XDG_CURRENT_DESKTOP ?? ''}:${env.XDG_SESSION_DESKTOP ?? ''}`.toLowerCase();
+  return !desktops.split(/[:;]/).some((name) => name === 'gnome' || name.endsWith('-gnome'));
+}
+
+function applyLinuxBadge(count: number, updateFlash = true): void {
+  try {
+    // Uses Unity LauncherEntry D-Bus API on supported Linux desktops (Ubuntu GNOME, KDE Plasma, etc.);
+    // returns false silently on unsupported desktops.
+    app.setBadgeCount?.(count);
+  } catch (err) {
+    log.warn('[app-badge] setBadgeCount failed:', err);
+  }
+
+  if (!updateFlash || !linuxUrgencyStaysInTaskbar()) return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    if (count > 0) {
+      // Match Windows FLASHW_TIMERNOFG: avoid raising urgency while the window is already focused.
+      if (typeof win.isFocused === 'function' && win.isFocused()) return;
+      win.flashFrame(true);
+    } else {
+      win.flashFrame(false);
+    }
+  } catch (err) {
+    log.warn('[app-badge] linux flashFrame failed:', err);
+  }
+}
+
+/** Clear Linux taskbar urgency when the main window regains focus (keeping the badge count intact). */
+export function clearLinuxAttentionFlash(): void {
+  if (process.platform !== 'linux') return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    win.flashFrame(false);
+  } catch (err) {
+    log.warn('[app-badge] linux clear flashFrame failed:', err);
+  }
 }
 
 function applyCountBadge(count: number): void {

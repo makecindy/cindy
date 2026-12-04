@@ -13,6 +13,9 @@ import {
   isCurrentTurnHostAbortRequested,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  PI_DEFAULT_RUNNING_STATUS,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -1312,9 +1315,14 @@ describe('pi translator', () => {
   });
 
   it.each([
-    'The operation timed out.',
-    "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.",
-  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError) => {
+    ['The operation timed out.', 'pi-gateway-drop'],
+    ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
+    ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
+  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1338,7 +1346,7 @@ describe('pi translator', () => {
     expect(terminalErrors).toHaveLength(1);
     expect(terminalErrors[0]?.data).toMatchObject({
       message: finalError,
-      reason: 'pi-gateway-drop',
+      reason,
     });
     expect(events.find((event) => event.type === 'done')?.data)
       .not.toHaveProperty('silentStop');
@@ -2057,6 +2065,37 @@ describe('pi translator', () => {
     } finally {
       disposePiTranslateContext(ctx);
       nowSpy.mockRestore();
+    }
+  });
+
+  // 三个 harness 共用同一份 turn-start 短语池。pi 这条接线要保证文案粘住整轮
+  // (流式恢复推送读 lastRunningStatus), 并在轮次被明确拒收时收回状态条。
+  it('sticks the turn-start text as the running status until a rejected dispatch retracts it', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      // 上一轮已经跑完, ctx 里留着上一轮的用量; turn-start 状态不能把它透出去。
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+        stopReason: 'stop', usage: { input: 10, output: 5, cacheRead: 100 } } }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      pushPiTurnStartStatus(queue, ctx, '买股君, sit tight');
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        source: 'pi',
+        data: { status: '买股君, sit tight', isRunning: true, tokenUsage: 0, contextTokens: 110 },
+      });
+      expect(events.at(-1)!.data).not.toHaveProperty('outputTokens');
+      expect(ctx.lastRunningStatus).toBe('买股君, sit tight');
+      pushPiTurnStartReset(queue, ctx);
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        data: { status: 'Done', isRunning: false },
+      });
+      // 收回后任何一次恢复推送都必须回到 pi 的默认文案, 不能复活已作废的短语。
+      expect(ctx.lastRunningStatus).toBe(PI_DEFAULT_RUNNING_STATUS);
+    } finally {
+      disposePiTranslateContext(ctx);
     }
   });
 
