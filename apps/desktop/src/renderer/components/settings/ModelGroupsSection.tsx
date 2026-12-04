@@ -276,7 +276,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
 
   const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
   const [view, setView] = useState<View>({ kind: 'list' });
-  const route = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
+  const switchingKindRef = useRef(false);
+  const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
+  const switchingKind = switchingRouteId !== null;
+  const modelInView = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
+  const providerInView = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
+  // Saving publishes the converted route before the editor's view kind catches up.
+  // Follow this same user route across the handoff so the overview stays hidden.
+  const route = modelInView ?? (view.kind === 'source' && view.id === switchingRouteId && !providerInView
+    ? userRoutes.find((item) => item.id === view.id) : undefined);
+  const sourceRoute = providerInView ?? (view.kind === 'route' && view.id === switchingRouteId && !modelInView
+    ? sourceRoutes.find((item) => item.id === view.id && !item.auto) : undefined);
   // 引用合并的供应商的那一行写它的混合余额，与关系图、模型选择器里那一格同一个数。只在打开着的那条路由引用了合并的供应商时读，
   // 只读被引用的那几条(连同它们展开的路由)，只取手头已有的额度读数；关掉详情就不读了。
   const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [candidate.merged.id] : [])))].sort().join('\n');
@@ -290,7 +300,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     };
   }, [config, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
-  const sourceRoute = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
   const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
   // 打开着的路由在别处被删掉、或自动合成的那条因为断开不见了：回到列表，免得它之后重新出现时又突然跳进去。
   // 只认已经显示过的那一条——刚新建、刚转换的路由要等配置推过来才有，不能当成不见了(2026-11-26 排查)。
@@ -426,12 +435,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     };
     if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) openRoute(route.id);
   };
-  const switchingKindRef = useRef(false);
-  const [switchingKind, setSwitchingKind] = useState(false);
   const switchRouteKind = useCallback(async (id: string, fromKind: RouteKind, toKind: RouteKind, fromKeyboard: boolean) => {
     if (fromKind === toKind || switchingKindRef.current) return;
     switchingKindRef.current = true;
-    setSwitchingKind(true);
+    setSwitchingRouteId(id);
     try {
       let approved: string | undefined;
       const fromView = fromKind === 'model' ? 'route' : 'source';
@@ -527,7 +534,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
       }
     } finally {
       switchingKindRef.current = false;
-      setSwitchingKind(false);
+      setSwitchingRouteId(null);
     }
   }, [confirm, save, t]);
   const back = () => setView({ kind: 'list' });
