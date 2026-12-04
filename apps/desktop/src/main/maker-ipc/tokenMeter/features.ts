@@ -170,20 +170,19 @@ function serializeUnknownValue(value: unknown): string {
  * 只有普通对象/数组走装配路径；叶子（标量、带 toJSON 的对象、非普通对象）
  * 交给原生 stringify，replacer 照常递归生效。BigInt 等不可序列化值照原生一样抛错。
  */
-async function serializeUnknownValueAsync(
-  value: unknown,
-  maybeYield: () => Promise<void>,
-): Promise<string> {
+async function serializeUnknownValueAsync(value: unknown): Promise<string> {
   let out = '';
   let sinceYield = 0;
   const push = (chunk: string): void => {
     out += chunk;
     sinceYield += chunk.length;
   };
+  // 让步判据必须用序列化自身的输出计数：遍历层的 maybeYield 阈值只在计数路径推进，
+  // 序列化阶段不计数，复用它会让多 MB 装配循环整块阻塞主循环。
   const breathe = async (): Promise<void> => {
     if (sinceYield >= TOKEN_METER_SLICE_CHARS) {
       sinceYield = 0;
-      await maybeYield();
+      await new Promise<void>((resolveTick) => setImmediate(resolveTick));
     }
   };
   const serializeChild = async (replaced: unknown): Promise<void> => {
@@ -381,6 +380,8 @@ function walkContent(
       // 文本块可能还携带 pid/element_token 等周边字段：逐字段补计，不再漏掉。
       for (const fieldKey of Object.keys(content)) {
         if (fieldKey === 'text' || fieldKey === 'type' || fieldKey === kind) continue;
+        // 签名与缓存控制是协议控制字段，不计入正文（与 SKIP_KEYS 口径一致）。
+        if (SKIP_KEYS.has(fieldKey)) continue;
         // undefined 字段不进 JSON（与 unknown 口径一致），跳过不计。
         if (content[fieldKey] === undefined) continue;
         countUnknown(counts, content[fieldKey], resolve);
@@ -541,18 +542,13 @@ async function countUnknownAsync(
       if (prepared.unresolved) return;
       await countTextAsync(
         counts,
-        await serializeUnknownValueAsync(prepared.value, maybeYield),
+        await serializeUnknownValueAsync(prepared.value),
         resolve,
         maybeYield,
       );
       return;
     }
-    await countTextAsync(
-      counts,
-      await serializeUnknownValueAsync(value, maybeYield),
-      resolve,
-      maybeYield,
-    );
+    await countTextAsync(counts, await serializeUnknownValueAsync(value), resolve, maybeYield);
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
@@ -599,6 +595,8 @@ async function walkContentAsync(
       else await countUnknownAsync(counts, content, resolve, maybeYield);
       for (const fieldKey of Object.keys(content)) {
         if (fieldKey === 'text' || fieldKey === 'type' || fieldKey === kind) continue;
+        // 签名与缓存控制是协议控制字段，不计入正文（与 SKIP_KEYS 口径一致）。
+        if (SKIP_KEYS.has(fieldKey)) continue;
         // undefined 字段不进 JSON（与 unknown 口径一致），跳过不计。
         if (content[fieldKey] === undefined) continue;
         await countUnknownAsync(counts, content[fieldKey], resolve, maybeYield);

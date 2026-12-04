@@ -391,6 +391,28 @@ describe('token meter features', () => {
     expect(syncCounts.digits).toBeGreaterThan(1_000);
   });
 
+  it('yields the event loop while assembling a large unknown block', async () => {
+    // 序列化装配阶段的让步判据用自身输出计数。宏任务计数器判别真让步：
+    // 有让步 → 计数 ≥3；若装配全程只靠微任务推进（旧缺陷），计数恒为 1。
+    const big = { chunk: '字'.repeat(700_000), pad: 'y'.repeat(700_000) };
+    const body = {
+      messages: [
+        { role: 'tool', content: [{ functionResponse: { name: 't', response: { output: big } } }] },
+      ],
+    };
+    let macrotasks = 0;
+    let ticking = true;
+    const tick = (): void => {
+      if (!ticking) return;
+      macrotasks += 1;
+      setImmediate(tick);
+    };
+    setImmediate(tick);
+    await featureCountsOfRequestBodyAsync(body);
+    ticking = false;
+    expect(macrotasks).toBeGreaterThanOrEqual(3);
+  });
+
   it('counts the extra fields a text block carries alongside its text', () => {
     // 文本块常带 pid/element_token 等周边字段：只计 text 会漏计（Greptile 第 10 轮）。
     const body = {
@@ -405,6 +427,33 @@ describe('token meter features', () => {
     // 文本本尊 11 个字母 + pid 的 5 位数字都要计入。
     expect(counts.latin).toBeGreaterThanOrEqual(11);
     expect(counts.digits).toBeGreaterThanOrEqual(5);
+  });
+
+  it('skips protocol control fields beside text block payloads', async () => {
+    // signature/thinking_signature/cache_control 是协议控制字段（SKIP_KEYS）：
+    // 同块字段补计不得把它们计成正文（同步与异步孪生一致）。
+    const body = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'hello',
+              signature: 'SKIPME'.repeat(2000),
+              thinking_signature: 'SKIPPED'.repeat(2000),
+              cache_control: { type: 'ephemeral' },
+              note: 'kept',
+            },
+          ],
+        },
+      ],
+    };
+    const syncCounts = featureCountsOfRequestBody(body);
+    const asyncCounts = await featureCountsOfRequestBodyAsync(body);
+    expect(asyncCounts).toEqual(syncCounts);
+    expect(syncCounts.latin).toBeLessThan(40);
+    expect(syncCounts.latin).toBeGreaterThanOrEqual(9);
   });
 });
 
