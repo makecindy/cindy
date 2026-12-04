@@ -134,6 +134,8 @@ export interface MenubarFact {
   label: string;
   value: string;
   sub: string;
+  /** Optional click-to-expand provenance or calibration note. Older helpers omit/ignore it. */
+  detail?: string;
 }
 
 export type MenubarDetailAction =
@@ -206,6 +208,7 @@ export interface MenubarTask {
 }
 
 export interface MenubarModelUsage {
+  engineName?: string;
   name: string;
   harness: MenubarTask['harness'];
   money: number;
@@ -246,10 +249,37 @@ export interface MenubarUsageScopeData {
   note: string;
 }
 
+export interface MenubarPlanCapacity {
+  /** Stable key (`<sourceId>:<poolKey>`). */
+  id: string;
+  /** Source id in `MenubarView.details`, so selecting a row can open its detail page. */
+  sourceId: string;
+  /** Plan / pool display name (already privacy-masked). */
+  name: string;
+  /** Secondary plan or pool tag (e.g. "Max", "Pro", "Gemini"). */
+  subtitle: string;
+  logoSvg: string;
+  color: MenubarColor;
+  /** True when enough local delta samples exist; false while still warming up. */
+  ready: boolean;
+  /** Full window value in display currency (0 when warming), used for relative bar scaling. */
+  fullValue: number;
+  /** Remaining window value in display currency (0 when warming). */
+  remainingValue: number;
+  /** Formatted full-window value label (e.g. "~$220" or localized "Estimating"). */
+  valueLabel: string;
+  /** Secondary line (e.g. "~$110 left · ~42M tok · 50%" or warming progress). */
+  meta: string;
+  /** Remaining fraction 0...1 of the capacity window. */
+  remainingFraction: number;
+}
+
 export interface MenubarUsage {
   /** ISO dates (YYYY-MM-DD), oldest first, ending today. */
   days: string[];
   scopes: Record<MenubarUsageScope, MenubarUsageScopeData>;
+  /** Local subscription/pool weekly capacity rankings for the Plans tab. Older helpers ignore it. */
+  plans?: MenubarPlanCapacity[];
 }
 
 export interface MenubarManageRow {

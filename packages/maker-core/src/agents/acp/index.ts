@@ -41,7 +41,7 @@ export {
   type NormalizeAcpToolCallContext,
   type ResolvedAcpMcpApprovalTarget,
 } from './auto-review.js';
-export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
+export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels, supportsAcpAutoReview } from './capabilities.js';
 export {
   AcpAccountError,
   AcpAuthRequiredError,
@@ -97,6 +97,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,

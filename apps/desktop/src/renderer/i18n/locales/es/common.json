@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir el panel de uso de Bailian",
+      "title": "Cuota de la cuenta de Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
+      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "error": {
+        "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
+        "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",
+        "rate-limited": "Bailian está limitando las consultas de cuota. Inténtalo más tarde.",
+        "network": "Cindy no pudo acceder al servicio de cuota de Bailian. Comprueba la conexión de red.",
+        "server": "Bailian no puede devolver la cuota ahora. Inténtalo más tarde.",
+        "invalid-response": "La CLI de Bailian devolvió datos de cuota que Cindy no pudo leer.",
+        "throttled": "La cuota se actualizó hace poco. Inténtalo más tarde.",
+        "unknown": "Cindy no pudo cargar la cuota de la cuenta de Bailian. Inténtalo de nuevo.",
+        "updating": "La conexión con Bailian ha cambiado. Actualiza para cargar la cuota."
+      }
+    },
     "kimi": {
       "refresh": "Actualizar cuota",
       "usage": "Ver el uso de Kimi Code",
@@ -990,6 +1009,11 @@
       "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
+    "title": "Estas automatizaciones necesitan Node.js",
+    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar al ancho",
@@ -999,6 +1023,7 @@
     "hint": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · C: copiar color · Esc: salir",
     "hintWithLast": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · R: última área · C: copiar color · Esc: salir",
     "copy": "Copiar",
+    "composerEntry": "Hacer una captura de pantalla…",
     "cancel": "Salir de la captura de pantalla",
     "captureFailed": "No se pudo capturar la pantalla",
     "permission": {
@@ -1037,6 +1062,7 @@
     },
     "ai": {
       "ask": "Pregunta a {{appName}}",
+      "attach": "Agregar al editor",
       "translate": "Traducir",
       "explain": "Explicar",
       "extract": "Extraer texto"
@@ -1158,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "No se pudo abrir el terminal",
+    "ended": "Conexión SSH cerrada",
+    "disconnected": "Desconectado (código de salida {{code}})",
+    "reconnect": "Volver a conectar",
+    "retry": "Reintentar",
+    "errors": {
+      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
+      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
+      "SPAWN_FAILED": "No se pudo iniciar el terminal"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
@@ -1773,7 +1812,19 @@
       "resetCount_many": "{{n}} restablecimientos",
       "full": "Completo",
       "notStarted": "Comienza al usar",
-      "fromDevice": "Desde {{name}}"
+      "fromDevice": "Desde {{name}}",
+      "weeklyCapacity": "Capacidad sem. est.",
+      "monthlyCapacity": "Capacidad mens. est.",
+      "windowCapacity": "Capacidad est.",
+      "capacitySub": "Quedan {{remaining}} · ~{{tokens}} tokens",
+      "capacityTokensOnly": "~{{tokens}} tokens",
+      "capacityLeftOnly": "Quedan {{remaining}}",
+      "capacityLocalOnly": "Estimación local",
+      "capacityDetail": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
+      "capacityDetailCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% muestreado",
+      "capacityWarmingEmpty": "Calibrando con uso local",
+      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana."
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",
@@ -1795,7 +1846,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Motor de complemento"
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
@@ -1872,7 +1924,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Motor de complemento"
       },
       "dailyAverage": "Promedio diario",
       "paid": "Pagado",
@@ -1920,7 +1973,13 @@
       "moreRunning": "+{{n}} en ejecución",
       "runningCount_one": "{{n}} en ejecución",
       "runningCount_other": "{{n}} en ejecución",
-      "runningCount_many": "{{n}} en ejecución"
+      "runningCount_many": "{{n}} en ejecución",
+      "listPlans": "Planes",
+      "plansNote": "Estimado localmente con precios API públicos y variaciones de cuota observadas en este equipo."
+    },
+    "plans": {
+      "meta": "Quedan {{remaining}} · ~{{tokens}} tokens · {{percent}}%",
+      "metaNoTokens": "Quedan {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -4584,6 +4643,7 @@
           "engines": "Soporte del motor",
           "enginesHint": "El modo de compatibilidad convierte las solicitudes localmente en Cindy. Está desactivado de forma predeterminada y puedes activarlo cuando lo necesites.",
           "engineUnsupported": "No compatible",
+          "searchModelUnavailable": "Este modelo requiere web_search_options en Chat Completions. Los motores de chat de Cindy no envían ese parámetro.",
           "engineNotConfigured": "No configurado",
           "engineNoFast": "Sin Fast",
           "vision": {
@@ -5996,10 +6056,16 @@
     "composer": {
       "title": "Entrada de mensaje",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atajo para enviar",
         "hint": "Enter envía. Shift+Enter inserta un salto de línea.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensajes",
-        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea."
+        "hintSmart": "Enter envía mensajes de una línea. {{shortcut}} envía mensajes de varias líneas; Enter inserta un salto de línea.",
+        "ariaLabel": "Atajo para enviar mensajes",
+        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envío mientras la tarea se ejecuta",
@@ -7948,7 +8014,9 @@
         "updateAria": "Comprobar y gestionar actualizaciones de {{name}}",
         "offlineReason": "El dispositivo está sin conexión",
         "controlOffReason": "El control remoto de este dispositivo está desactivado",
-        "notReadyReason": "No disponible en el estado actual"
+        "notReadyReason": "No disponible en el estado actual",
+        "menuAria": "Más acciones de {{name}}",
+        "deleteOnlineReason": "Disponible cuando el dispositivo esté sin conexión"
       },
       "updateDialog": {
         "title": "Actualizaciones · {{name}}",
@@ -10228,6 +10296,7 @@
         "deleteDone": "Datos de trabajo movidos a la papelera",
         "deleteFailed": "Error al eliminar",
         "pickFailed": "La ubicación seleccionada no se puede usar",
+        "noFileIdentity": "Este disco no proporciona identificadores de archivo, así que la biblioteca no puede leerse ni escribirse aquí de forma fiable. Elige una ubicación en una unidad local (NTFS / APFS).",
         "installLocationLabel": "Ubicación de almacenamiento de la biblioteca",
         "installLocationDefault": "Predeterminada (ubicación administrada por Cindy)",
         "installLocationPickedPrefix": "Seleccionada:",
@@ -10419,11 +10488,68 @@
         "projectLoading": "Leyendo la configuración de los proyectos…",
         "projectReadFailed": "No se pudo leer la configuración de los proyectos. Vuelve a intentarlo."
       },
+      "reviews": {
+        "tab": "Reseñas",
+        "edit": "Editar reseña",
+        "noText": "Aún no hay reseñas escritas",
+        "moderationPending": "En revisión · Solo tú puedes verla",
+        "moderationRejected": "No aprobada · Solo tú puedes verla",
+        "noPublicReviews": "Aún no hay reseñas públicas",
+        "title": "Valoraciones y reseñas",
+        "view": "Ver reseñas",
+        "mine": "Mi reseña",
+        "all": "Todas las reseñas",
+        "reviewPlugin": "Valorar {{name}}",
+        "rating": "Valoración",
+        "stars_one": "{{count}} estrella",
+        "stars_other": "{{count}} estrellas",
+        "stars_many": "{{count}} estrellas",
+        "textOptional": "Texto de la reseña (opcional)",
+        "submit": "Enviar reseña",
+        "update": "Actualizar reseña",
+        "cancel": "Cancelar",
+        "action": "Valorar",
+        "distribution": "Distribución de valoraciones",
+        "open": "Valorar complemento",
+        "collapse": "Cerrar reseña",
+        "choosePlugin": "Elegir un complemento",
+        "loading": "Cargando reseña…",
+        "loadFailed": "No se pudo cargar o guardar la reseña.",
+        "notInstalled": "Instala este complemento para valorarlo.",
+        "more": "Cargar más",
+        "count": "Valoraciones: {{count}}",
+        "score": "{{value}} · Valoraciones: {{count}}",
+        "anonymousToggle": "Anónimo",
+        "anonymousAuthor": "Usuario anónimo",
+        "noReviews": "Aún no hay reseñas",
+        "publicName": "Se publicará como {{name}}",
+        "signIn": "Inicia sesión para valorar este complemento."
+      },
       "usage": {
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
+        "author": {
+          "title": "Dispositivos activos",
+          "average": "Promedio diario de 7 días",
+          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
+          "kind": "Categoría",
+          "below_minimum": "Menos de 5",
+          "suppressed": "Oculto",
+          "unavailable": "Sin datos",
+          "kinds": {
+            "total": "Total",
+            "tool": "Llamadas a herramientas",
+            "execution": "Ejecuciones",
+            "main-view": "Páginas del complemento",
+            "panel": "Paneles laterales",
+            "task-view": "Páginas de tareas",
+            "card-action": "Acciones de tarjetas",
+            "control-point": "Puntos de control",
+            "engine-turn": "Turnos del motor"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -11603,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "{{percent}}% usado",
     "remainingPercent": "{{percent}}% restante",
+    "exhausted": "Agotado",
     "resetIn": "Se reinicia en {{duration}}",
     "resetPending": "Esperando actualización del restablecimiento",
     "resetAt": "Se restablece {{at}}",
@@ -11625,7 +11752,9 @@
     "paceTrendFast": "Avance rápido al ritmo promedio actual (estimación aproximada)",
     "paceTrendNormal": "Avance normal al ritmo promedio actual (estimación aproximada)",
     "paceTrendSlow": "Avance lento al ritmo promedio actual (estimación aproximada)",
-    "includedLabel": "Incluye {{name}}"
+    "includedLabel": "Incluye {{name}}",
+    "capacityLine": "Quedan {{remaining}} / {{full}} total (~{{tokens}} tokens)",
+    "capacityLineNoTokens": "Quedan {{remaining}} / {{full}} total"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -17410,11 +17539,16 @@
       "label_many": "{{count}} nuevos mensajes"
     },
     "messageNavRail": {
+      "onlyMine": "Mostrar solo mis preguntas",
+      "showAll": "Mostrar todas las preguntas",
       "you": "Tú",
       "aria": "Navegación de prompts",
       "jumpAria": "Ir al prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} archivo adjunto",
       "attachmentOnly_other": "{{count}} archivos adjuntos",
+      "hiddenEarlierOwn_one": "No se muestra {{count}} pregunta tuya anterior",
+      "hiddenEarlierOwn_other": "No se muestran {{count}} preguntas tuyas anteriores",
+      "hiddenEarlierOwn_many": "No se muestran {{count}} preguntas tuyas anteriores",
       "hiddenEarlier_one": "No se muestra {{count}} prompt anterior",
       "hiddenEarlier_other": "No se muestran {{count}} prompts anteriores",
       "attachmentOnly_many": "{{count}} archivos adjuntos",
@@ -17511,6 +17645,9 @@
       "usageLimitAutoContinueTitle": "Si no has realizado ninguna acción cuando se restablezca el límite de uso, esta tarea continuará automáticamente",
       "usageLimitAutoContinueCancel": "Cancelar",
       "usageLimitAutoContinueCancelTitle": "Cancelar la continuación automática. El error y la opción Reintentar seguirán disponibles.",
+      "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
+      "networkRecoveryAutoContinueTitle": "Esta tarea continuará automáticamente cuando se restablezca la conexión, salvo que intervengas antes",
       "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
       "usageLimitReachedWithReset": "La cuenta del modelo alcanzó su límite de uso. Se espera que el uso se restablezca el {{resetAt}}.",
       "usageLimitReachedNoReset": "La cuenta del modelo alcanzó su límite de uso. Espera a que se restablezca el límite o cambia a otro modelo antes de reintentar.",
@@ -17639,6 +17776,10 @@
       "description_many": "{{appName}} se cerró inesperadamente y {{count}} sesiones no terminaron. Las sesiones seleccionadas revisarán la conversación y continuarán desde donde se quedaron.",
       "continueSelected_many": "Reanudar {{count}} sesiones",
       "continueFailed_many": "No se pudieron reanudar {{count}} sesiones. Ábrelas para volver a intentarlo."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Se continuaron automáticamente {{count}} tarea(s) interrumpida(s)",
+      "waitingNetworkToast": "Se encontraron {{count}} tarea(s) interrumpida(s); continuarán automáticamente al volver la red"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
@@ -18070,7 +18211,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} tokens ahorrados",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Compactación manual",
         "auto": "Compactación automática",
         "aria": "Chat compactado"
@@ -18080,6 +18221,7 @@
         "labelFailed": "Error al volver a conectar",
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
+        "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",
@@ -18250,6 +18392,18 @@
       "orcaFromWorker": "Mensaje de Worker",
       "orcaFromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
       "orcaFromWorkerNamed": "Mensaje del Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} informes de Worker",
+        "task": "Otra tarea",
+        "autoDone": "Devuelto automáticamente al terminar el Worker",
+        "autoFailed": "El Worker se detuvo con un error · devuelto automáticamente",
+        "openWorker": "Ver en el panel de colaboración",
+        "openTask": "Abrir tarea",
+        "expand": "Ver el mensaje completo",
+        "collapse": "Contraer"
+      },
       "hookChannelFrom": "De {{channel}}",
       "deviceSentMobileNamed": "Enviado desde el teléfono “{{name}}”",
       "deviceSentMobile": "Enviado desde un teléfono",
@@ -19168,12 +19322,14 @@
         "flat": "Lista plana",
         "device": "Dispositivo",
         "dialogue": "Conversación",
-        "automation": "Automatización"
+        "automation": "Automatización",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Nivel exterior",
         "dialogue": "Sesiones sin proyecto",
-        "automation": "Ejecuciones de automatizaciones"
+        "automation": "Ejecuciones de automatizaciones",
+        "im": "Tareas de canales de IM"
       },
       "filterGroupByDeviceManualTip": "No se puede agrupar por dispositivo con el orden manual",
       "deviceGroup": {
@@ -19233,7 +19389,8 @@
       "hideOptions": {
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
-        "teammates": "Tareas de amigos"
+        "teammates": "Tareas de amigos",
+        "im": "Tareas de IM"
       },
       "filterCreatorsNone": "Ocultar todo",
       "filterSelectedCreators": "Seleccionados: {{count}}",
@@ -19562,6 +19719,10 @@
         "rename": "Cambiar nombre del proyecto",
         "pin": "Fijar proyecto",
         "unpin": "Desfijar proyecto",
+        "hideProject": "Ocultar proyecto",
+        "hideProjectTitle": "¿Ocultar {{name}} de la lista de proyectos?",
+        "hideProjectDescription": "Se conservarán los archivos en {{path}} y el historial de tareas. Puedes abrir las tareas anteriores, incluidas las archivadas, desde la búsqueda.",
+        "hideProjectFailed": "No se pudo ocultar el proyecto.",
         "removeFromSidebar": "Quitar proyecto de Cindy…",
         "removeFromSidebarConfirmTitle": "¿Quitar {{name}} de Cindy?",
         "removeFromSidebarConfirmDescription": "Tareas activas: {{count}}. Podrás continuarlas en Conversaciones.",
@@ -19598,7 +19759,8 @@
         "project": "Proyecto",
         "dialogue": "Conversación",
         "automation": "Automatización",
-        "device": "Dispositivo"
+        "device": "Dispositivo",
+        "im": "IM"
       },
       "taskStatusHeading": "Estado de la sesión",
       "taskStatus": {
@@ -19639,7 +19801,7 @@
             "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
           },
           "moon": {
-            "title": "Hora de descansar",
+            "title": "Disfruta un momento de calma",
             "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
           },
           "sprout": {
@@ -22757,7 +22919,8 @@
       "complete": "Completado",
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Servicio de modelo ocupado"
+      "capacityLimited": "Servicio de modelo ocupado",
+      "networkWaiting": "Esperando red"
     },
     "turns": "{{used}} turnos",
     "turnsWithMax": "{{used}} / {{max}} turnos",
@@ -22784,6 +22947,7 @@
     "capacityRetryAt": "Se reintentará a las {{time}}",
     "usageResumeNotice": "Límite de uso restablecido: reanudando el objetivo",
     "capacityRetryNotice": "El servicio de modelo estaba ocupado: reintentando el objetivo",
+    "networkResumeNotice": "Red restablecida — reanudando el objetivo",
     "complete": {
       "record": "Objetivo alcanzado · {{turns}} turnos · {{duration}}"
     },
@@ -23170,6 +23334,64 @@
           "contact": "Persona de contacto",
           "phone": "Número de teléfono",
           "email": "Correo electrónico"
+        },
+        "selfService": {
+          "subtitle": "Introduce los datos de facturación para enviar la solicitud automáticamente.",
+          "orderSummaryLabel": "Resumen del pedido",
+          "titleTypeLabel": "Tipo de titular",
+          "personalTab": "Particular",
+          "companyTab": "Empresa",
+          "titlePlaceholder": "Tu nombre o «Particular»",
+          "deliveryEmail": "Correo de entrega",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contacto (opcional)",
+          "contactPlaceholder": "Nombre de contacto",
+          "phoneOptional": "Teléfono (opcional)",
+          "phonePlaceholder": "Número de teléfono",
+          "holdHint": "La solicitud se enviará a finanzas 7 días después del pago y recibirás la factura por correo al emitirse.",
+          "companyMailHint": "Envía el justificante de reembolso sellado y los datos del pedido a",
+          "submitAction": "Enviar solicitud",
+          "submitting": "Enviando…",
+          "detailTitle": "Estado de la factura",
+          "statusLabel": "Estado",
+          "invoiceNumber": "Número de factura",
+          "copyNumber": "Copiar número de factura",
+          "issuedAt": "Fecha de emisión",
+          "cancelAction": "Retirar solicitud",
+          "canceling": "Retirando…",
+          "statuses": {
+            "REQUESTED": "Pendiente",
+            "SENT": "En emisión",
+            "ISSUED": "Emitida",
+            "VOID_REQUESTED": "En anulación",
+            "VOIDED": "Anulada",
+            "REJECTED": "Rechazada",
+            "CANCELED": "Retirada"
+          },
+          "statusHints": {
+            "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
+            "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
+            "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
+            "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
+            "VOIDED": "Esta factura ha sido anulada.",
+            "REJECTED": "Esta solicitud fue rechazada. Puedes enviar una nueva.",
+            "CANCELED": "Esta solicitud fue retirada. Puedes enviar una nueva."
+          },
+          "toasts": {
+            "submitted": "Solicitud de factura enviada",
+            "canceled": "Solicitud de factura retirada",
+            "numberCopied": "Número de factura copiado",
+            "numberCopyFailed": "No se pudo copiar el número de factura"
+          },
+          "errors": {
+            "titleRequired": "Introduce el titular de la factura.",
+            "emailInvalid": "Introduce un correo electrónico válido.",
+            "invalidParams": "Revisa el titular y el correo electrónico e inténtalo de nuevo.",
+            "notAvailable": "No se puede solicitar factura para este pedido en este momento.",
+            "submitFailed": "No se pudo enviar la solicitud. Inténtalo más tarde.",
+            "cancelNotAllowed": "La solicitud ya está en trámite y no se puede retirar.",
+            "cancelFailed": "No se pudo retirar la solicitud. Actualiza e inténtalo de nuevo."
+          }
         }
       },
       "states": {
@@ -24480,6 +24702,12 @@
     "presetReference": "Referencia"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Permitir subir archivos a Slack",
+    "slackAccess": "Permitir subir archivos en {{team}}.",
+    "slackDm": "la conversación directa seleccionada",
+    "slackChannel": "el canal seleccionado",
+    "slackSendThread": "Tras la autorización en {{team}}, se enviará {{file}} como respuesta en el hilo de {{target}}.",
+    "slackSend": "Tras la autorización, se enviará {{file}} a {{target}} en {{team}}.",
     "title": "Autorizar inicio de sesión del complemento",
     "description": "Abre {{host}} en este dispositivo para autorizar el complemento que ejecuta esta tarea. Sus credenciales permanecen en el dispositivo de origen."
   },
@@ -25481,7 +25709,19 @@
     "quotaUpdating": "Cuota pendiente de actualizar",
     "quotaResetSoon": "Se restablece pronto",
     "quotaAverageHint": "Cuota semanal · Mismo peso por cuenta",
-    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas."
+    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas.",
+    "capacity": {
+      "weeklyLabel": "Capacidad semanal est.",
+      "monthlyLabel": "Capacidad mensual est.",
+      "readyFull": "{{full}} (quedan {{remaining}} · ~{{tokens}} tokens)",
+      "readyTokens": "{{full}} (~{{tokens}} tokens)",
+      "readyRemaining": "{{full}} (quedan {{remaining}})",
+      "warmingProgress": "Calibrando ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Calibrando con uso local",
+      "provenance": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total) según precios API públicos. Los tokens reales varían según modelo y caché.",
+      "provenanceCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. Los tokens reales varían según modelo y caché.",
+      "warmingDetail": "Las estimaciones se muestran al observar {{target}}% de uso local de cuota en este equipo."
+    }
   },
   "sessionNotify": {
     "finished": "Esta tarea terminó su turno. Su respuesta final:",
@@ -25659,6 +25899,10 @@
       "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
+      "invalidKey": "Clave API no válida",
+      "temporarilyUnavailable": "Temporalmente no disponible",
+      "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
+      "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",

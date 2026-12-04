@@ -204,7 +204,10 @@
     "checkFailedDetail": "察更新未成：{{detail}}",
     "checkFailed": "察更新未成，請稍後再試",
     "currentLabel": "當前版本",
-    "pairedDesktopLabel": "所配桌面版"
+    "pairedDesktopLabel": "所配桌面版",
+    "tryBetaHint": "欲先嘗新本？請往官網觀之 ›",
+    "tryBetaHintAccessibility": "於瀏覽器啟官網下載頁以觀先行之本",
+    "releaseNotesAction": "更新志"
   },
   "betaChannel": {
     "title": "Beta 試行之途",

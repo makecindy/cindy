@@ -1250,4 +1250,46 @@ describe('gift card purchase projection', () => {
     expect(projectPurchasedGiftCardCode({ code: 'c012-3456-789a-bcde' })).toEqual({ code: 'C012-3456-789A-BCDE' });
     expect(() => projectPurchasedGiftCardCode({ code: 'C012-3456' })).toThrow();
   });
+
+  // 生产入口：projectBillingPaymentHistory 识别新服务端下发的 taxInvoice 字段并向下兼容旧服务端。
+  // 覆盖缺口：既有测试不含 taxInvoice 投影与坏状态拒绝。最小失败输入：含未知 status 的 taxInvoice；tier: unit。
+  it('projects taxInvoice records, sets taxInvoiceSupported when present, and rejects malformed invoices', () => {
+    const taxInvoice = {
+      id: 'inv_1',
+      sourceType: 'SUBSCRIPTION_INVOICE',
+      sourceId: 'invoice_1',
+      status: 'ISSUED',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+      amount: '11.00',
+      currency: 'cny',
+      invoiceNumber: '26120400000000000001',
+      issuedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const projected = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ quantity: 1, taxInvoice }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:ord_2', sourceType: 'CREDIT_TOPUP', sourceId: 'ord_2', quantity: 1, taxInvoice: null }),
+      ],
+      nextCursor: null,
+    });
+    expect(projected.taxInvoiceSupported).toBe(true);
+    expect(projected.records[0]?.taxInvoice).toEqual(taxInvoice);
+    expect(projected.records[1]?.taxInvoice).toBeNull();
+
+    const legacy = projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1 })],
+      nextCursor: null,
+    });
+    expect(legacy.taxInvoiceSupported).toBeUndefined();
+    expect(legacy.records[0]?.taxInvoice).toBeUndefined();
+
+    expect(() => projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1, taxInvoice: { ...taxInvoice, status: 'UNKNOWN' } })],
+      nextCursor: null,
+    })).toThrow();
+  });
 });

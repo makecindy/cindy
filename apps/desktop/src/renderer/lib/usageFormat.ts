@@ -8,7 +8,7 @@ import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 
 import type { RegionalMoney } from '../../shared/regionalMoney';
 
-export { formatModelShort } from '../../shared/usageModelLabel';
+export { formatItemizedUsageModelLabel, formatModelShort } from '../../shared/usageModelLabel';
 
 // token 紧凑口径由 maker-shared 提供(mobile 消息动作行同源复用),这里只再导出,
 // 现有 import 路径不变。
