@@ -46,15 +46,17 @@ export function fetchHostProjectOrder(
   deviceId: string,
   accountGeneration: number,
   connectionEpoch: number,
+  { force = false }: { force?: boolean } = {},
 ): Promise<HostProjectOrderResult> {
   const pending = pendingOrderReads.get(deviceId);
   if (pending?.invoke === invoke && pending.accountGeneration === accountGeneration
     && pending.connectionEpoch === connectionEpoch) return pending.result;
   const fresh = freshOrderReads.get(deviceId);
-  if (fresh?.invoke === invoke && fresh.accountGeneration === accountGeneration
+  if (!force && fresh?.invoke === invoke && fresh.accountGeneration === accountGeneration
     && fresh.connectionEpoch === connectionEpoch && fresh.expiresAt > Date.now()) {
     return Promise.resolve(fresh.result);
   }
+  freshOrderReads.delete(deviceId);
   const result = readHostProjectOrder(invoke, deviceId).then((value) => {
     if (pendingOrderReads.get(deviceId)?.result === result && (value.kind === 'ok' || value.kind === 'unavailable')) {
       freshOrderReads.set(deviceId, {

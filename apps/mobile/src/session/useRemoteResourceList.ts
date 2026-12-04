@@ -55,6 +55,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
   settledRef.current = state.binding === binding && state.settled;
   const presenceKey = targets.map((target) => `${target.deviceId}:${getPresenceAvailability(target.deviceId)}`).join('|');
   const readKey = JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, i18n.language]);
+  const completedFullRead = useRef<string | null>(null);
   const validatedRead = useRef<string | null>(null);
   const subscriptionReader = useRef(getSubscriptionIdentity); subscriptionReader.current = getSubscriptionIdentity;
   const subscriptionStamp = () => {
@@ -116,36 +117,34 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     const expected = ++generation.current;
     const changeAtStart = changes.current;
     const subscriptionAtStart = subscriptionStamp();
-    const priorValidatedRead = validatedRead.current;
     validatedRead.current = null;
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && generation.current === expected
       && bindingRef.current === binding && active.current && AppState.currentState === 'active';
     const retryOnly = run.reasons.every(reason => reason === 'retry');
-    const changedOnly = !retryOnly
-      && run.reasons.every(reason => reason === 'changed-host')
+    const readChangedHosts = run.reasons.includes('changed-host')
+      && run.reasons.every(reason => reason === 'changed-host' || reason === 'retry')
       && settledRef.current
-      && priorValidatedRead === readKey
-      && changedHosts.current.size > 0;
-    const pendingChangedIds = changedOnly ? new Set(changedHosts.current) : null;
-    if (changedOnly) {
-      for (const id of pendingChangedIds!) changedHosts.current.delete(id);
-    } else if (!retryOnly) {
+      && completedFullRead.current === readKey;
+    const partialRead = retryOnly || readChangedHosts;
+    const pendingChangedIds = readChangedHosts ? new Set(changedHosts.current) : null;
+    if (pendingChangedIds) {
+      for (const id of pendingChangedIds) changedHosts.current.delete(id);
+    } else if (!partialRead) {
       changedHosts.current.clear();
     }
-    const selected = retryOnly
-      ? targets.filter(host => failedHosts.current.has(host.deviceId))
-      : changedOnly
-        ? targets.filter(host => pendingChangedIds!.has(host.deviceId))
-        : targets;
-    const partialRead = retryOnly || changedOnly;
+    const retryRequested = run.reasons.includes('retry');
+    const selected = partialRead
+      ? targets.filter(host => pendingChangedIds?.has(host.deviceId)
+        || (retryRequested && failedHosts.current.has(host.deviceId)))
+      : targets;
     const selectedIds = new Set(selected.map(host => host.deviceId));
     const targetIds = new Set(targets.map(host => host.deviceId));
     const untouchedErrors = (errors: Record<string, string> | null) => partialRead && errors
       ? Object.fromEntries(Object.entries(errors).filter(([id]) => targetIds.has(id) && !selectedIds.has(id))) : {};
     const preservedErrors = untouchedErrors(deviceErrorsRef.current);
     deviceErrorsRef.current = preservedErrors;
-    if (!changedOnly) failedHosts.current.clear();
+    if (!partialRead) failedHosts.current.clear();
     else for (const id of selectedIds) failedHosts.current.delete(id);
     setState((old) => {
       const deviceErrors = preservedErrors;
@@ -196,6 +195,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
       }
       return;
     }
+    if (!partialRead) completedFullRead.current = readKey;
     const deviceErrors = { ...preservedErrors,
       ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
     deviceErrorsRef.current = targets.length ? deviceErrors : null;
@@ -212,7 +212,7 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
       if (!Object.keys(deviceErrors).length) {
         validatedRead.current = readKey; validatedChanges.current = changeAtStart; validatedAt.current = Date.now(); validatedSubscription.current = subscriptionAtStart === subscriptionStamp() ? subscriptionAtStart : null;
       }
-      recovery.current?.succeeded();
+      if (!failedHosts.current.size) recovery.current?.succeeded();
     }
     else failures.forEach(({ error }) => recovery.current?.failed(error));
   }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hydrated, i18n.language, invoke, openLink, presenceKey, readKey, status, t, targets]);

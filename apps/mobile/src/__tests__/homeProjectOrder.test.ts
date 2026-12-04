@@ -206,3 +206,17 @@ it('reuses a settled order read inside the freshness window and invalidates on p
     vi.useRealTimers();
   }
 });
+
+it('bypasses a settled order read for manual refresh but shares the pending request', async () => {
+  const invoke = vi.fn().mockResolvedValueOnce({ projectOrder: 'activity', manualProjectOrder: [] })
+    .mockResolvedValueOnce({ projectOrder: 'custom', manualProjectOrder: ['local:/fresh'] });
+  try {
+    await fetchHostProjectOrder(invoke, 'pc', 1, 1);
+    const manual = fetchHostProjectOrder(invoke, 'pc', 1, 1, { force: true });
+    expect(fetchHostProjectOrder(invoke, 'pc', 1, 1, { force: true })).toBe(manual);
+    expect(await manual).toMatchObject({ kind: 'ok', snapshot: { manualProjectOrder: ['local:/fresh'] } });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    resetRemoteProjectOrderPushFence('pc');
+  }
+});

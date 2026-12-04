@@ -394,3 +394,22 @@ it('refreshes only the changed computer on a single-host resource-changed push',
   expect(h.list.mock.calls.slice(before).map(([, host]) => host.deviceId)).toEqual(['pc']);
   expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-v1', 'pc-v2']);
 });
+
+it('keeps changed-host reads separate from recovery on another computer', async () => {
+  vi.useFakeTimers();
+  h.list.mockImplementation(async (_invoke, host) => {
+    if (host.deviceId === 'pc') throw new Error('DEVICE_UNRESPONSIVE');
+    return { items: [item('mac-v1')] };
+  });
+  await render();
+  expect(result.errorForDevice('pc')).toContain('DEVICE_UNRESPONSIVE');
+  const notify = h.link.onRemoteResourceChanged.mock.calls.at(-1)![0];
+  h.list.mockClear().mockResolvedValue({ items: [item('v2')] });
+  await act(async () => notify('mac', { collectionId: 'teammates' }));
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac']);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['v2']);
+  expect(result.errorForDevice('pc')).toContain('DEVICE_UNRESPONSIVE');
+  await act(async () => vi.advanceTimersByTimeAsync(900));
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac', 'pc']);
+  expect(result.errorForDevice('pc')).toBeNull();
+});
