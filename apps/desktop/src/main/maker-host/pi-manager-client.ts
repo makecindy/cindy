@@ -42,6 +42,7 @@ import {
   type ExecStreamHandle,
   type PiManagerInstallEventCallback,
 } from '@cindy/maker-remote-ssh';
+import { getInstallerProxySetup } from '../remote-ssh/agent-proxy.js';
 import { setPendingPiUpgrade, clearPendingUpgrade } from '../remote-ssh/cc-manager-install.js';
 
 interface Logger {
@@ -157,8 +158,9 @@ async function ensurePiManagerInstalledInner(
     });
     onEvent?.({ kind: 'install-log', line: `installing Node.js ${BUNDLED_NODE_VERSION} (bundled runtime for pi-manager)` });
     const nodeResult = await host.exec(
-      `bash -c ${shellQuote(BUNDLED_NODE_INSTALL_SH)}`,
+      'bash -s',
       {
+        input: (await getInstallerProxySetup(host)?.() ?? '') + BUNDLED_NODE_INSTALL_SH,
         timeoutMs: 300_000,
         label: 'pi-manager-node-install',
       },

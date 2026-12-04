@@ -786,7 +786,6 @@ export type OwnedProviderShareGuestDenial =
   | 'host-not-running'
   | 'host-scope-stale'
   | 'not-guest-peer'
-  | 'self-device'
   | 'snapshot-not-loaded'
   | 'share-unknown'
   | 'share-on-other-device'
@@ -825,7 +824,8 @@ function readGuestAccess(controller: string): GuestAccessCheck {
   if (!peer || peer.role !== 'guest') return { denied: 'not-guest-peer' };
   if (rt.unavailable.has(peer.shareId) || rt.continuity.isUnavailable(peer.shareId)) return { denied: 'snapshot-not-loaded' };
   const self = getDeviceId();
-  if (self && peer.deviceId === self) return { denied: 'self-device' };
+  // Cloned Windows installations can report the same device ID across accounts.
+  // The verified share and member scope identifies the guest for admission.
   const share = rt.shares.find((item) => item.shareId === peer.shareId);
   if (!share) return { denied: rt.fetchedAt === 0 || !rt.complete ? 'snapshot-not-loaded' : 'share-unknown' };
   if (self && share.hostDeviceId !== self) return { denied: 'share-on-other-device' };

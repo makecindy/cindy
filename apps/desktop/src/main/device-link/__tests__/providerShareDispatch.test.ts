@@ -1188,4 +1188,30 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-sonnet-5' }] } });
     expect(listProviders).toHaveBeenCalledTimes(2);
   });
+
+  // Unit: host shutdown notifies active remote-agent controllers (captured before abortAll marks them closing),
+  // caps best-effort notifications at 64 peers to avoid burst/quit stalls, and sends 0 frames when idle.
+  it('sends bounded shutdown link-close only to active remote-agent controllers and does zero work when idle', () => {
+    const closeLink = vi.fn();
+    const client = { closeLink } as unknown as Parameters<typeof dropAllControllers>[0];
+
+    // Idle non-shared provider: zero active controllers -> zero closeLink calls.
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn(), activeControllers: () => [] });
+    dropAllControllers(client, 'shutdown');
+    expect(closeLink).not.toHaveBeenCalled();
+
+    // Active remote-agent controllers: captured BEFORE abortAll clears them, capped at 64.
+    const peers = Array.from({ length: 80 }, (_, i) => `ps:share-1:guest-${i}`);
+    let closed = false;
+    const abortAll = vi.fn(() => { closed = true; });
+    setRemoteAgentHandler({
+      handle: vi.fn(),
+      abortAll,
+      activeControllers: () => (closed ? [] : peers),
+    });
+    dropAllControllers(client, 'shutdown');
+    expect(abortAll).toHaveBeenCalledWith('app-quit');
+    expect(closeLink).toHaveBeenCalledTimes(64);
+    expect(closeLink).toHaveBeenCalledWith('ps:share-1:guest-0', 'shutdown', 'inbound');
+  });
 });
