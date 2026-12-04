@@ -1284,6 +1284,39 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
   }
 });
 
+// #14511 review P2: one resume used to install one coalesced notify per historically cached
+// device (plus one per controlled host), so a user with several computers got a storm of
+// synchronous store publications for a single round of re-reads.
+it('publishes one resume notification for every cached catalogue', async () => {
+  setMobileAuthOwner('resume-coalesce-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('coalesce-a', [], true);
+    setCachedPluginEngines('coalesce-b', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(false);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(false);
+
+    // 两台的代次都在同一轮里推过一次：各读一次就能重新落定，不需要等第二个窗口。
+    const readers = {
+      listPluginEngines: vi.fn(async () => []),
+      refreshPluginEngines: async () => undefined,
+    };
+    await Promise.all([
+      loadPluginEngines('coalesce-a', readers, { isActive: () => true }),
+      loadPluginEngines('coalesce-b', readers, { isActive: () => true }),
+    ]);
+    expect(readers.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(true);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
 // #14511 review: iOS reports `inactive` for Control Center and system permission sheets. That
 // return never swallowed a push, so it must not invalidate every catalogue (and bust the
 // controlled cooldown) the way an actual background stay does.

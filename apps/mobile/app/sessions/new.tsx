@@ -875,7 +875,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
-    connectionEpoch,
+    // 被控端挂在 scoped/legacy 链路上时，它自己的重连才会让刚被恢复失效的清单重新可读；
+    // 全局 connectionEpoch 不动这里就会一直停在「读取中」(#14511)。
+    connectionEpoch: deviceConnectionEpoch,
   });
   const allDraftPluginEnginesRaw = useMemo(
     () => remotePluginEngines.engines.length
