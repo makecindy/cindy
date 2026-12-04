@@ -21,6 +21,7 @@ import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
+import { ShortcutsForegroundBridge, ShortcutsRuntimeBridge } from '@/shortcuts/ShortcutsBridge';
 import { HandheldModeBridge } from '@/handheld/HandheldModeBridge';
 import {
   DarkTheme as NavigationDarkTheme,
@@ -120,6 +121,7 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
+import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -173,6 +175,13 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         name="add-account"
         options={{ animation: 'fade', gestureEnabled: false }}
       />
+      <Stack.Screen
+        name="incoming-share"
+        options={{
+          presentation: 'modal',
+          animation: Platform.OS === 'android' ? 'slide_from_bottom' : 'default',
+        }}
+      />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
   ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
@@ -220,6 +229,11 @@ function NavigationGate() {
   // 登录与本机首页偏好（伙伴段收起状态）就绪后再释放常驻 splash；深链同样在这里释放。
   // 显示模式偏好读回前不释放，避免已选浅色 / 深色的用户先看到系统外观再切换。
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
+  useEffect(() => {
+    if (auth.isAuthenticated && auth.user?.id) {
+      prefetchCachedHomeListState(auth.user.id);
+    }
+  }, [auth.isAuthenticated, auth.user?.id]);
 
   useEffect(() => {
     if (auth.recoveringSession && preferenceReady) releaseSplash();
@@ -309,6 +323,7 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
+      <ShortcutsForegroundBridge />
       {/* Android 专用:同步 RN StatusBar 栈与 Modal extraWindows;iOS 不得挂载 */}
       {Platform.OS === 'android' ? (
         <StatusBar style={statusBarStyle} />
@@ -516,6 +531,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <RemoteHistoryPrefetchBridge />
         <UsageWidgetBridge />
         <AgentActivityBridge />
+        <ShortcutsRuntimeBridge />
         {/* 掌机模式:手柄语音键 / 焦点导航 / 副屏(仅含 cindy-handheld 的 Android 原生包,不渲染 UI) */}
         <HandheldModeBridge />
         {/* 渲染兜底:启动稳定后,页面树里任何一处渲染报错都落到这里,显示可重新加载的错误页而不是

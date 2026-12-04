@@ -119,7 +119,7 @@ type Entry = {
   inputCaptured: boolean;
 };
 
-/** Reuses the existing auxiliary-window lifecycle. One window per target plus
+/** Reuses the existing auxiliary-window lifecycle. One window per remote computer plus
  * one unbound prewarmed shell; no capture, link or input during prewarming.
  */
 export class RemoteDesktopViewerWindows {
@@ -153,31 +153,38 @@ export class RemoteDesktopViewerWindows {
       isAppSessionBoundaryPending()
     )
       throwIpcError('PERMISSION_DENIED', 'Remote desktop unavailable');
+    const deviceId = typeof target?.deviceId === 'string' ? target.deviceId.trim() : '';
     if (
       !target ||
-      typeof target.deviceId !== 'string' ||
-      !target.deviceId.trim() ||
+      !deviceId ||
       target.deviceId.length > 256 ||
-      target.deviceId === getSelfDeviceId() ||
+      deviceId === getSelfDeviceId() ||
       typeof target.name !== 'string' ||
       target.name.length > 256 ||
       (target.handoff !== undefined &&
         (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff)))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid remote desktop target');
-    // A 代输入 window view is its own window, separate from a whole-desktop viewer.
-    let entry = [...this.entries].find(
-      (e) =>
-        e.connection.target?.deviceId === target.deviceId &&
-        e.connection.target.handoff === target.handoff,
-    );
+    // One viewer window per controlled computer. Clicking remote desktop again jumps to
+    // the existing window instead of opening a duplicate (including 代输入 views).
+    let entry = [...this.entries].find((e) => e.connection.target?.deviceId === deviceId);
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
-    if (!entry.connection.active)
-      entry.connection.bind({
-        deviceId: target.deviceId,
-        name: target.name,
-        ...(target.handoff ? { handoff: target.handoff } : {}),
-      });
+    const normalized: RemoteViewerTarget = {
+      deviceId,
+      name: target.name,
+      ...(target.handoff ? { handoff: target.handoff } : {}),
+    };
+    const current = entry.connection.target;
+    const isLive = entry.connection.active && entry.connection.isCurrentOwner();
+    const keepActiveWholeDesktop = isLive && current?.deviceId === deviceId && !current.handoff;
+    const sameActiveScope =
+      isLive && current?.deviceId === deviceId && current.handoff === normalized.handoff;
+    if (!keepActiveWholeDesktop && !sameActiveScope) {
+      this.setInputCaptured(entry, false);
+      entry.connection.bind(normalized);
+    } else if (current && normalized.name.trim() && current.name !== normalized.name) {
+      entry.connection.updateTargetName(normalized.name);
+    }
     entry.controller.open(sender);
     // The spare shell is created off the next click path, never connects to a peer.
     this.prewarm();

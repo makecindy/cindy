@@ -353,7 +353,8 @@ async function quotaWindows(options?: {
   const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
-    if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
+    // The authorized Bailian display account may not own the model API key.
+    if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = toModelGroupWindows(source.windows);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
@@ -648,7 +649,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
       ? readSessionBoundPluginEngineAccount(sessionId, providerId)
       : readSessionBoundSubscriptionAccount(sessionId, providerId)
   ),
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViews(),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);

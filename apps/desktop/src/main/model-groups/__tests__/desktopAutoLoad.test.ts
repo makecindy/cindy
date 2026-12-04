@@ -96,7 +96,11 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
     ],
   }),
 }));
-vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: () => host.engines, onPluginEnginesChanged: () => {} }));
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
+  listPluginEngineViews: () => host.engines.map(({ reportedModelDetails: _details, ...rest }) => rest),
+  listPluginEngineViewsWithDetails: () => host.engines,
+  onPluginEnginesChanged: () => {},
+}));
 vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
   readWorkerAgentLocations: async () => ({ locations: host.locations }),
 }));
@@ -231,6 +235,31 @@ afterEach(() => {
   host.providerGroups.clear();
   host.activities.mockReset().mockReturnValue([]);
   desktopModelGroupRuntime.dispose();
+});
+
+// Production Desktop resolver: a full display-only quota is not evidence that
+// the model key is exhausted (#14976), through either overview snapshot path.
+it.each(['routing', 'display'] as const)('does not route on Bailian display quota (%s)', async snapshot => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const source: MenubarSubscriptionInput = {
+    kind: 'subscription', id: sources[0], providerId: sources[0],
+    family: 'bailian-personal', brand: 'Bailian', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + 86_400_000, windowMinutes: 43_200 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  };
+  const setQuota = (input: MenubarSubscriptionInput) => {
+    host.quotaSources = [input];
+    host.quotaRouting = snapshot === 'routing' ? { subscriptions: [input], pools: [] } : null;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+  setQuota(source);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+
+  setQuota({ ...source, family: 'claude' });
+  const result = await resolver.resolve(request);
+  expect(result).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
+  expect(result.trace[0]).toMatchObject({ providerId: sources[0], state: 'skipped', why: 'limited' });
 });
 
 it('previews an idle source over an equally eligible source running a task', async () => {
@@ -1000,4 +1029,32 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   const afterGroupChange = await resolver.resolve({ selection, dryRun: true });
   expect(afterGroupChange).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
+});
+
+// 测试价值：desktopResolver 必须通过 listPluginEngineViewsWithDetails 读取本机 ACP 实报能力，
+// 否则运行中会话上报的 promptCapabilities.image 会被 listPluginEngineViews 剥离导致解析器误判视觉能力。tier: unit。
+it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
+  const providerId = 'acp-plugin:custom-acp:custom';
+  host.engines = [
+    {
+      key: 'custom-acp:custom',
+      providerId,
+      ghostId: 'custom-acp',
+      harnessId: 'custom',
+      name: 'Custom ACP',
+      availability: { state: 'available' },
+      models: [{ id: 'custom-acp-model', displayName: 'Custom Model', efforts: ['high'] }],
+      reportedModelDetails: [{ modelId: 'custom-acp-model', imageInput: true }],
+      permissionModes: [{ id: 'default' }],
+      defaultPermissionMode: 'default',
+    } as never,
+  ];
+  host.pluginPoolSources.set(providerId, [{ id: 'default', label: 'Default', usable: true, paused: false, running: 0 }]);
+  const factsResult = await resolver.candidateFacts({
+    ...route,
+    id: 'acp-reported-details',
+    strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId, model: 'custom-acp-model' }],
+  });
+  expect(factsResult[0]?.acceptsImage).toBe(true);
 });

@@ -2120,11 +2120,21 @@ const hostScheduler = createHostScheduler({
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
     publish: (id, archivedAt) => eventHub.publish({
       type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
       patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
         snoozedAt: null, snoozedUntil: null },
     }),
+    publishDeleted: id => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'deleted',
+      patch: { status: 'deleted', archivedAt: null, snoozedAt: null, snoozedUntil: null },
+    }),
+    afterDeleteUnused: async id => {
+      await inputQueue.disposeSession(id, { deleted: true }).catch(() => undefined);
+      runtimeSelection.clearIntent(id);
+      forgetProvisionalSession(id);
+    },
   },
   schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],

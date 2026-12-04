@@ -1521,6 +1521,123 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toEqual({ cursor_color: '#DF0C27' });
   });
 
+  it('applies modern cua-driver 0.45+ cursor motion schema without calling removed cursor style tool', async () => {
+    mcpListToolsMock.mockResolvedValueOnce({
+      tools: [
+        ...COMPUTER_TOOLS.map((tool) => ({
+          name: tool.name,
+          inputSchema: { type: 'object', additionalProperties: true },
+        })),
+        {
+          name: 'set_agent_cursor_motion',
+          inputSchema: {
+            type: 'object',
+            required: ['session'],
+            properties: {
+              session: { type: 'string' },
+              style: { type: 'string' },
+              timing: { type: 'string' },
+              effects: { type: 'object' },
+            },
+            additionalProperties: false,
+          },
+        },
+        { name: 'end_session', inputSchema: { type: 'object', additionalProperties: true } },
+      ],
+    });
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"clicked":true}' }] });
+
+    await expect(callComputerDriverTool('click', {
+      pid: 123,
+      window_id: 7,
+      x: 10,
+      y: 20,
+    }, { sessionId: 'session-cursor-v045' })).resolves.toEqual({ ok: true, clicked: true });
+
+    expect(mcpCallToolMock.mock.calls.map((call) => call[0]?.name)).toEqual([
+      'set_agent_cursor_motion',
+      'click',
+    ]);
+    expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toMatchObject({
+      session: expect.stringContaining('session-cursor-v045'),
+      style: 'signature_arc',
+      timing: 'relaxed',
+      effects: { trail: 'on', glow: 'on', ripple: 'on', squish: 'on' },
+    });
+  });
+
+  it('cleans up host-managed get_window_state screenshots on cap, failure, and session close without deleting explicit files', async () => {
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const createdPaths: string[] = [];
+    const explicitFile = path.join('/tmp', `explicit-window-shot-${Date.now()}.png`);
+    actualFs.writeFileSync(explicitFile, 'explicit');
+
+    mcpCallToolMock.mockImplementation(async (call) => {
+      if (call.name === 'get_window_state' && typeof call.arguments?.screenshot_out_file === 'string') {
+        const target = call.arguments.screenshot_out_file;
+        if (target !== explicitFile) {
+          actualFs.writeFileSync(target, 'shot');
+          createdPaths.push(target);
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, screenshot_file_path: target }) }] };
+      }
+      return { content: [{ type: 'text', text: '{"ok":true}' }] };
+    });
+
+    try {
+      // 14 host-managed screenshots exceed the per-session retention cap of 12, pruning the oldest two.
+      for (let i = 0; i < 14; i += 1) {
+        await callComputerDriverTool('get_window_state', { pid: 10, window_id: 7, include_screenshot: true }, { sessionId: 'win-shot-sess' });
+      }
+      expect(createdPaths).toHaveLength(14);
+      expect(actualFs.existsSync(createdPaths[0]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[1]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[13]!)).toBe(true);
+
+      // Caller-supplied screenshot_out_file stays untouched across session cleanup.
+      await callComputerDriverTool('get_window_state', {
+        pid: 10,
+        window_id: 7,
+        include_screenshot: true,
+        screenshot_out_file: explicitFile,
+      }, { sessionId: 'win-shot-sess' });
+
+      await cleanupComputerDriverSession('win-shot-sess');
+      for (const filePath of createdPaths) {
+        expect(actualFs.existsSync(filePath)).toBe(false);
+      }
+      expect(actualFs.existsSync(explicitFile)).toBe(true);
+    } finally {
+      actualFs.rmSync(explicitFile, { force: true });
+      for (const filePath of createdPaths) actualFs.rmSync(filePath, { force: true });
+    }
+  });
+
+  it('guards bring_to_front against recent user input without deadlocking after an off-screen read failure', async () => {
+    powerMonitorState.idleSeconds = 0;
+    await expect(callComputerDriverTool('bring_to_front', {
+      pid: 123,
+      window_id: 7,
+    }, { sessionId: 'front-busy' })).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+    expect(mcpCallToolMock).not.toHaveBeenCalled();
+
+    powerMonitorState.idleSeconds = 30;
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":false,"screenshot_frame_valid":false}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"effect":"confirmed"}' }] });
+
+    // A failed get_window_state (e.g. minimized window) leaves observation unsatisfied;
+    // bring_to_front must still be allowed once the user is idle so the window can be surfaced.
+    await callComputerDriverTool('get_window_state', { pid: 123, window_id: 7, include_screenshot: true }, { sessionId: 'front-recover' });
+    await expect(callComputerDriverTool('bring_to_front', { pid: 123, window_id: 7 }, { sessionId: 'front-recover' }))
+      .resolves.toMatchObject({ ok: true, effect: 'confirmed' });
+    await cleanupComputerDriverSession('front-recover');
+  });
+
   it('names the run after its first goal and ignores later step descriptions', async () => {
     mcpCallToolMock.mockResolvedValue({ content: [{ type: 'text', text: '{"ok":true}' }] });
     await callComputerDriverTool('list_windows', { session_goal: '提交报销申请' }, { sessionId: 'goal-a' });

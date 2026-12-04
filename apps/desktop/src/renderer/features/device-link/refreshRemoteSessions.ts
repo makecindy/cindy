@@ -487,7 +487,7 @@ async function runRefreshRemoteDeviceSessions(
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
-            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status);
+            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
             remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status);
@@ -496,7 +496,7 @@ async function runRefreshRemoteDeviceSessions(
             }
           }
         } else {
-          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status);
+          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
       }

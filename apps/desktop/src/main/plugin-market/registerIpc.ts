@@ -23,6 +23,7 @@ import {
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -107,6 +108,7 @@ export async function syncDefaultMarketPlugins(
   options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
+    const owner = getActiveAppSession();
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
     const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
@@ -119,6 +121,27 @@ export async function syncDefaultMarketPlugins(
         options?.onRateLimited?.(info);
       },
     });
+    const currentOwner = getActiveAppSession();
+    if (currentOwner.mode !== owner.mode || currentOwner.dataOwnerId !== owner.dataOwnerId ||
+        currentOwner.generation !== owner.generation ||
+        snapshot.unavailableReason === 'session-switching' ||
+        snapshot.unavailableReason === 'authentication-required') return 'deferred';
+    // Reconcile the official market/current cache first, so an unreachable Git
+    // source cannot prevent that work. Page reads never trigger this network step.
+    // Authentication waits for the existing cache reconciliation, never Git fetch.
+    // Focus/periodic callers bypass the auth startup passive gate. Cache leases
+    // are process-local, so a shared preview must leave Git writes to primary.
+    if (!isPassiveSharedUserDataInstance()) {
+      void service().refreshCustomGitSourcesForBackground({
+        onDefaultReconciliationOutcome: (outcome) => {
+          if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');
+        },
+      }).finally(signalRemovalNoticeAvailable).catch(error => {
+        log.warn('custom marketplace background refresh deferred', {
+          code: isIpcError(error) ? error.code : 'INTERNAL',
+        });
+      });
+    }
     const outcome = defaultMarketPluginSyncOutcome(
       snapshot,
       reconciliationOutcome ?? 'completed',
@@ -252,6 +275,10 @@ export function registerPluginMarketIpc(): void {
         includeUpdates: options?.includeUpdates === true,
       }),
     );
+  });
+  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);

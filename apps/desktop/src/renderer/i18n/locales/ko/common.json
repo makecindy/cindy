@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "바이롄 사용량 페이지 열기",
+      "title": "바이롄 계정 잔여 한도",
+      "connect": "바이롄 연결",
+      "disconnect": "바이롄 연결 해제",
+      "cliMissing": "연결하려면 공식 바이롄 CLI(bl)를 설치하세요.",
+      "note": "로그인한 바이롄 계정의 한도를 표시합니다. 모델 키 소유자는 확인하지 않으며, 인증은 현재 앱 세션에만 적용됩니다.",
+      "error": {
+        "no-credentials": "사용량을 보려면 바이롄 계정을 연결하세요.",
+        "auth": "공식 CLI 세션을 인증하지 못했습니다. 바이롄 계정을 다시 연결하세요.",
+        "rate-limited": "바이롄 사용량 조회가 제한되고 있습니다. 나중에 다시 시도하세요.",
+        "network": "바이롄 사용량 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+        "server": "바이롄에서 지금 사용량을 반환할 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "바이롄 CLI가 Cindy에서 읽을 수 없는 사용량 데이터를 반환했습니다.",
+        "throttled": "사용량이 최근에 새로 고쳐졌습니다. 나중에 다시 시도하세요.",
+        "unknown": "바이롄 계정 사용량을 불러오지 못했습니다. 다시 시도하세요.",
+        "updating": "바이롄 연결이 변경되었습니다. 새로 고쳐 사용량을 불러오세요."
+      }
+    },
     "kimi": {
       "refresh": "할당량 새로고침",
       "usage": "Kimi Code 사용량 보기",
@@ -961,6 +980,11 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",
@@ -970,6 +994,7 @@
     "hint": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · C 색상 복사 · Esc 종료",
     "hintWithLast": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · R 이전 영역 · C 색상 복사 · Esc 종료",
     "copy": "복사",
+    "composerEntry": "스크린샷 찍기…",
     "cancel": "스크린샷 종료",
     "captureFailed": "화면을 캡처하지 못했습니다",
     "permission": {
@@ -1008,6 +1033,7 @@
     },
     "ai": {
       "ask": "{{appName}}에 묻기",
+      "attach": "입력창에 추가",
       "translate": "번역",
       "explain": "설명",
       "extract": "텍스트 추출"
@@ -1129,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "확인이 필요한 세션: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
@@ -1581,6 +1620,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
+    },
     "cell": {
       "payg": "종량",
       "plan": "플랜",
@@ -1720,7 +1778,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "플러그인 엔진"
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
@@ -1730,7 +1789,8 @@
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}."
+      "allDevices": "모든 기기 = {{list}}.",
+      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1791,7 +1851,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "플러그인 엔진"
       },
       "dailyAverage": "하루 평균",
       "paid": "실제 결제",
@@ -1822,7 +1883,11 @@
       "showSource": "메뉴에 {{name}} 표시",
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
-      "moveDown": "아래로 이동"
+      "moveDown": "아래로 이동",
+      "needsInput_other": "작업 {{n}}개 확인 대기",
+      "unreadCount_other": "읽지 않음 {{n}}개",
+      "moreRunning": "+{{n}}개 실행 중",
+      "runningCount_other": "{{n}}개 실행 중"
     }
   },
   "settings": {
@@ -1857,7 +1922,7 @@
       "usage": "사용 기록",
       "personalization": "개인화",
       "apiKeys": "도구 키",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "shortcuts": "키보드 단축키",
       "agentIsland": "Dynamic Island",
       "import": "세션 가져오기",
@@ -1900,7 +1965,7 @@
       "linkOpen": "링크 열기",
       "streamFade": "답변 애니메이션",
       "compatMode": "팁",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "import": "세션 가져오기",
       "providers": "제공자",
       "remote": "원격 머신",
@@ -3138,8 +3203,8 @@
       "hideKey": "키 숨기기"
     },
     "voiceInput": {
-      "title": "음성 입력",
-      "description": "인식 언어, 마이크, 단축키, 음성 정리, 음성 입력 중 음소거를 설정합니다.",
+      "title": "음성",
+      "description": "전역 음성 대화, 공유 인식 기능(마이크, 언어, 성문, 사전) 및 음성 입력 기본 설정을 구성합니다.",
       "saveFailed": "음성 입력 설정을 저장하지 못했습니다: {{message}}",
       "sections": {
         "serviceSource": "서비스 소스",
@@ -3148,7 +3213,11 @@
         "preferences": "환경설정",
         "usageData": "사용량",
         "speakerFilter": "성문 필터",
-        "offlineAsr": "오프라인 인식"
+        "offlineAsr": "오프라인 인식",
+        "conversation": "음성 대화",
+        "shared": "공유 인식 및 오디오",
+        "dictionary": "개인 음성 사전",
+        "dictation": "음성 받아쓰기"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3303,7 +3372,7 @@
       },
       "interactionSound": {
         "label": "알림음",
-        "hint": "음성 입력 시작과 종료 시 짧은 소리를 재생합니다.",
+        "hint": "음성 입력 시작·종료와 음성 통화 시작·끊김·재연결 시 짧은 소리를 재생합니다.",
         "ariaLabel": "알림음 전환"
       },
       "fastActivation": {
@@ -3332,7 +3401,7 @@
         },
         "dictionary": {
           "label": "사용자 지정 사전",
-          "hint": "자주 쓰는 이름, 제품명, 전문 용어, 잘못 인식되기 쉬운 단어를 넣으면 정리할 때 우선 참고합니다.",
+          "hint": "자주 쓰는 이름, 제품명, 전문 용어나 오인식 단어를 등록하면 음성 대화와 받아쓰기 다듬기에 우선 반영됩니다.",
           "ariaLabel": "사용자 지정 사전",
           "autoLearning": {
             "label": "자동 학습",
@@ -3565,6 +3634,41 @@
             "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
+      },
+      "conversation": {
+        "caption": "모든 일반 작업의 음성 모드와 메시지 읽어주기에 적용됩니다. 동반자는 기본적으로 이를 따르며 대화 방식이나 음색만 개별 재정의할 수 있습니다.",
+        "mode": {
+          "label": "기본 대화 방식",
+          "hint": "실시간 음성은 저지연 양방향 통화를, 음성 합성은 작업 채팅 모델과 TTS 재생을 사용합니다.",
+          "realtime": "실시간 음성",
+          "speech": "음성 합성"
+        },
+        "realtimeModel": {
+          "label": "실시간 음성 모델",
+          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+        },
+        "speechModel": {
+          "label": "음성 합성 모델",
+          "hint": "음성 합성 통화와 메시지 읽어주기에 사용됩니다."
+        },
+        "voice": {
+          "label": "기본 음색",
+          "hint": "선택 메뉴에서 바로 음색을 미리 들을 수 있습니다."
+        },
+        "sentencePlayback": {
+          "label": "문장 단위 재생"
+        },
+        "openingGreeting": {
+          "label": "시작 인사",
+          "hint": "입장 알림음이 끝난 뒤 AI가 짧은 인사로 말할 준비가 되었음을 알립니다."
+        },
+        "byok": {
+          "label": "모델 제공자 관리(BYOK)"
+        },
+        "secondarySpeechTitle": "보조: 음성 합성 및 메시지 읽어주기",
+        "secondarySpeechHint": "메시지 읽어주기와 음성 합성으로 재정의된 동반자에 사용됩니다.",
+        "secondaryRealtimeTitle": "보조: 실시간 음성 모델 및 음색",
+        "secondaryRealtimeHint": "실시간 음성으로 재정의된 동반자에 사용됩니다."
       }
     },
     "sessionImport": {
@@ -4419,6 +4523,7 @@
           "engines": "엔진 지원",
           "enginesHint": "호환 모드에서는 Cindy가 로컬에서 요청을 변환합니다. 기본적으로 꺼져 있으며 필요할 때 켤 수 있습니다.",
           "engineUnsupported": "지원 안 함",
+          "searchModelUnavailable": "이 모델은 Chat Completions 요청에 web_search_options가 필요합니다. Cindy의 채팅 엔진은 이 매개변수를 전송하지 않습니다.",
           "engineNotConfigured": "설정되지 않음",
           "engineNoFast": "Fast 없음",
           "vision": {
@@ -4664,7 +4769,22 @@
         },
         "retryPlugin": "다시 시도",
         "officialModelPlugins": "공식 모델 플러그인",
-        "moreLocal": "기타 로컬 서버"
+        "moreLocal": "기타 로컬 서버",
+        "googleGeminiSubscription": {
+          "subtitle": "공식 Antigravity 플러그인으로 Google Gemini 구독에 연결합니다(API key 불필요).",
+          "preparing": "Antigravity 플러그인을 준비하고 있습니다…",
+          "enabling": "Antigravity 플러그인을 활성화하고 있습니다…",
+          "installing": "Antigravity 플러그인을 설치하고 있습니다…",
+          "awaitingConsent": "확인 창에서 Antigravity 플러그인 설치를 허용하세요.",
+          "cancelledNote": "Google Gemini 구독을 연결하려면 Antigravity 플러그인을 설치하세요.",
+          "installAction": "Antigravity 플러그인 설치",
+          "detecting": "Google Gemini 실행 환경을 확인하고 있습니다…",
+          "connectedHeading": "연결된 Google 계정",
+          "signInWithGoogle": "Google 계정으로 로그인",
+          "addAnotherAccount": "다른 Google 계정으로 로그인",
+          "signingInHint": "열린 브라우저 창에서 Google 로그인을 완료하세요.",
+          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7754,7 +7874,9 @@
         "updateAria": "{{name}} 업데이트 확인 및 관리",
         "offlineReason": "기기가 오프라인입니다",
         "controlOffReason": "이 기기 제어가 꺼져 있습니다",
-        "notReadyReason": "현재 상태에서 사용할 수 없습니다"
+        "notReadyReason": "현재 상태에서 사용할 수 없습니다",
+        "menuAria": "{{name}} 추가 작업",
+        "deleteOnlineReason": "기기가 오프라인이 되면 삭제할 수 있습니다"
       },
       "updateDialog": {
         "title": "업데이트 · {{name}}",
@@ -10020,6 +10142,7 @@
         "deleteDone": "작업 데이터를 휴지통으로 옮겼습니다",
         "deleteFailed": "삭제 실패",
         "pickFailed": "선택한 위치를 사용할 수 없습니다",
+        "noFileIdentity": "이 디스크는 파일 ID를 제공하지 않아 이곳에서는 라이브러리를 안정적으로 읽고 쓸 수 없습니다. 로컬 드라이브의 위치(NTFS / APFS)를 선택해 주세요.",
         "installLocationLabel": "라이브러리 저장 위치",
         "installLocationDefault": "기본(Cindy 관리 위치)",
         "installLocationPickedPrefix": "선택됨:",
@@ -10215,7 +10338,27 @@
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
         "downloadsValue": "{{value}} 다운로드",
         "usesValue": "{{value}} 사용",
-        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다."
+        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다.",
+        "author": {
+          "title": "활성 기기",
+          "average": "최근 7일 일평균",
+          "caption": "날짜는 UTC 기준입니다. 한 기기가 여러 항목에 포함될 수 있습니다. 전체 수에는 기기당 하루에 한 번만 집계됩니다.",
+          "kind": "항목",
+          "below_minimum": "5 미만",
+          "suppressed": "숨김",
+          "unavailable": "데이터 없음",
+          "kinds": {
+            "total": "전체",
+            "tool": "도구 호출",
+            "execution": "실행",
+            "main-view": "플러그인 페이지",
+            "panel": "사이드 패널",
+            "task-view": "작업 페이지",
+            "card-action": "카드 동작",
+            "control-point": "제어 지점",
+            "engine-turn": "엔진 턴"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "새 처리 결과가 있습니다",
@@ -11624,7 +11767,6 @@
     "historyForwardUnavailable": "다음 세션이 없습니다",
     "minimize": "최소화",
     "maximize": "최대화",
-
     "restore": "복원",
     "close": "닫기",
     "menuItems": {
@@ -14328,11 +14470,15 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
-        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
+        "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
         "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
+      "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
       "inCallWith": "{{name}}와(과) 통화 중",
       "showDetails": "통화 기록 펼치기",
       "hideDetails": "통화 기록 접기",
@@ -14352,6 +14498,9 @@
       },
       "settingsTitle": "음성",
       "openSettings": "음성 설정",
+      "expand": "펼치기",
+      "collapse": "접기",
+      "tapForMoreHint": "클릭하여 통화 기록 및 설정 보기",
       "startConversation": "음성 대화 시작",
       "settingsHint": "음성 합성으로 통화할 때는 통화와 메시지 읽어주기에 아래 모델과 목소리를 함께 사용합니다.",
       "previewNeedsChat": "동반자와 대화를 시작하면 음성을 미리 들을 수 있습니다.",
@@ -14448,6 +14597,20 @@
       "callHistoryTitle": "음성 통화",
       "you": "나",
       "companion": "동반자",
+      "companionOverride": {
+        "globalSummaryTitle": "현재 전역 음성 설정",
+        "globalUnconfigured": "구성된 음성 모델이 없습니다",
+        "openGlobalSettings": "전역 음성 설정 수정",
+        "modeLabel": "대화 방식",
+        "modeHint": "기본적으로 전역 설정을 따릅니다. 이 동반자만 실시간 음성 또는 음성 합성으로 고정할 수 있습니다.",
+        "followGlobalMode": "전역 따르기({{mode}})",
+        "voiceLabel": "동반자 음색",
+        "followGlobalVoice": "전역 따르기({{voice}})",
+        "voiceFallbackNotice": "저장된 사용자 지정 음색이 현재 전역 모델과 호환되지 않아 전역 음색으로 대체되었습니다.",
+        "modeModelUnavailable": "이 대화 방식에 구성된 모델이 없습니다. 전역 음성 설정에서 구성하세요.",
+        "resetToGlobal": "전역 따르기로 복원",
+        "footerHint": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델, 속도, 문장 재생은 설정 → 음성에서 관리합니다."
+      },
       "callInProgress": "통화 중",
       "callSendFailed": "전송하지 못했습니다. 말한 내용은 보관됩니다.",
       "handoff": {
@@ -14460,7 +14623,15 @@
       "taskFromCall": "통화에서 전달한 작업",
       "viewTaskProgress": "진행 상황 보기",
       "liveDraft": "음성 인식 중",
-      "questionDraft": "확인 대기 중"
+      "questionDraft": "확인 대기 중",
+      "refreshModels": "음성 모델 새로고침",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "새 답장",
@@ -16984,6 +17155,7 @@
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "세션 불러오는 중",
     "askUserQuestion": {
+      "recommended": "추천",
       "unanswered": "답변 없음",
       "withdrawn": "더 이상 답변이 필요하지 않습니다",
       "withdrawnDraft": "이 질문에 더 이상 답변할 필요가 없습니다.\n{{reason}}\n초안은 보관되며 추가 정보로 보낼 수 있습니다.",
@@ -17118,11 +17290,15 @@
       "label_other": "새 메시지 {{count}}개"
     },
     "messageNavRail": {
+      "onlyMine": "내 질문만 보기",
+      "showAll": "모든 질문 보기",
       "you": "나",
       "aria": "질문 탐색",
       "jumpAria": "{{index}}번째 질문으로 이동: {{preview}}",
       "attachmentOnly_one": "첨부파일 {{count}}개",
       "attachmentOnly_other": "첨부파일 {{count}}개",
+      "hiddenEarlierOwn_one": "이전 내 질문 {{count}}개",
+      "hiddenEarlierOwn_other": "이전 내 질문 {{count}}개",
       "hiddenEarlier_one": "이전 질문 {{count}}개",
       "hiddenEarlier_other": "이전 질문 {{count}}개"
     },
@@ -17754,7 +17930,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} 토큰 절약",
+        "tokensBeforeAfter": "{{before}} → {{after}} 토큰",
         "manual": "수동 압축",
         "auto": "자동 압축",
         "aria": "대화가 압축되었습니다"
@@ -17929,6 +18105,7 @@
       "botSentNamed": "동반자 \"{{name}}\"에서 보냄",
       "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
       "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+      "groupViewChat": "그룹 채팅 보기",
       "orcaFromLead": "Lead에서 온 메시지",
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
@@ -19252,7 +19429,7 @@
             "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
           },
           "moon": {
-            "title": "편히 쉬어도 돼요",
+            "title": "잠시 고요함을 즐겨요",
             "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
           },
           "sprout": {
@@ -24032,6 +24209,12 @@
     "presetReference": "자료"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack 파일 전송 허용",
+    "slackAccess": "{{team}}에서 파일을 보낼 수 있도록 허용합니다.",
+    "slackDm": "선택한 다이렉트 메시지",
+    "slackChannel": "선택한 채널",
+    "slackSendThread": "승인하면 {{team}}의 {{target}} 스레드에 {{file}} 파일을 첨부해 답장합니다.",
+    "slackSend": "승인하면 {{file}} 파일을 {{team}}의 {{target}}에 보냅니다.",
     "title": "플러그인 로그인 인증",
     "description": "이 기기에서 {{host}}를 열어 이 작업을 실행하는 플러그인을 인증하세요. 인증 정보는 인증을 시작한 기기에 저장됩니다."
   },
@@ -25104,8 +25287,11 @@
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "자동",
       "routeDefault": "경로 기본",
-      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
-      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
+      "taskEffortHint": "이 작업만",
+      "draftEffortHint": "이 작업만",
+      "routeSettings": "라우팅 설정",
+      "customEffort": "사용자 지정",
+      "restoreCustomEffort": "사용자 지정으로 복원"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
@@ -25170,10 +25356,13 @@
       "moreStrategies": "기타 방식",
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
-      "effortUnset": "지정 안 함",
-      "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
+      "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
+      "invalidKey": "유효하지 않은 API 키",
+      "temporarilyUnavailable": "일시적으로 사용할 수 없음",
+      "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
+      "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",
       "sources": "쓸 수 있는 소스",
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
@@ -25422,7 +25611,12 @@
     "sourceShort_blank": "새 프로젝트",
     "sourceShort_existing": "폴더",
     "sourceShort_repository": "저장소",
-    "automaticMain": "기본 · 자동 생성",
+    "folderExists": "같은 이름의 폴더가 있습니다",
+    "pathOccupied": "이미 사용 중인 이름입니다",
+    "useExistingFolder": "기존 폴더 사용",
+    "createNamedFolder": "{{name}} 만들기",
+    "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
