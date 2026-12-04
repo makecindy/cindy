@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-response-start",
+  "names": [
+    "pi.response.start"
+  ],
+  "capability": "D06",
+  "module": "engine.pi",
+  "description": "pi.response.start: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "assistant-message"
+      ]
+    },
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "sdk"
+      ]
+    },
+    "physicalRequests": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/event-observation.ts",
+      "symbol": "observePiEvent",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

@@ -1,0 +1,10 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'expo.modules.cindyperformance'
+version = '0.1.0'
+android {
+  namespace 'expo.modules.cindyperformance'
+  defaultConfig { versionCode 1; versionName '0.1.0' }
+}

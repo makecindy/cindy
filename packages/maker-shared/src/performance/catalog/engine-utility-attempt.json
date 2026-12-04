@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-utility-attempt",
+  "names": [
+    "utility.attempt"
+  ],
+  "capability": "D06",
+  "module": "engine.utility",
+  "description": "utility.attempt: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "host"
+      ]
+    },
+    "parentAttemptId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "physicalRequests": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "separate-transport-events"
+      ]
+    },
+    "retryCause": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "existing-plan-fallback",
+        "initial"
+      ]
+    },
+    "retryChainId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "wire": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "anthropic-messages",
+        "chat-completions",
+        "responses",
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {
+    "attemptOrdinal": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/utility-model/requestObservation.ts",
+      "symbol": "dispatch",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

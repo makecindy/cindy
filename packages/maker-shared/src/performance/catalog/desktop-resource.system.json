@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-resource.system",
+  "names": [
+    "resource.system"
+  ],
+  "capability": "D01",
+  "module": "desktop.resources",
+  "description": "Desktop resource.system collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "systemCommitBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "systemCommitLimitBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "scope": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "system-not-process"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-recorder.ts",
+      "symbol": "own",
+      "mode": "native-boundary",
+      "rationale": "Finite own calls inside exported RECORDER_SOURCE script; executed in isolated UtilityProcess."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

@@ -2,6 +2,7 @@
 // The bridge itself lives in anthropicResponsesBridgeHostCore.ts (shared with the Node
 // Host). This module builds the single Desktop instance; its ports resolve the Desktop
 // modules when called, never when this module loads.
+import { observeResponsesBridgeRequest } from '../performance-trace/upstream-request.js';
 import { createAnthropicResponsesBridgeHost } from './anthropicResponsesBridgeHostCore.js';
 import { subscriptionRequestAllowsFast } from './subscription-fast-request-policy.js';
 import { isXaiSubscriptionProviderId } from './subscription-account-auth.js';
@@ -14,6 +15,7 @@ import { codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSu
 import { recordXaiRateLimitSnapshot } from '../usageBroadcaster.js';
 
 const desktopBridge = createAnthropicResponsesBridgeHost({
+  observeResponsesBridgeRequest,
   subscriptionRequestAllowsFast: (...args) => subscriptionRequestAllowsFast(...args),
   isXaiSubscriptionProviderId: (...args) => isXaiSubscriptionProviderId(...args),
   app: { getPath: (name) => app.getPath(name) },

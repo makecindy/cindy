@@ -8,6 +8,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
 import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
+import { TASK_TRACE_CONTEXT_CAPABILITY, readTaskTraceContext } from '../taskTraceContext.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -119,6 +120,33 @@ interface Harness {
   sockets: FakeWs[];
   current(): FakeWs;
 }
+
+// T09 unit protocol contract: only negotiated outbound support may emit the
+// optional context; diagnostics cannot reuse stale capability after link close.
+it.each([false, true])('negotiates task trace context support=%s and clears readiness on close', async supported => {
+  const h = makeHarness(); h.client.start(); await tick(); h.current().ack();
+  try {
+    expect(h.client.supportsTaskTraceContext('dev-b')).toBe(false);
+    const opened = h.client.openLink('dev-b', { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+    const request = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!;
+    h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: 'dev-b', payload: {
+      appVersion: '1', allowlistHash: 'hash', transportStreamId: 'trace-peer',
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, ...(supported ? [TASK_TRACE_CONTEXT_CAPABILITY] : [])],
+    } });
+    await opened;
+    expect(h.client.supportsTaskTraceContext('dev-b')).toBe(supported);
+    h.client.closeLink('dev-b');
+    expect(h.client.supportsTaskTraceContext('dev-b')).toBe(false);
+  } finally { h.client.stop(); }
+});
+it('validates trace context without accepting zero IDs, extra fields or future schemas', () => {
+  const valid = { version: 1, traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) };
+  expect(readTaskTraceContext(valid)).toEqual(valid);
+  for (const patch of [{ version: 2 }, { traceId: '0'.repeat(32) }, { spanId: '0'.repeat(16) },
+    { traceId: 'A'.repeat(32) }, { spanId: 'b'.repeat(17) }, { baggage: 'private' }, { at: 123 }]) {
+    expect(readTaskTraceContext({ ...valid, ...patch })).toBeUndefined();
+  }
+});
 
 function makeHarness(opts?: {
   token?: string | null;

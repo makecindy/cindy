@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-process.os-observed",
+  "names": [
+    "process.os-observed"
+  ],
+  "capability": "D02",
+  "module": "desktop.lifecycle",
+  "description": "Desktop process.os-observed collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "ppid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "startTimeTicks": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "OS numeric process creation ticks; no executable path; absent when unavailable"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-recorder.ts",
+      "symbol": "own",
+      "mode": "native-boundary",
+      "rationale": "Finite own calls inside exported RECORDER_SOURCE script; executed in isolated UtilityProcess."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

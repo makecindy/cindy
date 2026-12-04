@@ -17,6 +17,7 @@ import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
+import { notePerformancePage } from '@/debug/performanceObservation';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
@@ -195,6 +196,7 @@ function NavigationGate() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  useEffect(() => { notePerformancePage(segments); }, [segments]);
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
   const { releaseSplash, splashActive } = useStartupSplash();

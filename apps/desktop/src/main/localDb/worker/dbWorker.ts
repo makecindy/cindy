@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
+import { createPrivateWorkerMemoryReader, type PrivateWorkerMemoryOptions } from './privateMemory.js';
 import type Database from 'better-sqlite3';
 
 import { isSqliteCorruption, createCorruptDbUnavailableError } from '../client/sqliteCorruption.js';
@@ -15,6 +16,7 @@ import {
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
   betterSqliteModulePath?: string;
+  privateMemoryDiagnostics?: PrivateWorkerMemoryOptions;
 }
 
 const workerPort = parentPort;
@@ -23,6 +25,7 @@ const activeWorkerPort = workerPort;
 
 const moduleRequire = createRequire(import.meta.url);
 const startupOptions = (workerData ?? {}) as DbWorkerStartupOptions;
+const privateMemory = createPrivateWorkerMemoryReader(startupOptions.privateMemoryDiagnostics);
 const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePath);
 
 let db: Database.Database | null = null;
@@ -33,19 +36,27 @@ setDatabase(startupOptions);
 
 activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
-  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
+  const startedNs = req.collectTiming || req.monotonicTiming ? process.hrtime.bigint().toString() : undefined;
+  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now(),
+    ...(startedNs ? { monotonic: { pid: process.pid, startedNs, finishedNs: process.hrtime.bigint().toString() } } : {}) });
   try {
     startDbRequest(req.startState);
     const result = await dispatchRequest(req);
-    activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
+    const response = { id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse;
+    const postStart = performance.now();
+    activeWorkerPort.postMessage(response);
+    if (req.collectTiming) activeWorkerPort.postMessage({ event: 'rpc-transfer', payload: { id: req.id, durationMs: performance.now()-postStart, origin: performance.timeOrigin } } satisfies WorkerEvent);
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
-    activeWorkerPort.postMessage({
+    const response = {
       id: req.id,
       ok: false,
       error: serializeWorkerError(err),
       timing: timing(),
-    } satisfies RpcResponse);
+    } satisfies RpcResponse;
+    const postStart = performance.now();
+    activeWorkerPort.postMessage(response);
+    if (req.collectTiming) activeWorkerPort.postMessage({ event: 'rpc-transfer', payload: { id: req.id, durationMs: performance.now()-postStart, origin: performance.timeOrigin } } satisfies WorkerEvent);
   }
 });
 
@@ -85,6 +96,10 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {
   if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
   const readyDb = requireReadyDb();
+  if (req.op === 'privateMemoryDiagnostic') {
+    const release = (req.args as { releaseSqlite?: unknown } | undefined)?.releaseSqlite === true;
+    return privateMemory(readyDb, release);
+  }
   if (req.op === 'worktreeReferences') {
     return readLocalWorktreeReferences(readyDb, DatabaseCtor, startupOptions.nativeBinding);
   }

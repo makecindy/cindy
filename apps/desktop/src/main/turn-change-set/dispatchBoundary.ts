@@ -14,15 +14,16 @@ export interface TurnChangeSetDispatchSession {
 export async function beginTurnChangeSetAtDispatch(
   session: TurnChangeSetDispatchSession,
   anchorClientId: string,
+  stage: <T>(name: 'seal_wait_before' | 'finalize_previous' | 'seal_wait_after' | 'snapshot_begin', work: () => Promise<T>) => Promise<T> = (_name, work) => work(),
 ): Promise<void> {
-  await waitForTurnChangeSetSeal(session.id);
-  await finalizeTurnChangeSet(session.id, null, 'partial');
-  await waitForTurnChangeSetSeal(session.id);
-  await beginTurnChangeSet({
+  await stage('seal_wait_before', () => waitForTurnChangeSetSeal(session.id));
+  await stage('finalize_previous', () => finalizeTurnChangeSet(session.id, null, 'partial'));
+  await stage('seal_wait_after', () => waitForTurnChangeSetSeal(session.id));
+  await stage('snapshot_begin', () => beginTurnChangeSet({
     sessionId: session.id,
     anchorClientId,
     provider: session.agentKind,
     cwd: session.workDir,
     remote: session.remoteHostId !== null,
-  });
+  }));
 }

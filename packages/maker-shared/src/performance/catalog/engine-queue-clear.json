@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-queue-clear",
+  "names": [
+    "queue.clear"
+  ],
+  "capability": "D07",
+  "module": "engine.queue",
+  "description": "queue.clear: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "queueId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "measurements": {
+    "discarded": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/shared/async-queue.ts",
+      "symbol": "clear",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

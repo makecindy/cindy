@@ -27,7 +27,13 @@ import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
 import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
-import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
+import {
+  AppServerClient,
+  AppServerResponseError,
+  type AppServerRequestObserver,
+  type OversizedNotification,
+  type RequestProgressDeadline,
+} from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
 import type { Transport } from './transport.js';
@@ -285,6 +291,8 @@ export interface ThreadSubscription {
 export interface AppServerHostOptions {
   /** Prepare the catalog immediately before each concrete local launch. */
   prepareNativeRequestCatalog?: () => Promise<CodexNativeRequestCatalog>;
+  /** Optional local RPC observation; must not influence transport or auth. */
+  observeRequest?: AppServerRequestObserver;
   /** Applied before the host becomes ready, and reapplied after every transport restart. */
   externalAuth?: CodexExternalAuth;
   /** Required for every cross-home runtime, including gateway-only routes. */
@@ -755,6 +763,7 @@ export class AppServerHost {
         ? this.opts.createTransport(this.modelProvider, catalog.extraArgs)
         : this.opts.createTransport(this.modelProvider),
       logger: this.opts.logger,
+      observeRequest: this.opts.observeRequest,
       onTransportError: (err) => {
         // Keep the shared startPromise while recovering this one pre-protocol
         // failure. Every other transport error retains the normal host lifecycle.

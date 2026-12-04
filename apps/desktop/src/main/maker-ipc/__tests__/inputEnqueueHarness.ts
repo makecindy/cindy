@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { queueTaskTraceInput, captureRemoteTaskInput, discardTaskTraceInput } from '../../performance-trace/task-chain.js';
+import { isScopedPeer } from '@cindy/device-link';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
@@ -168,6 +171,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     enqueue: async () => { throw new Error('Manual Continue must enqueue through its IPC handler'); },
   });
   const bindings = {
+    queueTaskTraceInput, captureRemoteTaskInput, discardTaskTraceInput, isScopedPeer,
+    trustedDesktopSteerText: new AsyncLocalStorage<string>(),
     inputCoordinator: coordinator,
     handoffProvisioningHolder: null,
     CONTINUE_AFTER_APP_EXIT_PROMPT,

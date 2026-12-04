@@ -19,7 +19,7 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { TASK_TRACE_CONTEXT_CAPABILITY, DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -97,6 +97,7 @@ function idleDeviceLink(calls: string[], deviceLinkGeneration = 0): DeviceLinkCl
     onPeerRouteStateChanged: () => () => {},
     getPeerLinkGeneration: () => deviceLinkGeneration,
     isLinkReady: () => false,
+    supportsTaskTraceContext: () => false,
     needsLinkRecovery: () => false,
     hasPendingRequestsTo: () => false,
     getReliableSendQueueDepth: () => 0,
@@ -119,6 +120,26 @@ function listResult(rows: number, changed = -1) {
 }
 
 describe('AgentNetSessionLinks', () => {
+  it.each(['same-account', 'old-peer', 'provider-share'] as const)(
+    'sends diagnostic context only across the current outbound same-account handshake (%s)', async scenario => {
+      const scoped = scenario === 'provider-share';
+      const hostKey = scoped ? providerShareHostPeer('share', 'host') : 'a-host';
+      const controllerKey = scoped ? providerShareGuestPeer('share', 'member', 'controller') : 'z-controller';
+      const { links } = pair({ hostKey, controllerKey });
+      const router = routeSessionPeers(idleDeviceLink([]), links.controller);
+      links.host.onFrame(frame => {
+        if (frame.kind === 'link-open') links.host.sendLinkAccept(frame.src!, frame.id!, {
+          appVersion: 'host', allowlistHash: 'hash', capabilities: scenario === 'old-peer' ? [] : [TASK_TRACE_CONTEXT_CAPABILITY],
+        });
+      });
+      expect(router.supportsTaskTraceContext(hostKey)).toBe(false);
+      await links.controller.openLink(hostKey, openPayload);
+      expect(router.supportsTaskTraceContext(hostKey)).toBe(scenario === 'same-account');
+      links.controller.closeLink(hostKey, 'user');
+      expect(router.supportsTaskTraceContext(hostKey)).toBe(false);
+    },
+  );
+
   it.each([['relay', ['a-host']], ['direct', []]] as const)(
     'reports a timed-out request to a peer on the %s path to its connection only when relayed', async (path, stalled) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });

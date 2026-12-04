@@ -13,7 +13,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { PINNED_SKILL_INVOCATION } from '../../base-agent.js';
+import { LOCAL_TOOL_RESULT_OBSERVER, PINNED_SKILL_INVOCATION } from '../../base-agent.js';
 import type { AgentDeps, RemoteClaudeRoute } from '../../base-agent.js';
 import type { AuthAdapter, AuthAdapterOptions } from '../../../interfaces/auth-adapter.js';
 import type { PermissionMode } from '../../../types/common.js';
@@ -1917,3 +1917,66 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 });
+
+// D1 diagnostics, integration: actual SDK-message forwarding must keep callback truth
+// separate from normalized events and cannot let stale/throwing observers affect execution.
+it.each(['success', 'error', 'duplicate', 'stale', 'missing', 'overlap', 'tool-reference', 'empty-error'] as const)(
+  'observes Claude tool callback through real send/translator (%s)', async scenario => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    let deliver!: (value: IteratorResult<unknown>) => void;
+    let readyResolve!: () => void;
+    let ready = new Promise<void>(resolve => { readyResolve = resolve; });
+    const query = { ...createFakeQuery(), [Symbol.asyncIterator]() { return {
+      next: () => new Promise<IteratorResult<unknown>>(resolve => { deliver = resolve; readyResolve(); }),
+    }; } };
+    const feed = async (value: unknown) => {
+      await ready;
+      ready = new Promise<void>(resolve => { readyResolve = resolve; });
+      deliver({ done: false, value });
+      await ready; // Next SDK read proves this message and its real callbacks were processed.
+    };
+    sdkMock.query.mockReturnValue(query);
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'local-tool-truth', model: 'claude-sonnet-4-5', workingDir: await makeTempDir(),
+    });
+    const observed: unknown[] = [];
+    const callback = (value: unknown) => { observed.push(value); throw new Error('diagnostic failure'); };
+    const id = 'private-tool-id', parentId = 'private-parent-id';
+    try {
+      await handle.send({ type: 'user', content: 'fixture' }, scenario === 'missing'
+        ? {} : { [LOCAL_TOOL_RESULT_OBSERVER]: callback });
+      if (scenario === 'overlap') await handle.send({ type: 'user', content: 'merged fixture' }, {
+        [LOCAL_TOOL_RESULT_OBSERVER]: callback,
+      });
+      await feed({ type: 'assistant', parent_tool_use_id: parentId,
+        message: { id: 'fixture-message', role: 'assistant', content: [
+          { type: 'tool_use', id, name: 'Read', input: { file_path: 'fixture' } },
+        ] } });
+      if (scenario === 'stale') await handle.send({ type: 'user', content: 'next fixture' }, {
+        [LOCAL_TOOL_RESULT_OBSERVER]: callback,
+      });
+      const result = { type: 'user', parent_tool_use_id: parentId, message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: id, is_error: scenario === 'error' || scenario === 'empty-error', content: scenario === 'tool-reference'
+          ? [{ type: 'tool_reference', tool_name: 'fixture-tool' }] : scenario === 'empty-error' ? '' : 'fixture output' },
+      ] } };
+      await feed(result);
+      if (scenario === 'duplicate') await feed(result);
+      const expected = ['missing', 'stale', 'overlap'].includes(scenario) ? []
+        : Array.from({ length: scenario === 'duplicate' ? 2 : 1 }, () => ({
+          toolUseId: id, parentToolUseId: parentId, isError: scenario === 'error' || scenario === 'empty-error',
+          ...(['tool-reference', 'empty-error'].includes(scenario) && { displaySuppressed: true }),
+        }));
+      expect(observed).toEqual(expected);
+      const iterator = handle.events()[Symbol.asyncIterator]();
+      await feed({ type: 'result', subtype: 'success', result: 'done', is_error: false,
+        usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0, stop_reason: 'end_turn' });
+      const events: AgentEvent[] = [];
+      do { events.push(await nextEvent(iterator)); } while (events.at(-1)?.type !== 'done');
+      const displayed = events.filter(event => event.type === 'tool_result_full');
+      if (scenario === 'tool-reference' || scenario === 'empty-error') expect(displayed).toEqual([]);
+      else expect(displayed[0]?.data).toMatchObject({
+        toolUseId: id, fullText: 'fixture output', isError: scenario === 'error',
+      });
+    } finally { await handle.close(); }
+  },
+);

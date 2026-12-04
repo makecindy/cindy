@@ -1,4 +1,5 @@
 import '@/styles/chatContentDirection.css';
+import { beginComposerSubmitTrace } from '@/lib/performanceTraceProbe';
 import {
   useCallback,
   useEffect,
@@ -5929,6 +5930,7 @@ export function ChatInput({
         captureSendFocusForRestore();
         setSendDispatchInFlight(true);
       }
+      const submitTrace = beginComposerSubmitTrace();
       try {
         let serializedContent = serializedAtClick;
         let frozenVoiceSend = frozenVoiceSendRef.current;
@@ -6670,6 +6672,7 @@ export function ChatInput({
             // 选择发送，保证本 turn 与 UI/SQLite 的 effort 相同。
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
+          submitTrace.handoff();
           result = await onSend(
             routedText,
             sendModel,
@@ -6700,7 +6703,10 @@ export function ChatInput({
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
             },
           );
+          // This marks callback settlement, including asynchronous Home handoff.
+          submitTrace.settled('ok');
         } catch (error) {
+          submitTrace.settled('error');
           restoreRemoteComposerAndRelease();
           log.warn('send rejected:', error instanceof Error ? error.message : String(error));
           return;
@@ -6712,7 +6718,11 @@ export function ChatInput({
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
+      } catch (error) {
+        submitTrace.failed();
+        throw error;
       } finally {
+        submitTrace.close();
         dispatchSendInFlightKeysRef.current.delete(sendInFlightKey);
         dispatchSendClearedKeysRef.current.delete(sendInFlightKey);
         if (lockCurrentComposer && storageKeyForDraftRef.current === sourceStorageKey) {

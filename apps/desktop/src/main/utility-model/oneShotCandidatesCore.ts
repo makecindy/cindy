@@ -184,6 +184,8 @@ export type AutoReviewAuxiliaryFallback = (
 
 /** The Desktop-only reads, resolved by each launcher. */
 export interface OneShotCandidatesPorts {
+  createUtilityRequestObservation?: typeof import('./requestObservation.js').createUtilityRequestObservation;
+  withUtilityObservationSelection?: typeof import('./requestObservation.js').withUtilityObservationSelection;
   /** Local subscription membership, including account-discovered models. */
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
@@ -216,6 +218,8 @@ export interface OneShotCandidatesPorts {
 /** One instance per launcher. */
 export function createOneShotCandidates(ports: OneShotCandidatesPorts) {
 const getCatalog = ports.getCatalog ?? getActiveCatalog;
+const withSelection: NonNullable<OneShotCandidatesPorts['withUtilityObservationSelection']> =
+  ports.withUtilityObservationSelection ?? ((_selection, _reasoning, task) => task());
 const { reportAuxiliaryChainOutcome } = ports;
 const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch, getGrokAccessToken, getGrokOAuthCredentialGeneration, readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, undiciFetch, claudeUpstreamEndpoint, reportCindyGatewayKeyRejected, readCustomProviderKey, ensureManagedOllamaReadyForSession, getUtilityModelChainProfiles, getEffectiveAuxiliaryModelChain } = ports;
 
@@ -538,10 +542,10 @@ async function requestUtilityText(
       });
       return { ok: false, reason: 'no_candidate', attempts: [] };
     }
-    return requestExplicitProviderText(prompt, {
+    return withSelection('explicit', opts?.reasoningEffort, () => requestExplicitProviderText(prompt, {
       ...opts,
       providerId: explicitProviderId,
-    });
+    }));
   }
 
   // A caller that supplied an agent/model is asking for that task route. If
@@ -563,7 +567,8 @@ async function requestUtilityText(
   const claims: (() => void)[] = [];
   try {
     let cancelled = false;
-    const result = await requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; });
+    const result = await withSelection('default', opts?.reasoningEffort,
+      () => requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; }));
     if (!cancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
       if (observe && !opts?.bypassAuxiliaryModelHealth && !opts?.signal?.aborted && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) {
         try {
@@ -603,11 +608,11 @@ async function requestExplicitUtilityText(
     });
     return { ok: false, reason: 'no_candidate', attempts: [] };
   }
-  return requestExplicitProviderText(prompt, {
+  return withSelection('explicit', opts.reasoningEffort, () => requestExplicitProviderText(prompt, {
     ...opts,
     providerId,
     ...(explicitModel === undefined ? {} : { model: explicitModel }),
-  });
+  }));
 }
 
 const DEDICATED_AUTO_REVIEW_MAX_TOKENS = 384;
@@ -1869,6 +1874,7 @@ async function requestLiteLlmText(input: {
   /** Synchronous owner entitlement fence immediately before the HTTP request. */
   routeStillAllowed?: () => boolean;
 }): Promise<string> {
+  const observation = ports.createUtilityRequestObservation?.();
   const controller = new AbortController();
   const timeoutMs = input.timeoutMs ?? 20_000;
   const abortFromParent = () => controller.abort();
@@ -1887,32 +1893,34 @@ async function requestLiteLlmText(input: {
       if (input.routeStillAllowed && !input.routeStillAllowed()) {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
-      return undiciFetch(joinProxyPath(input.baseUrl, '/v1/chat/completions'), {
+      const body = {
+        model: input.model,
+        ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+        ...(input.disableReasoning
+          ? { thinking: { type: 'disabled' } }
+          : input.reasoningEffort
+            ? { reasoning_effort: input.reasoningEffort }
+            : {}),
+        messages: [
+          ...(instructions
+            ? [{
+                role: 'system',
+                content: instructions,
+              }]
+            : []),
+          { role: 'user', content: input.prompt },
+        ],
+      };
+      const invoke = () => undiciFetch(joinProxyPath(input.baseUrl, '/v1/chat/completions'), {
         method: 'POST',
         signal: controller.signal,
         headers: {
           Authorization: `Bearer ${input.apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model: input.model,
-          ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
-          ...(input.disableReasoning
-            ? { thinking: { type: 'disabled' } }
-            : input.reasoningEffort
-              ? { reasoning_effort: input.reasoningEffort }
-              : {}),
-          messages: [
-            ...(instructions
-              ? [{
-                  role: 'system',
-                  content: instructions,
-                }]
-              : []),
-            { role: 'user', content: input.prompt },
-          ],
-        }),
+        body: JSON.stringify(body),
       });
+      return observation?.dispatch('chat-completions', input.disableReasoning ? 'off' : input.reasoningEffort ?? 'omit', body, invoke) ?? invoke();
     };
     const response = await send();
     if (!response.ok) {
@@ -1923,6 +1931,8 @@ async function requestLiteLlmText(input: {
     }
     const readBody = async (reply: typeof response) => {
       const parsed = await reply.json() as ChatCompletionBody;
+      observation?.body('buffered-body-complete');
+      observation?.usage(parsed);
       const failed = parsed && 'error' in parsed && parsed.error != null;
       const failure = failed ? checkProviderEnvelope(JSON.stringify({ error: parsed.error, message: parsed.message, code: parsed.code }),
         reply.status, [input.apiKey], [input.prompt, instructions]) : undefined;
@@ -1958,8 +1968,10 @@ async function requestLiteLlmText(input: {
       log.warn('utility text chat-completions empty content', chatCompletionEmptyFingerprint(parsed));
       throw new UtilityTextExecutionError({ reason: 'empty_response' });
     }
+    observation?.end();
     return text;
   } catch (error) {
+    observation?.end(error);
     if (error instanceof UtilityTextExecutionError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
       throw new UtilityTextExecutionError({ reason: 'timeout' });
@@ -2092,6 +2104,7 @@ async function requestProviderHttpText(input: {
    */
   onUnauthorized?: () => void;
 }): Promise<string> {
+  const observation = ports.createUtilityRequestObservation?.();
   const controller = new AbortController();
   const timeoutMs = input.timeoutMs ?? 90_000;
   const abortFromParent = () => controller.abort();
@@ -2120,7 +2133,8 @@ async function requestProviderHttpText(input: {
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
       observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]),
+        input.onText && observation ? text => { observation.body('stream-text'); input.onText!(text); } : input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2205,7 +2219,7 @@ async function requestProviderHttpText(input: {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
       const target = targetFor(step);
-      return undiciFetch(target.endpoint, {
+      const invoke = () => undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -2214,6 +2228,7 @@ async function requestProviderHttpText(input: {
         },
         body: JSON.stringify(body),
       });
+      return observation?.dispatch(step.wire, step.rung.kind === 'effort' ? step.rung.effort : step.rung.kind, body, invoke) ?? invoke();
     };
 
     // Remembered steps are scoped to this route's endpoints and plan, so an
@@ -2296,6 +2311,8 @@ async function requestProviderHttpText(input: {
     }
     let raw = await read(response, step);
     const parsed = responseStructure(step.wire, raw);
+    observation?.body('buffered-body-complete');
+    observation?.usage(parsed);
     let text = wireResponseText(step.wire, raw);
     // thinking:disabled 只是请求侧建议,BYOM 网关可以无视;max_tokens 是含思考的
     // 总预算,思考吃光就只剩空正文。放大预算重发一次,而不是直接丢掉这个候选。
@@ -2318,6 +2335,8 @@ async function requestProviderHttpText(input: {
       const budgeted = await send(step, buildBody(step, retryBudget));
       if (budgeted.ok) {
         raw = await read(budgeted, step);
+        observation?.body('buffered-body-complete');
+        observation?.usage(responseStructure(step.wire, raw));
         text = wireResponseText(step.wire, raw);
       } else {
         if (budgeted.status === 401) input.onUnauthorized?.();
@@ -2345,8 +2364,10 @@ async function requestProviderHttpText(input: {
       (input.credentialStillCurrent && !(await input.credentialStillCurrent()))
       || (input.routeStillCurrent && !input.routeStillCurrent())
     ) throw new UtilityTextExecutionError({ reason: 'request_failed' });
+    observation?.end();
     return text;
   } catch (error) {
+    observation?.end(error);
     const failure = error instanceof UtilityTextExecutionError
       ? error
       : new UtilityTextExecutionError({

@@ -25335,6 +25335,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "Enregistrer la chaîne de tâches",
+    "taskChainDescription": "Enregistrez les tâches pendant 30 minutes maximum, sans profilage CPU ni Chromium. Arrêtez à la fin du workflow.",
     "title": "Suivi des performances",
     "start": "Commencer l'enregistrement",
     "stop": "Arrêter l'enregistrement",

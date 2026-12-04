@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-collector.heartbeat",
+  "names": [
+    "collector.heartbeat"
+  ],
+  "capability": "D15",
+  "module": "desktop.integrity",
+  "description": "Desktop collector.heartbeat collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {
+    "cpuSystemUs": {
+      "type": "number",
+      "unit": "us",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "cpuUserUs": {
+      "type": "number",
+      "unit": "us",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "dropped": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "evictedBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "lastSyncMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "lastWriteMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "mainSilenceMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "parentDropped": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "parentInvalid": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "parentPending": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "rssBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "sdkDisabled": {
+      "type": "number",
+      "unit": "count",
+      "nullable": false,
+      "required": false,
+      "missing": "not-emitted-by-pre-SDK-recorder"
+    },
+    "sdkInvalid": {
+      "type": "number",
+      "unit": "count",
+      "nullable": false,
+      "required": false,
+      "missing": "not-emitted-by-pre-SDK-recorder"
+    },
+    "sdkUnknown": {
+      "type": "number",
+      "unit": "count",
+      "nullable": false,
+      "required": false,
+      "missing": "not-emitted-by-pre-SDK-recorder"
+    },
+    "writes": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "writtenBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "actualInterval": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "first-heartbeat-or-clock-error"
+    }
+  },
+  "attributes": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-recorder.ts",
+      "symbol": "own",
+      "mode": "native-boundary",
+      "rationale": "Finite own calls inside exported RECORDER_SOURCE script; executed in isolated UtilityProcess."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

@@ -8,6 +8,7 @@
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
+import { observeFileRead, observePromptSource } from '../../work-observation.js';
 
 import type {
   AgentCustomization,
@@ -147,7 +148,8 @@ function readFolderSkill(source: SourceDef, folder: string, mdPath: string): Age
   let frontmatter: Record<string, unknown> | undefined;
   let parseError: string | undefined;
   try {
-    const raw = fs.readFileSync(mdPath, 'utf-8');
+    const raw = observeFileRead('skill.discovery', mdPath, 'sync', () => fs.readFileSync(mdPath, 'utf-8'));
+    observePromptSource('skill', mdPath, raw);
     ({ description, frontmatter, parseError } = parseFrontmatter(raw));
   } catch (err) {
     parseError = err instanceof Error ? err.message : String(err);
@@ -190,7 +192,8 @@ function readFileCustomization(source: SourceDef, mdPath: string): AgentCustomiz
   let frontmatter: Record<string, unknown> | undefined;
   let parseError: string | undefined;
   try {
-    const raw = fs.readFileSync(mdPath, 'utf-8');
+    const raw = observeFileRead('customization.discovery', mdPath, 'sync', () => fs.readFileSync(mdPath, 'utf-8'));
+    observePromptSource(source.kind, mdPath, raw);
     ({ description, frontmatter, parseError } = parseFrontmatter(raw));
   } catch (err) {
     parseError = err instanceof Error ? err.message : String(err);

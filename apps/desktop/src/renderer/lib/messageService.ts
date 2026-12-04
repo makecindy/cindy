@@ -1,3 +1,4 @@
+import { continuousCollectionEnabled, bindDatabaseResultRows } from './continuousCollection';
 /**
  * chat-data-localization F5：messageService 切层为 IPC（HTTP → IPC）。
  *
@@ -27,6 +28,11 @@ export async function list(
   sessionId: string,
   opts?: { limit?: number; before?: string; beforeTs?: number },
 ): Promise<Message[]> {
+  const observed=window.electronAPI.localDb.messages.listObserved;
+  if(continuousCollectionEnabled('D05','desktop.database') && observed){
+    const receipt=await wrap(observed(sessionId,opts));
+    const rows=receipt.result as Message[];bindDatabaseResultRows(rows,receipt.operationId??undefined);return rows;
+  }
   return wrap(window.electronAPI.localDb.messages.list(sessionId, opts));
 }
 
@@ -53,6 +59,11 @@ export async function around(
   messageId: string,
   opts?: { radius?: number },
 ): Promise<Message[]> {
+  const observed=window.electronAPI.localDb.messages.aroundObserved;
+  if(continuousCollectionEnabled('D05','desktop.database') && observed){
+    const receipt=await wrap(observed(sessionId,messageId,opts));
+    const rows=receipt.result as Message[];bindDatabaseResultRows(rows,receipt.operationId??undefined);return rows;
+  }
   return wrap(window.electronAPI.localDb.messages.around(sessionId, messageId, opts));
 }
 
@@ -61,6 +72,11 @@ export async function aroundClientId(
   clientId: string,
   opts?: { radius?: number },
 ): Promise<Message[]> {
+  const observed=window.electronAPI.localDb.messages.aroundClientIdObserved;
+  if(continuousCollectionEnabled('D05','desktop.database') && observed){
+    const receipt=await wrap(observed(sessionId,clientId,opts));
+    const rows=receipt.result as Message[];bindDatabaseResultRows(rows,receipt.operationId??undefined);return rows;
+  }
   return wrap(window.electronAPI.localDb.messages.aroundClientId(sessionId, clientId, opts));
 }
 

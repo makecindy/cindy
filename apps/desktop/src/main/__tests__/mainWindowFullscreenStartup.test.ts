@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import {
   installWindowFullscreenStateBroadcast,
+  keepMainWindowHiddenForStartupBenchmark,
   readWindowFullscreenState,
   showMainWindowAndRestoreFullscreen,
 } from '../mainWindowFullscreenStartup';
@@ -78,6 +79,19 @@ describe('showMainWindowAndRestoreFullscreen', () => {
     scheduled[0]();
 
     expect(window.setFullScreen).not.toHaveBeenCalled();
+  });
+});
+
+describe('hidden startup benchmark gate', () => {
+  it('requires an explicit isolated dev process', () => {
+    expect(keepMainWindowHiddenForStartupBenchmark({
+      isPackaged: false, isolated: '1', requested: '1',
+    })).toBe(true);
+    for (const input of [
+      { isPackaged: true, isolated: '1', requested: '1' },
+      { isPackaged: false, isolated: undefined, requested: '1' },
+      { isPackaged: false, isolated: '1', requested: undefined },
+    ]) expect(keepMainWindowHiddenForStartupBenchmark(input)).toBe(false);
   });
 });
 

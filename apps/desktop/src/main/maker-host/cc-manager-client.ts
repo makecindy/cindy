@@ -25,6 +25,7 @@
  */
 
 import { Duplex } from 'node:stream';
+import { observeCcManagerRequest } from '../performance-trace/otel.js';
 
 import {
   RpcClient,
@@ -343,7 +344,7 @@ export async function openCcManagerSession(opts: {
     `"${REMOTE_NODE}" "${REMOTE_BUNDLE}" bridge --socket "${REMOTE_SOCK}"`,
   );
   const duplex = bridgeStreamToDuplex(handle);
-  const client = new RpcClient(duplex);
+  const client = new RpcClient(duplex, { observeRequest: observeCcManagerRequest });
 
   try {
     const hello = await client.hello({ timeoutMs: RPC_REQUEST_TIMEOUT_MS });

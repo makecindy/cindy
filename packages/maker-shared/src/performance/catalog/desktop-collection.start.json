@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-collection.start",
+  "names": [
+    "collection.start"
+  ],
+  "capability": "D15",
+  "module": "desktop.integrity",
+  "description": "Desktop collection.start collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "buffered": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "bufferedDropped": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "buildId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "host-controlled sanitized build identity; absent when unavailable"
+    },
+    "heartbeatIntervalMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "maxAgeMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "maxBytes": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "mode": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "continuous"
+      ]
+    },
+    "packageIncluded": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "resourceIntervalMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "slots": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-desktop.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    },
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-context.ts",
+      "symbol": "observeCollectionLazy",
+      "mode": "adapter",
+      "rationale": "Strict shared SDK validates the exact catalogue name before this common host envelope factory. Only explicit test/custom setCollectionSink opt-in can accept unregistered names."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ]
+}

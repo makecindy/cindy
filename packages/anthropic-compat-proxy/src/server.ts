@@ -573,6 +573,7 @@ function guardForwardLifecycleObserver(
   let started = false;
   let settled = false;
   return {
+    onAttempt: (bytes, declaredStream) => settled ? undefined : observer.onAttempt?.(bytes, declaredStream),
     onStart: () => {
       if (started || settled) return;
       started = true;
@@ -1108,6 +1109,45 @@ function forward(
   }
   const upstreamReq = reqFn(upstreamOptions);
   const upstreamStartedAt = Date.now();
+  let attempt: ReturnType<NonNullable<ForwardLifecycleObserver["onAttempt"]>> =
+    undefined;
+  notifyForwardLifecycle(() => {
+    attempt = forwardLifecycle?.onAttempt?.(body.length, requestDeclaredStream);
+  });
+  if (attempt) {
+    upstreamReq.once('finish', () => notifyForwardLifecycle(() => attempt?.onSent?.()));
+    let attemptEnded = false;
+    const endAttempt = (outcome: "end" | "error" | "cancelled") => {
+      if (attemptEnded) return;
+      attemptEnded = true;
+      notifyForwardLifecycle(() => attempt?.onEnd?.(outcome));
+    };
+    upstreamReq.once("error", () =>
+      endAttempt(clientRes.destroyed ? "cancelled" : "error"),
+    );
+    clientRes.once("close", () => {
+      if (!clientRes.writableEnded) endAttempt("cancelled");
+    });
+    upstreamReq.once("response", (response) => {
+      notifyForwardLifecycle(() =>
+        attempt?.onHeaders?.(
+          response.statusCode ?? 0,
+          /^text\/event-stream(?:;|$)/i.test(
+            String(response.headers["content-type"] ?? ""),
+          ),
+        ),
+      );
+      response.on("data", (chunk: Buffer) =>
+        notifyForwardLifecycle(() => attempt?.onBodyChunk?.(chunk.length)),
+      );
+      response.once("end", () => endAttempt("end"));
+      response.once("error", () => endAttempt("error"));
+      response.once("aborted", () => endAttempt("error"));
+      response.once("close", () => {
+        if (!response.complete) endAttempt("error");
+      });
+    });
+  }
   if (forwardLifecycle?.onStart) {
     notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
   }

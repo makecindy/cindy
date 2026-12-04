@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-main.event-loop",
+  "names": [
+    "main.event-loop"
+  ],
+  "capability": "D03",
+  "module": "desktop.main-loop",
+  "description": "Desktop main.event-loop collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "delay": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/process-monitor/continuous-collection.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

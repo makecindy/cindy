@@ -159,6 +159,10 @@ export function createHostHistoryReader(ports: HostHistoryReaderPorts) {
     // Electron through the desktop media ingest and ref journal, so it cannot load on the Host yet;
     // rows are returned as read (release table section 5, Host history reader ④, 甲类次要).
     restoreTaskImages: undefined,
+    // The Node Host does not start the desktop diagnostic recorder. Keep history
+    // reads available without importing its Electron-owned collection lifecycle.
+    startDiagnosticSpan: undefined,
+    noteDbSnapshot: undefined,
   }));
 }
 

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-menubar.publish",
+  "names": [
+    "menubar.publish"
+  ],
+  "capability": "D04",
+  "module": "desktop.menubar",
+  "description": "Desktop menubar.publish collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "darwin"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "publications": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "ready": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/menubar/MacMenubarNativeHost.ts",
+      "symbol": "observeCollectionLazy",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

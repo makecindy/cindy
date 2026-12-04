@@ -24963,6 +24963,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "タスクチェーンを記録",
+    "taskChainDescription": "CPU・Chromium のプロファイリングなしで最大 30 分間記録します。作業完了後に停止してください。",
     "title": "パフォーマンスの記録",
     "start": "記録を開始",
     "stop": "記録を停止",

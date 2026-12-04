@@ -8,6 +8,7 @@
 
 import { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { observeCollection, collectionFingerprint } from '../performance-trace/collection-context';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
@@ -58,12 +59,16 @@ export function registerAgentProcess(
     identity,
     codexChild,
   });
+  const instanceId = registrations.get(pid)!.instanceId;
+  observeCollection('agent.process.attach', 'D02', [], { pid, kind, role, ownerReference: sessionId ? collectionFingerprint(sessionId) : null,
+    configuredTtlMs: null, retentionReason: null, osStartTime: null }, { processInstanceId: instanceId, operationId: sessionId ?? undefined });
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
     // PID 可能已被复用并重新登记；旧 disposer 不能删掉新进程的职责。
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
+    observeCollection('agent.process.release', 'D02', [], { pid, kind, role, reason: 'registration-disposed-not-os-exit' }, { processInstanceId: instanceId, operationId: sessionId ?? undefined });
   };
 }
 

@@ -69,6 +69,7 @@ import { describeErrorChain } from '../utils/errorChain.js';
 
 /** The Desktop-only reads, resolved by each launcher. */
 export interface AnthropicResponsesBridgeHostPorts {
+  observeResponsesBridgeRequest?: typeof import('../performance-trace/upstream-request.js').observeResponsesBridgeRequest;
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   isXaiSubscriptionProviderId: typeof import('./subscription-account-auth.js').isXaiSubscriptionProviderId;
   app: { getPath(name: 'userData'): string };
@@ -467,7 +468,7 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
     account.assertCurrent();
     let proof: (() => boolean) | undefined;
     return createResponsesHandler({
-      providers: [codexProviderConfig(providerId, account, current => { proof = current; })], logger: log,
+      observeRequest: ports.observeResponsesBridgeRequest, providers: [codexProviderConfig(providerId, account, current => { proof = current; })], logger: log,
       fetchImpl: (...args) => {
         account.assertCurrent();
         if (proof && !proof()) throw new Error('OpenAI authorization changed before dispatch');
@@ -476,18 +477,18 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
     });
   }
   if (providerId !== 'xai' && isXaiSubscriptionProviderId(providerId)) {
-    return createResponsesHandler({ providers: [xaiProviderConfig(providerId)], logger: log, fetchImpl: outboundFetch });
+    return createResponsesHandler({ observeRequest: ports.observeResponsesBridgeRequest, providers: [xaiProviderConfig(providerId)], logger: log, fetchImpl: outboundFetch });
   }
   if (providerId !== 'openai' && providerId !== 'xai') {
     if (!isOpenAiSubscriptionProviderId(providerId)) return null;
-    return createResponsesHandler({ providers: [codexProviderConfig(providerId), xaiProviderConfig()], logger: log, fetchImpl: outboundFetch });
+    return createResponsesHandler({ observeRequest: ports.observeResponsesBridgeRequest, providers: [codexProviderConfig(providerId), xaiProviderConfig()], logger: log, fetchImpl: outboundFetch });
   }
   if (_initialized) return _handler;
   _initialized = true;
   try {
     // 两个 provider 都注册;未登录的那个只在其请求到来时 buildHeaders 抛错(该请求 502),互不影响。
     _handler = createResponsesHandler({
-      providers: [codexProviderConfig(), xaiProviderConfig()],
+      observeRequest: ports.observeResponsesBridgeRequest, providers: [codexProviderConfig(), xaiProviderConfig()],
       logger: log,
       // 订阅直连的上游(chatgpt.com / api.x.ai)由 handler 自己发出,不经 compat-proxy
       // 的转发层,拿不到那边的出站代理;必须显式注入(见 outbound-fetch.ts)。

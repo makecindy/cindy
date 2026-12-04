@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "capability": "D07",
+  "module": "engine.session",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "id": "engine-turn-product-summary",
+  "names": [
+    "turn.product-summary"
+  ],
+  "description": "product-turn-v1: actual Session.send entry and separately proven host enqueue to product terminal; unique executed tool IDs, not native receipt lifetime or model intentions. Unknown execution coverage stays null.",
+  "measurements": {
+    "duration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "enqueueToTerminalDuration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "startMonotonicMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "endMonotonicMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "enqueueMonotonicMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "toolCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    }
+  },
+  "attributes": {
+    "definitionVersion": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "product-turn-v1"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "claude-code",
+        "codex",
+        "pi"
+      ]
+    },
+    "ownerSessionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256
+    },
+    "sessionInstanceId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256
+    },
+    "turnGeneration": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "durationBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "session-send-entry-to-product-terminal"
+      ]
+    },
+    "queueDurationBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "host-queue-enqueue-to-product-terminal"
+      ]
+    },
+    "startBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "session-send-entry",
+        "host-queue-enqueue"
+      ]
+    },
+    "endBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "product-terminal",
+        "cancelled-before-dispatch",
+        "dispatch-failed",
+        "dispatch-unconfirmed",
+        "session-closed"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "done",
+        "error",
+        "cancelled",
+        "undispatched",
+        "unknown"
+      ]
+    },
+    "toolCountCoverage": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "complete",
+        "identity-unavailable",
+        "execution-unproven",
+        "bounded-overflow"
+      ]
+    },
+    "toolCountBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "actual-execution-unique-id"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/product-turn-observation.ts",
+      "symbol": "createProductTurnObservation",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/session.origin.test.ts"
+  ]
+}

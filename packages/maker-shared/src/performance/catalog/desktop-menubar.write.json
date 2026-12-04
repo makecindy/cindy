@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-menubar.write",
+  "names": [
+    "menubar.write"
+  ],
+  "capability": "D04",
+  "module": "desktop.menubar",
+  "description": "Desktop menubar.write collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "darwin"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "writes": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "type": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "Browser",
+        "GPU",
+        "Network Service",
+        "Utility",
+        "Zygote",
+        "Sandbox helper",
+        "Pepper Plugin",
+        "Pepper Plugin Broker",
+        "other",
+        "update",
+        "open"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/menubar/MacMenubarNativeHost.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

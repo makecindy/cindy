@@ -25335,6 +25335,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "Gravar cadeia de tarefas",
+    "taskChainDescription": "Grave tarefas durante até 30 minutos sem perfis de CPU ou Chromium. Pare quando o fluxo terminar.",
     "title": "Rastreio de desempenho",
     "start": "Iniciar gravação",
     "stop": "Parar gravação",

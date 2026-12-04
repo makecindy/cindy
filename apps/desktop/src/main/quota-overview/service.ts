@@ -97,6 +97,7 @@ import {
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
+import { metric, observeCollection, observeCollectionLazy } from '../performance-trace/collection-context';
 
 const log = createLogger('quota-overview');
 
@@ -183,6 +184,7 @@ interface TimedCache<T> {
 }
 
 export class QuotaOverviewService {
+  private collectionVersion = 0;
   private readonly creditSamples = new CreditSampleStore();
   private currentSettings: MenubarSettings = readMenubarSettings();
   private started = false;
@@ -365,6 +367,7 @@ export class QuotaOverviewService {
 
   /** Asks every subscription reader to refresh; their broadcasts trigger the rebuild. */
   refresh(force: boolean): void {
+    observeCollectionLazy('quota.refresh-request', 'D04', () => ({ measurements: [metric('requests', 1, 'count')], attributes: { force, started: this.started, interactive: this.interactive } }));
     if (!this.started) return;
     // Received shares refresh through their own reader; same-identity calls join its read.
     this.sharedReader?.refresh();
@@ -710,6 +713,8 @@ export class QuotaOverviewService {
       ownerId: getActiveAppSession().dataOwnerId,
     };
     this.lastBuild = build;
+    observeCollection('quota.publish', 'D04', [metric('version', ++this.collectionVersion, 'count'), metric('listeners', this.listeners.size, 'count')],
+      { stale, interactive: this.interactive, actualNetworkRequests: null });
     for (const listener of [...this.listeners]) {
       try {
         listener(build);

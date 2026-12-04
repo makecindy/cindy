@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   verdict: vi.fn(),
@@ -13,29 +13,34 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaRe
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn() }) }));
 vi.mock('../botPermissionDispatch.js', () => ({ prepareBotPermissionDispatch: h.preparePermission }));
 
-import type { Session } from '@cindy/maker-core';
+import { beginLocalTrace, currentLocalTrace } from '../../performance-trace/otel.js';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { installSessionTurnObserver } from '../sessionTurnObserver.js';
 
-type Observer = { beforeProviderStart: (turnGeneration: number) => Promise<void>; onDispatching?: () => void };
+type Observer = NonNullable<Parameters<Session['setTurnLifecycleObserver']>[0]>;
 
 function setup(
-  fields: { remoteHostId?: string | null; agentDeviceId?: string | null },
+  fields: { agentKind?: Session['agentKind']; remoteHostId?: string | null; agentDeviceId?: string | null },
   healStaleProviderRoute: (sessionId: string, model: string, providerId: string) => Promise<boolean> = async () => false,
 ) {
   let observer: Observer | null = null;
+  let eventListener: ((event: AgentEvent) => void) | undefined;
+  const getTurnGeneration = vi.fn(() => 1);
   const session = {
     id: 's1',
     instanceId: 'i1',
-    agentKind: 'pi',
+    agentKind: fields.agentKind ?? 'pi',
     model: 'some-model',
     workDir: '/work',
     remoteHostId: fields.remoteHostId ?? null,
     agentDeviceId: fields.agentDeviceId ?? null,
+    onEvent: (listener: (event: AgentEvent) => void) => { eventListener = listener; return () => { eventListener = undefined; }; },
     setTurnLifecycleObserver: (next: Observer | null) => { observer = next; },
     claimHostTurnContinuation: vi.fn(),
     getCurrentTurnOrigin: () => null,
+    getTurnGeneration,
   } as unknown as Session;
   const deps = {
     beforeLocalProviderStart: vi.fn(async () => undefined),
@@ -46,10 +51,117 @@ function setup(
     log: { debug: vi.fn() },
   };
   installSessionTurnObserver(deps, session);
-  return { deps, start: () => observer!.beforeProviderStart(1), dispatch: () => observer!.onDispatching?.() };
+  return { deps, session, getTurnGeneration, observer: () => observer!, publish: (event: AgentEvent) => eventListener?.(event), start: () => observer!.beforeProviderStart(1), dispatch: () => observer!.onDispatching?.() };
 }
 
 describe('installSessionTurnObserver provider precheck', () => {
+  // The production Desktop lifecycle attaches diagnostic receipts to its
+  // exact local turn. A superseded generation or remote execution has no link.
+  it('connects private provider diagnostics only to their active local turn', async () => {
+    h.verdict.mockResolvedValue({ kind: 'pass' });
+    const fixture = setup({ agentKind: 'pi' });
+    const observer = fixture.observer();
+    expect(observer.captureLocalProviderDiagnosticObserver?.(1)).toBeUndefined();
+    const recording = beginLocalTrace('task-chain');
+    await fixture.start();
+    fixture.dispatch();
+    const capture = observer.captureLocalProviderDiagnosticObserver?.(1);
+    expect(capture).toBeTypeOf('function');
+    const receipt = { retryObservation: { boundary: 'pi-auto-retry' as const, attempt: 1 } };
+    capture!(receipt);
+    fixture.getTurnGeneration.mockReturnValue(2);
+    capture!(receipt);
+    expect(setup({ remoteHostId: 'remote' }).observer().captureLocalProviderDiagnosticObserver?.(1)).toBeUndefined();
+    expect(setup({ agentDeviceId: 'other-device' }).observer().captureLocalProviderDiagnosticObserver?.(1)).toBeUndefined();
+    const rows = recording.finish().resourceSpans[0].scopeSpans[0].spans;
+    expect(rows.filter(row => row.name === 'gen_ai.retry.notice')).toHaveLength(1);
+  });
+
+  it.each(['codex', 'pi'] as const)('connects converted input to native confirmation through installed Main lifecycle (%s)', async engine => {
+    h.verdict.mockResolvedValue({ kind: 'pass' });
+    const recording = beginLocalTrace('task-chain');
+    const fixture = setup({ agentKind: engine });
+    await fixture.start(); fixture.dispatch();
+    const observer = fixture.observer();
+    const stage = engine === 'codex' ? 'codex_input_conversion' : 'pi_input_conversion';
+    observer.onPreparationStage?.(1, stage, 'start');
+    observer.onPreparationStage?.(1, stage, 'success');
+    const capture = observer.captureLocalInputAcceptanceObserver?.(1);
+    expect(capture).toBeDefined();
+    const receipt = engine === 'codex'
+      ? { engine: 'codex' as const, source: 'codex-turn-start-response' as const, nativeInputId: 'private-turn', outcome: 'accepted' as const }
+      : { engine: 'pi' as const, source: 'pi-prompt-rpc-response' as const, nativeInputId: 'private-rpc', outcome: 'accepted' as const };
+    capture!.onReceipt(receipt); capture!.onSettled();
+    // Settled captures cannot accept a later response for a different native input.
+    capture!.onReceipt({ ...receipt, nativeInputId: 'late-private-id' });
+    await observer.onTerminal({ turnGeneration: 1, event: { type: 'done', data: {} }, isCurrentGeneration: true });
+    const rows = recording.finish().resourceSpans[0].scopeSpans[0].spans;
+    const turn = rows.find(row => row.name === 'task.turn')!;
+    const conversion = rows.find(row => row.name === 'task.local_input_conversion')!;
+    const confirmations = rows.filter(row => row.name === `task.sdk_input_confirmation.${engine}`);
+    expect(confirmations).toHaveLength(1);
+    const confirmation = confirmations[0];
+    expect(confirmation.parentSpanId).toBe(turn.spanId);
+    expect(conversion.parentSpanId).toBe(turn.spanId);
+    expect(confirmation.status.code).toBe(1);
+    expect(confirmation.startTimeUnixNano).toBe(confirmation.endTimeUnixNano);
+    expect(BigInt(confirmation.startTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(conversion.endTimeUnixNano));
+    expect(JSON.stringify(rows)).not.toMatch(/private-turn|private-rpc|late-private-id/);
+  });
+
+  // D1 integration: the common Main lifecycle must carry only local callback
+  // truth into its own recorder, rather than a synthetic replacement event.
+  it.each([false, true])('connects local Claude callback truth to OTel (display suppressed=%s)', async displaySuppressed => {
+    h.verdict.mockResolvedValue({ kind: 'pass' });
+    const recording = beginLocalTrace('task-chain');
+    const fixture = setup({ agentKind: 'claude-code' });
+    await fixture.start(); fixture.dispatch();
+    const callback = fixture.observer().captureLocalToolResultObserver?.(1);
+    expect(callback).toBeTypeOf('function');
+    const events: AgentEvent['type'][] = displaySuppressed ? ['tool_use'] : ['tool_use', 'tool_result_full'];
+    for (const type of events) fixture.publish({
+      type, source: 'claude-code', data: { toolUseId: 'fixture-tool' },
+      sessionInstanceId: fixture.session.instanceId, sessionTurnGeneration: 1,
+    });
+    callback!({ toolUseId: 'fixture-tool', isError: true, ...(displaySuppressed && { displaySuppressed }) });
+    await fixture.observer().onTerminal({ turnGeneration: 1, event: { type: 'done', data: {} }, isCurrentGeneration: true });
+    const rows = recording.finish().resourceSpans[0].scopeSpans[0].spans;
+    const tool = rows.find(row => row.name === 'agent.tool.observed')!;
+    const outcome = rows.find(row => row.name === 'agent.tool.callback_outcome')!;
+    expect(tool.attributes.map(a => a.key)).not.toContain('task.unfinished');
+    expect(outcome.status.code).toBe(2);
+    expect(outcome.parentSpanId).toBe(tool.spanId);
+    expect(outcome.startTimeUnixNano).toBe(tool.endTimeUnixNano);
+    expect(outcome.endTimeUnixNano).toBe(tool.endTimeUnixNano);
+  });
+
+  afterEach(() => { currentLocalTrace()?.finish(); });
+  // T06 unit: exercise the common production lifecycle, not synthetic span calls.
+  // Previously preparation had only a total; a rejected preflight lost its phase.
+  it.each([false, true])('records exact preparation phases and preserves rejection=%s', async (fails) => {
+    h.verdict.mockResolvedValue({ kind: 'pass' });
+    const recording = beginLocalTrace('task-chain');
+    const { deps, start, dispatch } = setup({});
+    const failure = new Error('private preparation error');
+    if (fails) deps.beforeLocalProviderStart.mockRejectedValueOnce(failure);
+    if (fails) await expect(start()).rejects.toBe(failure);
+    else { await start(); dispatch(); }
+    const spans = recording.finish().resourceSpans[0].scopeSpans[0].spans;
+    const phases = spans.filter(s => s.name.startsWith('task.prepare.'));
+    expect(phases.map(s => s.name)).toEqual(fails
+      ? ['task.prepare.permission', 'task.prepare.local_preflight']
+      : ['task.prepare.permission', 'task.prepare.local_preflight', 'task.prepare.model_route',
+        'task.prepare.lease', 'task.prepare.channel']);
+    const turn = spans.find(s => s.name === 'task.turn')!;
+    for (const phase of phases) {
+      expect(phase.traceId).toBe(turn.traceId);
+      expect(phase.parentSpanId).toBe(turn.spanId);
+      expect(BigInt(phase.endTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(phase.startTimeUnixNano));
+    }
+    expect(phases.at(-1)?.status.code).toBe(fails ? 2 : 1);
+    expect(JSON.stringify(spans)).not.toContain('private preparation error');
+    expect(deps.beforeLocalProviderStart).toHaveBeenCalledTimes(1);
+  });
   beforeEach(() => {
     h.verdict.mockReset();
     h.provider.mockReset();

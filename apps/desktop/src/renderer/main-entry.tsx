@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { installContinuousCollection } from './lib/continuousCollection';
 
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
@@ -48,6 +49,16 @@ import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { installAppearancePresenter, presentTheme } from './appearance/AppearancePresenter';
 import './styles/globals.css';
 import './styles/sortable.css';
+
+// Reached only after the main entry's static module graph has evaluated.
+window.electronAPI?.reportStartupReadiness?.('main-entry-module-evaluated');
+let disposeContinuousCollection: (() => void) | undefined;
+const stopCollectionState = window.electronAPI?.performanceTrace?.onCollectionState?.(enabled => {
+  if (enabled && !disposeContinuousCollection)
+    disposeContinuousCollection = installContinuousCollection(events => window.electronAPI?.performanceTrace?.collection?.(events));
+  if (!enabled) { disposeContinuousCollection?.(); disposeContinuousCollection = undefined; }
+});
+window.addEventListener('pagehide', () => { stopCollectionState?.(); disposeContinuousCollection?.(); }, { once: true });
 
 const disposeEarlyKeyDownCapture = installEarlyKeyDownCapture();
 installScrollbarAutoHide();
@@ -239,12 +250,18 @@ void (async () => {
     initTapdb(auth);
   }
 
+  window.electronAPI?.reportStartupReadiness?.('main-entry-pre-app-ready');
+
   // 顶层 boundary:App 内 RouterProvider 之上的 provider 链渲染崩溃时兜底
   // (路由子树的崩溃仍由 router.tsx 的 errorElement 就近接住)。
   const { App } = await appModulePromise;
+  // Report readiness after prerequisites join; module fetching can overlap
+  // settings bootstrap, so this is not an isolated module-load duration.
+  window.electronAPI?.reportStartupReadiness?.('app-module-loaded');
   root.render(
     <TopLevelErrorBoundary>
       <App />
     </TopLevelErrorBoundary>,
   );
+  window.electronAPI?.reportStartupReadiness?.('app-render-submitted');
 })();

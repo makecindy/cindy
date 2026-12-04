@@ -25,6 +25,7 @@ export type {
   BridgeSessionPrefs,
   ResponsesBridgeHandler,
   ResponsesHandlerOptions,
+  ResponsesRequestObservation,
 } from './handler.js';
 export type { AnthropicSseEvent } from './translate-sse.js';
 export type { AnthropicUsage } from './usage.js';

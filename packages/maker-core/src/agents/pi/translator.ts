@@ -1,5 +1,6 @@
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
+import { markProductToolExecution } from '../../product-turn-observation.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
 /**
@@ -43,6 +44,8 @@ import {
 } from '@cindy/maker-shared/internal-citation';
 import type { AgentEvent, AgentTaskUpdateEventData, UsageSnapshot } from '../../types/index.js';
 import type { AsyncQueue } from '../shared/async-queue.js';
+import { observeProviderDiagnostic, observeResponseBoundary, type LocalProviderDiagnosticObserver } from '../shared/response-observation.js';
+import { observePiEvent, observePiToolResult } from './event-observation.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { CalibratedTokenSpeedMeter, estimateWordTokens } from '../shared/calibrated-token-speed.js';
 import { RequestUsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
@@ -102,6 +105,7 @@ interface PiAssistantMessage {
   /** Pi v0.83 generation-start wall-clock timestamp (milliseconds). */
   timestamp?: number;
   model?: string;
+  responseModel?: string;
   stopReason?: string;
   errorMessage?: string;
 }
@@ -190,6 +194,8 @@ export interface PiTranslateContext {
   turnSettled: boolean;
   /** Stable through native retries; receipts survive until the next Host turn. */
   usageSettlementId: string;
+  pendingProviderDiagnosticObserver?: LocalProviderDiagnosticObserver;
+  providerDiagnosticObserver?: LocalProviderDiagnosticObserver;
   usageReceipts: PiUsageReceipt[];
   usageReceiptCursor: number;
   /** 最后一次 API call 的 context 占用(input + cacheRead + cacheWrite)。 */
@@ -270,6 +276,7 @@ export interface PiTranslateContext {
   rewriteToolResultText?: (text: string) => string;
   /** toolCallId → toolName for the in-flight Pi tool, so end events can gate rewrites. */
   toolNamesByCallId: Map<string, string>;
+  compactStartedAtMs: number | null;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
   /** Ownership and model observed when Pi starts the compaction request. */
@@ -377,6 +384,7 @@ export function createPiTranslateContext(
     pendingAssistantError: null,
     terminalAssistantErrorEmitted: false,
     activeCompaction: null,
+    compactStartedAtMs: null,
   };
 }
 
@@ -384,9 +392,10 @@ export type PiHostAbortRequestToken = symbol;
 export type PiHostTurnStartToken = symbol;
 
 /** 在 prompt RPC 发出前登记其尚未到达的 agent_start。 */
-export function markPiHostTurnStartPending(ctx: PiTranslateContext): PiHostTurnStartToken {
+export function markPiHostTurnStartPending(ctx: PiTranslateContext, observer?: LocalProviderDiagnosticObserver): PiHostTurnStartToken {
   const token = Symbol('pi-host-turn-start');
   ctx.pendingHostTurnStartToken = token;
+  ctx.pendingProviderDiagnosticObserver = observer;
   return token;
 }
 
@@ -397,6 +406,7 @@ export function rollbackPiHostTurnStart(
 ): void {
   if (ctx.pendingHostTurnStartToken !== token) return;
   ctx.pendingHostTurnStartToken = null;
+  ctx.pendingProviderDiagnosticObserver = undefined;
   // A stop requested before agent_start targets the pending generation. If the
   // matching prompt is later rejected, that generation never exists, so its
   // accepted stop must not be inherited by the next real turn.
@@ -462,6 +472,7 @@ function stopPiGenerationHeartbeat(ctx: PiTranslateContext): void {
 /** Release a completed native run before publishing its product terminal. */
 function settlePiRun(ctx: PiTranslateContext): void {
   ctx.turnSettled = true;
+  ctx.providerDiagnosticObserver = undefined;
   ctx.isStreaming = false;
   ctx.pendingPriceVariants = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
@@ -473,6 +484,8 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
   ctx.isStreaming = false;
   ctx.pendingHostTurnStartToken = null;
+  ctx.pendingProviderDiagnosticObserver = undefined;
+  ctx.providerDiagnosticObserver = undefined;
   clearPiHostAbortRequests(ctx);
   ctx.pendingAssistantError = null;
   ctx.terminalAssistantErrorEmitted = false;
@@ -969,6 +982,8 @@ function translatePiEventInternal(
   queue: AsyncQueue<AgentEvent>,
   ctx: PiTranslateContext,
 ): void {
+  observePiEvent(ctx, event, ctx.usageSettlementId);
+  const diagnosticObserver = ctx.providerDiagnosticObserver;
   switch (event.type) {
     case 'agent_start': {
       ctx.replyPhase = null;
@@ -983,7 +998,9 @@ function translatePiEventInternal(
       ctx.turnGeneration += 1;
       ctx.cacheRecoveryHasOutput = false;
       ctx.cacheRecoveryHandled = false;
+      ctx.providerDiagnosticObserver = ctx.pendingHostTurnStartToken === null ? undefined : ctx.pendingProviderDiagnosticObserver;
       ctx.pendingHostTurnStartToken = null;
+      ctx.pendingProviderDiagnosticObserver = undefined;
       if (ctx.hostAbortRequestGeneration !== ctx.turnGeneration) {
         clearPiHostAbortRequests(ctx);
       }
@@ -1040,6 +1057,8 @@ function translatePiEventInternal(
       // model requests that queue a price tier and open generation timing.
       const role = (event.message as { role?: string } | undefined)?.role;
       if (role && role !== 'assistant') return;
+      if (diagnosticObserver) observeResponseBoundary(diagnosticObserver, 'main', 'start', 'pi-assistant-message',
+        responseObservation => observeProviderDiagnostic(diagnosticObserver, { responseObservation }));
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
       const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
@@ -1062,6 +1081,9 @@ function translatePiEventInternal(
     case 'message_update': {
       const delta = event.assistantMessageEvent as Record<string, unknown> | undefined;
       if (!delta || typeof delta.type !== 'string') return;
+      if (diagnosticObserver && ['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type))
+        observeResponseBoundary(diagnosticObserver, 'main', 'content', 'pi-assistant-message',
+          responseObservation => observeProviderDiagnostic(diagnosticObserver, { responseObservation }));
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
       handleAssistantDelta(delta, queue, ctx);
@@ -1071,6 +1093,10 @@ function translatePiEventInternal(
     case 'message_end': {
       const message = event.message as PiAssistantMessage | undefined;
       if (!message || message.role !== 'assistant') return;
+      if (diagnosticObserver) observeResponseBoundary(diagnosticObserver, 'main', 'end', 'pi-assistant-message',
+        responseObservation => observeProviderDiagnostic(diagnosticObserver, { responseObservation }),
+        typeof message.responseModel === 'string' ? message.responseModel : undefined,
+        message.stopReason === 'error' || message.stopReason === 'aborted');
       if (message.cindyCacheRecoveryHandled === true) ctx.cacheRecoveryHandled = true;
       const pendingPriceVariant = ctx.pendingPriceVariants.shift();
       const reportedPriceVariant = priceVariantFromServiceTier(message.usage?.service_tier);
@@ -1199,7 +1225,7 @@ function translatePiEventInternal(
           && toolArgs.server === 'cindy_orca' && toolArgs.tool === 'send_to_worker') {
         ctx.pendingWorkerDispatches.add(toolUseId);
       }
-      queue.push({
+      queue.push(markProductToolExecution({
         type: 'tool_use',
         data: {
           toolUseId,
@@ -1213,7 +1239,7 @@ function translatePiEventInternal(
           }),
         },
         source: 'pi',
-      });
+      }, 'executed'));
       if (toolName === PI_SUBAGENT_RUNTIME_TOOL_NAME && toolUseId && (toolArgs.action === undefined || toolArgs.action === 'run')) {
         const rawTitle = toolArgs.title;
         const taskFallback = typeof toolArgs.task === 'string' && toolArgs.task.trim()
@@ -1308,6 +1334,7 @@ function translatePiEventInternal(
       const fullText = isContextModeDoctorToolName(toolName) && ctx.rewriteToolResultText
         ? ctx.rewriteToolResultText(rawText)
         : rawText;
+      observePiToolResult(ctx, toolUseId, fullText, isError);
       queue.push({
         type: 'tool_result_full',
         data: { toolUseId, fullText, isError, ...nativeToolMediaFields((event.result as { content?: unknown } | null)?.content) },
@@ -1487,6 +1514,10 @@ function translatePiEventInternal(
       // 网络类改走 `Reconnecting... N/M`，未分类 5xx / LiteLLM in-stream 仍静默。
       const progress = parsePiAutoRetryProgress(event);
       if (!progress) return;
+      if (diagnosticObserver) observeProviderDiagnostic(diagnosticObserver, {
+        retryObservation: { boundary: 'pi-auto-retry', attempt: progress.attempt,
+          ...(typeof event.delayMs === 'number' ? { plannedDelayMs: event.delayMs } : {}) },
+      });
       const sdkError = typeof event.errorMessage === 'string'
         ? redactSensitiveText(event.errorMessage)
         : undefined;
@@ -1612,6 +1643,7 @@ function translatePiEventInternal(
     case 'compaction_start': {
       ctx.replyPhase = event.reason === 'threshold' && ctx.replyPhase === 'agent-ended'
         ? 'threshold-compaction' : null;
+      ctx.compactStartedAtMs = performance.now();
       // Idle manual compaction is background work, while native threshold and
       // overflow compaction remain inside Pi's active agent run.
       // Latch the scope at start because a new turn may begin before end arrives.
@@ -1622,6 +1654,9 @@ function translatePiEventInternal(
     }
 
     case 'compaction_end': {
+      const startedAt = ctx.compactStartedAtMs;
+      ctx.compactStartedAtMs = null;
+      const durationMs = startedAt === null ? undefined : performance.now() - startedAt;
       const compact = ctx.activeCompaction;
       ctx.activeCompaction = null;
       const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
@@ -1728,6 +1763,7 @@ function translatePiEventInternal(
           trigger: event.reason === 'manual' ? 'manual' : 'auto',
           preTokens: result?.tokensBefore,
           ...(hasCurrentSnapshot ? { postTokens } : {}),
+          ...(durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
         },
         source: 'pi',
         ...compactScope,

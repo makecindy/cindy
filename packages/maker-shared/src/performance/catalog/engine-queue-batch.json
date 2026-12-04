@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-queue-batch",
+  "names": [
+    "queue.batch"
+  ],
+  "capability": "D07",
+  "module": "engine.queue",
+  "description": "queue.batch: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "batchSize": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "consumedSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "phase": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "dequeue",
+        "end",
+        "enqueue"
+      ]
+    },
+    "producedSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "queueId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "removedSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    }
+  },
+  "measurements": {
+    "ageSamples": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "ageUnavailable": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "depth": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "dequeue": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "enqueue": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "maxDepth": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "maxSampledAge": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/shared/async-queue.ts",
+      "symbol": "observe",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

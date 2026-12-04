@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-collector.queue",
+  "names": [
+    "collector.queue"
+  ],
+  "capability": "D15",
+  "module": "desktop.integrity",
+  "description": "Desktop collector.queue collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {
+    "dropped": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "invalid": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "pending": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "failed": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "buffered": {
+      "type": "number",
+      "nullable": false,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "bufferedDropped": {
+      "type": "number",
+      "nullable": false,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-desktop.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts",
+    "apps/desktop/src/main/performance-trace/__tests__/collectionSdk.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

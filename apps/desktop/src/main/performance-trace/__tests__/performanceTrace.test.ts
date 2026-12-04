@@ -1,10 +1,12 @@
+import { beginLocalTrace, currentLocalTrace, startDiagnosticSpan, traceDiagnosticOperation } from '../otel';
+import { prepareTaskTrace, dispatchTaskTrace, observeTaskPreparationStage, finishTaskTrace } from '../task-chain';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { PerformanceTraceController, type TraceControllerDeps } from '../controller';
 import { projectCpuProfile, projectTraceEvent, type TraceReport } from '../report';
 import { measureTraceOperation, setTraceOperationObserver } from '../measure';
-import { createTraceCommandHandler, createTraceStatePublisher } from '../ipc';
+import { createTraceCommandHandler, createTraceStatePublisher, createTraceDeliveryProbe } from '../ipc';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { PERFORMANCE_TRACE_STATE_CHANNEL } from '../../../shared/performanceTrace';
 import { submitPerformanceReport } from '../upload';
@@ -21,6 +23,64 @@ import { cleanupTraceReports, startTraceRetention, TRACE_RETENTION_MS } from '..
 const redactionWorker = vi.hoisted(() => ({
   script: '', exitScript: '', hangScript: '', mode: 'normal', active: 0,
 }));
+// C1/C4 unit: the three local adapters share a turn-owned conversion span.
+// Previous coverage only accepted Claude's stage, silently dropping Codex/Pi timing.
+it.each([
+  ['claude-code','claude_input_conversion','success'],
+  ['codex','codex_input_conversion','success'],
+  ['pi','pi_input_conversion','failure'],
+] as const)('records local %s input conversion on the dispatched turn only', (agentKind,stage,outcome) => {
+  const recording = beginLocalTrace('task-chain');
+  const session = { id: 'local-conversion', instanceId: 'local-conversion-1', agentKind,
+    model: 'test-model', remoteHostId: null, agentDeviceId: null };
+  prepareTaskTrace(session, 1);
+  dispatchTaskTrace(session);
+  const unrelatedStage = agentKind === 'pi' ? 'codex_input_conversion' : 'pi_input_conversion';
+  expect(observeTaskPreparationStage(session, 1, unrelatedStage, 'start')).toBe(false);
+  expect(observeTaskPreparationStage(session, 1, stage, 'start')).toBe(true);
+  expect(observeTaskPreparationStage(session, 2, stage, 'start')).toBe(false);
+  expect(observeTaskPreparationStage(session, 1, stage, outcome)).toBe(true);
+  finishTaskTrace(session, 1, { type: 'done', data: {}, source: agentKind });
+  const report = recording.finish();
+  const spans = report.resourceSpans.flatMap(resource => resource.scopeSpans.flatMap(scope => scope.spans));
+  const root = spans.find(span => span.name === 'task.turn');
+  const conversion = spans.filter(span => span.name === 'task.local_input_conversion');
+  expect(conversion).toHaveLength(1);
+  expect(conversion[0].parentSpanId).toBe(root?.spanId);
+  expect(conversion[0].status?.code).toBe(outcome === 'success' ? 1 : 2);
+  const sdk = spans.find(span => span.name === `agent.sdk_turn.${agentKind}`);
+  expect(sdk?.parentSpanId).toBe(root?.spanId);
+  expect(report.incompleteSpans).toBe(0);
+});
+it('accepts fixed lightweight UI operations and sanitized stream batches in task-chain mode', async () => {
+  const f = fixture(); await f.controller.start('task-chain');
+  f.controller.events(['composer.submit.prepare', 'composer.submit.handoff', 'maker:send.roundtrip', 'maker:input:enqueue.roundtrip',
+    'companion.entry.read', 'private-id'].map(label => ({ at: 1000, kind: 'operation', label, durationMs: 2, outcome: 'ok' })));
+  f.controller.events([{ at: 1000, kind: 'input', label: 'click', durationMs: 2 },
+    { at: 999, kind: 'operation', label: 'composer.submit.prepare', durationMs: 2 }]);
+  f.controller.events([{ at: 1100, kind: 'reply-stream', label: 'reply.stream.dom_commit',
+    durationMs: 64, latestAgeMs: 8, deltaCount: 3, storeBatchCount: 1,
+    text: 'private', sessionId: 'private' },
+  { at: 1200, kind: 'reply-stream', label: 'reply.stream.skipped_hidden',
+    durationMs: 0, latestAgeMs: 0, deltaCount: 2, storeBatchCount: 1 }]);
+  await f.controller.stop();
+  expect(f.reports[0].events.map(e => e.label)).toEqual([
+    'composer.submit.prepare', 'composer.submit.handoff', 'maker:send.roundtrip', 'maker:input:enqueue.roundtrip',
+    'reply.stream.dom_commit',
+    'reply.stream.skipped_hidden',
+  ]);
+  expect(JSON.stringify(f.reports[0].events)).not.toMatch(/private|sessionId|text/);
+  // Event retention alone must not pass while the OTLP exporter silently drops these stages.
+  const exported = f.reports[0].otel!.resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans));
+  expect(exported.map(s => s.name)).toEqual(f.reports[0].events.filter(e =>
+    e.label !== 'reply.stream.skipped_hidden').map(e => e.label));
+  expect(exported.every(s => !s.parentSpanId)).toBe(true);
+  expect(exported.at(-1)?.attributes).toEqual(expect.arrayContaining([
+    { key: 'reply.stream.delta_count', value: { doubleValue: 3 } },
+    { key: 'reply.stream.store_batch_count', value: { doubleValue: 1 } },
+    { key: 'reply.stream.latest_age_ms', value: { doubleValue: 8 } },
+  ]));
+});
 vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>();
   return { ...actual, Worker: class extends actual.Worker {
@@ -35,6 +95,64 @@ vi.mock('node:worker_threads', async (importOriginal) => {
   } };
 });
 let workerDirectory: string;
+// T07 unit: bounded receipt probes must disclose omitted observations instead
+// of presenting an apparently complete export when the preload stops answering.
+it('reports receipt capacity and unavailable source gaps without sending extra probes', async () => {
+  const f = fixture(); await f.controller.start('task-chain');
+  const recording = currentLocalTrace()!;
+  const parent = recording.start('task.turn', undefined, true)!;
+  let source: number | undefined = 7;
+  const tokens: string[] = [];
+  const probe = createTraceDeliveryProbe({ sourceId: () => source, send: token => { tokens.push(token); } });
+  for (let i = 0; i < 257; i++) probe.request(recording, parent);
+  expect(tokens).toHaveLength(256);
+  source = undefined; probe.request(recording, parent);
+  for (const token of tokens) probe.acknowledge(7, token);
+  parent.end(true);
+  await f.controller.stop();
+  const report = f.reports[0].otel!;
+  expect(f.reports[0].coverage?.otel).toMatchObject({ status: 'partial', reason: 'observation-skipped' });
+  expect(report.skippedObservations).toEqual({ delivery_capacity: 1, delivery_source_unavailable: 1 });
+  expect(report.incompleteSpans).toBe(0);
+  expect(report.droppedSpans).toBe(0);
+});
+// T07 unit: receipt must come from the recording source and exact outstanding
+// token; otherwise another window or an old recording could manufacture completion.
+it('accepts a preload receipt once and rejects another source or previous recording', () => {
+  let token = '';
+  const probe = createTraceDeliveryProbe({ sourceId: () => 7, send: value => { token = value; } });
+  const first = beginLocalTrace('task-chain');
+  const parent = first.start('task.turn', undefined, true)!;
+  probe.request(first, parent);
+  const old = token;
+  probe.acknowledge(8, old);
+  parent.end(true);
+  const incomplete = first.finish();
+  expect(incomplete.incompleteSpans).toBe(1);
+  const next = beginLocalTrace('task-chain');
+  const nextParent = next.start('task.turn', undefined, true)!;
+  probe.request(next, nextParent);
+  probe.acknowledge(7, old);
+  probe.acknowledge(7, token); probe.acknowledge(7, token);
+  nextParent.end(true);
+  const report = next.finish();
+  expect(report.incompleteSpans).toBe(0);
+  const receipt = report.resourceSpans[0].scopeSpans[0].spans.filter(s => s.name === 'agent.delivery.preload_roundtrip');
+  expect(receipt).toHaveLength(1);
+  expect(receipt[0].parentSpanId).toBe(nextParent.context().spanId);
+  expect(receipt[0].status.code).toBe(1);
+  expect(JSON.stringify(report)).not.toContain(token);
+});
+it('records delivery send failure without throwing into the business pipeline', () => {
+  const recording = beginLocalTrace('task-chain');
+  const parent = recording.start('task.turn', undefined, true)!;
+  const probe = createTraceDeliveryProbe({ sourceId: () => 7, send: () => { throw new Error('private'); } });
+  expect(() => probe.request(recording, parent)).not.toThrow();
+  parent.end(true);
+  const report = recording.finish();
+  expect(report.incompleteSpans).toBe(0);
+  expect(report.resourceSpans[0].scopeSpans[0].spans.find(s => s.name === 'agent.delivery.preload_roundtrip')?.status.code).toBe(2);
+});
 beforeAll(async () => {
   workerDirectory = await mkdtemp(path.join(os.tmpdir(), 'cindy-trace-worker-'));
   redactionWorker.script = path.join(workerDirectory, 'traceRedactionWorker.cjs');
@@ -105,6 +223,69 @@ afterEach(() => {
 });
 
 describe('performance recording', () => {
+  // Explicit epoch starts must use the same clock on end, even within one Date.now tick.
+  it('preserves sub-millisecond OTel durations', () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100.125);
+    const recording = beginLocalTrace();
+    try {
+      const span = startDiagnosticSpan('db.rpc.query')!;
+      clock.mockReturnValue(100.625);
+      span.end(true);
+      const exported = recording.finish().resourceSpans[0].scopeSpans[0].spans[0];
+      expect(Number(BigInt(exported.endTimeUnixNano) - BigInt(exported.startTimeUnixNano)) / 1e6).toBeCloseTo(0.5, 3);
+    } finally { recording.finish(); clock.mockRestore(); }
+  });
+  // OTel regression (unit): existing event tests cannot detect broken async parentage,
+  // leaked error payloads, recording crossover, or an unbounded span buffer.
+  it('exports nested async OTel spans through the real recording lifecycle without error text', async () => {
+    const f = fixture();
+    await f.controller.start();
+    await measureTraceOperation('local-db:bots:get', async () => {
+      await Promise.resolve();
+      const child = startDiagnosticSpan('db.rpc.query')!;
+      child.end(true, { 'db.queue_ms': 7, 'secret': 123 });
+    });
+    f.controller.events([{ at: 1000, kind: 'operation', label: 'companion.entry.read', durationMs: 3, outcome: 'ok', secret: 'private' }]);
+    const error = new Error('private message and path');
+    await expect(measureTraceOperation('local-db:messages:view', async () => { throw error; }))
+      .rejects.toBe(error);
+    await f.controller.stop();
+    const data = f.reports[0].otel!;
+    const spans = data.resourceSpans[0].scopeSpans[0].spans;
+    const root = spans.find(s => s.name === 'local-db:bots:get')!;
+    const child = spans.find(s => s.name === 'db.rpc.query')!;
+    expect(spans.find(s => s.name === 'companion.entry.read')).toMatchObject({
+      startTimeUnixNano: '1000000000', endTimeUnixNano: '1003000000',
+    });
+    expect(child.traceId).toBe(root.traceId);
+    expect(child.parentSpanId).toBe(root.spanId);
+    expect(child.attributes).toEqual([{ key: 'db.queue_ms', value: { doubleValue: 7 } }]);
+    expect(spans.find(s => s.name === 'local-db:messages:view')?.status.code).toBe(2);
+    expect(JSON.stringify(data)).not.toMatch(/private message|secret/);
+    expect(startDiagnosticSpan('db.rpc.query')).toBeUndefined();
+  });
+
+  it('bounds spans and prevents old async work from joining a new recording', async () => {
+    const first = beginLocalTrace();
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const work = traceDiagnosticOperation('local-db:bots:get', async () => {
+      await barrier;
+      expect(startDiagnosticSpan('db.rpc.query')).toBeUndefined();
+    });
+    const old = first.finish();
+    expect(old.resourceSpans[0].scopeSpans[0].spans[0].attributes)
+      .toContainEqual({ key: 'cindy.recording_truncated', value: { boolValue: true } });
+    const second = beginLocalTrace();
+    try {
+      release(); await work;
+      for (let i = 0; i < 3002; i++) startDiagnosticSpan('db.rpc.query')?.end(true);
+      const data = second.finish();
+      expect(data.resourceSpans[0].scopeSpans[0].spans).toHaveLength(3000);
+      expect(data.droppedSpans).toBe(2);
+    } finally { second.finish(); }
+  });
+
   it('terminates a stalled preparation worker at the deadline', async () => {
     redactionWorker.mode = 'hang';
     vi.useFakeTimers();
@@ -358,7 +539,32 @@ describe('performance recording', () => {
     f.advance(50_000);
     await vi.advanceTimersByTimeAsync(50_000);
     expect(f.controller.snapshot()).toMatchObject({ phase: 'ready', durationMs: 60_000 });
+    expect(f.reports[0].coverage?.otel).toMatchObject({ offsetMs: 10_000, durationMs: 50_000 });
     expect(f.deps.upload).not.toHaveBeenCalled();
+  });
+  it('keeps lightweight task recording past 60 seconds, excludes DB noise, and stops at 30 minutes', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.controller.start('task-chain');
+    expect(f.deps.begin).toHaveBeenCalledWith('ABCD-EFGH', 1000, expect.any(Function), 'task-chain');
+    expect(startDiagnosticSpan('db.rpc.query')).toBeUndefined();
+    const turn = startDiagnosticSpan('task.turn')!;
+    f.advance(120_000);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.controller.snapshot().phase).toBe('recording');
+    turn.end(true);
+    f.advance(28 * 60_000);
+    await vi.advanceTimersByTimeAsync(28 * 60_000);
+    expect(f.controller.snapshot()).toMatchObject({ phase: 'ready', mode: 'task-chain', durationMs: 1_800_000 });
+    expect(f.reports[0].coverage).toMatchObject({ otel: { status: 'complete' }, chromium: { status: 'disabled' },
+      'main-cpu': { status: 'disabled' }, 'renderer-cpu': { status: 'disabled' }, resources: { status: 'disabled' } });
+    expect(f.reports[0].otel?.incompleteSpans).toBe(0);
+    expect(f.deps.upload).not.toHaveBeenCalled();
+  });
+  it('discards lightweight recordings on owner invalidation', async () => {
+    const f = fixture(); await f.controller.start('task-chain');
+    startDiagnosticSpan('task.turn'); f.owner('bob'); await f.controller.invalidate();
+    expect(f.controller.snapshot().phase).toBe('idle'); expect(f.deps.save).not.toHaveBeenCalled();
   });
   it('waits for an already-saving capture when the application closes', async () => {
     const f = fixture();
@@ -539,6 +745,26 @@ describe('report boundary', () => {
     await handler(main, 'upload', '');
     expect(f.deps.upload).toHaveBeenCalledOnce();
   });
+  it('stops the owned specialist recording only after the background roster span really ends', async () => {
+    const f = fixture();
+    const source = {} as IpcMainInvokeEvent, other = {} as IpcMainInvokeEvent;
+    const handle = createTraceCommandHandler({
+      controller: f.controller, authorize: () => {}, isSource: event => event === source,
+      isSourceDestroyed: () => false, isMainWindow: event => event === source,
+      selectSource: () => {}, showFolder: async () => {},
+    });
+    const { reportId } = await handle(source, 'start', undefined);
+    const read = startDiagnosticSpan('local-db:bots:list')!;
+    await expect(handle(other, 'stop-if-idle', reportId)).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(handle(source, 'stop-if-idle', 'stale-id')).rejects.toThrow('PRECONDITION_FAILED');
+    expect((await handle(source, 'stop-if-idle', reportId)).phase).toBe('recording');
+    expect(f.reports).toHaveLength(0);
+    read.end(true);
+    expect((await handle(source, 'stop-if-idle', reportId)).phase).toBe('ready');
+    expect(f.reports[0].otel?.incompleteSpans).toBe(0);
+    expect(f.reports[0].partial).toBe(false);
+  });
+
   it('checks sender authorization and recording window before starting or reading files', async () => {
     const f = fixture();
     let source = false;
@@ -689,6 +915,18 @@ describe('report boundary', () => {
       { kind: '__proto__' },
     ])
       expect(projectTraceEvent({ ...input, ...extra }, 1000, 2000)).toBeNull();
+    const stream = { at: 1200, kind: 'reply-stream', label: 'reply.stream.dom_commit',
+      durationMs: 80, latestAgeMs: 10, deltaCount: 4, storeBatchCount: 2,
+      sessionId: 'private', text: 'private' };
+    expect(projectTraceEvent(stream, 1000, 2000)).toEqual({ at: 1200,
+      kind: 'reply-stream', label: 'reply.stream.dom_commit', durationMs: 80,
+      latestAgeMs: 10, deltaCount: 4, storeBatchCount: 2 });
+    for (const invalid of [{ deltaCount: 0 }, { storeBatchCount: 5 },
+      { latestAgeMs: 81 }, { latestAgeMs: NaN }, { label: 'private' }])
+      expect(projectTraceEvent({ ...stream, ...invalid }, 1000, 2000)).toBeNull();
+    expect(projectTraceEvent({ ...stream, at: 1300, label: 'reply.stream.skipped_offscreen',
+      durationMs: 0, latestAgeMs: 0 }, 1000, 2000)).toMatchObject({
+        label: 'reply.stream.skipped_offscreen', deltaCount: 4, storeBatchCount: 2 });
   });
   it('keeps bundled CPU stack locations and sample timing while removing external paths and arbitrary fields', () => {
     const profile = projectCpuProfile(

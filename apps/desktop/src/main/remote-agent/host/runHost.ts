@@ -9,7 +9,7 @@ import { remoteAgentStartupTiming } from '../startupTiming';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
-import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
+import { isScopedPeer, parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
@@ -69,7 +69,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, NATIVE_TURN_OBSERVER, AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -257,6 +257,9 @@ export interface OwnerProviderRouteBinding {
 
 export interface RemoteAgentHostDeps {
   runtimeSelectionDeviceId?(): string | null | undefined;
+  /** Optional local diagnostics: method settlement, never model/task completion. */
+  observeMethod?(context: import('@cindy/device-link').TaskTraceContext): () => void;
+  observeNativeTurn?(context: import('@cindy/device-link').TaskTraceContext): SendOptions[typeof NATIVE_TURN_OBSERVER];
   /**
    * 这台自己的 Cindy 托管 Skill(启用中的；命令名与 SKILL.md 所在目录)。caps 据此报指纹，任务所在电脑报「用你自己那份」
    * 时据此复制；组所在电脑中转时据此替组内电脑补文件。
@@ -3665,8 +3668,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       || (run.sessionId !== undefined && deps.directGuestExecution.sessionAllowed(run.controller, run.sessionId, builtinKindOf(run.kind)));
   }
 
-  async function call(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
-    if (method !== 'setModel') return callOnHandle(run, callId, method, payload);
+  async function call(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload, nativeObserver?: SendOptions[typeof NATIVE_TURN_OBSERVER]): Promise<void> {
+    if (method !== 'setModel') return callOnHandle(run, callId, method, payload, nativeObserver);
     const change = (run.modelChange ?? Promise.resolve()).then(() => callOnHandle(run, callId, method, payload));
     run.modelChange = change.catch(() => undefined);
     await change;
@@ -3693,7 +3696,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await turn.completing;
   }
 
-  async function callOnHandle(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
+  async function callOnHandle(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload, nativeObserver?: SendOptions[typeof NATIVE_TURN_OBSERVER]): Promise<void> {
     if (run.relay?.started) return relayCall(run, run.relay, callId, method, payload);
     const handle = run.handle;
     let rollbackProvider: (() => void) | undefined;
@@ -3839,6 +3842,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
           sendInvoked = true;
+        }
+        if ((method === 'send' || (method === 'steer' && run.kind === 'claude-code')) && nativeObserver && run.trust === 'owner' && !run.relay) {
+          const opts = callArgs[1];
+          callArgs = [callArgs[0], { ...(opts && typeof opts === 'object' ? opts : {}), [NATIVE_TURN_OBSERVER]: nativeObserver }, ...callArgs.slice(2)];
         }
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
         runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
@@ -5046,7 +5053,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.nativeHistoryCheckpoint = undefined;
         }
         run.activeAt = now();
-        void call(run, request.callId, request.method, request.payload);
+        let finishObservation: (() => void) | undefined;
+        let nativeObserver: SendOptions[typeof NATIVE_TURN_OBSERVER];
+        if (run.trust === 'owner' && !run.relay && !isScopedPeer(controller) && request.taskTraceContext
+          && (request.method === 'send' || request.method === 'steer')) {
+          try { finishObservation = deps.observeMethod?.(request.taskTraceContext); } catch { /* diagnostics only */ }
+          if ((request.method === 'send' && run.kind === 'codex') || run.kind === 'claude-code') {
+            try { nativeObserver = deps.observeNativeTurn?.(request.taskTraceContext); } catch { /* diagnostics only */ }
+          }
+        }
+        const finish = () => { try { finishObservation?.(); } catch { /* diagnostics only */ } };
+        void call(run, request.callId, request.method, request.payload, nativeObserver).then(finish, error => { finish(); throw error; });
         return {};
       }
       case 'poll':

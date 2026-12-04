@@ -1,3 +1,4 @@
+import type { startDiagnosticSpan } from '../../performance-trace/otel.js';
 /**
  * The local history view reader (moved from localDb/ipc/messages.ts, 2026-11-17): the page reader
  * `createHistoryViewReader` is given over the owner database, with list, outline, hydrate, validate,
@@ -47,6 +48,8 @@ export interface LocalHistoryReadPorts {
 }
 
 export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
+  startDiagnosticSpan?: typeof startDiagnosticSpan;
+  noteDbSnapshot?(revision: string): void;
   /** The turn has not settled yet (the desktop: isSessionTurnPendingCompletion). Read on every call. */
   running(sessionId: string): boolean;
   /** Rows of the turn not yet in the database (the desktop: getSessionThinkingSnapshots). Read on every call. */
@@ -214,7 +217,12 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     // readMessagesList skips paged imports only for device-link callers (#318).
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
-    revision: readHistorySessionRevision,
+    startDiagnosticSpan: ports.startDiagnosticSpan,
+    revision: async (sessionId) => {
+      const revision = await readHistorySessionRevision(sessionId);
+      ports.noteDbSnapshot?.(revision);
+      return revision;
+    },
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();

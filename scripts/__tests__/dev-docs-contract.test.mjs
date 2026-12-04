@@ -410,6 +410,11 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 test("client CI runs Linux checks and complete unit shards in parallel behind stable verify", () => {
 	const workflow = readText(".github/workflows/ci.yml");
 	const checks = workflowJob(workflow, "verify-checks");
+	// SDK maintenance: Node suites excluded from Vitest must remain a blocking
+	// CI step with their TypeScript loader and browser dependency available.
+	assert.match(checks, /run: pnpm test:performance/);
+	assert.match(checks, /playwright-core install --with-deps chromium/);
+	assert.equal(readJson('package.json').scripts['test:performance'], 'node scripts/performance-tests.mjs');
 	assert.ok(checks, "client CI must define independent Linux verification checks");
 	assert.doesNotMatch(checks, /^    (?:needs|if):/m);
 	assert.match(checks, /^        run: pnpm test:runner$/m);

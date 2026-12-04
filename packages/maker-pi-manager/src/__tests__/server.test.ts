@@ -221,6 +221,27 @@ describe('ManagerServer', () => {
     }
   }
 
+  // Protocol integration: requested handler timing must preserve both success/error results;
+  // omitted opt-in must not collect it. Existing raw socket suite lacked this extension.
+  it('returns handler timing only for opted-in requests, including handler failure', async () => {
+    server.setHandler('pi/list', async () => ({sessions: []}));
+    server.setHandler('pi/kill', async () => { throw makeServerError('SESSION_NOT_FOUND', 'missing'); });
+    const socket=await connectRaw(socketPath);
+    try {
+      const hello=await doHello(socket);expect(hello.capabilities).toEqual({handlerTiming:true});
+      for (const [index, method] of ['pi/list','pi/kill'].entries()) {
+        const pending=readNextFrame(socket);
+        socket.write(JSON.stringify({type:'request',id:index+2,method,params:{},diagnostics:{handlerTiming:true}})+'\n');
+        const reply=await pending;
+        expect(reply.diagnostics.handlerDurationMs).toBeGreaterThanOrEqual(0);
+        if(method==='pi/list')expect(reply.result).toEqual({sessions:[]});
+        else expect(reply.error.code).toBe('SESSION_NOT_FOUND');
+      }
+      const pending=readNextFrame(socket);writeRequest(socket,4,'pi/list',{});
+      expect((await pending).diagnostics).toBeUndefined();
+    } finally { socket.destroy();socketFrameBuffers.delete(socket); }
+  });
+
   // -----------------------------------------------------------------------
   // 1. hello handshake
   // -----------------------------------------------------------------------

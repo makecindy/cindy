@@ -23,6 +23,58 @@ export interface RegionalMoney {
   estimateReasons?: MoneyEstimateReason[];
 }
 
+/** In-memory diagnostic provenance only; never changes persisted money or wire schemas. */
+export interface DiagnosticPriceSnapshot {
+  schema: 1;
+  source: ModelPriceQuote['source'];
+  currency: MoneyCurrency;
+  ledgerCurrency: MoneyCurrency;
+  quote: Record<string, unknown>;
+}
+/** Raw receipt identity stays in memory; exports use recording-local span IDs. */
+export interface DiagnosticReceiptPrice {
+  receiptId: string;
+  tokens: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreateTokens: number; cacheCreate1hTokens: number };
+  variant: PriceVariant;
+  price: DiagnosticPriceSnapshot;
+  amount: number;
+}
+const diagnosticReceiptPrices = new WeakMap<object, readonly DiagnosticReceiptPrice[]>();
+const diagnosticReceiptCompleteness = new WeakMap<object, boolean>();
+export function moneyDiagnosticReceiptPricesComplete(value: object): boolean {
+  return diagnosticReceiptCompleteness.get(value) === true;
+}
+export function moneyDiagnosticReceiptPrices(value: object): readonly DiagnosticReceiptPrice[] {
+  return diagnosticReceiptPrices.get(value) ?? [];
+}
+export function withMoneyDiagnosticReceiptPrices<T extends object>(value: T, receipts: readonly DiagnosticReceiptPrice[], complete = true): T {
+  if (receipts.length) diagnosticReceiptPrices.set(value, receipts.slice(0, 1000));
+  diagnosticReceiptCompleteness.set(value, complete && receipts.length > 0 && receipts.length <= 1000);
+  return value;
+}
+const diagnosticPrices = new WeakMap<object, readonly DiagnosticPriceSnapshot[]>();
+const diagnosticPriceCompleteness = new WeakMap<object, boolean>();
+export function moneyDiagnosticPricesComplete(value: object): boolean {
+  return diagnosticPriceCompleteness.get(value) === true;
+}
+export function moneyDiagnosticPrices(value: object): readonly DiagnosticPriceSnapshot[] {
+  return diagnosticPrices.get(value) ?? [];
+}
+export function withMoneyDiagnosticPrices<T extends object>(value: T, prices: readonly DiagnosticPriceSnapshot[], complete = true): T {
+  if (prices.length) diagnosticPrices.set(value, prices.slice(0, 64));
+  diagnosticPriceCompleteness.set(value, complete && prices.length > 0 && prices.length <= 64);
+  return value;
+}
+function inheritMoneyPrices<T extends RegionalMoney>(value: T, sources: readonly object[]): T {
+  const unique = new Map<string, DiagnosticPriceSnapshot>();
+  for (const source of sources) for (const price of moneyDiagnosticPrices(source)) unique.set(JSON.stringify(price), price);
+  return withMoneyDiagnosticReceiptPrices(
+    withMoneyDiagnosticPrices(value, [...unique.values()], sources.every(moneyDiagnosticPricesComplete)),
+    sources.flatMap(source => moneyDiagnosticReceiptPrices(source).filter(r => r.price.ledgerCurrency === value.currency)),
+    sources.every(source => moneyDiagnosticReceiptPricesComplete(source)
+      && moneyDiagnosticReceiptPrices(source).every(r => r.price.ledgerCurrency === value.currency)));
+}
+
 export interface ModelPriceQuote {
   providerId: string;
   modelId: string;
@@ -173,7 +225,7 @@ export function toLedgerCurrency(
   assertAmount(money.amount);
   if (money.currency === ledgerCurrency) return money;
   if (ledgerCurrency === 'CNY' && money.currency === 'USD') {
-    return { ...money, amount: money.amount * USD_TO_CNY_FIXED_RATE, currency: 'CNY' };
+    return inheritMoneyPrices({ ...money, amount: money.amount * USD_TO_CNY_FIXED_RATE, currency: 'CNY' }, [money]);
   }
   return money;
 }
@@ -214,13 +266,13 @@ export function addRegionalMoney(values: readonly RegionalMoney[]): RegionalMone
   for (const value of values) assertAmount(value.amount);
   const approximate = values.some((value) => value.approximate);
   const estimateReasons = uniqueReasons(values.flatMap((value) => value.estimateReasons ?? []));
-  return {
+  return inheritMoneyPrices({
     amount: values.reduce((sum, value) => sum + value.amount, 0),
     currency,
     approximate,
     kind: values.some((value) => value.kind === 'actual-cost') ? 'actual-cost' : 'value-estimate',
     ...(estimateReasons ? { estimateReasons } : {}),
-  };
+  }, values);
 }
 
 /** Combine the session's dedicated USD column with the amount in its tagged currency. */
@@ -300,12 +352,12 @@ export function userRoundCostProjection(
 
 export function asValueEstimateMoney(money: RegionalMoney): RegionalMoney {
   assertAmount(money.amount);
-  return {
+  return inheritMoneyPrices({
     ...money,
     approximate: true,
     kind: 'value-estimate',
     estimateReasons: uniqueReasons([...(money.estimateReasons ?? []), 'subscription-value']),
-  };
+  }, [money]);
 }
 
 export function normalizeRegionalMoney(value: unknown): RegionalMoney | undefined {
@@ -331,13 +383,13 @@ export function normalizeRegionalMoney(value: unknown): RegionalMoney | undefine
         ),
       )
     : undefined;
-  return {
+  return inheritMoneyPrices({
     amount: raw.amount,
     currency: raw.currency,
     approximate: raw.approximate,
     kind: raw.kind,
     ...(estimateReasons ? { estimateReasons } : {}),
-  };
+  }, [value]);
 }
 
 function isNonNegativeAmount(value: unknown): value is number {

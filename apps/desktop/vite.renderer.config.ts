@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import crypto from 'node:crypto';
+import { configuredViteObservationPlugin } from './scripts/performance-benchmark/build-observation-vite.mjs';
 
 const TIPTAP_AND_PROSEMIRROR_PACKAGES = [
   '@tiptap/core',
@@ -342,6 +343,7 @@ export default defineConfig(({ command }) => {
     ...rendererConfig,
     plugins: [
       ...rendererConfig.plugins,
+      configuredViteObservationPlugin('renderer'),
       ...(['darwin', 'mas'].includes(requestedTargetPlatform())
         ? []
         : [omitDockPreviewAssetsPlugin()]),

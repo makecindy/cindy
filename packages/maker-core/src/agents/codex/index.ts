@@ -1,3 +1,4 @@
+import { observePromptSource } from '../../work-observation.js';
 /**
  * CodexAgent — 路线 A 完整版 (Phase 1+2+3+4 全打通)。
  *
@@ -42,12 +43,16 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
+import { NativeTurnObservations } from './native-turn-observation.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  LOCAL_INPUT_CONVERSION_OBSERVER,
+  LOCAL_INPUT_ACCEPTANCE_OBSERVER,
+  NATIVE_TURN_OBSERVER,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -522,6 +527,9 @@ function buildCodexDeveloperInstructions(parts: {
   userPrompt?: string;
   answerDeliveryPrompt?: string;
 }): string {
+  for (const [name, text] of Object.entries(parts)) {
+    if (typeof text === 'string') observePromptSource(name === 'ghostRosterPrompt' ? 'roster' : name === 'botProfileContextPrompt' ? 'member-profile' : 'host-section', name, text);
+  }
   return [
     parts.botProfilePrompt,
     parts.answerDeliveryPrompt,
@@ -4120,6 +4128,7 @@ assertRouteCurrent();
       }
     }
 
+    const nativeTurnObservations = new NativeTurnObservations();
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
     // Reviewer context only: the agent's public text and tool calls, in the order the user sees them.
     const autoReviewAgentText = createAutoReviewAgentTextTracker();
@@ -4128,7 +4137,7 @@ assertRouteCurrent();
       eventQueue.push = (event) => {
         // Only events the queue accepted count: a refused (ended-queue) event never reaches the user.
         const accepted = push(event);
-        if (accepted) autoReviewAgentText.observe(event);
+        if (accepted) { autoReviewAgentText.observe(event); nativeTurnObservations.observe(event); }
         return accepted;
       };
     }
@@ -12488,6 +12497,18 @@ assertRouteCurrent();
     }
 
     function handleTurnCompleted(params: TurnCompletedParams): void {
+      nativeTurnObservations.withTurn(params.threadId, params.turn.id, () => {
+        const wasConsumed = completedTurnIds.has(params.turn.id);
+        try { handleTurnCompletedImpl(params); }
+        finally {
+          if (!wasConsumed && completedTurnIds.has(params.turn.id)) {
+            nativeTurnObservations.consumeTerminal(params.threadId, params.turn.id);
+          }
+        }
+      });
+    }
+
+    function handleTurnCompletedImpl(params: TurnCompletedParams): void {
       const turn = params.turn;
       if (reconnectStallCleanupTurnId === turn.id) {
         // Retain the authoritative terminal and its reply until the interrupt
@@ -13702,7 +13723,7 @@ assertRouteCurrent();
     };
 
     // ── subscribeThread: notification 路由 + approval handlers ─────────────
-    const handlers: ThreadEventHandlers = {
+    const handlers: ThreadEventHandlers = nativeTurnObservations.wrap<ThreadEventHandlers>({
       // 强制退役(账号切换/auth 失效)时由 host 发结构化信号，按本会话自身真实状态收口。
       // 空闲/已完成 → 静默失效；真实在飞(turn in-flight / turn/start pending /
       // overload retry) → 清理在途状态并推终态 error + Done。
@@ -14981,7 +15002,7 @@ assertRouteCurrent();
       serverRequestResolved: handleServerRequestResolved,
       requestUserInput,
       dynamicToolCall,
-    };
+    }, { deferTerminalClose: true });
     try {
       assertCurrentHost('thread subscription');
       subscription = host.subscribeThread(threadId, handlers, threadOwner);
@@ -15006,6 +15027,7 @@ assertRouteCurrent();
         return;
       }
       closed = true;
+      nativeTurnObservations.close();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
@@ -15274,13 +15296,17 @@ assertRouteCurrent();
           pendingTightenInterrupt = false;
         }
         let turnInput: TurnStartParams['input'];
+        const conversionObserver = sendOpts?.[LOCAL_INPUT_CONVERSION_OBSERVER];
+        try { conversionObserver?.('start'); } catch { /* Diagnostics only. */ }
         try {
           turnInput = await toTurnInput(
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
             sendOpts?.[PINNED_SKILL_INVOCATION],
             sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT],
           );
+          try { conversionObserver?.('success'); } catch { /* Diagnostics only. */ }
         } catch (e) {
+          try { conversionObserver?.('failure'); } catch { /* Diagnostics only. */ }
           isTurnStartPending = false;
           flushDeferredTerminalTurnCompletionsIfIdle();
           throw e;
@@ -15375,8 +15401,20 @@ assertRouteCurrent();
         // 只动 error path, happy path 完全不变 (规则 19: 不影响 cache hit /
         // 性能 / 准确性 4 指标)。重试只发生在 "thread not found" 字符串匹配时,
         // 普通 LLM 错误 / 超时 / auth 失败照原路径报错。
-        const handleTurnStartResp = (resp: TurnStartResponse, ownerSeq: number): void => {
+        const handleTurnStartResp = (resp: TurnStartResponse, ownerSeq: number, nativeThreadId: string): void => {
           if (resp.turn?.id) {
+            // Main receives the turn/start response, never an inferred turnStarted.
+            if (typeof nativeThreadId === 'string' && nativeThreadId.trim()
+              && typeof resp.turn.id === 'string' && resp.turn.id.trim()) {
+              try {
+                sendOpts?.[LOCAL_INPUT_ACCEPTANCE_OBSERVER]?.({
+                  engine: 'codex', source: 'codex-turn-start-response',
+                  nativeInputId: JSON.stringify([nativeThreadId, resp.turn.id]), outcome: 'accepted',
+                });
+              } catch { /* Diagnostics cannot change send behavior. */ }
+            }
+            nativeTurnObservations.accept({ engine: 'codex', threadId: nativeThreadId, turnId: resp.turn.id },
+              sendOpts?.[NATIVE_TURN_OBSERVER]);
             const startEntry = inFlightStarts.get(ownerSeq);
             const pendingAutomaticRecovery = overloadRetry?.pendingAutomaticRecovery;
             if (
@@ -15599,6 +15637,7 @@ assertRouteCurrent();
               // 必须带超时：AppServerHost.request 默认不超时，daemon / 远端传输
               // 卡住时这个 RPC 会永久在飞，而 inFlight 被算作忙 → 会话永久卡死
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
+              const observationThreadId = threadId;
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
                 ...criticalThreadRpcOptions(),
@@ -15638,7 +15677,7 @@ assertRouteCurrent();
               }
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, retryStartSeq);
-              handleTurnStartResp(resp, retryStartSeq);
+              handleTurnStartResp(resp, retryStartSeq, observationThreadId);
               rpcSettledOk = true;
             } finally {
               state.inFlight = false;
@@ -15701,6 +15740,7 @@ assertRouteCurrent();
         /** 本次请求是否已被 Stop / 撤单收口过(条目会在 finally 里删掉, 所以先取出来)。 */
         let initialStartSettledByCancel = false;
         try {
+          const observationThreadId = turnParams.threadId;
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(),
           });
@@ -15713,7 +15753,7 @@ assertRouteCurrent();
           if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start')) {
             return;
           }
-          handleTurnStartResp(resp, initialStartSeq);
+          handleTurnStartResp(resp, initialStartSeq, observationThreadId);
           initialStartSettledOk = true;
         } catch (e) {
           if (isLocalAcceptBoundaryError(e)) {
@@ -15806,6 +15846,7 @@ assertRouteCurrent();
                 }
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
+              const observationThreadId = turnParams.threadId;
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(),
               });
@@ -15815,7 +15856,7 @@ assertRouteCurrent();
               if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start retry')) {
                 return;
               }
-              handleTurnStartResp(resp, initialStartSeq);
+              handleTurnStartResp(resp, initialStartSeq, observationThreadId);
               initialStartSettledOk = true;
             } catch (retryErr) {
               if (isLocalAcceptBoundaryError(retryErr)) throw retryErr;

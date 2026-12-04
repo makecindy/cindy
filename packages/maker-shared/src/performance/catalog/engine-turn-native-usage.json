@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-turn-native-usage",
+  "names": [
+    "turn.native-usage"
+  ],
+  "capability": "D10",
+  "module": "engine.session",
+  "description": "turn.native-usage: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "runtime-cumulative-provider-receipt-not-request-delta"
+      ]
+    },
+    "coveragePhase": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "native-turn",
+        "terminal-only"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "claude-code",
+        "codex",
+        "pi"
+      ]
+    },
+    "epochFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "modelFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "nativeThreadFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "nativeTurnFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "systemCacheHit": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {
+    "cacheCreateTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "cacheReadTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "inputTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "outputTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "reasoningTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/turn-observation.ts",
+      "symbol": "onEvent",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

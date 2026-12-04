@@ -1,0 +1,20 @@
+{
+  "identity": {
+    "captureWindowId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Capture owner unavailable." },
+    "clockCalibration": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Clock calibration not reported; never infer synchronization." },
+    "lateFromWindow": { "type": "boolean", "nullable": true, "required": false, "privacy": "enum", "values": [true, false], "missing": "Late classification not reported." },
+    "operationWindowId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Operation owner unavailable; no current-window substitution." },
+    "producerId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Producer identity unavailable." },
+    "sequenceScope": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Legacy producer did not declare counter owner." },
+    "windowId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Engine operation owner unavailable." }
+  },
+  "writer": {
+    "ingestSequence": { "type": "number", "nullable": true, "required": false, "privacy": "count", "missing": "Sink ingress sequence unavailable." },
+    "sinkId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Sink identity unavailable." },
+    "writeSequence": { "type": "number", "nullable": true, "required": false, "privacy": "count", "missing": "Writer sequence unavailable." },
+    "writerId": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Writer identity unavailable." }
+  },
+  "fingerprint": {
+    "fingerprintDomain": { "type": "string", "nullable": true, "required": false, "privacy": "public", "maxLength": 256, "missing": "Per-run HMAC comparison domain unavailable." }
+  }
+}

@@ -1,0 +1,14 @@
+import { describe, it, expect, vi } from 'vitest';
+import { NativeInputObservations } from './native-input-observation';
+const observer=()=>({onUnavailable:vi.fn(),onAccepted:vi.fn(()=>({onEvent:vi.fn(),onClosed:vi.fn()}))});
+const result=(ids=['a'],primary=ids.at(-1))=>({type:'result',uuid:'result-1',session_id:'sdk-session',user_message_uuid:primary,user_message_uuids:ids});
+describe('explicit Claude terminal input identities',()=>{
+ it('links merged inputs to one primary and settles only once',()=>{const r=new NativeInputObservations(),a=observer(),b=observer();r.accepted('a',a);r.accepted('b',b);expect(r.terminal(result(['a','b']))).toBeDefined();expect(a.onAccepted).not.toHaveBeenCalled();expect(b.onAccepted).toHaveBeenCalledWith({engine:'claude-code',threadId:'sdk-session',turnId:'result-1',coveragePhase:'terminal-only'},{linkedObservations:[a]});r.terminal(result(['a','b']));r.terminal({...result(['a','b']),uuid:'replay'});expect(b.onAccepted).toHaveBeenCalledTimes(1);});
+ it.each([[],['a','a'],['a','unknown'],Array.from({length:64},(_,i)=>String(i))].map(ids=>({ids})))('rejects malformed or incomplete membership %j',({ids})=>{const r=new NativeInputObservations(),a=observer();r.accepted('a',a);expect(r.terminal(result(ids,'a'))).toBeUndefined();expect(a.onAccepted).not.toHaveBeenCalled();});
+ it('does not use first-wins after a UUID collision',()=>{const r=new NativeInputObservations(),a=observer(),b=observer();r.accepted('a',a);r.accepted('a',b);expect(r.terminal(result())).toBeUndefined();expect(a.onAccepted).not.toHaveBeenCalled();expect(b.onUnavailable).toHaveBeenCalled();});
+ it('invalidates an observed UUID when an unobserved input reuses it',()=>{const r=new NativeInputObservations(),a=observer();r.accepted('a',a);r.accepted('a',undefined);expect(r.terminal(result())).toBeUndefined();expect(a.onUnavailable).toHaveBeenCalledWith('invalid-identity');});
+ it('does not guess absent identity or migrate after query close',()=>{const r=new NativeInputObservations(),a=observer();r.accepted('a',a);expect(r.terminal({type:'result',uuid:'r',session_id:'s'})).toBeUndefined();r.close();r.accepted('a',a);expect(r.terminal(result())).toBeUndefined();});
+ it('bounds accepted identities',()=>{const r=new NativeInputObservations(),a=observer();for(let i=0;i<129;i++)r.accepted(String(i),a);expect(a.onUnavailable).toHaveBeenCalledWith('capacity');});
+ // Shape replayed from the archived real CC/GPT result CN-6QCZ-PMCQ; private ids replaced.
+ it('accepts the real SDK result identity envelope without inferring from usage model',()=>{const r=new NativeInputObservations(),a=observer();r.accepted('input-real',a);r.terminal({type:'result',subtype:'success',terminal_reason:'completed',uuid:'result-real',session_id:'session-real',user_message_uuid:'input-real',user_message_uuids:['input-real'],result_index:0,usageSegmentsComplete:true});expect(a.onAccepted).toHaveBeenCalledTimes(1);});
+});

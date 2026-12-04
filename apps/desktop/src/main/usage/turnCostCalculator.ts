@@ -16,6 +16,9 @@ import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details'
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import {
+  withMoneyDiagnosticPrices,
+  withMoneyDiagnosticReceiptPrices,
+  type DiagnosticPriceSnapshot,
   sumMoneyByCurrency,
   usdMoney,
   type ModelPriceQuote,
@@ -457,13 +460,55 @@ export function computePriceQuoteTurnMoney(
     ...(baseReasons ?? []),
     ...(currencyInferred ? (['inferred-currency'] as const) : []),
   ];
-  return {
+  const result: RegionalMoney = {
     amount: Math.max(0, amount),
     currency: price.currency,
     approximate: price.approximate || valueEstimate || currencyInferred,
     kind: valueEstimate ? 'value-estimate' : 'actual-cost',
     ...(estimateReasons.length > 0 ? { estimateReasons } : {}),
   };
+  // Capture the actual quote at computation time, not the catalog at report-export time.
+  // Allowlisted numeric terms only: provider/model IDs and user labels never leave this boundary.
+  const terms = (raw: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const key of ['inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok',
+      'cacheCreate1hPerMtok', 'minInputTokens', 'maxInputTokens', 'costDiscount']) {
+      const value = raw[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value;
+    }
+    if (Array.isArray(raw.inputTokenPriceBands)) out.inputTokenPriceBands = raw.inputTokenPriceBands.slice(0, 64)
+      .filter(v => v && typeof v === 'object').map(v => terms(v));
+    return out;
+  };
+  const quote = terms(price as unknown as Record<string, unknown>);
+  if (price.priority) quote.priority = terms(price.priority as Record<string, unknown>);
+  quote.appliedDiscount = discount;
+  quote.approximate = price.approximate;
+  quote.currencyInferred = price.currencyInferred === true;
+  quote.variants = [...new Set(segments?.map(s => s.priceVariant ?? 'standard') ?? ['standard'])]
+    .filter(v => ['standard', 'priority', 'fast', 'batch', 'ultrafast'].includes(v)).sort();
+  quote.appliedExchangeRate = 1;
+  const snapshot: DiagnosticPriceSnapshot = { schema: 1, source: price.source, currency: price.currency,
+    ledgerCurrency: result.currency, quote };
+  const complete = (price.inputTokenPriceBands?.length ?? 0) <= 64 && (price.priority?.inputTokenPriceBands?.length ?? 0) <= 64;
+  withMoneyDiagnosticPrices(result, [snapshot], complete);
+  // Diagnostic-only mapping from the exact priced segment, never from a model/turn guess.
+  // Missing IDs, incomplete receipts and repeated IDs cannot prove a unique request.
+  const counts = new Map<string, number>();
+  for (const segment of segments ?? []) if (segment.id) counts.set(segment.id, (counts.get(segment.id) ?? 0) + 1);
+  const receiptPrices = complete ? (segments ?? []).flatMap(segment => {
+    if (!segment.id || counts.get(segment.id) !== 1 || segment.complete !== true) return [];
+    const tokens = { inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
+      cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens,
+      cacheCreate1hTokens: segment.cacheCreate1hTokens ?? 0 };
+    if (!Object.values(tokens).every(v => Number.isFinite(v) && v >= 0)) return [];
+    const segmentAmount = computeGatewayTurnCost(tokens, price, segment.priceVariant ?? 'standard');
+    if (segmentAmount === null) return [];
+    return [{ receiptId: segment.id, tokens, variant: segment.priceVariant ?? 'standard', price: snapshot,
+      amount: segmentAmount * (1 - discount) }];
+  }) : [];
+  return withMoneyDiagnosticReceiptPrices(result, receiptPrices,
+    segments !== undefined && receiptPrices.length === segments.length);
 }
 
 export function resolveTurnCost(args: {

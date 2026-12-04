@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ASYNC_QUESTION_ANSWER, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, NATIVE_TURN_OBSERVER, type AgentEvent, type AgentSessionHandle, type SendOptions, type UserMessage } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
@@ -169,6 +169,98 @@ describe('hosted shadow workspace cleanup', () => {
     }
   });
 
+  // T09 native identity injection: production host must attach only its private symbol,
+  // after call dedupe/trust checks. Existing method-settlement test cannot prove this.
+  // Minimal inputs: same callId twice, missing context, guest or a non-Codex send (unit).
+  it.each([
+    { label: 'owner Codex send', kind: 'codex', method: 'send', context: true, guest: false, throws: false, injected: true },
+    { label: 'without context', kind: 'codex', method: 'send', context: false, guest: false, throws: false, injected: false },
+    { label: 'Claude send', kind: 'claude-code', method: 'send', context: true, guest: false, throws: false, injected: true },
+    { label: 'Claude steer', kind: 'claude-code', method: 'steer', context: true, guest: false, throws: false, injected: true },
+    { label: 'Codex steer', kind: 'codex', method: 'steer', context: true, guest: false, throws: false, injected: false },
+    { label: 'guest Codex send', kind: 'codex', method: 'send', context: true, guest: true, throws: false, injected: false },
+    { label: 'observer failure', kind: 'codex', method: 'send', context: true, guest: false, throws: true, injected: false },
+  ] as const)('injects native turn observation safely: $label', async scenario => {
+    const started=whenStarted(), closed=whenStarted();
+    const observer={ onAccepted: vi.fn(() => undefined) };
+    const observeNativeTurn=vi.fn(() => { if(scenario.throws)throw Error('diagnostic failure');return observer; });
+    const calls:Array<{message:UserMessage;opts:SendOptions|undefined}>=[];
+    const host=createRemoteAgentHost({
+      isAgentAvailable:()=>true,isControllerAuthorized:()=>true,
+      captureOwner:()=> 'owner',isOwnerCurrent:()=>true,runsRoot,
+      controllerTrust:()=>scenario.guest?'guest':'owner',
+      providerAccess:{resolve:async()=> 'shared-provider',isAllowed:()=>true},
+      bindGuestProviderRoute:async()=>({routeToken:'test-route',modelIds:['claude-opus'],release:()=>{}}),
+      observeNativeTurn,
+      startHosted:async input=>{
+        started.resolve();
+        const invoke=async(message:UserMessage,opts?:SendOptions)=>{calls.push({message,opts});};
+        return {...idleHandle(input),send:invoke,steer:invoke,
+          events:async function*(){await closed.promise;},close:async()=>{closed.resolve();}};
+      },
+    });
+    try {
+      const payload={...openPayload('native-trace-task'),...(scenario.guest?{virtualWorkspace:true}:{})};
+      await host.handle('controller-1',{op:'open',runId:RUN_1,agentKind:scenario.kind,payload:{json:payload}});
+      await started.promise;await settle();
+      const context={version:1,traceId:'a'.repeat(32),spanId:'b'.repeat(16)};
+      const wireOptions={logTitle:'unchanged',toolsDisabled:true};
+      const request={op:'call',runId:RUN_1,callId:UPLOAD_1,method:scenario.method,
+        payload:{json:[{content:'native-observer-test'},wireOptions]},...(scenario.context?{taskTraceContext:context}:{})};
+      await host.handle('controller-1',request);await settle();
+      await host.handle('controller-1',request);await settle();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].message.content).toBe('native-observer-test');
+      expect(calls[0].opts).toMatchObject(wireOptions);
+      expect(calls[0].opts?.[NATIVE_TURN_OBSERVER]).toBe(scenario.injected?observer:undefined);
+      expect(Object.getOwnPropertySymbols(wireOptions)).toHaveLength(0);
+      expect(observeNativeTurn).toHaveBeenCalledTimes(scenario.injected||scenario.throws?1:0);
+      if(scenario.injected)expect(observeNativeTurn).toHaveBeenCalledWith(context);
+      const result=await host.handle('controller-1',{op:'poll',runs:[{runId:RUN_1,cursor:0}],waitMs:0}) as {runs:Array<{data:string}>};
+      const events=result.runs.map(row=>Buffer.from(row.data,'base64').toString('utf8')).join('');
+      expect(events).toContain('"ok":true');
+    }finally{closed.resolve();await host.dispose();}
+  });
+
+  // T09: production call dedupe must not create duplicate observations; the
+  // receipt returns before the provider method settles. Diagnostics may throw.
+  it('observes one exact remote method settlement after its receipt', async () => {
+    const release = whenStarted(), entered = whenStarted(), started = whenStarted(), closed = whenStarted();
+    const finish = vi.fn(() => { throw new Error('diagnostic failure'); });
+    const observeMethod = vi.fn(() => finish);
+    let authorized = true;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true, isControllerAuthorized: () => authorized,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+      observeMethod,
+      startHosted: async input => {
+        started.resolve();
+        return { ...idleHandle(input), send: async () => { entered.resolve(); await release.promise; },
+          events: async function* () { await closed.promise; }, close: async () => { closed.resolve(); } };
+      },
+    });
+    try {
+      await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('trace-task') } });
+      await started.promise; await settle();
+      const context = { version: 1, traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) };
+      const request = { op: 'call', runId: RUN_1, callId: UPLOAD_1, method: 'send', payload: { json: [{ content: 'hello' }] }, taskTraceContext: context };
+      await host.handle('controller-1', request); await settle();
+      const pending = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 });
+      const decode = (value: unknown) => (value as { runs: Array<{ data: string }> }).runs
+        .map(row => Buffer.from(row.data, 'base64').toString('utf8')).join('');
+      expect(decode(pending)).not.toContain('"ok":false');
+      await host.handle('controller-1', request);
+      expect(observeMethod).toHaveBeenCalledExactlyOnceWith(context);
+      expect(finish).not.toHaveBeenCalled();
+      release.resolve(); await settle();
+      expect(finish).toHaveBeenCalledOnce();
+      const result = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 });
+      expect(decode(result)).toContain('"ok":true');
+      authorized = false;
+      await expect(host.handle('controller-1', { ...request, callId: RUN_2 })).rejects.toThrow();
+      expect(observeMethod).toHaveBeenCalledOnce();
+    } finally { release.resolve(); await host.dispose(); }
+  });
   it('authorizes policy updates before persistence and waits for native confirmation', async () => {
     let allowed = false;
     let confirm!: () => void;

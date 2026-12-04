@@ -147,7 +147,7 @@ const MAX_NON_STREAM_BODY_BYTES = 16 * 1024 * 1024;
 // Bound decoded UTF-16 storage (at most 32 MiB of text per SSE event).
 const MAX_SSE_EVENT_CHARS = 16 * 1024 * 1024;
 
-async function readBodyWithLimit(response: Response, limitBytes: number): Promise<string> {
+async function readBodyWithLimit(response: Response, limitBytes: number, onBytes?: (count: number) => void): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -158,6 +158,7 @@ async function readBodyWithLimit(response: Response, limitBytes: number): Promis
       const { done, value } = await reader.read();
       if (done) break;
       bytesRead += value.byteLength;
+      onBytes?.(value.byteLength);
       if (bytesRead > limitBytes) {
         await reader.cancel();
         throw new Error(`upstream response exceeds ${limitBytes} bytes`);
@@ -264,6 +265,8 @@ export interface ResponsesBridgeHandler {
 }
 
 export interface ResponsesHandlerOptions {
+  /** Host-local diagnostics only; never forwarded to the SDK or upstream. */
+  observeRequest?: () => ((event: ResponsesRequestObservation) => void) | undefined;
   /** 供应商配置列表(按 model 前缀路由)。前缀需互不为前缀关系,避免歧义。 */
   providers: BridgeProviderConfig[];
   logger?: BridgeLogger;
@@ -279,6 +282,14 @@ export interface ResponsesHandlerOptions {
   /** Explicit, temporary strict-tool spike; only meaningful with wireDiagnostics. */
   wireDiagnosticsStrict?: boolean;
 }
+
+export type ResponsesRequestObservation =
+  | { phase: 'headers'; status: number }
+  | { phase: 'first-body-chunk'; dispatchToReadMs: number }
+  | { phase: 'first-content' }
+  | { phase: 'model'; model: string }
+  | { phase: 'end'; outcome: 'completed' | 'incomplete' | 'failed' | 'cancelled' | 'truncated';
+      requestBodyBytes?: number; responseBodyBytes?: number };
 
 // 去尾部斜杠。不用 /\/+$/ 正则——超长 '/' 串上会 O(n²) 回溯(CodeQL js/polynomial-redos)。
 function trimTrailingSlashes(s: string): string {
@@ -416,8 +427,41 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     res.on('close', () => abort.abort());
 
     let upstream: Response;
+    let observer: ReturnType<NonNullable<ResponsesHandlerOptions['observeRequest']>>;
+    try { observer = opts.observeRequest?.(); } catch { /* diagnostics only */ }
+    const observe = (event: ResponsesRequestObservation) => { try { observer?.(event); } catch { /* diagnostics only */ } };
+    const observationState: { outcome: Extract<ResponsesRequestObservation, { phase: 'end' }>['outcome'] } = { outcome: 'failed' };
+    let requestBodyBytes: number | undefined;
+    let responseBodyBytes: number | undefined;
+    let firstReadStartedAt: number | undefined;
+    const countResponseBytes = (count: number) => {
+      if (count > 0 && firstReadStartedAt !== undefined) {
+        const dispatchToReadMs = performance.now() - firstReadStartedAt;
+        firstReadStartedAt = undefined;
+        observe({ phase: 'first-body-chunk', dispatchToReadMs });
+      }
+      responseBodyBytes = (responseBodyBytes ?? 0) + count;
+    };
+    let firstContent = false;
+    const observeEvent = (value: unknown) => {
+      if (!observer || !value || typeof value !== 'object') return;
+      const event = value as { type?: string; response?: { model?: unknown } };
+      if (['response.created', 'response.completed', 'response.incomplete', 'response.failed'].includes(event.type ?? '')
+        && typeof event.response?.model === 'string') observe({ phase: 'model', model: event.response.model });
+      if (downstreamStreaming && !firstContent && ['response.output_text.delta', 'response.reasoning_summary_text.delta',
+        'response.function_call_arguments.delta'].includes(event.type ?? '')) {
+        firstContent = true; observe({ phase: 'first-content' });
+      }
+      if (event.type === 'response.completed') observationState.outcome = 'completed';
+      else if (event.type === 'response.incomplete') observationState.outcome = 'incomplete';
+      else if (event.type === 'response.failed' || event.type === 'error') observationState.outcome = 'failed';
+    };
     try {
-      upstream = await fetchImpl(`${provider.upstreamBase}/responses`, {
+    try {
+      const requestBody = JSON.stringify(finalRequest);
+      requestBodyBytes = Buffer.byteLength(requestBody);
+      const url = `${provider.upstreamBase}/responses`;
+      const init: RequestInit = {
         method: 'POST',
         headers: {
           ...providerHeaders,
@@ -426,9 +470,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
           // 由下游缓冲满足。
           accept: 'text/event-stream',
         },
-        body: JSON.stringify(finalRequest),
+        body: requestBody,
         signal: abort.signal,
-      });
+      };
+      if (observer) firstReadStartedAt = performance.now();
+      upstream = await fetchImpl(url, init);
+      observe({ phase: 'headers', status: upstream.status });
     } catch (err) {
       if (abort.signal.aborted) {
         diagnostics?.finish({ reason: 'client-aborted-before-upstream-response' });
@@ -448,7 +495,14 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     }
 
     if (!upstream.ok || !upstream.body) {
-      const text = upstream.body ? await upstream.text().catch(() => '') : '';
+      // Observe only the existing error-body consumption; never clone or re-encode text.
+      // Disturbed/locked bodies retain Response.text()'s original rejection behavior.
+      const text = upstream.body ? await (
+        observer && !upstream.bodyUsed && !upstream.body.locked
+          ? readBodyWithLimit(upstream, Infinity, countResponseBytes)
+            .then(text => { responseBodyBytes ??= 0; return text; })
+          : upstream.text()
+      ).catch(() => '') : '';
       const status = upstream.ok ? 502 : upstream.status;
       diagnostics?.finish({ status, reason: upstream.ok ? 'upstream-2xx-without-body' : 'upstream-http-error' });
       log.warn?.(upstream.ok ? 'upstream 2xx without response body' : 'upstream non-2xx', {
@@ -499,6 +553,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     }
 
     const upstreamContentType = upstream.headers.get('content-type') ?? '';
+    observationState.outcome = 'truncated';
     const upstreamIsSse = upstreamContentType.toLowerCase().includes('event-stream');
 
     // 非流式调用方(Claude Code 流式失败后的 fallback,请求体不带 stream 字段)要求一个
@@ -512,19 +567,25 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         collector.push(event);
       };
       try {
-        const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES);
+        responseBodyBytes = 0;
+        const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES, countResponseBytes);
         if (!body.trim()) throw new Error('provider returned an empty response body');
         if (upstreamIsSse || (!upstreamContentType && looksLikeSse(body))) {
           for (const event of parseSsePayloads(body)) {
+            observeEvent(event);
             diagnostics?.recordUpstreamEvent(event);
             for (const output of translator.push(event)) collect(output);
           }
           for (const output of translator.finish()) collect(output);
         } else {
           const responseJson = JSON.parse(body) as unknown;
+          const json = responseJson as { status?: unknown } | null;
+          observeEvent({ type: json?.status === 'completed' ? 'response.completed'
+            : json?.status === 'incomplete' ? 'response.incomplete' : 'response.failed', response: responseJson });
           for (const output of translator.pushJson(responseJson)) collect(output);
         }
       } catch (err) {
+        observationState.outcome = 'failed';
         // 客户端已断开(res close → abort):上游读取抛错只是取消的副作用,不写响应。
         if (abort.signal.aborted) {
           diagnostics?.finish({ status: upstream.status, reason: 'client-aborted-while-buffering' });
@@ -573,6 +634,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     // CC 的 modelUsage 据此记账,下游 usage 可按前缀区分订阅轮,不与真网关同名裸模型混淆。
     const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
     const reader = upstream.body.getReader();
+    responseBodyBytes = 0;
     const decoder = new TextDecoder();
     let buf = '';
     let eventData: string[] = [];
@@ -623,6 +685,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        countResponseBytes(value.byteLength);
         const chunkText = decoder.decode(value, { stream: true });
         if (rawPrefix.length < RAW_PREFIX_LIMIT) {
           rawPrefix = (rawPrefix + chunkText).slice(0, RAW_PREFIX_LIMIT);
@@ -654,6 +717,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
             continue;
           }
           diagnostics?.recordUpstreamEvent(ev);
+          observeEvent(ev);
           for (const outEv of translator.push(ev)) writeOut(outEv);
         }
         if (start > 0) buf = buf.slice(start);
@@ -663,6 +727,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       // response.completed 时按截断报错。两条路径都绝不以空 200 / 伪装完成收尾。
       finalizeStream();
     } catch (err) {
+      observationState.outcome = 'failed';
       if (!abort.signal.aborted) {
         const errMsg = err instanceof Error ? err.message : String(err);
         log.warn?.('upstream stream error', { reqId, err: errMsg });
@@ -675,6 +740,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     } finally {
       diagnostics?.finish({ status: upstream.status, reason: 'stream-finished' });
       res.end();
+    }
+    } finally {
+      observe({ phase: 'end', outcome: abort.signal.aborted && observationState.outcome !== 'completed'
+        ? 'cancelled' : observationState.outcome,
+        ...(requestBodyBytes === undefined ? {} : { requestBodyBytes }),
+        ...(responseBodyBytes === undefined ? {} : { responseBodyBytes }) });
     }
   }
 

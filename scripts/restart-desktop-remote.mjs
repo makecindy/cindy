@@ -1301,6 +1301,8 @@ function devEnvEntries(env) {
     ['XDT_ISOLATED_NAME', env.XDT_ISOLATED_NAME],
     // --mock 的 UI 模拟数据开关(main/index.ts 只在隔离沙箱里认)。
     ['XDT_UI_MOCK', env.XDT_UI_MOCK],
+    ['XDT_PERF_LAUNCH_ID', /^[a-f0-9-]{36}$/.test(env.XDT_PERF_LAUNCH_ID ?? '') ? env.XDT_PERF_LAUNCH_ID : undefined],
+    ['XDT_PERF_HIDDEN_MAIN_WINDOW', env.XDT_PERF_HIDDEN_MAIN_WINDOW === '1' ? '1' : undefined],
     // Cindy Make 测试窗口标记必须穿过 restart → dev-env → Forge，
     // 否则测试进程会退化成普通开发窗口（数据虽隔离，关闭／前台行为却不再是测试版）。
     ['XDT_CINDY_MAKE_TEST', env.XDT_CINDY_MAKE_TEST],
@@ -1393,17 +1395,27 @@ export function devEnvPrefix(env = process.env, platform = process.platform) {
     .join(' ') + ' ';
 }
 
+export function shouldHideDevTerminalForBenchmark(env) {
+  return env.XDT_ISOLATED === '1' && env.XDT_PERF_HIDDEN_MAIN_WINDOW === '1';
+}
+
 function launchInSystemTerminal(mode, startupArgs) {
   if (process.platform === 'win32') {
+    const hiddenBenchmark = shouldHideDevTerminalForBenchmark(process.env);
     const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
-    const script = [
+    const captureOwner = hiddenBenchmark && /^[a-f0-9-]{36}$/.test(process.env.XDT_PERF_LAUNCH_ID ?? '');
+    const launch = [
       "Start-Process -FilePath 'cmd.exe'",
       `-ArgumentList @('/c', ${psSingleQuote(command)})`,
       `-WorkingDirectory ${psSingleQuote(rootDir)}`,
+      ...(hiddenBenchmark ? ['-WindowStyle Hidden'] : []),
     ].join(' ');
+    const script = captureOwner
+      ? `$ErrorActionPreference = 'Stop'; $owned = ${launch} -PassThru; Write-Output ('DESKTOP_BENCH_TERMINAL=' + $owned.Id + ',' + $owned.StartTime.ToFileTimeUtc())`
+      : launch;
     const result = run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       stdio: 'inherit',
-      windowsHide: false,
+      windowsHide: hiddenBenchmark,
       env: stripNonInteractiveAgentEnv(process.env),
     });
     if (result.status !== 0) {
@@ -1535,8 +1547,43 @@ export function resolveDesktopLaunchPolicy(argv, {
     Boolean(env.CINDY_PERSONAL_MONITOR_DIR && env.CINDY_PERSONAL_GENERATION);
   // The unattended shared launcher can have a tty on stdin that is already at EOF.
   // Give the long-lived Forge process its own Terminal instead of that descriptor.
+  const benchmark = platform === 'win32' && env.XDT_PERF_HIDDEN_MAIN_WINDOW === '1'
+    && argv.includes('--wait-ready') && argv.includes('--refuse-running') && argv.includes('--mock')
+    && argv.some(arg => /^--isolated=[A-Za-z0-9_-]+$/.test(arg));
   const needsOwnTerminal = supervised && argv.includes('--shared') && env.CINDY_PERSONAL_FIXED_APP && !stdoutIsTTY;
-  return { reuseTerminal: reuseRequested && !needsOwnTerminal, coldBuildTimeoutMs: supervised ? 600_000 : null };
+  return { reuseTerminal: reuseRequested && !needsOwnTerminal, coldBuildTimeoutMs: supervised || benchmark ? 600_000 : null };
+}
+
+// The hidden benchmark can reach its ready handshake before the next process
+// snapshot sees the renderer. Recheck the same PID and profile without relaunching.
+export async function verifyHiddenBenchmarkReady(status, profileDir, context, {
+  scan = collectDesktopWhoamiReport, wait = sleep,
+} = {}) {
+  const failure = (code, message) => ({state: 'failed', code, message});
+  if (!Number.isSafeInteger(status?.pid) || status.pid <= 0 || !profileDir)
+    return failure('WHOAMI_MISMATCH', 'Benchmark ready handshake has no process or profile');
+  const expectedProfile = path.resolve(profileDir).toLowerCase();
+  let verdict;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const report = scan({rootDir, userDataDir: profileDir});
+      const instances = report.instances.filter(instance => instance.pid === status.pid
+        && instance.isolated === true && instance.profileKind === 'isolated-sandbox'
+        && typeof instance.userDataDir === 'string'
+        && path.resolve(instance.userDataDir).toLowerCase() === expectedProfile);
+      verdict = buildDesktopDevVerdictFromWhoami({
+        ...report, match: report.processScan?.ok === true && report.match, instances,
+      }, context);
+      if (verdict.state === 'ready') return verdict;
+    } catch (error) {
+      // Never expose process commands or profile contents in the diagnostic.
+      const code = ['EBUSY', 'EPERM', 'EACCES', 'ENOENT'].includes(error?.code) ? error.code : null;
+      verdict = failure('WHOAMI_UNAVAILABLE', 'Benchmark process verification ' + (code ?? 'exception'));
+      if (!code) return verdict;
+    }
+    if (attempt < 2) await wait(500);
+  }
+  return verdict;
 }
 
 export async function waitForDesktopStartup(statusPath, timeoutMs = startupReadyTimeoutMs, {
@@ -2066,12 +2113,16 @@ async function main() {
   };
   if (startupStatusPath) {
     try {
-      await waitForDesktopStartup(startupStatusPath, startupReadyTimeoutMs, { coldBuildTimeoutMs });
-      const report = collectDesktopWhoamiReport({
-        rootDir,
-        userDataDir: process.env.XDT_USER_DATA_DIR,
-      });
-      const verdict = buildDesktopDevVerdictFromWhoami(report, verdictContext);
+      const benchmark = process.platform === 'win32' && shouldHideDevTerminalForBenchmark(process.env)
+        && argv.includes('--refuse-running') && argv.includes('--mock') && Boolean(isolationName);
+      if (benchmark) console.log('DESKTOP_DEV_STEP=application-ready-wait');
+      const ready = await waitForDesktopStartup(startupStatusPath, startupReadyTimeoutMs, { coldBuildTimeoutMs });
+      if (benchmark) console.log('DESKTOP_DEV_STEP=process-verification');
+      const verdict = benchmark
+        ? await verifyHiddenBenchmarkReady(ready, process.env.XDT_USER_DATA_DIR, verdictContext)
+        : buildDesktopDevVerdictFromWhoami(collectDesktopWhoamiReport({
+          rootDir, userDataDir: process.env.XDT_USER_DATA_DIR,
+        }), verdictContext);
       if (verdict.state !== 'ready') {
         printFailedVerdict(verdict);
         process.exit(1);

@@ -1,4 +1,5 @@
 import { normalizeProviderRequest } from '@cindy/model-compat';
+import type { observeProviderBoundary } from '../performance-trace/upstream-request.js';
 import { createHash } from 'node:crypto';
 import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
@@ -7,6 +8,7 @@ import {
   createResponsesHandler,
   LocalUnsupportedFeatureError,
   type ResponsesBridgeHandler,
+  type ResponsesHandlerOptions,
 } from '@cindy/anthropic-responses-bridge';
 import {
   type ChatBridgeCapabilities,
@@ -66,6 +68,8 @@ export function createClaudeProviderBridge(options: {
   copilotOAuth?: boolean;
   nativeUpstream?: string;
   fetchImpl: typeof fetch;
+  observeRequest?: ResponsesHandlerOptions['observeRequest'];
+  observeProviderBoundary?: typeof observeProviderBoundary;
 }): ResponsesBridgeHandler {
   const nativeFetch = options.model ? createPiProviderFetch({ row: {
     ...options.model, supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
@@ -78,6 +82,7 @@ export function createClaudeProviderBridge(options: {
     headers: Object.fromEntries(Object.entries(options.headers).filter(([name]) =>
       !['authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta'].includes(name.toLowerCase()))),
     fetchImpl: options.fetchImpl,
+    observeProviderBoundary: options.observeProviderBoundary,
   }) : undefined;
   const upstreamFetch: typeof fetch = async (_url, init) => {
     const responses = JSON.parse(String(init?.body)) as ResponsesRequest;
@@ -102,10 +107,33 @@ export function createClaudeProviderBridge(options: {
         : error.message;
       throw new LocalUnsupportedFeatureError(error.feature, message);
     }
-    const send = (request: typeof translated.request): Promise<Response> => options.fetchImpl(options.url, {
+    let observation: ReturnType<typeof observeProviderBoundary>;
+    let requestBodyBytes: number | undefined;
+    let responseBodyBytes: number | undefined;
+    const finishObservation = (outcome: 'completed' | 'incomplete' | 'failed' | 'truncated' | 'cancelled') => {
+      observation?.({ phase: 'end', outcome,
+        ...(requestBodyBytes !== undefined ? { requestBodyBytes } : {}),
+        ...(responseBodyBytes !== undefined ? { responseBodyBytes } : {}) });
+    };
+    const send = async (request: typeof translated.request): Promise<Response> => {
+      observation = options.observeProviderBoundary?.('chat_request', observation);
+      requestBodyBytes = undefined;
+      responseBodyBytes = undefined;
+      try {
+      const body = JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true }));
+      if (observation) requestBodyBytes = Buffer.byteLength(body, 'utf8');
+      const response = await options.fetchImpl(options.url, {
       ...init,
-      body: JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true })),
-    });
+      body,
+      });
+      observation?.({ phase: 'headers', status: response.status });
+      if (!response.ok || !response.body) finishObservation('failed');
+      return response;
+      } catch (error) {
+        finishObservation(init?.signal?.aborted ? 'cancelled' : 'failed');
+        throw error;
+      }
+    };
     let upstream = await send(translated.request);
     // Claude Code 的 mid-conversation-system 会把 system 消息投到 user 轮次之后;
     // 只接受开头 system 的上游(Google 的 OpenAI 兼容层、Qwen 模板运行器)会整轮 400,
@@ -134,6 +162,8 @@ export function createClaudeProviderBridge(options: {
     let sequence = 0;
     const output: Uint8Array[] = [];
     let ended = false;
+    let sawTerminal = false;
+    let incomplete = false;
     const emit = (events: unknown[]) => {
       for (const event of events) {
         const value = event as Record<string, unknown>;
@@ -143,9 +173,21 @@ export function createClaudeProviderBridge(options: {
     const frame = (raw: string) => {
       const data = raw.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
       if (!data) return;
-      if (data.trim() === '[DONE]') { translator.markTerminal(); emit(translator.finish(true)); ended = true; return; }
+      if (data.trim() === '[DONE]') { finishObservation(incomplete ? 'incomplete' : 'completed'); translator.markTerminal(); emit(translator.finish(true)); ended = true; return; }
       const value = JSON.parse(data);
-      if (value.error) { emit(translator.fail('Upstream chat stream failed')); ended = true; return; }
+      if (typeof value.model === 'string') observation?.({ phase: 'model', model: value.model });
+      if (Array.isArray(value.choices)) for (const choice of value.choices) {
+        if (choice?.finish_reason != null) {
+          sawTerminal = true;
+          // Filtered/unknown terminal reasons do not prove a complete response.
+          incomplete ||= !['stop', 'tool_calls', 'function_call'].includes(choice.finish_reason);
+        }
+        const delta = choice?.delta;
+        if (delta && (typeof delta.content === 'string' && delta.content.length > 0
+          || typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0
+          || Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0)) observation?.({ phase: 'first-content' });
+      }
+      if (value.error) { finishObservation('failed'); emit(translator.fail('Upstream chat stream failed')); ended = true; return; }
       emit(translator.push(value));
     };
     const stream = new ReadableStream<Uint8Array>({
@@ -153,6 +195,7 @@ export function createClaudeProviderBridge(options: {
         try {
           while (!output.length && !ended) {
             const chunk = await reader.read();
+            if (observation) responseBodyBytes = (responseBodyBytes ?? 0) + (chunk.value?.byteLength ?? 0);
             buffer += decoder.decode(chunk.value, { stream: !chunk.done });
             buffer = buffer.replace(/\r\n/g, '\n');
             let boundary: number;
@@ -162,12 +205,14 @@ export function createClaudeProviderBridge(options: {
             if (buffer.length > 4 * 1024 * 1024) throw new Error('Chat stream frame exceeds limit');
             if (chunk.done && !ended) {
               if (buffer.trim()) frame(buffer);
+              finishObservation(sawTerminal ? incomplete ? 'incomplete' : 'completed' : 'truncated');
               emit(translator.finish(true)); ended = true;
             }
           }
           if (output.length) controller.enqueue(output.shift()!);
           else { controller.close(); await reader.cancel(); }
         } catch {
+          finishObservation(init?.signal?.aborted ? 'cancelled' : 'failed');
           emit(translator.fail('Invalid or interrupted chat stream'));
           ended = true;
           if (output.length) controller.enqueue(output.shift()!);
@@ -175,7 +220,7 @@ export function createClaudeProviderBridge(options: {
           await reader.cancel().catch(() => undefined);
         }
       },
-      cancel(reason) { return reader.cancel(reason); },
+      cancel(reason) { finishObservation('cancelled'); return reader.cancel(reason); },
     });
     return new Response(stream, { status: upstream.status, headers: { 'content-type': 'text/event-stream' } });
   };
@@ -197,5 +242,7 @@ export function createClaudeProviderBridge(options: {
       ...(options.supportsFastMode ? { fastServiceTier: 'priority' } : {}),
     }],
     fetchImpl: upstreamFetch,
+    // Chat/native adapters may synthesize Responses metadata: only actual Responses passthrough qualifies.
+    observeRequest: options.protocol === 'openai-responses' && !nativeFetch ? options.observeRequest : undefined,
   });
 }

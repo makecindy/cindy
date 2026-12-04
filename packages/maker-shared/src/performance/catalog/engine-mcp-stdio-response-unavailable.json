@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-mcp-stdio-response-unavailable",
+  "names": [
+    "mcp.stdio.response-unavailable"
+  ],
+  "capability": "D12",
+  "module": "engine.mcp",
+  "description": "mcp.stdio.response-unavailable: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "connectionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "method": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "initialize",
+        "tools/call",
+        "tools/list"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "bounded-call-map-full",
+        "bounded-parser-or-unmaterialized-body",
+        "capacity",
+        "closed-before-response",
+        "invalid-identity",
+        "missing-call-id",
+        "non-json-body",
+        "unknown"
+      ]
+    },
+    "rpcId": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/bot-import/observed-stdio.ts",
+      "symbol": "finishPending",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

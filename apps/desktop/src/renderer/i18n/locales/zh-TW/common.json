@@ -24963,6 +24963,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "錄製任務鏈",
+    "taskChainDescription": "最長錄製 30 分鐘的任務鏈，不啟用 CPU 或 Chromium 取樣。工作流完成後停止錄製。",
     "title": "效能追蹤",
     "start": "開始錄製",
     "stop": "停止錄製",

@@ -81,6 +81,7 @@ export function PerformanceTrace({
     if (state.phase !== 'recording') return;
     const cleanup = installPerformanceTraceProbe((events) =>
       window.electronAPI.performanceTrace.events(events),
+      state.mode === 'task-chain',
     );
     cleanupProbe.current = cleanup;
     const tick = () =>
@@ -94,7 +95,7 @@ export function PerformanceTrace({
         cleanup();
       }
     };
-  }, [state.phase, state.startedAt]);
+  }, [state.phase, state.startedAt, state.mode]);
   const run = async (command: PerformanceTraceCommand) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -110,7 +111,7 @@ export function PerformanceTrace({
         command === 'upload' ? note : undefined,
       );
       setState(next);
-      if (command === 'start') {
+      if (command === 'start' || command === 'start-task-chain') {
         setView('start');
         setNote('');
         setOpen(false);
@@ -201,6 +202,14 @@ export function PerformanceTrace({
           <div className="space-y-4 text-13 leading-relaxed text-foreground">
             {!ready && (
               <div className="space-y-2 text-muted-foreground">
+                {!recording && (
+                  <div className="space-y-2">
+                    <p>{t('performanceTrace.taskChainDescription')}</p>
+                    <Button size="sm" variant="secondary" disabled={pending} onClick={() => void run('start-task-chain')}>
+                      {t('performanceTrace.taskChainStart')}
+                    </Button>
+                  </div>
+                )}
                 <p className="flex items-start gap-2">
                   <Monitor size={16} aria-hidden className="mt-0.5 shrink-0" />
                   {t('performanceTrace.localScope')}

@@ -319,6 +319,7 @@ export class ManagerServer {
       ctx.clientId = p.clientId;
       const result: HelloResult = {
         protocolVersion: PROTOCOL_VERSION,
+        capabilities: { handlerTiming: true },
         ...(this.managerVersion ? { managerVersion: this.managerVersion } : {}),
       };
       return result;
@@ -422,9 +423,12 @@ export class ManagerServer {
       return;
     }
     ctx.inflight += 1;
+    const timingStart = request.method !== METHODS.PROTOCOL_HELLO && request.diagnostics?.handlerTiming === true
+      ? performance.now() : undefined;
+    const diagnostic = () => timingStart === undefined ? undefined : { handlerDurationMs: performance.now() - timingStart };
     try {
       const result = await handler(request.params, ctx);
-      this.sendResponse(ctx, request.id, result, undefined);
+      this.sendResponse(ctx, request.id, result, undefined, diagnostic());
     } catch (err) {
       // 防御 throw null / throw undefined / throw non-object: e.code 访问前确保是对象。
       // throw null → e={} → code=undefined → fallback='INTERNAL', message → 'internal error'.
@@ -436,7 +440,7 @@ export class ManagerServer {
       // 带 data → 响应带 data);只有内部 handler 通过 makeServerError 构造的
       // 白名单 code 错误才带 data, 自定义 throw 的裸 data 不会进入协议路径
       // (轮 2 L-2 初判「无消费方」有误, 已回滚)。
-      this.sendResponse(ctx, request.id, undefined, makeRpcError(code, e.message ?? 'internal error', e.data));
+      this.sendResponse(ctx, request.id, undefined, makeRpcError(code, e.message ?? 'internal error', e.data), diagnostic());
     } finally {
       ctx.inflight -= 1;
     }
@@ -471,11 +475,12 @@ export class ManagerServer {
     }
   }
 
-  private sendResponse(ctx: ClientCtx, id: RpcId, result: unknown, error?: RpcError): void {
+  private sendResponse(ctx: ClientCtx, id: RpcId, result: unknown, error?: RpcError, diagnostics?: RpcResponse['diagnostics']): void {
     if (ctx.socket.destroyed) return;
     const response: RpcResponse = error !== undefined
       ? { type: 'response', id, error }
       : { type: 'response', id, result };
+    if (diagnostics) response.diagnostics = diagnostics;
     // 编码失败(handler 返回循环引用等 —— 轮 2 L-4)不 crash, 回干净错误。
     try {
       ctx.socket.write(encodeMessage(response));

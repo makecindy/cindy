@@ -11,6 +11,8 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { engineObservationEnabled, observationFingerprint, observationId, observeEngineEvent, observeEngineSpan,
+  observedMeasurement, withEngineObservationContext } from '@cindy/maker-core/observability';
 import { operationCheckpoint, operationWait } from '../utils/operationBudget';
 
 import {
@@ -121,7 +123,7 @@ export function gitDriverIsolationArgs(stdout: string): string[] {
   return args;
 }
 
-export async function isolatedGitExec(
+async function executeIsolatedGit(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
@@ -140,4 +142,20 @@ export async function isolatedGitExec(
   }
   const drivers = await discoveredDriverIsolationArgs(isolation, cwd, opts);
   return gitExec([...isolation, ...drivers, ...command], cwd, opts);
+}
+
+/** Observes existing Git work, including config discovery; never runs an extra Git command. */
+export function isolatedGitExec(args: readonly string[], cwd?: string, opts?: GitExecOpts): Promise<GitExecResult> {
+  if (!engineObservationEnabled('git.invocation.start')) return executeIsolatedGit(args, cwd, opts);
+  const operationId = observationId();
+  const signature = observationFingerprint(JSON.stringify([cwd, args]));
+  return withEngineObservationContext({ operationId }, () => observeEngineSpan('git.invocation', 'D12', 'snapshot.isolated-git',
+    async () => {
+      const result = await executeIsolatedGit(args, cwd, opts);
+      observeEngineEvent('git.result', 'D12', 'snapshot.isolated-git',
+        { signature, mode: 'async-spawn', inputVersion: null },
+        [observedMeasurement('stdoutBytes', Buffer.byteLength(result.stdout), 'bytes'),
+          observedMeasurement('stderrBytes', Buffer.byteLength(result.stderr), 'bytes')]);
+      return result;
+    }, { signature, mode: 'async-spawn' }));
 }

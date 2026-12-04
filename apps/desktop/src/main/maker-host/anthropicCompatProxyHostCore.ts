@@ -134,6 +134,8 @@ import { createPiResponsesVerbosityTransform } from './pi-responses-verbosity.js
 
 /** The Desktop-only reads, resolved by each launcher. */
 export interface AnthropicCompatProxyHostPorts {
+  observeResponsesBridgeRequest?: typeof import('../performance-trace/upstream-request.js').observeResponsesBridgeRequest;
+  observeProviderBoundary?: typeof import('../performance-trace/upstream-request.js').observeProviderBoundary;
   createAttachmentRecovery: typeof import('./oversized-attachment-recovery.js').createAttachmentRecovery;
   createRequestSizeController: typeof import('./oversized-attachment-recovery.js').createRequestSizeController;
   outboundFetch: typeof import('./outbound-fetch.desktop.js').outboundFetch;
@@ -196,6 +198,8 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
     const row = nativeRow ?? providerModelRecord(model.id, base, protocol);
     const thinkingFormat = row?.execution.pi.compat?.thinkingFormat;
     const handler = createClaudeProviderBridge({
+      observeRequest: ports.observeResponsesBridgeRequest,
+      observeProviderBoundary: ports.observeProviderBoundary,
       url: `${base.replace(/\/+$/, '')}/${requestPath.replace(/^\/+/, '')}`,
       protocol, headers: route.headerOverride ?? {}, efforts: model.efforts,
       supportsFastMode: model.supportsFastMode === true,

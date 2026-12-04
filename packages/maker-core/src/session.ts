@@ -1,3 +1,10 @@
+import { LOCAL_COLLECTION_CONTEXT, engineObservationEnabled, observeEngineEvent, withEngineObservationContext, currentEngineObservationContext,
+  bindEngineEventObservationOwner, captureEngineTurnOwner, setEngineTurnOwner, clearEngineTurnOwner, clearEngineInstanceOwners } from './observability.js';
+import { createProductTurnObservation, LOCAL_PRODUCT_QUEUE, type ProductQueueOrigin, type ProductTurnObservation } from './product-turn-observation.js';
+import { collectNativeTurn } from './turn-observation.js';
+import { LOCAL_INPUT_PROVENANCE, LOCAL_BOUND_INPUT_PROVENANCE, bindLocalInputProvenance } from './input-dispatch-observation.js';
+import { LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER, type LocalProviderDiagnosticObserver } from './agents/shared/response-observation.js';
+import { NATIVE_TURN_OBSERVER, LOCAL_TOOL_RESULT_OBSERVER, LOCAL_REQUEST_PREPARATION_OBSERVER, LOCAL_INPUT_ACCEPTANCE_OBSERVER, LOCAL_INPUT_CONVERSION_OBSERVER } from './agents/base-agent.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
@@ -343,6 +350,7 @@ function redactNestedStrings(value: unknown, onChange: () => void): unknown {
 }
 
 export interface SessionSendOptions extends SendOptions {
+  readonly [LOCAL_PRODUCT_QUEUE]?: ProductQueueOrigin;
   /**
    * Host-owned authorization refresh after all preparation, before vendor dispatch.
    * Returning undefined preserves the existing intent; an empty intent still clears it.
@@ -382,7 +390,14 @@ export interface SessionSendOptions extends SendOptions {
   onDispatching?: () => void;
 }
 
+export type SessionPreparationStage = 'host_before_provider' | 'input_acceptance' | 'vision_bridge' | 'review_intent' | 'claude_input_conversion' | 'codex_input_conversion' | 'pi_input_conversion';
 export interface SessionTurnLifecycleObserver {
+  onPreparationStage?(generation: number, stage: SessionPreparationStage, outcome: 'start' | 'success' | 'failure'): boolean | void;
+  captureLocalRequestPreparationObserver?(generation: number): import('./agents/base-agent.js').LocalRequestPreparationObserver | undefined;
+  captureLocalInputAcceptanceObserver?(generation: number): import('./agents/base-agent.js').LocalInputAcceptanceCapture | undefined;
+  /** Captures this recording and generation; never crosses a remote/device boundary. */
+  captureLocalToolResultObserver?(generation: number): import('./agents/base-agent.js').LocalToolResultObserver | undefined;
+  captureLocalProviderDiagnosticObserver?(generation: number): LocalProviderDiagnosticObserver | undefined;
   /** A reservation precedes async preparation; it may never reach provider dispatch. */
   onTurnReserved?(generation: number): ((dispatched: boolean) => void) | void;
   /** Last synchronous authorization check; no asynchronous work may follow before handle.send. */
@@ -607,6 +622,7 @@ export class Session {
   private readonly eventListeners = new Set<SessionEventListener>();
   private readonly runtimeRecoveryListeners = new Set<SessionEventListener>();
   private readonly statusListeners = new Set<SessionStatusListener>();
+  private readonly productTurns = new Map<number, ProductTurnObservation>();
   private interactionListener: InteractionRequestListener | null = null;
   private turnLifecycleObserver: SessionTurnLifecycleObserver | null = null;
   /** Generation whose turn after the product terminal (no send) is currently open. */
@@ -1064,10 +1080,22 @@ export class Session {
   }
 
   async send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult> {
+    const productTurn = createProductTurnObservation(this.id, this.agentKind, opts?.[LOCAL_PRODUCT_QUEUE],
+      !this.remoteHostId && !this.agentDeviceId);
     const pending = this.asyncUserQuestions.snapshot();
-    const result = await this.dispatchSend(message, opts, false);
-    if (result.accepted && opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pending);
-    return result;
+    try {
+      const result = await this.dispatchSend(message, opts, false, productTurn);
+      if (!result.accepted) productTurn?.finish(result.reason === 'cancelled-before-dispatch' ? 'cancelled-before-dispatch' : 'dispatch-failed', 'undispatched');
+      if (result.accepted && opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pending);
+      return result;
+    } catch (error) {
+      productTurn?.finish(error instanceof TurnDispatchUnconfirmedError ? 'dispatch-unconfirmed' : 'dispatch-failed', 'unknown');
+      throw error;
+    } finally {
+      for (const [generation, observation] of this.productTurns) {
+        if (observation === productTurn && observation.closed) this.productTurns.delete(generation);
+      }
+    }
   }
 
   /**
@@ -1086,8 +1114,10 @@ export class Session {
     message: UserMessage | string,
     opts: SessionSendOptions | undefined,
     allowRetirementContinuation: boolean,
+    productTurn?: ProductTurnObservation,
   ): Promise<SessionSendResult> {
     const {
+      [LOCAL_PRODUCT_QUEUE]: _productQueueOrigin,
       afterTurnReserved,
       beforeProviderStart,
       onAccepted,
@@ -1096,6 +1126,7 @@ export class Session {
       resolveAutoReviewUserIntent,
       ...handleOpts
     } = opts ?? {};
+    void _productQueueOrigin; // Local evidence is never forwarded to a vendor.
     const cancelledBeforeReservation = (): SessionSendResult | null =>
       handleOpts.signal?.aborted === true
         ? { accepted: false, reason: 'cancelled-before-dispatch' }
@@ -1192,6 +1223,34 @@ export class Session {
     let previousTurnOrigin: SendOrigin | null = null;
     let previousTurnAttemptToken: number | null = null;
     const turnLifecycleObserver = this.turnLifecycleObserver;
+    const collectionIdentity = { ...(productTurn?.scope ?? currentEngineObservationContext()),
+      operationId: `${this.instanceId}:${reservedTurnGeneration}`,
+      attemptId: `${this.instanceId}:${reservedTurnGeneration}:${handleOpts.turnAttemptToken ?? 'send'}` };
+    if (productTurn) {
+      productTurn.bind(collectionIdentity, this.instanceId, reservedTurnGeneration);
+      this.productTurns.set(reservedTurnGeneration, productTurn);
+    }
+    // Snapshot before preparation awaits; only this local reservation can bind it.
+    const inputProvenance = !this.remoteHostId && !this.agentDeviceId
+      ? bindLocalInputProvenance(handleOpts[LOCAL_INPUT_PROVENANCE], this.id, msg.content, collectionIdentity) : undefined;
+    const observePreparation = <T>(stage: SessionPreparationStage, fn: () => T | Promise<T>): T | Promise<T> => {
+      if (!turnLifecycleObserver?.onPreparationStage && !engineObservationEnabled()) return fn();
+      const notify = (outcome: 'start' | 'success' | 'failure') => {
+        observeEngineEvent('turn.prepare', 'D12', 'session.prepare', { stage, outcome, engine: this.agentKind,
+          turnGeneration: reservedTurnGeneration, sessionInstanceId: this.instanceId, ownerSessionId: this.id }, [], collectionIdentity);
+        try { return turnLifecycleObserver?.onPreparationStage?.(reservedTurnGeneration, stage, outcome); }
+        catch { /* diagnostics never change dispatch */ }
+      };
+      // A disabled host recorder returns false: preserve the original promise and scheduling.
+      if (notify('start') === false && !engineObservationEnabled()) return fn();
+      try {
+        const result = withEngineObservationContext(collectionIdentity, fn);
+        if (result instanceof Promise) return result.then(value => { notify('success'); return value; },
+          error => { notify('failure'); throw error; });
+        notify('success'); return result;
+      }
+      catch (error) { notify('failure'); throw error; }
+    };
     let turnLifecyclePrepared = false;
     const finishCancelledBeforeDispatch = (): SessionSendResult | null => {
       if (!reservation.cancelled && !this.terminationStarted && this.sendReservation === reservation) return null;
@@ -1236,16 +1295,16 @@ export class Session {
       }
       const cancelledAfterPreparation = finishCancelledBeforeDispatch();
       if (cancelledAfterPreparation !== null) return cancelledAfterPreparation;
-      if (beforeProviderStart) await beforeProviderStart();
+      if (beforeProviderStart) await observePreparation('host_before_provider', beforeProviderStart);
       const cancelledBeforeAcceptance = finishCancelledBeforeDispatch();
       if (cancelledBeforeAcceptance !== null) return cancelledBeforeAcceptance;
-      await onAccepted?.(reservation.abortController.signal);
+      await observePreparation('input_acceptance', () => onAccepted?.(reservation.abortController.signal));
       this.ensureActive();
       const cancelledAfterAcceptance = finishCancelledBeforeDispatch();
       if (cancelledAfterAcceptance !== null) return cancelledAfterAcceptance;
       const autoReviewSourceContent = handleOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
       if (resolveAutoReviewUserIntent) {
-        const intent = await resolveAutoReviewUserIntent();
+        const intent = await observePreparation('review_intent', resolveAutoReviewUserIntent);
         if (intent !== undefined) handleOpts[AUTO_REVIEW_USER_INTENT] = intent;
         const cancelledAfterAuthorization = finishCancelledBeforeDispatch();
         if (cancelledAfterAuthorization !== null) return cancelledAfterAuthorization;
@@ -1291,8 +1350,133 @@ export class Session {
         const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
         try {
           this.toolLoopUserIntent = loopIntent;
-          await this.handle.send(msg, bindSessionSendOwner({
-            ...handleOpts,
+          const inputConversionStage: SessionPreparationStage | undefined = this.agentKind === 'claude-code'
+            ? 'claude_input_conversion' : this.agentKind === 'codex' ? 'codex_input_conversion'
+              : this.agentKind === 'pi' ? 'pi_input_conversion' : undefined;
+          const localInputConversionObserver = inputConversionStage && !this.remoteHostId && !this.agentDeviceId &&
+            (turnLifecycleObserver?.onPreparationStage || engineObservationEnabled('turn.prepare', collectionIdentity))
+            ? (outcome: 'start' | 'success' | 'failure') => {
+              observeEngineEvent('turn.prepare', 'D12', 'session.prepare', {stage:inputConversionStage,outcome,engine:this.agentKind,
+                turnGeneration:reservedTurnGeneration,sessionInstanceId:this.instanceId,ownerSessionId:this.id}, [], collectionIdentity);
+              try { turnLifecycleObserver?.onPreparationStage?.(reservedTurnGeneration, inputConversionStage, outcome); }
+              catch { /* Diagnostics must never change provider input. */ }
+            } : undefined;
+          let localProviderDiagnosticObserver: LocalProviderDiagnosticObserver | undefined;
+          if (!this.remoteHostId && !this.agentDeviceId && (this.agentKind === 'claude-code' || this.agentKind === 'pi')) {
+            try {
+              const capture = turnLifecycleObserver?.captureLocalProviderDiagnosticObserver?.(reservedTurnGeneration);
+              if (capture) localProviderDiagnosticObserver = diagnostic => {
+                if (this.terminationStarted || reservedTurnGeneration !== this.turnGeneration
+                  || this.terminalEventObservedGeneration === reservedTurnGeneration) return;
+                try { capture(diagnostic); } catch { /* Diagnostics cannot affect dispatch. */ }
+              };
+            } catch { /* Diagnostics cannot prevent dispatch. */ }
+          }
+          let localToolResultObserver: import('./agents/base-agent.js').LocalToolResultObserver | undefined;
+          let localRequestPreparationObserver: import('./agents/base-agent.js').LocalRequestPreparationObserver | undefined;
+          if(this.agentKind==='pi' && !this.remoteHostId && !this.agentDeviceId){
+            try {
+              const captured=turnLifecycleObserver?.captureLocalRequestPreparationObserver?.(reservedTurnGeneration);
+              if(captured)localRequestPreparationObserver=value=>{
+                if(reservedTurnGeneration!==this.turnGeneration ||
+                  this.terminalEventObservedGeneration===reservedTurnGeneration)return;
+                try {captured(value);} catch { /* Diagnostics cannot affect a native request. */ }
+              };
+            }catch { /* Diagnostics cannot prevent dispatch. */ }
+          }
+          if (this.agentKind === 'claude-code' && !this.remoteHostId && !this.agentDeviceId) {
+            try {
+              const captured = turnLifecycleObserver?.captureLocalToolResultObserver?.(reservedTurnGeneration);
+              if (captured) localToolResultObserver = result => {
+                if (reservedTurnGeneration !== this.turnGeneration) return;
+                try { captured(result); } catch { /* diagnostics cannot affect tools */ }
+              };
+            } catch { /* diagnostics cannot prevent dispatch */ }
+          }
+          let inputAcceptanceCapture: import('./agents/base-agent.js').LocalInputAcceptanceCapture | undefined;
+          if (!this.remoteHostId && !this.agentDeviceId && (this.agentKind === 'codex' || this.agentKind === 'pi')) {
+            try { inputAcceptanceCapture = turnLifecycleObserver?.captureLocalInputAcceptanceObserver?.(reservedTurnGeneration); }
+            catch { /* Local diagnostics never reject a send. */ }
+          }
+          let collectingInputAcceptance = true;
+          let confirmedNativeInputId: string | undefined;
+          let firstNativeKey: string | undefined;
+          let nativeProofInvalid = false;
+          const nativeProofCurrent = () => this.status === 'active' && !this.terminationStarted
+            && !this.closePromise && reservedTurnGeneration === this.turnGeneration;
+          const invalidateNativeProof = () => {
+            if (nativeProofInvalid) return;
+            nativeProofInvalid = true;
+            try { inputAcceptanceCapture?.onNativeEventInvalidated?.(); } catch { /* diagnostics only */ }
+          };
+          const inputAcceptanceObserver: import('./agents/base-agent.js').LocalInputAcceptanceObserver | undefined = inputAcceptanceCapture
+            ? receipt => {
+              if (!collectingInputAcceptance || this.status !== 'active' || reservedTurnGeneration !== this.turnGeneration) return;
+              if (receipt.engine === 'codex' && receipt.source === 'codex-turn-start-response'
+                && receipt.outcome === 'accepted' && typeof receipt.nativeInputId === 'string') {
+                if (confirmedNativeInputId && confirmedNativeInputId !== receipt.nativeInputId) invalidateNativeProof();
+                else confirmedNativeInputId = receipt.nativeInputId;
+              }
+              try { inputAcceptanceCapture?.onReceipt(receipt); } catch { /* fail-soft */ }
+            } : undefined;
+          // Reuse the adapter's exact synchronous native scope; never infer an active turn.
+          // Keep the existing caller observer semantics and retain this hook after send settles.
+          const callerNativeObservation = handleOpts[NATIVE_TURN_OBSERVER];
+          const localNativeObservation: import('./agents/base-agent.js').NativeTurnObservation | undefined =
+            this.agentKind === 'codex' && !this.remoteHostId && !this.agentDeviceId && inputAcceptanceCapture?.onNativeEvent
+              ? {
+                onUnavailable(reason) {
+                  invalidateNativeProof();
+                  try { callerNativeObservation?.onUnavailable?.(reason); } catch { /* fail-soft */ }
+                },
+                onAccepted(identity, options) {
+                  const nativeKey = identity.engine === 'codex' && identity.coveragePhase === undefined
+                    ? JSON.stringify([identity.threadId, identity.turnId]) : undefined;
+                  if (!nativeKey || (firstNativeKey && firstNativeKey !== nativeKey)) invalidateNativeProof();
+                  else firstNativeKey = nativeKey;
+                  let original: ReturnType<import('./agents/base-agent.js').NativeTurnObservation['onAccepted']>;
+                  try { original = callerNativeObservation?.onAccepted(identity, options); } catch { /* fail-soft */ }
+                  let closed = false;
+                  return {
+                    onEvent(event) {
+                      if (!closed && nativeProofCurrent() && !nativeProofInvalid && nativeKey
+                        && nativeKey === confirmedNativeInputId && event.turnScope !== 'background') {
+                        try { inputAcceptanceCapture?.onNativeEvent?.(event, nativeKey); } catch { /* diagnostics only */ }
+                      }
+                      try { original?.onEvent(event); } catch { /* preserve independent observers */ }
+                    },
+                    onClosed() {
+                      closed = true;
+                      try { original?.onClosed(); } catch { /* fail-soft */ }
+                    },
+                  };
+                },
+              } : undefined;
+          const localHandleOpts = { ...handleOpts };
+          delete localHandleOpts[LOCAL_INPUT_PROVENANCE];
+          delete localHandleOpts[LOCAL_BOUND_INPUT_PROVENANCE];
+          delete localHandleOpts[LOCAL_INPUT_CONVERSION_OBSERVER];
+          delete localHandleOpts[LOCAL_INPUT_ACCEPTANCE_OBSERVER];
+          delete localHandleOpts[LOCAL_REQUEST_PREPARATION_OBSERVER];
+          delete localHandleOpts[LOCAL_COLLECTION_CONTEXT];
+          delete localHandleOpts[LOCAL_TOOL_RESULT_OBSERVER];
+          delete localHandleOpts[LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER];
+          delete localHandleOpts[NATIVE_TURN_OBSERVER];
+          const localObservation = !this.remoteHostId && !this.agentDeviceId;
+          const collecting = localObservation && engineObservationEnabled();
+          if (collecting) setEngineTurnOwner(this.id, collectionIdentity);
+          const dispatch = () => this.handle.send(msg, bindSessionSendOwner({
+            ...localHandleOpts,
+            ...(inputProvenance ? { [LOCAL_BOUND_INPUT_PROVENANCE]: bindLocalInputProvenance(inputProvenance, this.id, msg.content, collectionIdentity) } : {}),
+            ...(localRequestPreparationObserver ? { [LOCAL_REQUEST_PREPARATION_OBSERVER]: localRequestPreparationObserver } : {}),
+            ...(localInputConversionObserver ? { [LOCAL_INPUT_CONVERSION_OBSERVER]: localInputConversionObserver } : {}),
+            ...(inputAcceptanceObserver ? { [LOCAL_INPUT_ACCEPTANCE_OBSERVER]: inputAcceptanceObserver } : {}),
+            ...(localToolResultObserver ? { [LOCAL_TOOL_RESULT_OBSERVER]: localToolResultObserver } : {}),
+            ...(localProviderDiagnosticObserver ? { [LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER]: localProviderDiagnosticObserver } : {}),
+            ...(collecting ? {
+              [LOCAL_COLLECTION_CONTEXT]: collectionIdentity,
+              [NATIVE_TURN_OBSERVER]: collectNativeTurn(localNativeObservation ?? callerNativeObservation, collectionIdentity),
+            } : localObservation && (localNativeObservation || callerNativeObservation) ? { [NATIVE_TURN_OBSERVER]: localNativeObservation ?? callerNativeObservation } : {}),
             [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
             signal: reservation.abortController.signal,
           }, reservedTurnGeneration, () => {
@@ -1300,6 +1484,12 @@ export class Session {
             return this.terminalEventObservedGeneration === reservedTurnGeneration
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           }));
+          try {
+            await (collecting ? withEngineObservationContext(collectionIdentity, dispatch) : dispatch());
+          } finally {
+            collectingInputAcceptance = false;
+            try { inputAcceptanceCapture?.onSettled(); } catch { /* diagnostics only */ }
+          }
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
           throw error;
@@ -1307,6 +1497,7 @@ export class Session {
           this.insideProviderSendSync = false;
         }
       } catch (e) {
+        clearEngineTurnOwner(this.id, collectionIdentity.operationId);
         if (e instanceof TurnDispatchRejectedError) {
           // The provider returned a trustworthy rejection before accepting any
           // work. This path is safe to reschedule and must not arm the
@@ -2836,6 +3027,11 @@ export class Session {
   private setStatus(s: SessionStatus): void {
     if (this.status === s) return;
     this.status = s;
+    if (s === 'closed') {
+      clearEngineInstanceOwners(this.id, this.instanceId);
+      for (const observation of this.productTurns.values()) observation.finish('session-closed', 'unknown');
+      this.productTurns.clear();
+    }
     this.statusListeners.forEach((cb) => {
       try { cb(s); } catch (e) { this.logger.error('status listener threw', { error: String(e) }); }
     });
@@ -3341,6 +3537,10 @@ export class Session {
         resolvedGeneration === this.turnGeneration &&
         (this.agentKind === 'codex' || this.agentKind === 'pi')
       );
+    if (isCurrentGeneration && event.sessionInstanceId === this.instanceId
+      && (event.turnAttemptToken === undefined || event.turnAttemptToken === this.currentTurnAttemptToken)) {
+      this.productTurns.get(resolvedGeneration)?.event(event);
+    }
     this.observeTurnControl(event, resolvedGeneration);
     // fan-out 前打 turn origin(所有 listener 拿到同一份);事件对象由 translator
     // 每次新建、看门狗每次合成,不会串台。=== undefined 守卫:不覆盖 agent 自带的。
@@ -3409,7 +3609,21 @@ export class Session {
       );
     const terminalBoundaryObserved =
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
+    let terminalCollectionOwner: ReturnType<typeof captureEngineTurnOwner>;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
+      const collectionOwner = captureEngineTurnOwner(this.id, `${this.instanceId}:${resolvedGeneration}`)
+        ?? { runId: null, scenarioId: null, windowId: null };
+      terminalCollectionOwner = collectionOwner;
+      const terminalData = event.data as Record<string, unknown> | undefined;
+      this.productTurns.get(resolvedGeneration)?.finish('product-terminal',
+        terminalData?.cancelled === true || terminalData?.status === 'cancelled' ? 'cancelled'
+          : event.type === 'error' || terminalData?.is_error === true ? 'error' : 'done');
+      this.productTurns.delete(resolvedGeneration);
+      clearEngineTurnOwner(this.id, `${this.instanceId}:${resolvedGeneration}`);
+      observeEngineEvent('turn.product-terminal', 'D07', 'session.terminal', { engine: this.agentKind,
+        turnGeneration: resolvedGeneration, sessionInstanceId: this.instanceId, ownerSessionId: this.id, eventType: event.type }, [],
+        { ...collectionOwner, operationId: `${this.instanceId}:${resolvedGeneration}`,
+          attemptId: `${this.instanceId}:${resolvedGeneration}:${event.turnAttemptToken ?? 'send'}` });
       this.terminalEventObservedGeneration = this.turnGeneration;
       if (fromEventLoop) {
         this.providerTerminalObservedGeneration = this.turnGeneration;
@@ -3461,6 +3675,7 @@ export class Session {
       }
     }
     const listenerEvent = redactEventForListeners(event);
+    if (terminalCollectionOwner) bindEngineEventObservationOwner(listenerEvent, terminalCollectionOwner);
     if (
       terminalBoundaryObserved &&
       event.type === 'error' &&

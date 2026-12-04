@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-request-reasoning",
+  "names": [
+    "request.reasoning"
+  ],
+  "capability": "D10",
+  "module": "engine.request",
+  "description": "request.reasoning: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "effectiveBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "outgoing-request-not-provider-internal"
+      ]
+    },
+    "effectiveReasoning": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "adaptive",
+        "disabled",
+        "enabled",
+        "high",
+        "low",
+        "max",
+        "medium",
+        "minimal",
+        "none",
+        "off",
+        "omit",
+        "unknown",
+        "xhigh"
+      ]
+    },
+    "modelFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "reasoningEffortField": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "adaptive",
+        "disabled",
+        "enabled",
+        "high",
+        "low",
+        "max",
+        "medium",
+        "minimal",
+        "none",
+        "off",
+        "omit",
+        "unknown",
+        "xhigh"
+      ]
+    },
+    "requestedReasoning": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "adaptive",
+        "disabled",
+        "enabled",
+        "high",
+        "low",
+        "max",
+        "medium",
+        "minimal",
+        "none",
+        "off",
+        "omit",
+        "ultra",
+        "unknown",
+        "xhigh"
+      ]
+    },
+    "selection": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "default",
+        "explicit",
+        "unknown"
+      ]
+    },
+    "thinkingType": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "adaptive",
+        "disabled",
+        "enabled",
+        "high",
+        "low",
+        "max",
+        "medium",
+        "minimal",
+        "none",
+        "off",
+        "omit",
+        "unknown",
+        "xhigh"
+      ]
+    },
+    "wire": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "anthropic-messages",
+        "chat-completions",
+        "responses",
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {
+    "thinkingBudgetTokens": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/request-observation.ts",
+      "symbol": "observeRequestStructure",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

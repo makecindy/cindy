@@ -1,0 +1,289 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-renderer.message-cache",
+  "names": [
+    "renderer.message-cache"
+  ],
+  "capability": "D01",
+  "module": "desktop.renderer",
+  "description": "Message store reference inventory after periodic maintenance. Characters are UTF-16 code units counted by the existing eviction estimator, not allocated bytes. Evictable means eligible under current soft eviction rules; protected includes active, busy or otherwise ineligible sessions. Retention budgets are policy, not health thresholds.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": true,
+  "essential": false,
+  "measurements": {
+    "cachedSessions": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "cachedSessions"
+      ]
+    },
+    "cachedMessages": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "cachedMessages"
+      ]
+    },
+    "cachedCharacters": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "cachedCharacters"
+      ]
+    },
+    "evictableSessions": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "evictableSessions"
+      ]
+    },
+    "evictableCharacters": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "evictableCharacters"
+      ]
+    },
+    "activeViewSessions": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "activeViewSessions"
+      ]
+    },
+    "protectedSessions": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "protectedSessions"
+      ]
+    },
+    "messageBudget": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "messageBudget"
+      ]
+    },
+    "characterBudget": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-boundary",
+      "aliases": [
+        "characterBudget"
+      ]
+    }
+  },
+  "attributes": {
+    "animation": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "accepted-exact-query-result-not-dom-commit",
+        "exact-result-row-visible-layout-not-physical-display",
+        "ipc-invoke-roundtrip-not-one-way-delivery",
+        "postMessage-sync-serialization-and-enqueue-not-pure-encode",
+        "whole-worker-operation-not-sql-only"
+      ]
+    },
+    "composing": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "hidden": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "identityReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "no-correlated-identity"
+      ]
+    },
+    "messageFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "physicalDisplay": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "rangeUnit": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "utf16-code-units"
+      ]
+    },
+    "sequenceReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "renderer-did-not-supply-sequence"
+      ]
+    },
+    "sessionFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "streamIdentityReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "no-validated-ingress-identity"
+      ]
+    },
+    "terminal": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "wholeDocument": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "windowScopeReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "legacy-producer-no-window",
+        "unknown-or-unregistered-window"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/renderer/lib/makerChatStore.ts",
+      "symbol": "recordMessageCacheOwnership",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collectionSdk.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ]
+}

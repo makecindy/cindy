@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.vite.stages",
+  "names": [
+    "vite.build-start",
+    "vite.build-failed",
+    "vite.build-end",
+    "vite.close-bundle"
+  ],
+  "capability": "D14",
+  "module": "build.vite",
+  "description": "Collection-only platform.vite.stages; retained measurements are not performance verdicts.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "moduleSourceBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "modules": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    }
+  },
+  "attributes": {
+    "phase": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "build-start",
+        "build-failed",
+        "build-end",
+        "close-bundle"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/build-observation-vite.mjs",
+      "symbol": "observeViteBuild",
+      "mode": "adapter",
+      "rationale": "Event suffix comes only from buildObservationPlugin fixed stage values; callback envelope has no arbitrary external names."
+    },
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/build-observation-vite.mjs",
+      "symbol": "configuredViteObservationPlugin",
+      "mode": "adapter",
+      "rationale": "Opt-in Forge main/renderer wrapper uses buildObservationPlugin fixed four stages; counts transform calls, not unique modules across bundles."
+    },
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/dev-startup-build-plugin.mjs",
+      "symbol": "devStartupBuildPlugin",
+      "mode": "adapter",
+      "rationale": "The first suite-owned Forge development main transform graph binds its terminal Vite hooks and one PID-filtered Win32_Process receipt to the authorized launch."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs",
+    "apps/desktop/scripts/performance-benchmark/collection-build-drivers.test.mjs",
+    "apps/desktop/scripts/performance-benchmark/dev-startup-build.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  },
+  "attributeGroups": [
+    "identity"
+  ]
+}

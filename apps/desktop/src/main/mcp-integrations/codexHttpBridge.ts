@@ -17,6 +17,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { observeEngineEvent, observeEngineSpan, withEngineObservationContext } from '@cindy/maker-core/observability';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -42,6 +43,7 @@ import {
 import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { AppToolCancellation, type AppToolCallIdentity } from '../mcp-apps/toolCancellation.js';
 import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization.js';
+import { measureStartupPhase } from '../startupTimeline.js';
 
 
 export interface CodexHttpBridge {
@@ -786,7 +788,7 @@ async function startCodexHttpBridge(
   // ensureBridge 30s 超时只清 startPromise, 旧 doStart 闭包仍悬挂且不可取消,
   // 多次会话叠加多个悬挂启动。这里加 watchdog:超时后移除 listener + close
   // server + reject, 让 doStart 走正常失败路径(下次会话重试), 不泄漏 listen。
-  await new Promise<void>((resolve, reject) => {
+  await measureStartupPhase('mcp-local-http-bridge-listen', () => new Promise<void>((resolve, reject) => {
     let watchdog: NodeJS.Timeout | undefined;
     const onError = (err: Error): void => {
       if (watchdog) clearTimeout(watchdog);
@@ -809,7 +811,7 @@ async function startCodexHttpBridge(
     httpServer.once('listening', onListening);
     // 0 = OS 内核原子分配空闲端口 (临时端口范围 49152-65535)
     httpServer.listen(0, '127.0.0.1');
-  });
+  }));
 
   // listener 级 error: 极罕见 (端口被外力释放等)，发生即 fatal，不自动恢复
   httpServer.on('error', (err) => {
@@ -1296,18 +1298,23 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
         activeRequests: 0,
       });
       opts.onTransportInitialized?.(transports, ownerKey, newId);
+      observeEngineEvent('mcp.bridge.attach', 'D02', 'mcp.http-bridge',
+        { connectionId: newId, ownerSessionId: ownerSessionId ?? null, retention: 'existing-owner-lifecycle' }, [],
+        { operationId: ownerSessionId });
       log.debug('mcp session initialized', { serverName, sessionId: newId });
     },
   }, opts.onToolCallResult);
   transport.onclose = () => {
     if (transport.sessionId) {
+      observeEngineEvent('mcp.bridge.close', 'D02', 'mcp.http-bridge',
+        { connectionId: transport.sessionId, ownerSessionId: ownerSessionId ?? null }, [], { operationId: ownerSessionId });
       transports.delete(transport.sessionId);
       log.debug('mcp session closed', { serverName, sessionId: transport.sessionId });
     }
   };
 
   try {
-    await mcpServer.connect(transport);
+    await withEngineObservationContext({ operationId: ownerSessionId }, () => observeEngineSpan('mcp.bridge.connect', 'D02', 'mcp.http-bridge', () => mcpServer.connect(transport)));
     await transport.handleRequest(req, res, body);
     // The scan only sees transports already in the table. Recheck both
     // lifetimes once initialize has inserted its transport.

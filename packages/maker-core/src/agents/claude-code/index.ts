@@ -1,3 +1,8 @@
+import { observeClaudeInputDispatch, LOCAL_BOUND_INPUT_PROVENANCE } from '../../input-dispatch-observation.js';
+import { recordProductToolExecution, noteProductToolOverflow } from '../../product-turn-observation.js';
+import { observePromptSource } from '../../work-observation.js';
+import { LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER, type LocalProviderDiagnosticObserver } from '../shared/response-observation.js';
+import { LOCAL_COLLECTION_CONTEXT, currentEngineObservationContext, captureEngineTurnOwner, engineObservationEnabled, type EngineObservationContext } from '../../observability.js';
 /**
  * ClaudeCodeAgent — Claude Code 的 maker-core 一等公民实现。
  *
@@ -26,6 +31,7 @@ import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/libra
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
+import { NativeInputObservations } from './native-input-observation.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -66,6 +72,10 @@ import Anthropic, { APIError } from '@anthropic-ai/sdk';
 
 import {
   BaseAgent,
+  LOCAL_TOOL_RESULT_OBSERVER,
+  LOCAL_INPUT_CONVERSION_OBSERVER,
+  NATIVE_TURN_OBSERVER,
+  type LocalToolResultObserver,
   LOCAL_AGENT_CLIENT,
   OneShotError,
   AgentNotAuthenticatedError,
@@ -333,6 +343,11 @@ export function buildClaudeSystemPromptAppend(parts: {
   /** 设备托管：项目在哪台电脑、文件与命令工具是哪些。 */
   deviceHostedNote?: string;
 }): string {
+  if (engineObservationEnabled('prompt.source')) {
+    for (const [name, text] of Object.entries(parts)) if (typeof text === 'string') {
+      observePromptSource(name === 'ghostRosterPrompt' ? 'roster' : name === 'botProfileContextPrompt' ? 'member-profile' : 'host-section', name, text);
+    }
+  }
   return [
     parts.botProfilePrompt,
     parts.answerDeliveryPrompt,
@@ -2233,7 +2248,34 @@ export class ClaudeCodeAgent extends BaseAgent {
       })();
       return hostedAgentRules;
     };
+    // Local-only correlation: PostToolUse proves successful execution, whereas
+    // PreToolUse and model tool_use are intentions. Never infer from tool text.
+    const productToolOwners = new Map<string, EngineObservationContext | undefined>();
     const turnChangeCaptureHook: HookCallback = async (input) => {
+      if (!opts.remoteHostId && engineObservationEnabled('turn.product-summary')) {
+        const tool = input as { tool_use_id?: unknown; agent_id?: unknown; duration_ms?: unknown };
+        if (!tool.agent_id && typeof tool.tool_use_id === 'string' && tool.tool_use_id.length <= 512) {
+          if (input.hook_event_name === 'PreToolUse') {
+            const owner = opts.sessionId ? captureEngineTurnOwner(opts.sessionId) : undefined;
+            if (productToolOwners.size < 4096) {
+              const previous = productToolOwners.get(tool.tool_use_id);
+              productToolOwners.set(tool.tool_use_id, productToolOwners.has(tool.tool_use_id)
+                && (!previous || previous.operationId !== owner?.operationId || previous.attemptId !== owner?.attemptId) ? undefined : owner);
+            } else noteProductToolOverflow(owner);
+            if (activeToolsDisabled) recordProductToolExecution(owner, tool.tool_use_id, 'not-executed');
+          } else if (input.hook_event_name === 'PostToolUse') {
+            recordProductToolExecution(productToolOwners.get(tool.tool_use_id), tool.tool_use_id, 'executed');
+            // Retain a bounded owner tombstone: reused IDs in another turn are
+            // ambiguous, and a late post hook must never attach to that new turn.
+          } else if (input.hook_event_name === 'PostToolUseFailure'
+            && typeof tool.duration_ms === 'number' && Number.isFinite(tool.duration_ms) && tool.duration_ms >= 0) {
+            // SDK documents this field as execution time excluding permission
+            // and hook time. Without it a failure is not execution evidence.
+            recordProductToolExecution(productToolOwners.get(tool.tool_use_id), tool.tool_use_id, 'executed');
+          }
+        }
+      }
+
       if (input.hook_event_name === 'PreToolUse' && activeToolsDisabled) return denyTextOnlyTool();
       // 设备托管：改动发生在任务所在电脑上，由那边的执行器在写之前抓取。子代理的工具限制在这里
       // 按子代理定义判(顶替工具是 MCP 工具，SDK 不按名字收窄)。
@@ -3539,11 +3581,30 @@ export class ClaudeCodeAgent extends BaseAgent {
       nextRequestPriceVariant: 'standard',
     };
     const runtimeState: RuntimeState = newRuntimeState();
+    // Exact tool identities bind a callback to the send that observed its start.
+    // Keep bounded tombstones across generations: reused identities remain ambiguous.
+    const nativeInputObservations = new Map<Query, NativeInputObservations>();
+    function observeAcceptedInput(query: Query, uuid: string | undefined, observer: SendOptions[typeof NATIVE_TURN_OBSERVER]): void {
+      if (!observer && !nativeInputObservations.has(query)) return;
+      let observation = nativeInputObservations.get(query);
+      if (!observation) { observation = new NativeInputObservations(); nativeInputObservations.set(query, observation); }
+      observation.accepted(uuid, observer);
+    }
+    let localToolResultObserver: LocalToolResultObserver | undefined;
+    let localProviderDiagnosticObserver: LocalProviderDiagnosticObserver | undefined;
+    const localToolOwners = new Map<string, { generation: number; observer?: LocalToolResultObserver; invalid?: boolean }>();
+    const localToolKey = (id: string, parent?: string) => JSON.stringify([parent ?? null, id]);
     const beginNewTurn = (priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard'): void => {
       // usageTracker.beginTurn() 只清 usage 桶；translator 的 turnState 也要在新 turn
       // 开始时清掉，避免上一轮 abnormal/abort 没走 result 时污染下一轮状态。
       turnState.subagentTasks?.clear();
       turnState.messageIdBySegment?.clear();
+      localToolResultObserver = undefined;
+      localProviderDiagnosticObserver = undefined;
+      for (const owner of localToolOwners.values()) {
+        owner.invalid = true;
+        owner.observer = undefined;
+      }
       usageTracker.beginTurn();
       resetClaudeGenerationTiming(runtimeState.generation);
       runtimeState.activeUsageSegmentByParent.clear();
@@ -6171,6 +6232,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     function startForwardLoop(currentQ: Query): void {
+      for (const [query, observation] of nativeInputObservations) {
+        if (query !== currentQ) { observation.close(); nativeInputObservations.delete(query); }
+      }
       // q 换代: 上一代 q 的 pending interrupted result 不可能从新 q drain 出来,
       // 残留的 interruptRequested 会错误抑制新 q 首个真实 is_error 终态 —— 兜底清。
       turnState.interruptRequested = false;
@@ -6443,7 +6507,16 @@ export class ClaudeCodeAgent extends BaseAgent {
               (resumeValidationPending ||
                 (freshSessionValidationPending && !!sdkSessionId && isClaudeResumeSessionNotFound(rawMsg, sdkSessionId)));
             if (shouldCorrelateResumeFailure) deferResumeFailureBoundary = true;
-            translateSdkMessage(rawMsg, forwardEventSink, {
+            const nativeTerminal = nativeInputObservations.get(currentQ)?.terminal(rawMsg);
+            const nativeSink: AsyncQueue<AgentEvent> = nativeTerminal ? {
+              ...forwardEventSink,
+              push(event) {
+                const accepted = forwardEventSink.push(event);
+                if (accepted) { try { nativeTerminal.onEvent(event); } catch { /* diagnostics */ } }
+                return accepted;
+              },
+            } : forwardEventSink;
+            try { translateSdkMessage(rawMsg, nativeSink, {
               rt: runtimeState,
               turn: turnState,
               log,
@@ -6451,6 +6524,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               getProviderId: () => mutableProviderId,
               getModelContextWindow: () => appliedContextWindow,
               getEffort: () => mutableEffort,
+              getProviderDiagnosticObserver: () => localProviderDiagnosticObserver,
+              // Direct native Claude credentials preserve the upstream model in local responses.
+              isResponseModelAuthoritative: () => nativeCliAuth,
               getPermissionMode: () => mutablePermissionMode,
               getFastMode: () => mutableFastMode,
               getSdkSessionId: () => sdkSessionId,
@@ -6488,6 +6564,15 @@ export class ClaudeCodeAgent extends BaseAgent {
                 parentToolUseId?: string,
                 inputStreaming?: boolean,
               ) => {
+                if (localToolResultObserver && turnInFlight) {
+                  const identity = localToolKey(id, parentToolUseId);
+                  const owner = localToolOwners.get(identity);
+                  if (owner && (owner.generation !== turnState.generation || owner.observer !== localToolResultObserver)) {
+                    owner.invalid = true;
+                  } else if (!owner && localToolOwners.size < 3000) {
+                    localToolOwners.set(identity, { generation: turnState.generation, observer: localToolResultObserver });
+                  }
+                }
                 getToolLoopMonitor(parentToolUseId).onToolUse(id, toolName, input);
                 // content_block_start precedes input_json_delta: the model still
                 // owns the response until the complete tool input is delivered.
@@ -6503,7 +6588,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 parentToolUseId?: string,
                 isError?: boolean,
                 toolResultBatchId?: string,
+                displaySuppressed?: true,
               ) => {
+                const owner = localToolOwners.get(localToolKey(id, parentToolUseId));
+                if (owner?.observer && !owner.invalid && turnInFlight && owner.generation === turnState.generation
+                  && typeof isError === 'boolean') {
+                  try { owner.observer({ toolUseId: id, ...(parentToolUseId ? { parentToolUseId } : {}), isError, ...(displaySuppressed && { displaySuppressed }) }); }
+                  catch { /* local diagnostics never change watchdog/tool-loop behavior */ }
+                }
                 pendingToolIds.delete(id);
                 if (turnInFlight) {
                   const verdict = getToolLoopMonitor(parentToolUseId).onToolResult(
@@ -6534,6 +6626,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                   }
                 : {}),
             });
+            } finally { try { nativeTerminal?.onClosed(); } catch { /* diagnostics */ } }
             if (shouldCorrelateResumeFailure) {
               deferResumeFailureBoundary = false;
               deferredResumeFailureTimer = setTimeout(
@@ -7543,7 +7636,13 @@ export class ClaudeCodeAgent extends BaseAgent {
 
         // 兜底重置 currentTurn —— 上一 turn 异常 / abort 时 endTurn 可能没跑,
         // 防止 currentTurn 残留累加到下一 turn (lastApi / contextWindow / cost 跨 turn 保留)
+        const localToolInputUnambiguous = !turnInFlight && !turnState.interruptRequested
+          && runtimeState.toolUseIdToName.size === 0;
         beginNewTurn(mutableFastMode ? 'priority' : 'standard');
+        localToolResultObserver = !opts.remoteHostId && localToolInputUnambiguous
+          ? sendOpts?.[LOCAL_TOOL_RESULT_OBSERVER] : undefined;
+        localProviderDiagnosticObserver = !opts.remoteHostId && localToolInputUnambiguous
+          ? sendOpts?.[LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER] : undefined;
         lastExplicitSendGeneration = turnState.generation;
         if (hasPendingBashContinuation()) {
           pendingBashContinuationBehindTurn = true;
@@ -7608,11 +7707,20 @@ export class ClaudeCodeAgent extends BaseAgent {
             );
           }
           // SSH 图片路径属于远端主机，不能在桌面端压缩或读取；保留路径引用交给远端 SDK。
-          const content = await toClaudeSdkContent(
-            withLibraryNativeReadContext(providerContent, mutableLibraryRoot, activeQueryReadonlyDirs),
-            undefined,
-            !opts.remoteHostId,
-          );
+          const conversionObserver = sendOpts?.[LOCAL_INPUT_CONVERSION_OBSERVER];
+          try { conversionObserver?.('start'); } catch { /* Diagnostics are fail-soft. */ }
+          let content: Awaited<ReturnType<typeof toClaudeSdkContent>>;
+          try {
+            content = await toClaudeSdkContent(
+              withLibraryNativeReadContext(providerContent, mutableLibraryRoot, activeQueryReadonlyDirs),
+              undefined,
+              !opts.remoteHostId,
+            );
+            try { conversionObserver?.('success'); } catch { /* Diagnostics are fail-soft. */ }
+          } catch (error) {
+            try { conversionObserver?.('failure'); } catch { /* Diagnostics are fail-soft. */ }
+            throw error;
+          }
           if (sendOpts?.signal?.aborted) {
             throw new Error('Claude send cancelled before acceptance');
           }
@@ -7625,11 +7733,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           // Claude Code streaming-input 协议要求 message 包装层,漏掉会 exit code 1。
           // sendOpts.messageUuid 注入到 SDK input.uuid — SDK 透传当作 file checkpoint
           // snapshot 的 messageId, rewind preview 拿同款 uuid 调 rewindFiles dryRun。
+          const observationUuid = sendOpts?.messageUuid ?? (sendOpts?.[NATIVE_TURN_OBSERVER] ? randomUUID() : undefined);
           const sdkInput: SdkUserInput = {
             type: 'user',
             message: { role: 'user', content },
             parent_tool_use_id: null,
-            ...(sendOpts?.messageUuid ? { uuid: sendOpts.messageUuid } : {}),
+            ...(observationUuid ? { uuid: observationUuid } : {}),
           };
           const accepted = inputQueue.push(sdkInput);
           if (!accepted) {
@@ -7639,6 +7748,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             // get persisted and removed even though Claude never received them.
             throw new Error('Claude input queue is closed');
           }
+          observeAcceptedInput(q, observationUuid, sendOpts?.[NATIVE_TURN_OBSERVER]);
+          if (!opts.remoteHostId) observeClaudeInputDispatch(message.content, content, observationUuid, sdkSessionId, opts.sessionId,
+            sendOpts?.[LOCAL_COLLECTION_CONTEXT] ?? currentEngineObservationContext(), sendOpts?.[LOCAL_BOUND_INPUT_PROVENANCE]);
           userInputAccepted = true;
           rollbackUnacceptedFork = undefined;
           if (unacceptedForks.delete(q) && sdkSessionId) {
@@ -7677,6 +7789,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
       async steer(message: UserMessage, sendOpts?: SendOptions) {
+        // A merged input has no proven per-tool send owner; stop claiming this send's outcomes.
+        localToolResultObserver = undefined;
+        localProviderDiagnosticObserver = undefined;
+        for (const owner of localToolOwners.values()) owner.invalid = true;
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
         }
@@ -7720,11 +7836,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         // side effects; doing them here would corrupt usage attribution and make
         // the UI believe a fresh turn started even though Claude is still inside
         // the existing streaming-input query.
+        const observationUuid = sendOpts?.messageUuid ?? (sendOpts?.[NATIVE_TURN_OBSERVER] ? randomUUID() : undefined);
         const accepted = inputQueue.push({
           type: 'user',
           message: { role: 'user', content },
           parent_tool_use_id: null,
-          ...(sendOpts?.messageUuid ? { uuid: sendOpts.messageUuid } : {}),
+          ...(observationUuid ? { uuid: observationUuid } : {}),
         });
         if (!accepted) {
           // close() ends the streaming input queue. Before push returned a
@@ -7733,6 +7850,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           // received it.
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        observeAcceptedInput(q, observationUuid, sendOpts?.[NATIVE_TURN_OBSERVER]);
+        if (!opts.remoteHostId) observeClaudeInputDispatch(message.content, content, observationUuid, sdkSessionId, opts.sessionId,
+          sendOpts?.[LOCAL_COLLECTION_CONTEXT] ?? currentEngineObservationContext(), sendOpts?.[LOCAL_BOUND_INPUT_PROVENANCE]);
         lastSteerTurnGeneration = turnState.generation;
         if (sendOpts?.messageUuid) {
           unconsumedSteeredMessageUuids.push(sendOpts.messageUuid);
@@ -8207,6 +8327,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       async close() {
         if (closed) return;
         runtimeState.settledProxyUsage = undefined;
+        localToolResultObserver = undefined;
+        localProviderDiagnosticObserver = undefined;
+        localToolOwners.clear();
+        for (const observation of nativeInputObservations.values()) observation.close();
+        nativeInputObservations.clear();
         // Closing/dead sessions settle through Session status (or their queued
         // terminal event), never through the successful task-stop path.
         resetClaudeGenerationTiming(runtimeState.generation);

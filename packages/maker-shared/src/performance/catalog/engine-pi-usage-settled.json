@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-usage-settled",
+  "names": [
+    "pi.usage-settled"
+  ],
+  "capability": "D07",
+  "module": "engine.pi",
+  "description": "pi.usage-settled: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "native-agent-settled"
+      ]
+    },
+    "productTerminal": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "separate-host-boundary"
+      ]
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/event-observation.ts",
+      "symbol": "observePiEvent",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

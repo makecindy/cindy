@@ -121,6 +121,7 @@ function nativeHistory(request: ResponsesRequest, identity: string): Map<string,
 
 /** Pi owns native payloads, thinking dialects and response parsing. Cindy translates harness envelopes. */
 export interface PiProviderTransportOptions {
+  observeProviderBoundary?: typeof import('../performance-trace/upstream-request.js').observeProviderBoundary;
   row: ProviderModelRecord;
   providerId: string;
   /** Catalog preset the connection was created from; survives renames and endpoint edits. */
@@ -312,12 +313,32 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     // Keep diagnostics local to this invocation. Adapter error messages may contain
     // response bodies, credentials or user content, so never forward those strings.
     let httpStatus: number | undefined;
+    const observation = options.observeProviderBoundary?.('native_adapter');
+    const onAbort = () => observation?.({ phase: 'end', outcome: 'cancelled' });
+    if (observation) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    function finishObservation(outcome: 'completed' | 'incomplete' | 'failed' | 'truncated' | 'cancelled') {
+      signal.removeEventListener('abort', onAbort);
+      observation?.({ phase: 'end', outcome });
+    }
     let rejectionReason: 'context_length_exceeded' | undefined;
     const diagnosticFetch: typeof fetch = async (input, init) => {
       httpStatus = undefined;
       rejectionReason = undefined;
-      const response = await options.fetchImpl(input, init);
+      const http = options.observeProviderBoundary?.('native_http_headers', observation);
+      const bytes = http && typeof init?.body === 'string' ? { requestBodyBytes: Buffer.byteLength(init.body, 'utf8') } : {};
+      let response: Response;
+      try {
+        response = await options.fetchImpl(input, init);
+      } catch (error) {
+        http?.({ phase: 'end', outcome: init?.signal?.aborted ? 'cancelled' : 'failed', ...bytes });
+        throw error;
+      }
       httpStatus = response.status;
+      http?.({ phase: 'headers', status: response.status });
+      http?.({ phase: 'end', outcome: response.ok ? 'completed' : 'failed', ...bytes });
       if (response.status !== 400 || !response.body) return response;
       // Observe the SDK's existing read, with no tee, extra request or delayed body
       // consumption. Only a complete bounded JSON object can supply a safe enum;
@@ -367,7 +388,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
     });
-    const events = adapter.streamSimple(model, context, {
+    const createStream = () => adapter.streamSimple(model, context, {
       apiKey: cloudflareGateway ? undefined : options.apiKey, env: options.env,
       headers: cloudflareGateway ? cloudflareGatewayHeaders(options.apiKey, routeHeaders) : routeHeaders,
       ...(sessionId ? { sessionId } : {}),
@@ -381,7 +402,9 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       reasoning: nativeThinkingLevel(request.reasoning?.effort, options.row, model),
       maxTokens: typeof request.max_output_tokens === 'number' ? Math.min(request.max_output_tokens, model.maxTokens) : model.maxTokens,
     });
-    const iterator = events[Symbol.asyncIterator]();
+    let iterator: ReturnType<ReturnType<typeof createStream>[typeof Symbol.asyncIterator]>;
+    try { iterator = createStream()[Symbol.asyncIterator](); }
+    catch (error) { finishObservation(signal.aborted ? 'cancelled' : 'failed'); throw error; }
     const translator = new ChatSseTranslator(model.id, { toolContext: converted.toolContext });
     const encoder = new TextEncoder();
     const pending: Uint8Array[] = [];
@@ -407,13 +430,16 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
         try {
           while (!pending.length && !ended) {
             const next = await iterator.next();
-            if (next.done) { emit(translator.finish(true)); ended = true; break; }
+            if (next.done) { finishObservation('truncated'); emit(translator.finish(true)); ended = true; break; }
             const event = next.value;
+            if (['text_delta', 'thinking_delta', 'toolcall_delta'].includes(event.type)) observation?.({ phase: 'first-content' });
             if (event.type === 'text_delta') chunk({ content: event.delta });
             else if (event.type === 'thinking_delta') chunk({ reasoning_content: event.delta });
             else if (event.type === 'toolcall_end') chunk({ tool_calls: [{ index: event.contentIndex,
               id: event.toolCall.id, type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
             else if (event.type === 'done') {
+              if (typeof event.message.responseModel === 'string') observation?.({ phase: 'model', model: event.message.responseModel });
+              finishObservation(event.reason === 'length' ? 'incomplete' : 'completed');
               const usage = event.message.usage;
               chunk({}, event.reason === 'toolUse' ? 'tool_calls' : event.reason === 'length' ? 'length' : 'stop',
                 { prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite, completion_tokens: usage.output,
@@ -441,13 +467,13 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                   { type: 'response.output_item.done', output_index, item: historyItem }]);
               }
               emit(terminalEvents); ended = true;
-            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event'))); ended = true; }
+            } else if (event.type === 'error') { finishObservation(signal.aborted ? 'cancelled' : 'failed'); emit(translator.fail(failureMessage('adapter-event'))); ended = true; }
           }
           if (pending.length) controller.enqueue(pending.shift()!);
           else controller.close();
-        } catch { abort.abort(); controller.error(new Error(failureMessage('stream-read'))); }
+        } catch { finishObservation(signal.aborted ? 'cancelled' : 'failed'); abort.abort(); controller.error(new Error(failureMessage('stream-read'))); }
       },
-      async cancel() { abort.abort(); await iterator.return?.(); },
+      async cancel() { finishObservation('cancelled'); abort.abort(); await iterator.return?.(); },
     }), { headers: { 'content-type': 'text/event-stream' } });
   };
 }

@@ -4,6 +4,7 @@ import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { observeEditableComposer } from '@/lib/startupReadinessProbe';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -412,6 +413,21 @@ function DeviceLinkRemoteProjectsOwner({
 }
 
 export function MainLayout() {
+  useEffect(() => {
+    if (isSecondaryWindow()) return;
+    const report = window.electronAPI.reportStartupReadiness;
+    if (!report) return;
+    // This route only mounts after auth and the local database gate. The two
+    // stages deliberately do not claim that the window is visible or focused.
+    report('protected-shell-committed');
+    const stopEditable = observeEditableComposer(() => {
+      report('composer-editable-dom');
+    });
+    const stopInteractive = observeEditableComposer(() => {
+      report('composer-visible-interactive');
+    }, true);
+    return () => { stopEditable(); stopInteractive(); };
+  }, []);
   useRememberMainEntry();
   useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();

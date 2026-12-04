@@ -1,8 +1,48 @@
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 
+let operationSink: ((event: PerformanceTraceEvent) => void) | null = null;
+/** A detached completion from a previous recording must not enter the next recording. */
+export function beginCompanionEntryTrace(): (outcome: 'ok' | 'error' | 'cancelled') => void {
+  return beginOperation('companion.entry.read');
+}
+
+function beginOperation(label: 'companion.entry.read' | 'composer.submit.prepare' | 'composer.submit.handoff'): (outcome: 'ok' | 'error' | 'cancelled') => void {
+  const sink = operationSink;
+  if (!sink) return () => {};
+  const start = performance.now();
+  let ended = false;
+  return outcome => {
+    if (ended) return;
+    ended = true;
+    if (operationSink !== sink) return;
+    try {
+      sink({ at: performance.timeOrigin + start, kind: 'operation', label,
+        durationMs: performance.now() - start, outcome });
+    } catch { /* Diagnostics cannot change the send outcome. */ }
+  };
+}
+
+/** Dispatch preparation and callback settlement, NOT Main acceptance or model completion. */
+export function beginComposerSubmitTrace() {
+  const endPrepare = beginOperation('composer.submit.prepare');
+  // Bind both stages to the recording present at dispatch, including the disabled case.
+  const sink = operationSink;
+  let endHandoff: ReturnType<typeof beginOperation> | undefined;
+  return {
+    handoff() {
+      endPrepare('ok');
+      if (!endHandoff && operationSink === sink) endHandoff = beginOperation('composer.submit.handoff');
+    },
+    settled(outcome: 'ok' | 'error') { endHandoff?.(outcome); },
+    failed() { endPrepare('error'); endHandoff?.('error'); },
+    close() { endPrepare('cancelled'); endHandoff?.('cancelled'); },
+  };
+}
+
 /** No key values, DOM target/text, URLs or composition data are read. */
 export function installPerformanceTraceProbe(
   send: (events: PerformanceTraceEvent[]) => void,
+  operationsOnly = false,
 ): () => void {
   let pending: PerformanceTraceEvent[] = [];
   const observers: PerformanceObserver[] = [];
@@ -17,6 +57,15 @@ export function installPerformanceTraceProbe(
     pending.push(event);
     if (pending.length >= 100) flush();
   };
+  operationSink = record;
+  if (operationsOnly) {
+    const timer = setInterval(flush, 1000);
+    return () => {
+      if (operationSink === record) operationSink = null;
+      clearInterval(timer);
+      flush();
+    };
+  }
   const observe = (type: string, callback: (entries: PerformanceEntry[]) => void) => {
     try {
       const observer = new PerformanceObserver((list) => callback(list.getEntries()));
@@ -72,6 +121,7 @@ export function installPerformanceTraceProbe(
   visibility();
   const timer = setInterval(flush, 1000);
   return () => {
+    if (operationSink === record) operationSink = null;
     clearInterval(timer);
     for (const observer of observers) observer.disconnect();
     document.removeEventListener('visibilitychange', visibility);

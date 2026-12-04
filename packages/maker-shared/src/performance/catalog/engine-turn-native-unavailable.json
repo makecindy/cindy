@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-turn-native-unavailable",
+  "names": [
+    "turn.native-unavailable"
+  ],
+  "capability": "D06",
+  "module": "engine.session",
+  "description": "turn.native-unavailable: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "reason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "bounded-call-map-full",
+        "bounded-parser-or-unmaterialized-body",
+        "capacity",
+        "closed-before-response",
+        "invalid-identity",
+        "missing-call-id",
+        "non-json-body",
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "packages/maker-core/src/turn-observation.ts",
+      "symbol": "onUnavailable",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

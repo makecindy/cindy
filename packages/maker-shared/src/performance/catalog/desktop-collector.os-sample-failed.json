@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-collector.os-sample-failed",
+  "names": [
+    "collector.os-sample-failed"
+  ],
+  "capability": "D15",
+  "module": "desktop.integrity",
+  "description": "Desktop collector.os-sample-failed collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "code": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "os-error"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "abnormal-exit",
+        "absent-from-app-metrics",
+        "absent-from-parent-subtree-exit-or-reparent",
+        "before-quit",
+        "clean-exit",
+        "crashed",
+        "external-os-adapter-windows-only",
+        "integrity-failure",
+        "killed",
+        "launch-failed",
+        "memory-eviction",
+        "negative-cpu-delta",
+        "normal",
+        "oom",
+        "os-query-failed",
+        "os-response-invalid",
+        "other",
+        "parent-disconnect",
+        "registration-disposed-not-os-exit",
+        "render-process-gone:abnormal-exit",
+        "render-process-gone:clean-exit",
+        "render-process-gone:crashed",
+        "render-process-gone:integrity-failure",
+        "render-process-gone:killed",
+        "render-process-gone:launch-failed",
+        "render-process-gone:memory-eviction",
+        "render-process-gone:oom",
+        "signal:SIGBREAK",
+        "signal:SIGHUP",
+        "signal:SIGINT",
+        "signal:SIGKILL",
+        "signal:SIGQUIT",
+        "signal:SIGTERM",
+        "uncaughtException"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "invalid",
+        "unavailable",
+        "unsupported"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-recorder.ts",
+      "symbol": "own",
+      "mode": "native-boundary",
+      "rationale": "Finite own calls inside exported RECORDER_SOURCE script; executed in isolated UtilityProcess."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

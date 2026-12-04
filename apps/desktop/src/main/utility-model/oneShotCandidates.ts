@@ -1,3 +1,4 @@
+import { createUtilityRequestObservation, withUtilityObservationSelection } from './requestObservation.js';
 import { createAuxiliaryUsageRecorder } from '../usage/auxiliaryUsage.js';
 // The one-shot requests live in oneShotCandidatesCore.ts (shared with the Node Host). This
 // module builds the single Desktop instance; its ports resolve the Desktop modules when
@@ -37,6 +38,8 @@ export type {
 } from './oneShotCandidatesCore.js';
 
 const desktopOneShot = createOneShotCandidates({
+  createUtilityRequestObservation,
+  withUtilityObservationSelection,
   getCatalog: () => getDesktopSelectableCatalog(),
   acquireSubscriptionAccount: async (...args) => {
     const lease = await acquireSubscriptionAccount(...args);

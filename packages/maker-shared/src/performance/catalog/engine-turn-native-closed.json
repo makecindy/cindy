@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-turn-native-closed",
+  "names": [
+    "turn.native-closed"
+  ],
+  "capability": "D07",
+  "module": "engine.session",
+  "description": "turn.native-closed: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "coveragePhase": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "native-turn",
+        "terminal-only"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "claude-code",
+        "codex",
+        "pi"
+      ]
+    },
+    "nativeThreadFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "nativeTurnFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "durationBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "native-observer-accepted-to-closed"
+      ]
+    },
+    "toolCountBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "observed-unique-tool-use-id"
+      ]
+    },
+    "toolCountCoverage": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "complete-native-observer",
+        "terminal-only",
+        "identity-unavailable",
+        "bounded-overflow"
+      ]
+    }
+  },
+  "measurements": {
+    "duration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "clock-error-or-missing-accepted"
+    },
+    "toolCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-exposed-at-this-boundary-or-bounded-overflow"
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/turn-observation.ts",
+      "symbol": "onClosed",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

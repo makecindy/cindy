@@ -23,6 +23,7 @@ export interface UsageBroadcastWindow {
 }
 
 export interface UsageBroadcastPorts {
+  captureTaskSettlement?(sessionId: string, messageId: string): (money: RegionalMoney) => void;
   getTokenOwnerLifetime(): number;
   getAllWindows(): readonly UsageBroadcastWindow[];
   isTrustedAppRendererWindow(win: UsageBroadcastWindow): boolean;
@@ -100,3 +101,5 @@ export function getGatewayModelPricing(): Promise<ModelPricingMap | null> {
 }
 
 export const getTokenOwnerLifetime = () => ports.getTokenOwnerLifetime();
+
+export const captureTaskSettlement = (sessionId: string, messageId: string) => ports.captureTaskSettlement?.(sessionId, messageId);

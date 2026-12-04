@@ -491,6 +491,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   override isLinkReady(dst: string): boolean {
     return this.routed(dst)?.isLinkReady(dst) ?? super.isLinkReady(dst);
   }
+  override supportsTaskTraceContext(dst: string): boolean {
+    return this.routed(dst)?.supportsTaskTraceContext(dst) ?? super.supportsTaskTraceContext(dst);
+  }
 
   override needsLinkRecovery(dst: string): boolean {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);

@@ -1,0 +1,302 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-db.delivery",
+  "names": [
+    "db.delivery"
+  ],
+  "capability": "D05",
+  "module": "desktop.database",
+  "description": "Desktop db.delivery collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": true,
+  "essential": false,
+  "measurements": {
+    "batchCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "batchCount"
+      ]
+    },
+    "count": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "count"
+      ]
+    },
+    "durationMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "durationMs"
+      ]
+    },
+    "latestAgeMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "latestAgeMs"
+      ]
+    },
+    "limit": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "limit"
+      ]
+    },
+    "rangeEnd": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "rangeEnd"
+      ]
+    },
+    "rangeStart": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "rangeStart"
+      ]
+    },
+    "render": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "size": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "size"
+      ]
+    },
+    "version": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable",
+      "aliases": [
+        "version"
+      ]
+    }
+  },
+  "attributes": {
+    "animation": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "accepted-exact-query-result-not-dom-commit",
+        "exact-result-row-visible-layout-not-physical-display",
+        "ipc-invoke-roundtrip-not-one-way-delivery",
+        "postMessage-sync-serialization-and-enqueue-not-pure-encode",
+        "whole-worker-operation-not-sql-only"
+      ]
+    },
+    "composing": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "hidden": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "identityReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "no-correlated-identity"
+      ]
+    },
+    "messageFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "physicalDisplay": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "rangeUnit": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "utf16-code-units"
+      ]
+    },
+    "sequenceReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "renderer-did-not-supply-sequence"
+      ]
+    },
+    "sessionFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "streamIdentityReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "no-validated-ingress-identity"
+      ]
+    },
+    "terminal": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "wholeDocument": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "windowScopeReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "legacy-producer-no-window",
+        "unknown-or-unregistered-window"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/renderer/lib/continuousCollection.ts",
+      "symbol": "record",
+      "mode": "literal"
+    },
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-renderer.ts",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "Nested emit closure in recordRendererCollection; event name must be a key of generated rendererPerformanceCatalog before this SDK emission. The renderer projection is the finite name authority."
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/localDb/client/__tests__/rpcTiming.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ]
+}

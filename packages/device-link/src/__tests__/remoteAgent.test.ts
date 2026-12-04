@@ -20,6 +20,14 @@ import {
 
 const runId = '0f9c4a2e-6d1b-4c3a-9e8f-1a2b3c4d5e6f';
 const otherId = '1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d';
+// Optional diagnostics must not break an old/invalid caller's business command.
+it('parses only strict remote call trace context without retaining arbitrary fields', () => {
+  const request = { op: 'call', runId, callId: otherId, method: 'send', payload: { json: [] } };
+  const context = { version: 1, traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) };
+  expect(parseRemoteAgentRequest({ ...request, taskTraceContext: context })).toEqual({ ...request, taskTraceContext: context });
+  expect(parseRemoteAgentRequest({ ...request, taskTraceContext: { ...context, secret: 'private' } })).toEqual(request);
+  expect(parseRemoteAgentRequest(request)).toEqual(request);
+});
 
 // Unit wire contract: a false capacity hint must survive parsing. Missing or
 // malformed optional hints keep old executors usable through bounded fallback.

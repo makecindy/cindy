@@ -129,6 +129,7 @@ export type {
 } from './instructions-injection.js';
 export type {
   ForwardLifecycleObserver,
+  ForwardAttemptObserver,
   ForwardLifecycleFailure,
   InboundAdmissionCtx,
   InboundRejection,

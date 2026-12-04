@@ -1,3 +1,4 @@
+import { createMarkdownCollectionProbe } from '@/lib/markdownCollection';
 import { memo, useLayoutEffect, useMemo } from 'react';
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown';
 import type { Element } from 'hast';
@@ -16,6 +17,7 @@ import { StreamFadeListItem, StreamFadeSpan } from './StreamFadeSpan';
 import { createStreamingMarkdownBlockCache, withStreamingMarkdownBlocks } from './streamingMarkdownBlocks';
 
 interface StreamingMarkdownChunkProps {
+  collectionOperationId?: string;
   sourceKey: string;
   content: string;
   remarkPlugins: PluggableList;
@@ -38,6 +40,7 @@ function sourceLineAttr(node?: Element): { 'data-source-line'?: number } {
  */
 export const StreamingMarkdownChunk = memo(function StreamingMarkdownChunk({
   sourceKey,
+  collectionOperationId,
   content,
   remarkPlugins,
   rehypePlugins,
@@ -47,6 +50,10 @@ export const StreamingMarkdownChunk = memo(function StreamingMarkdownChunk({
   emitSourceLines,
   wholeDocument = false,
 }: StreamingMarkdownChunkProps) {
+  const probe = useMemo(() => createMarkdownCollectionProbe(collectionOperationId, Number(sourceKey), content.length,
+    !!wordFadeState, wholeDocument), [collectionOperationId, sourceKey, content, wordFadeState, wholeDocument]);
+  const measuredRemarkPlugins = useMemo(() => [...remarkPlugins, probe.plugin], [remarkPlugins, probe]);
+  useLayoutEffect(() => { probe.commit(); }, [probe]);
   const sourceWordFadeState = useMemo(
     () =>
       wordFadeState ? getOrCreateWordFadeSourceState(wordFadeState, sourceKey) : null,
@@ -104,7 +111,7 @@ export const StreamingMarkdownChunk = memo(function StreamingMarkdownChunk({
 
   return (
     <ReactMarkdown
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={measuredRemarkPlugins}
       rehypePlugins={wordFade?.plugins ?? rehypePlugins}
       components={cachedComponents}
       urlTransform={urlTransform}

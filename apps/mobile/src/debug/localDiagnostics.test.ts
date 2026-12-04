@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Native adapter absent in this persistence tier; real JS collector still writes full envelopes.
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 const storage = vi.hoisted(() => ({ getItem: vi.fn(), setItem: vi.fn() }));
 const files = vi.hoisted(() => ({
   write: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock("expo-sharing", () => ({
   shareAsync: files.share,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: 'ios' },
   AppState: {
     currentState: "active",
     addEventListener: lifecycle.listen,
@@ -143,8 +146,8 @@ describe("local journal persistence", () => {
         files.append.mock.calls.map(([batch]) => batch).join(""),
       ).not.toContain("after opt-out");
       expect(await log.diagnosticSnapshot()).toEqual(before);
-      // Stall tick and JS loop-lag sampler.
-      expect(vi.getTimerCount()).toBe(fails ? 2 : 0);
+      // Stall tick, JS loop-lag sampler and native collection sampler; all stop on opt-out.
+      expect(vi.getTimerCount()).toBe(fails ? 3 : 0);
       stop();
     },
   );
@@ -198,8 +201,8 @@ describe("local journal persistence", () => {
     await log.hydrateDiagnostics();
     expect(vi.getTimerCount()).toBe(0);
     await log.setDiagnosticsEnabled(true);
-    // Stall tick and JS loop-lag sampler.
-    expect(vi.getTimerCount()).toBe(2);
+    // Stall tick, JS loop-lag sampler and native collection sampler.
+    expect(vi.getTimerCount()).toBe(3);
     await vi.advanceTimersByTimeAsync(2000);
     expect(
       files.append.mock.calls.some(([batch]) =>

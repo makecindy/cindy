@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-electron.child-exit",
+  "names": [
+    "electron.child-exit"
+  ],
+  "capability": "D02",
+  "module": "desktop.lifecycle",
+  "description": "Desktop electron.child-exit collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "exitCode": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "reason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "abnormal-exit",
+        "absent-from-app-metrics",
+        "absent-from-parent-subtree-exit-or-reparent",
+        "before-quit",
+        "clean-exit",
+        "crashed",
+        "external-os-adapter-windows-only",
+        "integrity-failure",
+        "killed",
+        "launch-failed",
+        "memory-eviction",
+        "negative-cpu-delta",
+        "normal",
+        "oom",
+        "os-query-failed",
+        "os-response-invalid",
+        "other",
+        "parent-disconnect",
+        "registration-disposed-not-os-exit",
+        "render-process-gone:abnormal-exit",
+        "render-process-gone:clean-exit",
+        "render-process-gone:crashed",
+        "render-process-gone:integrity-failure",
+        "render-process-gone:killed",
+        "render-process-gone:launch-failed",
+        "render-process-gone:memory-eviction",
+        "render-process-gone:oom",
+        "signal:SIGBREAK",
+        "signal:SIGHUP",
+        "signal:SIGINT",
+        "signal:SIGKILL",
+        "signal:SIGQUIT",
+        "signal:SIGTERM",
+        "uncaughtException"
+      ]
+    },
+    "type": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "Browser",
+        "GPU",
+        "Network Service",
+        "Utility",
+        "Zygote",
+        "Sandbox helper",
+        "Pepper Plugin",
+        "Pepper Plugin Broker",
+        "other",
+        "update",
+        "open"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-desktop.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

@@ -36,7 +36,7 @@ import {
   readPriorUserRoundCost,
   type MessageAgentMetaPatchResult,
 } from './usageBroadcastPorts.js';
-import { enqueueDurableWrite } from './usageBroadcastPorts.js';
+import { captureTaskSettlement, enqueueDurableWrite } from './usageBroadcastPorts.js';
 import { createLogger } from './logger.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import {
@@ -192,6 +192,7 @@ export async function recordTurnCostOnMessage(
 ): Promise<boolean> {
   const { sessionId, clientId, money, turnUsageDetails, turnOrigin } = args;
   if (!sessionId || !clientId) return false;
+  const recordDiagnosticSettlement = captureTaskSettlement(sessionId, clientId);
   const normalized = normalizeRegionalMoney(money);
   if (!normalized || normalized.amount < 1e-10) return false;
   let ownerScope = captureOwnerScope();
@@ -256,6 +257,7 @@ export async function recordTurnCostOnMessage(
     // again.
     ownerScope = turnUsageBroadcastScope(ownerScope, captureOwnerScope);
     if (!mayRecordTurnUsage() || !isOwnerScopeCurrent(ownerScope)) return true;
+    recordDiagnosticSettlement?.(normalized);
     const payload: MessageTurnCostPayload = {
       sessionId,
       clientId,

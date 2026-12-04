@@ -24963,6 +24963,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "작업 체인 기록",
+    "taskChainDescription": "CPU 또는 Chromium 프로파일링 없이 최대 30분간 작업을 기록합니다. 작업이 끝나면 중지하세요.",
     "title": "성능 기록",
     "start": "기록 시작",
     "stop": "기록 중지",

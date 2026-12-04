@@ -25072,6 +25072,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "Record task chain",
+    "taskChainDescription": "Record tasks for up to 30 minutes without CPU or Chromium profiling. Stop when the workflow finishes.",
     "title": "Performance Trace",
     "start": "Start recording",
     "stop": "Stop recording",

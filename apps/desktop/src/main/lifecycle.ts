@@ -37,6 +37,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { observeCollection } from './performance-trace/collection-context';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -568,6 +569,7 @@ function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   // prepareShutdownWatchdogScript 会清缓存并重建, 启动期写盘失败则直接走缺席标记)。
   armShutdownHardKillWatchdog();
   log.info(`beginShutdown timeoutMs=${timeoutMs} reason=${reason}`);
+  observeCollection('main.shutdown.begin', 'D02', [], { reason: /^(before-quit|uncaughtException|signal:SIG[A-Z]+|render-process-gone:[a-z-]+)$/.test(reason) ? reason : 'other' });
   noteShutdownBegin(reason);
   // 致命崩溃的观察者派发排在 disposer chain **之前**: 崩溃现场的待补传标记必须在清理链
   // 开始前落盘(清理链可能超时被腰斩,甚至进程可能马上就没了)。回调不进 registry,

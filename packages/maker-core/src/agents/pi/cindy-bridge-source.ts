@@ -2,6 +2,7 @@ import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from './native-tool-catalog-source.js';
+import { PI_REQUEST_COLLECTION_SOURCE } from './collection-source.js';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
 import {
   compactModelRequestForPlugin,
@@ -80,10 +81,11 @@ export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:'
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const result: Record<string, number | string | null> = {};
-  for (const key of ['toolCount', 'messageCount']) {
+  for (const key of ['toolCount', 'messageCount', 'payloadBytes']) {
     const count = row[key];
-    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= 1_000_000) result[key] = count;
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= (key === 'payloadBytes' ? 512 * 1024 * 1024 : 1_000_000)) result[key] = count;
   }
+  if (typeof row.diagnosticProjectionMs === 'number' && Number.isFinite(row.diagnosticProjectionMs) && row.diagnosticProjectionMs >= 0 && row.diagnosticProjectionMs <= 60_000) result.diagnosticProjectionMs = row.diagnosticProjectionMs;
   if (typeof row.preparationMs === 'number' && Number.isFinite(row.preparationMs)
       && row.preparationMs >= 0 && row.preparationMs <= 60_000) result.preparationMs = Math.round(row.preparationMs);
   result.wireEffort = typeof row.wireEffort === 'string' &&
@@ -105,6 +107,7 @@ import {
   renameSync, rmSync, statSync, writeFileSync, mkdirSync, readdirSync, rmdirSync, linkSync,
 } from 'node:fs';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -207,6 +210,9 @@ const projectPiRequestDiagnostics = ${projectPiRequestDiagnostics.toString()};
 // 通过改写权限档给后续工具永久提权。
 const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_SECRET_ENV_NAMES',
+  'CINDY_COLLECTION_KEY',
+  'CINDY_COLLECTION_DOMAIN',
+  'CINDY_COLLECTION_POLICY',
   'CINDY_PI_PERMISSION_FILE',
   'CINDY_PI_MODEL_REQUEST_PREFS_FILE',
   'CINDY_PI_TASK_SYSTEM_PROMPT_FILE',
@@ -4095,7 +4101,7 @@ class CindyMcpGateway {
       JSON.stringify(this.unavailable()).slice(0, 4_000);
   }
 
-  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string): Promise<{
+  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string, nativeToolCallId?: string): Promise<{
     content: Array<Record<string, unknown>>;
     details: unknown;
     isError?: boolean;
@@ -4116,6 +4122,8 @@ class CindyMcpGateway {
         name: resolved.tool.name,
         arguments: resolved.helperCommand
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
+        ...(resolved.tool.serverName === 'companion_connections' && nativeToolCallId
+          ? { _meta: { cindyNativeToolCallId: nativeToolCallId } } : {}),
       }, signal);
     } catch (error) {
       throw new Error(
@@ -4233,7 +4241,7 @@ class CindyMcpGateway {
       );
       throw new Error(this.disclosureSignpost(resolved));
     }
-    return this.executeResolvedCall(resolved, signal, approvedDefinition);
+    return this.executeResolvedCall(resolved, signal, approvedDefinition, toolCallId);
   }
 
   private async executeDirectHelperTool(name: string, params: unknown, signal?: AbortSignal): Promise<{
@@ -4850,6 +4858,7 @@ ${PI_CACHE_RECOVERY_SOURCE}
 const CINDY_PI_RESPONSES_COMPLETION_PREFIX = ${JSON.stringify(CINDY_PI_RESPONSES_COMPLETION_PREFIX)};
 const completedPiResponsesMessage = ${completedPiResponsesMessage.toString()};
 ${PI_NATIVE_PROVIDER_ADAPTER_SOURCE}
+${PI_REQUEST_COLLECTION_SOURCE}
 
 ${PI_NATIVE_TOOL_CATALOG_SOURCE}
 
@@ -5055,6 +5064,11 @@ export default async function cindyBridge(piApi: any) {
   const runtimeRequestModel = runtimeModelRouting.requestModel;
   const cacheRecovery = installCindyCacheRecovery(pi);
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
+  try {
+    installPiRequestCollection(pi, { AsyncLocalStorage, createHmac, images: serializedImageMeasurements,
+      environment: process.env, surface: globalThis, isEnabled: collectionEnabled,
+      prefix: 'cindy:collection:' + process.env.CINDY_PI_TURN_TOOL_POLICY + ':' });
+  } catch { /* Collection does not affect provider registration. */ }
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5129,10 +5143,16 @@ export default async function cindyBridge(piApi: any) {
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
     if (token) {
       try {
+        const preparationMs = performance.now() - preparationStarted;
+        let projection;
+        if (process.env.CINDY_PI_REQUEST_DIAGNOSTICS === '1') {
+          const started = performance.now(), serialized = JSON.stringify(next);
+          projection = { payloadBytes: Buffer.byteLength(serialized), diagnosticProjectionMs: performance.now() - started };
+        }
         const messages = next?.messages ?? next?.input ?? next?.contents;
         ctx.ui.notify(${JSON.stringify(CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX)} + token + ':' + JSON.stringify(
           projectPiRequestDiagnostics({
-            preparationMs: performance.now() - preparationStarted,
+            preparationMs, ...projection,
             toolCount: Array.isArray(next?.tools) ? next.tools.length : undefined,
             messageCount: Array.isArray(messages) ? messages.length : undefined,
             wireEffort: next?.reasoning_effort ?? next?.reasoning?.effort ?? next?.output_config?.effort,

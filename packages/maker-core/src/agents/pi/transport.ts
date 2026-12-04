@@ -27,6 +27,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { observeRuntimeProcess } from '../../runtime-observation.js';
 import { StringDecoder } from 'node:string_decoder';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
 export { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
@@ -128,6 +129,7 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
     windowsHide: true,
   });
   const logger = opts.logger;
+  const runtimeObservation = observeRuntimeProcess(child, 'pi');
 
   let closed = false;
   let disconnected: PiDisconnectReason | undefined;
@@ -201,6 +203,7 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
   const disconnect = (reason: PiDisconnectReason): void => {
     if (closed || closing || exitInfo || disconnected) return;
     disconnected = reason;
+    runtimeObservation.disconnect();
     // A normal process exit often closes stdout before Node emits `exit`.
     // Fence writes now, but allow a bounded confirmation window so startup
     // failures retain their exit code and drained stderr instead of becoming
@@ -373,6 +376,7 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
     close(reason = 'pi transport close()'): Promise<void> {
       if (closed) return Promise.resolve();
       if (closeAttempt) return closeAttempt;
+      runtimeObservation.release();
 
       // Keep the write fence after a failed attempt: the process may still be
       // alive, but it must never resume protocol traffic while owners retry

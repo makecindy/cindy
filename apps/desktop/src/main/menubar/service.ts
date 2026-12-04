@@ -18,6 +18,7 @@ import {
 import { QuotaPanelController } from '../quota-overview/panelController.js';
 import type { QuotaOverviewService } from '../quota-overview/service.js';
 import { MacMenubarNativeHost } from './MacMenubarNativeHost.js';
+import { metric, observeCollectionLazy } from '../performance-trace/collection-context';
 
 export interface MenubarServiceDeps {
   /** Opens a new task in the main window (the app menu's "New Task" command). */
@@ -48,6 +49,8 @@ export class MenubarService {
   get state(): MenubarState {
     return { available: true, enabled: this.panel.settings.enabled };
   }
+
+  get observationState() { return { helperRunning: this.host.running, hasNativeSample: this.host.hasNativeSample }; }
 
   init(): void {
     if (this.panel.settings.enabled) this.start();
@@ -98,13 +101,30 @@ export class MenubarService {
 let service: MenubarService | null = null;
 
 export function initMenubarService(deps: MenubarServiceDeps): void {
-  if (service || !isMenubarSupportedPlatform(process.platform, os.release())) return;
+  if (service) return;
+  if (!isMenubarSupportedPlatform(process.platform, os.release())) { getMenubarState(); return; }
   service = new MenubarService(deps);
   service.init();
+  getMenubarState();
 }
 
 export function getMenubarState(): MenubarState {
-  return service?.state ?? { available: false, enabled: false };
+  const state = service?.state ?? { available: false, enabled: false };
+  observeMenubarCapability(state);
+  return state;
+}
+
+/** Called by real init/state IPC, not an inferred zero sample on unsupported OSes. */
+function observeMenubarCapability(state: MenubarState): void {
+  observeCollectionLazy('menubar.capability', 'D04', () => {
+    const supported = isMenubarSupportedPlatform(process.platform, os.release());
+    const { helperRunning = false, hasNativeSample = false } = service?.observationState ?? {};
+    const reason = !supported ? (process.platform === 'darwin' ? 'os-version-not-supported' : 'platform-not-supported')
+      : !state.available ? 'service-not-initialized' : !state.enabled ? 'menubar-disabled'
+      : !helperRunning ? 'helper-not-ready' : !hasNativeSample ? 'native-receipt-not-observed' : 'use-native-setters-receipts';
+    return { measurements: [metric('setters', null, 'count', reason)],
+      attributes: { supported, available: state.available, enabled: state.enabled, helperRunning, hasNativeSample, physicalRepaint: false } };
+  });
 }
 
 export function setMenubarEnabled(enabled: boolean): MenubarState {

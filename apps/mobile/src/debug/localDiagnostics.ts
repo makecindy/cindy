@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { AppState } from "react-native";
+import { startMobilePerformanceObservation } from './performanceObservation';
 import { mobileDebugLog, setMobileDebugSink } from "./mobileDebugLog";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
@@ -275,6 +276,7 @@ export function startLocalDiagnostics(): () => void {
   });
   let timer: ReturnType<typeof setInterval> | undefined;
   let ticksSinceJankMetrics = 0;
+  let stopObservation: (() => void) | undefined;
   const tick = () => {
     const now = performance.now();
     const stalled = state === "active" && now - lastTick > 3000;
@@ -316,12 +318,20 @@ export function startLocalDiagnostics(): () => void {
   const syncProbe = () => {
     setJankMetricsEnabled(enabled && !stopped);
     if (!enabled || stopped) {
+      stopObservation?.();stopObservation=undefined;
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
       if (loopTimer !== undefined) clearInterval(loopTimer);
       loopTimer = undefined;
       uiProbe = null;
     } else if (timer === undefined) {
+      stopObservation=startMobilePerformanceObservation(event=>{
+        const line=JSON.stringify(event)+'\n';
+        const bytes=new TextEncoder().encode(line).byteLength;
+        if(debugBytes+bytes>MAX_PENDING_BYTES){dropped++;return;}
+        debugBatch+=line;debugBytes+=bytes;
+      },{host:{enabled},environment:{CINDY_PERFORMANCE_COLLECTION:process.env.CINDY_PERFORMANCE_COLLECTION,CINDY_PERFORMANCE_CONFIG:process.env.CINDY_PERFORMANCE_CONFIG},
+        onPolicy:policy=>mobileDebugLog('info','performance',policy)});
       lastTick = performance.now();
       lastWallTick = Date.now();
       lastRenderSnapshot = undefined;

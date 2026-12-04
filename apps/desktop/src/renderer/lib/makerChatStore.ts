@@ -1,3 +1,5 @@
+import { continuousCollectionEnabled, recordContinuousCollection, bindDatabaseResultRows, inheritDatabaseResultIdentity, noteDatabaseResultAccepted } from './continuousCollection';
+import { noteReplyStreamStage, replyStreamOperation } from './replyReceiptProbe';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -18,6 +20,8 @@ import {
 import { isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
+import { noteReplyStreamBatchApplied, noteReplyStreamDeltaIngress,
+  noteFinalReplyIngress, noteReplyTextIngress } from './replyReceiptProbe';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
 export type { PluginSetupCommandError } from './pluginSetupCommandError';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
@@ -3886,6 +3890,7 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
  * explicitly free a specific session.
  */
 function _purgeSession(sessionId: string): void {
+  const memoryBefore = messageCacheReleaseSize(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3937,6 +3942,7 @@ function _purgeSession(sessionId: string): void {
   _staleDeferredErrorPersistIds.delete(sessionId);
   const i = _accessOrder.indexOf(sessionId);
   if (i !== -1) _accessOrder.splice(i, 1);
+  recordMessageCacheRelease(memoryBefore, sessionId);
 }
 
 /**
@@ -5295,6 +5301,7 @@ function _softEvictIdleSessions(): void {
 }
 
 function _softEvictSession(sessionId: string): void {
+  const memoryBefore = messageCacheReleaseSize(sessionId);
   // 与 reloadMessages / clear / edit-last / grouped-delete / trim 同一规矩:清空窗口
   // 等于代际重置,必须 bump epoch 作废 in-flight 的翻页 / 跳转补齐,并由本次重置释放
   // 分页锁。漏 bump 的后果是 in-flight 那一页按清空前的游标提交,把一段脱离上下文
@@ -5314,6 +5321,42 @@ function _softEvictSession(sessionId: string): void {
     isLoadingMore: false,
     historyWindowIslands: EMPTY_WINDOW_ISLANDS,
   }));
+  recordMessageCacheRelease(memoryBefore, sessionId);
+}
+
+// Counts describe this store's references, not unique allocations or freed heap bytes.
+// No session identity or message content crosses the collection boundary.
+function messageCacheReleaseSize(sessionId: string) {
+  if (!continuousCollectionEnabled('D01', 'desktop.renderer')) return undefined;
+  const messages = sessions.get(sessionId)?.messages ?? [];
+  return { rows: messages.length, characters: messages.reduce((sum, row) => sum + _messageCharacters(row), 0) };
+}
+
+function recordMessageCacheRelease(before: ReturnType<typeof messageCacheReleaseSize>, sessionId: string) {
+  if (!before) return;
+  const after = messageCacheReleaseSize(sessionId);
+  if (!after) return;
+  recordContinuousCollection('renderer.message-cache-release', {
+    removedRows: Math.max(0, before.rows - after.rows),
+    removedCharacters: Math.max(0, before.characters - after.characters),
+    remainingRows: after.rows, remainingCharacters: after.characters,
+  });
+}
+
+function recordMessageCacheOwnership() {
+  if (!continuousCollectionEnabled('D01', 'desktop.renderer')) return;
+  let cachedMessages = 0, cachedCharacters = 0, evictableSessions = 0, evictableCharacters = 0;
+  for (const [id, state] of sessions) {
+    const characters = state.messages.reduce((sum, row) => sum + _messageCharacters(row), 0);
+    cachedMessages += state.messages.length;
+    cachedCharacters += characters;
+    if (_isSoftEvictionCandidate(id, state)) { evictableSessions++; evictableCharacters += characters; }
+  }
+  recordContinuousCollection('renderer.message-cache', {
+    cachedSessions: sessions.size, cachedMessages, cachedCharacters, evictableSessions, evictableCharacters,
+    activeViewSessions: _activeViewSessions.size, protectedSessions: sessions.size - evictableSessions,
+    messageBudget: softEvictionBudget.messages, characterBudget: softEvictionBudget.characters,
+  });
 }
 
 function _ensureSoftEvictionTimer(): void {
@@ -5324,6 +5367,7 @@ function _ensureSoftEvictionTimer(): void {
   _softEvictionTimerHandle = setInterval(() => {
     _trimMessagesIfNeeded();
     _softEvictIdleSessions();
+    recordMessageCacheOwnership();
   }, SOFT_EVICTION_CHECK_INTERVAL_MS);
 }
 
@@ -8966,6 +9010,11 @@ function flushPendingTextDeltaOnly(sessionId: string, deferNotification = false)
     return;
   }
 
+  // Reserve the diagnostic batch before notifying React; a synchronous store
+  // subscriber may commit during dispatchStreamEventPayload.
+  const collectionStoreStart = continuousCollectionEnabled('D11','desktop.stream') ? performance.now() : undefined;
+  noteReplyStreamBatchApplied(sessionId, pending.persistId);
+  const collectionOperationId = replyStreamOperation(sessionId, pending.persistId);
   dispatchStreamEventPayload(
     sessionId,
     {
@@ -8978,6 +9027,7 @@ function flushPendingTextDeltaOnly(sessionId: string, deferNotification = false)
     undefined,
     deferNotification,
   );
+  if (collectionStoreStart !== undefined) recordContinuousCollection('stream.store', { operationId: collectionOperationId, durationMs: performance.now()-collectionStoreStart });
 }
 
 function flushPendingThinkingDeltaOnly(sessionId: string, deferNotification = false): void {
@@ -9085,6 +9135,7 @@ function enqueueTextDeltaPayload(
       agentMeta: { ...event.agentMeta, ...(phase ? { assistantPhase: phase } : {}) },
     });
   }
+  noteReplyStreamStage(sessionId, persistId, 'stream.enqueue');
   scheduleTextDeltaFlush();
 }
 
@@ -9401,7 +9452,29 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
 
-    if (isTextDeltaEvent(event)) {
+    const textIsDelta = isTextDeltaEvent(event);
+    if (event.type === 'text') {
+      const text = (event.data as { text?: unknown } | null | undefined)?.text;
+      if ((continuousCollectionEnabled('D11','desktop.stream') || window.electronAPI?.performanceTrace?.replyReceiptActive?.() === true)
+        && !ingress.remoteDeviceId && event.turnScope !== 'background'
+        && (event as { runtimeRecovery?: unknown }).runtimeRecovery !== true
+        && (event as { hostProjection?: unknown }).hostProjection !== true
+        && typeof persistId === 'string') {
+        if (textIsDelta && typeof text === 'string' && text.length > 0)
+          noteReplyStreamDeltaIngress(sessionId, persistId);
+        if (hasUserVisibleText(text)) {
+          noteReplyTextIngress(sessionId, persistId);
+          const final = event.data as { isFinal?: boolean; isFullText?: boolean };
+          if (final.isFinal === true && final.isFullText === true) {
+            noteReplyStreamStage(sessionId, persistId, 'stream.terminal');
+            const prior = sessions.get(sessionId)?.messages.find(message => message.clientId === persistId);
+            if (prior?.role === 'assistant' && prior.turnCompleted !== true)
+              noteFinalReplyIngress(sessionId, persistId);
+          }
+        }
+      }
+    }
+    if (textIsDelta) {
       enqueueTextDeltaPayload(sessionId, event, persistId, ingress);
       return;
     }
@@ -13784,8 +13857,23 @@ function createRemoteHistoryView(sessionId: string) {
   const mapRows = (rows: Message[]): HistoryChatMessage[] => mapServerMessages(rows).map((row) => ({
     ...row, id: row.id ?? row.clientId, createdAt: row.createdAt ?? '',
   }));
+  const collectedPages = new WeakMap<object, string>();
+  // Exact transformed response object, including empty pages. Only controller acceptance
+  // may consume this receipt; returning from IPC alone does not prove acceptance.
+  const acceptedPageRows = new WeakMap<object, readonly object[]>();
   const call = async <T,>(channel: string, args: unknown[]): Promise<T> => {
     if (!isCurrent()) throw new Error('History source changed');
+    if (!deviceId && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details') && continuousCollectionEnabled('D05','desktop.database')
+      && window.electronAPI.localDb.messages.historyViewObserved
+      && (channel !== 'local-db:messages:work-details' || window.electronAPI.localDb.messages.workDetailsObserved)) {
+      const receipt = channel === 'local-db:messages:work-details' && window.electronAPI.localDb.messages.workDetailsObserved
+        ? await window.electronAPI.localDb.messages.workDetailsObserved(sessionId,args[1],args[2] as {after?:string})
+        : channel === 'local-db:messages:view' ? await window.electronAPI.localDb.messages.historyViewObserved(sessionId, args[1] as { before?:string;lazyDetails?:boolean }) : undefined;
+      if(!receipt) throw new Error('Observed history detail API unavailable');
+      if (!isCurrent()) throw new Error('History source changed');
+      if (receipt.operationId && receipt.result && typeof receipt.result === 'object') collectedPages.set(receipt.result, receipt.operationId);
+      return receipt.result as T;
+    }
     const value = deviceId ? await window.electronAPI.deviceLink.invoke(deviceId, channel, args)
       : channel === 'local-db:messages:view'
         ? await window.electronAPI.localDb.messages.historyView(sessionId, args[1] as { before?: string; lazyDetails?: boolean })
@@ -13796,6 +13884,12 @@ function createRemoteHistoryView(sessionId: string) {
     return value as T;
   };
   const view = new HistoryViewController<HistoryChatMessage>({
+    emptyResultAccepted: (page) => {
+      if (!isCurrent()) return;
+      const rows = acceptedPageRows.get(page);
+      if (rows?.length === 0) noteDatabaseResultAccepted(rows);
+      acceptedPageRows.delete(page);
+    },
     diagnostic: (event) => log.debug('history view changed', {
       hostRef: deviceId?.slice(0, 8) ?? 'local', sessionRef: sessionId.slice(0, 8), ...event,
     }),
@@ -13814,15 +13908,22 @@ function createRemoteHistoryView(sessionId: string) {
         latestReadRows = readRows;
         latestReadEndMs = historyViewEndMs(page);
       }
-      return { ...page, items: mapHistoryViewMessages(page.items, mapRows) };
+      const result = { ...page, items: mapHistoryViewMessages(page.items, rows => { const mapped=mapRows(rows); bindDatabaseResultRows(mapped,collectedPages.get(page)); return mapped; }) };
+      const resultRows = historyViewLeaves(result.items).flatMap(item => item.type === 'messages' ? item.messages : []);
+      bindDatabaseResultRows(resultRows,collectedPages.get(page));
+      acceptedPageRows.set(result,resultRows);
+      return result;
     },
     details: async (ref, after) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;
       const page = await call<HistoryDetailPage<Message>>('local-db:messages:work-details', [sessionId, ref, { after }]);
       writeCache = writer;
       const messages = mapRows(page.messages);
+      bindDatabaseResultRows(messages,collectedPages.get(page));
       for (const row of messages) borrowedDetailRows.add(row);
-      return { ...page, messages };
+      const result = { ...page, messages };
+      acceptedPageRows.set(result,messages);
+      return result;
     },
     expanded: async (refs) => {
       // Releasing an old view must still clear its original Host's interest.
@@ -14229,6 +14330,7 @@ function ensureInitialMessages(sessionId: string): void {
           historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
         }));
+        noteDatabaseResultAccepted(existing);
         _historyFetchInFlight.delete(sessionId);
         // 历史加载完 → 重建当前挂起交互(新窗口/重连/刷新打开时面板才会出现)。
         void reconcilePendingInteractions(sessionId, isCurrentHistoryLoad).catch(() => undefined);
@@ -21484,7 +21586,7 @@ function mergeMessages(
       return message;
     }
     const hydrated = hydratePersistedMessage(message, persisted, options);
-    if (hydrated !== message) changed = true;
+    if (hydrated !== message) { changed = true; inheritDatabaseResultIdentity(persisted,hydrated); }
     return hydrated;
   });
   const filtered = [...serverByClientId.values()].filter((m) => !existingByClientId.has(m.clientId));
@@ -22536,7 +22638,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       isStreaming: false,
     };
   });
-  return mapped.map((cm): ChatMessage => {
+  const finalRows = mapped.map((cm): ChatMessage => {
     const ts = createdAtById.get(cm.clientId);
     const iso = mapServerCreatedAt(cm, ts);
     const serverId = serverIdByClientId.get(cm.clientId);
@@ -22572,6 +22674,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(remoteRowsTrimmed ? { remoteRowsTrimmed: true } : {}),
     };
   });
+  finalRows.forEach((row,index)=>inheritDatabaseResultIdentity(ordered[index],row));
+  return finalRows;
 }
 
 /**

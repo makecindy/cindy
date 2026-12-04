@@ -1,4 +1,5 @@
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
+import { startDiagnosticSpan } from '../../performance-trace/otel.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 
 /**
@@ -124,13 +125,20 @@ export class GhostRuntime {
     const blocked = this.options.startBlockedReason?.(id) ?? null;
     if (blocked !== null) return { ok: false, reason: blocked };
 
+    const attempt = startDiagnosticSpan('plugin.runtime.attempt');
+    const phase = (name: 'plugin.runtime.create' | 'plugin.runtime.boot') =>
+      attempt?.run(() => startDiagnosticSpan(name));
     this.setState(id, entry, 'starting');
     // 沙箱创建本身也可能同步 throw(如 app 未 ready、窗口创建失败):同样按
     // 一次崩溃记账并返回结构化失败,绝不让 state 卡死在 starting(review P0)。
     let handle: SandboxHandle;
+    const create = phase('plugin.runtime.create');
     try {
       handle = this.options.adapter.create(ghost);
+      create?.end(true);
     } catch (err) {
+      create?.end(false);
+      attempt?.end(false);
       this.options.log?.warn('ghost sandbox create failed', { id, error: err instanceof Error ? err.message : String(err) });
       this.recordCrash(id, entry);
       return { ok: false, reason: '沙箱创建失败' };
@@ -138,10 +146,14 @@ export class GhostRuntime {
     entry.handle = handle;
     entry.identity = identity;
     handle.onGone((details) => this.handleGone(id, details.reason));
+    const boot = phase('plugin.runtime.boot');
     try {
       entry.loading = handle.load();
       await entry.loading;
+      boot?.end(true);
     } catch (err) {
+      boot?.end(false);
+      attempt?.end(false);
       // 入口都加载不出来按一次崩溃记账(坏 entry 反复 spawn 同样会熔断)。
       this.options.log?.warn('ghost sandbox load failed', { id, error: err instanceof Error ? err.message : String(err) });
       handle.destroy();
@@ -156,7 +168,9 @@ export class GhostRuntime {
     // load 期间可能已被 stop/crash 改道;只有仍处 starting 才转 running。
     // (经 stateOf 重读:setState 走方法赋值,TS 的字面量收窄跟不上。)
     if (entry.handle === handle && this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
-    return { ok: true, state: this.stateOf(id) };
+    const state = this.stateOf(id);
+    attempt?.end(entry.handle === handle && state === 'running');
+    return { ok: true, state };
   }
 
   /** Tool calls must not treat an already-starting sandbox as ready to receive IPC.

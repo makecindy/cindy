@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-stream.owner-binding",
+  "names": [
+    "stream.owner-binding"
+  ],
+  "capability": "D11",
+  "module": "desktop.stream",
+  "description": "Main broadcast binds an actual persistence-assigned message ID and exact engine turn ownership to same-domain session/message HMACs. This is not a durable-write receipt. No content or raw business session/message IDs; no cross-clock duration claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "attributes": {
+    "bindingStatus": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity.",
+      "maxLength": 256,
+      "values": [
+        "bound",
+        "unknown"
+      ]
+    },
+    "messageFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity.",
+      "maxLength": 64
+    },
+    "missingReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity.",
+      "maxLength": 256,
+      "values": [
+        "missing-event-owner",
+        "no-exact-turn-owner",
+        "attempt-mismatch",
+        "unknown-owner-scope"
+      ]
+    },
+    "sessionFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity.",
+      "maxLength": 64
+    },
+    "sessionInstanceId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity.",
+      "maxLength": 256
+    },
+    "turnAttemptToken": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Actual event turn attempt token unavailable; null is not inferred from the send attempt."
+    },
+    "turnGeneration": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Exact persisted-message owner unavailable; see bindingStatus/missingReason. No inferred identity."
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/stream-owner-binding.ts",
+      "symbol": "observeStreamOwnerBinding",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/maker-ipc/__tests__/sessionEventPipeline.test.ts",
+    "packages/maker-shared/src/__tests__/performanceSdk.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

@@ -10,6 +10,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { observeEngineSpan, withEngineObservationContext } from '@cindy/maker-core/observability';
 import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/index.js';
 import type {
   ComputerMcpCallContext,
@@ -2621,7 +2622,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
     },
     ready: withTimeout(
-      client.connect(transport).then(async () => {
+      withEngineObservationContext({ operationId: sessionId }, () => observeEngineSpan('mcp.connect', 'D02', 'computer.mcp', () => client.connect(transport))).then(async () => {
         const outputValidator = new AjvJsonSchemaValidator();
         let cursor: string | undefined;
         const seen = new Set<string>();
@@ -2631,9 +2632,11 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             entry.toolSchemas.set(tool.name, tool.inputSchema as ComputerDriverToolSchema);
             // Required-task tools must stay on SDK callTool's task protocol guard.
             if (tool.outputSchema && tool.execution?.taskSupport !== 'required') {
+              const outputSchema = tool.outputSchema;
               entry.outputValidators.set(
                 tool.name,
-                outputValidator.getValidator(tool.outputSchema),
+                withEngineObservationContext({ operationId: sessionId }, () => observeEngineSpan('mcp.schema-compile', 'D03', 'computer.mcp',
+                  () => outputValidator.getValidator(outputSchema), { mode: 'synchronous', schemaKind: 'output' })),
               );
             }
           }
@@ -4442,7 +4445,7 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
     });
   }
   try {
-    await entry.client.close();
+    await withEngineObservationContext({ operationId: sessionId }, () => observeEngineSpan('mcp.close', 'D02', 'computer.mcp', () => entry.client.close()));
   } catch (err) {
     logger.warn('cua-driver MCP client close failed', {
       sessionId,

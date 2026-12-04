@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-collection.scene-boundary",
+  "names": [
+    "collection.scene-boundary"
+  ],
+  "capability": "D15",
+  "module": "desktop.integrity",
+  "description": "Desktop collection.scene-boundary collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-desktop.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

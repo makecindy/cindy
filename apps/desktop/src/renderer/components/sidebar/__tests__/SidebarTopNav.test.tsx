@@ -868,6 +868,16 @@ describe('left navigation New button open-in-new-window', () => {
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
   });
 
+  it('keeps the marked New task action in the same window on plain click', () => {
+    const openSessionInNewWindow = stubDesktopApi('win32');
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    const action = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    expect(action.getAttribute('data-task-action')).toBe('new-task');
+    fireEvent.click(action);
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+    expect(openSessionInNewWindow).not.toHaveBeenCalled();
+  });
+
   it('opens a new window on Ctrl+Click on Windows while keeping Meta+Click in-window', async () => {
     const openSessionInNewWindow = stubDesktopApi('win32');
     render(<Harness initialPath="/cc-agent/session-1" />);

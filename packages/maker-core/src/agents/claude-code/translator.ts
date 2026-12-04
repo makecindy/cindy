@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { observeProviderDiagnostic, observeResponseBoundary, type LocalProviderDiagnosticObserver } from '../shared/response-observation.js';
 import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 /**
  * Claude Code SDKMessage → maker-core 语义 AgentEvent 翻译器。
@@ -911,6 +912,8 @@ interface TranslatorLog {
 }
 
 interface TranslateContext {
+  getProviderDiagnosticObserver?: () => LocalProviderDiagnosticObserver | undefined;
+  isResponseModelAuthoritative?: () => boolean;
   rt: RuntimeState;
   turn: TurnState;
   log: TranslatorLog;
@@ -982,6 +985,7 @@ interface TranslateContext {
     parentToolUseId?: string,
     isError?: boolean,
     toolResultBatchId?: string,
+    displaySuppressed?: true,
   ) => void;
   onSubagentTaskLaunched?: (task: {
     taskId: string;
@@ -1144,6 +1148,7 @@ export function translateSdkMessage(
               parentToolUseId,
               pair.isError,
               toolResultBatchId,
+              ...(pair.fullText.length === 0 && pair.processMedia.length === 0 ? [true] as const : []),
             );
           }
         }
@@ -2073,6 +2078,16 @@ function handleStreamEvent(
     : undefined;
 
   if (!parentToolUseId) observeClaudeTokenSpeed(event, queue, ctx);
+  const diagnosticObserver = ctx.getProviderDiagnosticObserver?.();
+  if (diagnosticObserver) {
+    const diagnosticPhase = event.type === 'message_start' ? 'start'
+      : event.type === 'message_stop' ? 'end'
+        : event.type === 'content_block_start' || event.type === 'content_block_delta' ? 'content' : undefined;
+    if (diagnosticPhase) observeResponseBoundary(diagnosticObserver, parentToolUseId ?? 'main', diagnosticPhase,
+      'claude-response-stream', responseObservation => observeProviderDiagnostic(diagnosticObserver, { responseObservation }),
+      event.type === 'message_start' && ctx.isResponseModelAuthoritative?.() === true
+        ? event.message?.model : undefined);
+  }
 
   // 流式开头先登记工具身份；完整 assistant 消息才表示参数已交付。
   if (event.type === 'content_block_start') {

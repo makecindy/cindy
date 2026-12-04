@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-turn.renderer-terminal",
+  "names": [
+    "turn.renderer-terminal"
+  ],
+  "capability": "D12",
+  "module": "desktop.legacy",
+  "description": "Actual local renderer terminal broadcast mapped to an opaque run-scoped native turn fingerprint. Raw lifecycle fields remain redacted.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "measurements": {},
+  "attributes": {
+    "ownerSessionId": {
+      "type": "string",
+      "nullable": false,
+      "required": true,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "Opaque owner required."
+    },
+    "turnToken": {
+      "type": "string",
+      "nullable": false,
+      "required": true,
+      "privacy": "hashed",
+      "maxLength": 64,
+      "missing": "Exact run-scoped native turn fingerprint required."
+    },
+    "eventType": {
+      "type": "string",
+      "nullable": false,
+      "required": true,
+      "privacy": "enum",
+      "values": [
+        "done",
+        "error"
+      ],
+      "maxLength": 16,
+      "missing": "Actual delivered terminal type required."
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": false,
+      "required": true,
+      "privacy": "enum",
+      "values": [
+        "native-runtime-turn-v1"
+      ],
+      "maxLength": 64,
+      "missing": "Native turn boundary required."
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/renderer-turn-binding.ts",
+      "symbol": "bindRendererTurnObservation",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collectionSdk.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "journey-observations-v1"
+  }
+}

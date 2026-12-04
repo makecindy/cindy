@@ -160,6 +160,7 @@ import {
 } from './devStartupStatus';
 import {
   installWindowFullscreenStateBroadcast,
+  keepMainWindowHiddenForStartupBenchmark,
   readWindowFullscreenState,
   showMainWindowAndRestoreFullscreen,
 } from './mainWindowFullscreenStartup';
@@ -664,6 +665,7 @@ import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './s
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
+import { STARTUP_READINESS_CHANNEL } from '../shared/startupReadiness';
 import {
   installPowerEventDiagnostics,
   installWindowResponsivenessDiagnostics,
@@ -679,6 +681,9 @@ import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createEventLoopDelayCounters, startMemoryLog } from './process-monitor/memory-log.js';
+import { startDesktopCollection } from './performance-trace/collection-desktop';
+import { collectionFingerprintConfig, collectionIdentity, collectionRunContext, onCollectionScope } from './performance-trace/collection-context';
+import { configureEngineObservation, updateEngineCollectionContext, engineObservationDiagnostics } from '@cindy/maker-core';
 import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProcessScanWorkerClient.js';
 import {
   initAppBadgeService,
@@ -731,7 +736,7 @@ import {
   writeLinuxClipboard,
 } from './remote-desktop/linuxClipboardNative';
 import { initHeartbeatService } from './heartbeatService';
-import { markStartupMilestone } from './startupTimeline';
+import { markStartupMilestone, msSinceProcessStart } from './startupTimeline';
 import { getInstanceConfig } from './instance-runtime/config.js';
 import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from './instance-runtime/host.js';
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
@@ -753,6 +758,7 @@ import {
   startLinuxAwayCover,
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
+import { createStartupReadinessReporter } from './startupReadinessReport';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
@@ -4043,6 +4049,9 @@ function isPathAllowed(filePath: string): boolean {
 // "双击启动不了"。
 let mainWindowRef: BrowserWindow | null = null;
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
+// Cold-start stages belong to the first main window only. A recreated window
+// must not silently complete the original launch's unfinished timeline.
+let startupMainWindowId: number | null = null;
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 // 端点清单阻断门:ready 流程走到正常 createWindow() 前置 true。在此之前
 // second-instance / activate 一律不许建窗——阻断循环(错误框重试)期间用户
@@ -4981,8 +4990,12 @@ if (!singleInstanceRejected && process.platform !== 'darwin') {
 //
 // 位置在 single-instance 锁之后,但 app.quit() 不中止顶层同步代码,第二实例
 // (gotTheLock=false)仍会执行到这里——三个自愈都是幂等 + 全吞错,重复执行无害,
-// 不为此加门控。
-if (app.isPackaged) {
+// 不为此加门控。便携隔离启动和冒烟测试不修改系统关联或快捷方式。
+if (
+  app.isPackaged &&
+  !process.argv.includes('--smoke-test') &&
+  !process.argv.includes('--no-protocol-registration')
+) {
   void registerFolderContextMenu();
   // Windows .cindy 文件关联自注册(双击装入意识)。同款 best-effort 口径。
   registerCindyFileAssociation();
@@ -4991,7 +5004,61 @@ if (app.isPackaged) {
   void healWindowsShortcuts();
 }
 
+// Enabled only by the hash-verified packaged stdio driver, in its dedicated process.
+const passiveStdioSwitch = 'cindy-stdio-left-main-v1';
+function passiveStdioPlacement() {
+  const binding=app.commandLine.getSwitchValue(passiveStdioSwitch);
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const profile=fs.realpathSync.native(app.getPath('userData'));
+  const home=path.dirname(profile);
+  if(!app.isPackaged || process.platform!=='win32' || !uuid.test(binding) ||
+      binding!==process.env.CINDY_STDIO_LEFT_REQUEST || app.commandLine.getSwitchValue('cindy-benchmark-marker')!=='suite-'+binding ||
+      app.commandLine.getSwitchValue('remote-debugging-address')!=='127.0.0.1' || app.commandLine.getSwitchValue('remote-debugging-port')!=='0' ||
+      path.basename(profile)!=='profile' || !uuid.test(path.basename(home)) ||
+      path.basename(path.dirname(home))!=='account-profiles' || path.basename(path.dirname(path.dirname(home)))!=='CindyPerformance' ||
+      path.relative(profile,app.commandLine.getSwitchValue('user-data-dir'))!=='' || path.relative(home,process.cwd())!=='')
+    throw Error('Unbound dedicated display');
+  const center=JSON.parse(process.env.CINDY_STDIO_LEFT_CENTER??'null');
+  if(!center || !Number.isSafeInteger(center.x) || !Number.isSafeInteger(center.y))throw Error('Invalid display center');
+  const primary=screen.getPrimaryDisplay(), displays=screen.getAllDisplays();
+  const left=displays.filter(d=>d.id!==primary.id && d.bounds.x+d.bounds.width<=primary.bounds.x);
+  if(displays.length!==2 || left.length!==1 ||
+     screen.getDisplayNearestPoint(screen.screenToDipPoint(center)).id!==left[0].id)throw Error('Dedicated left display unavailable');
+  const w=left[0].workArea,width=Math.min(1280,w.width-32),height=Math.min(800,w.height-32);
+  if(width<800 || height<600)throw Error('Insufficient left display work area');
+  return {binding,displayId:left[0].id,workArea:w,bounds:{
+    x:w.x+Math.floor((w.width-width)/2),y:w.y+Math.floor((w.height-height)/2),width,height}};
+}
+
+let passiveStdioGuardsInstalled=false;
+function guardPassiveStdioWindows() {
+  if(passiveStdioGuardsInstalled)return;
+  passiveStdioGuardsInstalled=true;
+  const abort=()=>app.exit(73);
+  const topology=()=>{try{passiveStdioPlacement();}catch{abort();}};
+  screen.on('display-removed',topology);
+  screen.on('display-added',topology);
+  screen.on('display-metrics-changed',topology);
+  const guard=(win:BrowserWindow)=>{
+    if(win.isVisible()){win.hide();abort();return;}
+    win.setFocusable(false);
+    // Normal stdio uses one account window. Hidden background/prewarm renderers
+    // may still exist; never present another surface during this measurement.
+    win.on('focus',abort);
+    win.on('show',()=>{
+      if(win!==mainWindowRef){win.hide();abort();}
+    });
+  };
+  app.on('browser-window-created',(_event,win)=>guard(win));
+  for(const win of BrowserWindow.getAllWindows())guard(win);
+}
+
 const createWindow = () => {
+  const optIn=app.commandLine.hasSwitch(passiveStdioSwitch) || process.env.CINDY_STDIO_LEFT_REQUEST!==undefined;
+  let passive:ReturnType<typeof passiveStdioPlacement>|undefined;
+  if(optIn){
+    try {passive=passiveStdioPlacement();guardPassiveStdioWindows();} catch {app.exit(73);return;}
+  }
   let resourceUsagePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const platformOptions =
     process.platform === 'darwin'
@@ -5088,7 +5155,7 @@ const createWindow = () => {
     screen,
     { restoringMacFullscreen: shouldRestoreMacFullscreen },
   );
-  const shouldRestoreMaximized = restorePlan.restoreMaximized;
+  const shouldRestoreMaximized = !passive && restorePlan.restoreMaximized;
   // A snapped rectangle is not a legal restore size. Create from the same
   // defaults the keeper uses on a first launch, but keep the saved x/y: that is
   // the display the work-area fill was on. Omitting them centers on the primary
@@ -5135,6 +5202,7 @@ const createWindow = () => {
     ...(process.platform === 'darwin' && !gpuFallback ? { vibrancy: 'hud' as const } : {}), // 创建期材质与缺省定稿一致(hud);运行时按主题族经 applyWindowVibrancy 修正
     acceptFirstMouse: !swallowActivationClick,
     ...platformOptions,
+    ...(passive?{...passive.bounds,focusable:false}:{}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
@@ -5171,10 +5239,14 @@ const createWindow = () => {
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
   mainWindowRef = mainWindow;
   trackMainWindow(mainWindow, () => isQuitting);
+  startupMainWindowId ??= mainWindow.id;
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
   mainWindow.webContents.on('did-finish-load', () => {
     if (mainWindow.isDestroyed()) return;
+    // Startup phase only: document load does not imply the task UI is usable.
+    if (mainWindow.id === startupMainWindowId && msSinceProcessStart() <= 120_000)
+      markStartupMilestone('main-window-document-loaded');
     applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
   });
   // Conversation switching is an in-page hash navigation, so `did-finish-load`
@@ -5303,11 +5375,11 @@ const createWindow = () => {
   // work-area fill, so that fill cannot become the next restore size (#9461).
   // The keeper keeps this filtered view for its whole lifetime; the window itself
   // is untouched, so drag / sidebar reads still see the live rectangle.
-  manageWindowStatePreservingNormalBounds(mainWindowState, sidebarWindowExpansion.persistenceView(mainWindow, screen), screen);
+  if(!passive)manageWindowStatePreservingNormalBounds(mainWindowState, sidebarWindowExpansion.persistenceView(mainWindow, screen), screen);
   // The constructor size is not the rectangle the keeper will save. `saveState`
   // copies the live normal bounds into its closure; `maximize()` after that only
   // flips the flag, so quit no longer writes the old work-area rectangle back.
-  if (restorePlan.replaceWithDefaultSize) {
+  if (!passive && restorePlan.replaceWithDefaultSize) {
     commitReplacedNormalBounds(mainWindowState, mainWindow);
   }
   if (shouldRestoreMaximized && !mainWindow.isMaximized()) mainWindow.maximize();
@@ -5363,6 +5435,9 @@ const createWindow = () => {
     fallbackDelayMs: MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS,
   });
   mainWindow.once('ready-to-show', () => {
+    // Chromium's first frame is a separate boundary from business readiness.
+    if (mainWindow.id === startupMainWindowId && msSinceProcessStart() <= 120_000)
+      markStartupMilestone('main-window-first-frame-ready');
     startupReveal.onReadyToShow();
   });
   mainWindow.webContents.once('did-finish-load', () => {
@@ -5370,24 +5445,61 @@ const createWindow = () => {
   });
 
   function revealMainWindow(trigger: StartupRevealTrigger): void {
-    showMainWindowAndRestoreFullscreen(mainWindow, {
-      restoreFullscreen: shouldRestoreMacFullscreen,
+    const hiddenBenchmark = keepMainWindowHiddenForStartupBenchmark({
+      isPackaged: app.isPackaged,
+      isolated: process.env.XDT_ISOLATED,
+      requested: process.env.XDT_PERF_HIDDEN_MAIN_WINDOW,
     });
-    // 呈现结果与显示后端一起落盘：Wayland 首帧不来这类问题只能靠这几行定位
-    // （窗口有没有真的可见、合成器后端是 wayland 还是 x11）。
-    mainWindowRevealLog.info('main window revealed', {
-      trigger,
-      visible: mainWindow.isVisible(),
-      minimized: mainWindow.isMinimized(),
-      focused: mainWindow.isFocused(),
-      ...(process.platform === 'linux'
-        ? { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') }
-        : {}),
-    });
-    makeTestWindow.ready();
-    refreshWindowsAppBadge();
+    if (hiddenBenchmark) {
+      markStartupMilestone('main-window-kept-hidden-for-benchmark');
+      const hiddenCheck = setTimeout(() => {
+        if (mainWindowRef !== mainWindow || mainWindow.isDestroyed()) return;
+        markStartupMilestone(
+          !mainWindow.isVisible() && !mainWindow.isFocused()
+            ? 'main-window-benchmark-hidden-confirmed'
+            : 'main-window-benchmark-visible-unexpectedly',
+        );
+      }, 500);
+      hiddenCheck.unref?.();
+    } else {
+      if(passive){
+        let placement;
+        try {placement=passiveStdioPlacement();} catch {app.exit(73);return;}
+        if(placement.displayId!==passive.displayId || mainWindow.isFocusable()){app.exit(73);return;}
+        mainWindow.setBounds(placement.bounds,false);
+        const actual=mainWindow.getBounds(), w=placement.workArea;
+        if(actual.x<w.x || actual.y<w.y || actual.x+actual.width>w.x+w.width || actual.y+actual.height>w.y+w.height){
+          app.exit(73);return;
+        }
+        mainWindow.showInactive();
+        const receipt={binding:placement.binding,pid:process.pid,displayId:placement.displayId,workArea:w,
+          bounds:mainWindow.getBounds(),visible:mainWindow.isVisible(),focused:mainWindow.isFocused(),focusable:mainWindow.isFocusable()};
+        if(!receipt.visible || receipt.focused || receipt.focusable){app.exit(73);return;}
+        const receiptPath=path.join(app.getPath('userData'),'stdio-left-'+placement.binding+'.json');
+        try {
+          fs.writeFileSync(receiptPath+'.tmp',JSON.stringify(receipt),{flag:'wx'});
+          fs.renameSync(receiptPath+'.tmp',receiptPath);
+        } catch {app.exit(73);return;}
+      }else{
+        showMainWindowAndRestoreFullscreen(mainWindow, {restoreFullscreen:shouldRestoreMacFullscreen});
+      }
+      // 呈现结果与显示后端一起落盘：Wayland 首帧不来这类问题只能靠这几行定位
+      // （窗口有没有真的可见、合成器后端是 wayland 还是 x11）。
+      mainWindowRevealLog.info('main window revealed', {
+        trigger,
+        visible: mainWindow.isVisible(),
+        minimized: mainWindow.isMinimized(),
+        focused: mainWindow.isFocused(),
+        ...(process.platform === 'linux'
+          ? { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') }
+          : {}),
+      });
+      makeTestWindow.ready();
+      refreshWindowsAppBadge();
+    }
     if (!app.isPackaged || isCindyVersionLaunchPending())
       markDesktopDevWindowReady(mainWindow.webContents.getOSProcessId());
+    if (hiddenBenchmark) return;
     worktreeMaintenanceReadyWindows.add(mainWindow);
     startReadyWorktreeMaintenance();
     void runComputerUseSmokeIfRequested(mainWindow);
@@ -6165,6 +6277,22 @@ const registerIpcHandlers = () => {
         return main !== null && sender === main.webContents && senderFrame === sender.mainFrame;
       },
       warn: (message) => rendererGuardLog.warn(message),
+    }),
+  );
+
+  // Local cold-start diagnostics. The renderer can only submit a fixed stage;
+  // Main accepts it from the current main window's top-level document.
+  ipcMain.on(
+    STARTUP_READINESS_CHANNEL,
+    createStartupReadinessReporter({
+      isCurrentMainFrame: (event) => {
+        const { sender, senderFrame } = event as Electron.IpcMainEvent;
+        const main = mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
+        return main !== null && main.id === startupMainWindowId
+          && sender === main.webContents && senderFrame === sender.mainFrame;
+      },
+      elapsedMs: msSinceProcessStart,
+      mark: markStartupMilestone,
     }),
   );
 
@@ -11976,6 +12104,25 @@ app.on('ready', async () => {
   const eventLoopDelayHistogram = monitorEventLoopDelay({ resolution: 20 });
   eventLoopDelayHistogram.enable();
   const eventLoopDelay = createEventLoopDelayCounters(eventLoopDelayHistogram);
+  try {
+    const collection = await startDesktopCollection(() => mainWindowRef, undefined, engineObservationDiagnostics, () => {
+      // Read this exact Tray handle only. This never opens a panel or refreshes quota.
+      if (process.platform !== 'win32' || !windowsTray || windowsTray.isDestroyed() || !windowsQuotaPanel?.state.enabled) return;
+      const boundsDip = windowsTray.getBounds();
+      const center = { x: Math.round(boundsDip.x + boundsDip.width / 2), y: Math.round(boundsDip.y + boundsDip.height / 2) };
+      const display = screen.getDisplayNearestPoint(center);
+      return { enabled: true, boundsDip, centerScreenPixels: screen.dipToScreenPoint(center),
+        displayScreenPixels: screen.dipToScreenRect(null, display.bounds) };
+    });
+    const stopEngineObservation = collection.emit ? configureEngineObservation({ sink: collection.emit, policy: collection.policy,
+      resolveProcessBirth: collection.resolveProcessBirth,
+      ...collectionFingerprintConfig(), processInstanceId: collectionIdentity(), processRole: 'main', ...collectionRunContext(), buildId: collectionRunContext().buildId ?? app.getVersion() }) : () => {};
+    const stopCollectionScope = collection.emit ? onCollectionScope(scope => { updateEngineCollectionContext(scope); }) : () => {};
+    // Registered after startup completes: keep the sink alive through engine/DB disposal.
+    onQuit('performance-collection', async () => { stopCollectionScope(); stopEngineObservation(); await collection.close(); }, 'post-async');
+  } catch {
+    createLogger('memory-usage').warn('continuous collection unavailable');
+  }
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
     memoryUsage: () => process.memoryUsage(),

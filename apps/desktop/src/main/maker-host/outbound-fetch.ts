@@ -29,6 +29,7 @@
  *     一致,不是本模块引入。
  */
 
+import { requestWire } from '@cindy/maker-core/request-tool-count';
 import type { Agent as NodeHttpAgent } from 'node:http';
 
 import {
@@ -71,7 +72,23 @@ export interface ResolveOutboundDispatcherOptions {
 export function createOutboundTransport(
   resolveDesktopOutboundProxy: (url: string) => Promise<string | null | undefined> | string | null | undefined,
   log: { warn(message: string, fields?: Record<string, unknown>): void; debug(message: string, fields?: Record<string, unknown>): void },
+  observeFetch?: typeof import('@cindy/maker-core/request-observation').observeFetch,
 ) {
+function observeModelDispatch<T extends { status: number }>(
+  url: string, body: unknown, route: 'direct' | 'proxy', invoke: () => Promise<T>,
+): Promise<T> {
+  if (!observeFetch) return invoke();
+  let model = false;
+  let wire: string | undefined;
+  try {
+    const pathname = new URL(url).pathname;
+    wire = requestWire(pathname);
+    model = wire !== undefined || /\/[^/]+:(?:streamGenerateContent|generateContent)\/?$/.test(pathname);
+  }
+  catch { /* URL validation stays with the transport. */ }
+  return model ? observeFetch({ source: 'desktop.outbound-fetch', layer: 'host', route, wire }, body, invoke) : invoke();
+}
+
 /**
  * Happy Eyeballs 单地址握手超时。与 `main/index.ts` 的进程级默认值、
  * `voice-input/refinerHttpDispatcher.ts` 的 per-pool 值同为 2500ms:代理软件背后可能
@@ -815,7 +832,7 @@ const outboundFetch = (async (
   if (beforeDispatch) init = { ...init, redirect: 'error' };
   if (!dispatcher) {
     beforeDispatch?.();
-    return globalThis.fetch(input, init);
+    return observeModelDispatch(target, init?.body, 'direct', () => globalThis.fetch(input, init));
   }
   const request = await normalizeForUndici(input, init);
   if (request.init.redirect !== 'follow') {
@@ -833,7 +850,8 @@ const outboundFetch = (async (
         },
       }))
       : dispatcher;
-    return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
+    return observeModelDispatch(request.url, request.init.body, 'proxy', () =>
+      undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never));
   }
   return followRedirectsThroughProxy(request, dispatcher, signal);
 }) as unknown as (
@@ -902,14 +920,14 @@ async function followRedirectsThroughProxy(
   let dispatcher: Dispatcher | undefined = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
-    const res = (await undiciFetch(url as never, {
+    const res = (await observeModelDispatch(url, body, dispatcher ? 'proxy' : 'direct', () => undiciFetch(url as never, {
       method,
       headers: [...headers] as Array<[string, string]>,
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
       ...(dispatcher ? { dispatcher } : {}),
-    } as never)) as unknown as {
+    } as never))) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
       body?: { cancel(): Promise<void> } | null;
@@ -1005,13 +1023,13 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
     init as Parameters<typeof globalThis.fetch>[1],
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return undiciFetch(input, init);
+  if (!dispatcher) return observeModelDispatch(target, init?.body, 'direct', () => undiciFetch(input, init));
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],
   );
   if (request.init.redirect !== 'follow') {
-    return undiciFetch(request.url, { ...request.init, dispatcher } as never);
+    return observeModelDispatch(request.url, request.init.body, 'proxy', () => undiciFetch(request.url, { ...request.init, dispatcher } as never));
   }
   // 与 outboundFetch 同一套逐跳跟随:让 undici 内部跟随会把重定向那一跳按首跳的
   // 代理判定发出去(review 2026-07-27 P1)。

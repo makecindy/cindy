@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.build.process-start",
+  "names": [
+    "build.process-start"
+  ],
+  "capability": "D14",
+  "module": "build.process",
+  "description": "Collection-only platform.build.process-start; retained measurements are not performance verdicts.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {
+    "cpuCumulative": {
+      "type": "number",
+      "unit": "us",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "ioRead": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "ioWrite": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "sampleInterval": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "workingSet": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    }
+  },
+  "attributes": {
+    "ioAccounting": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "process-transfer",
+        "proc-physical-bytes",
+        "unsupported"
+      ]
+    },
+    "observedProcessInstanceId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    },
+    "parentPid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "processStart": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    },
+    "tool": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/build-observation.mjs",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "observeBuild emit is a local bounded adapter; exact event names occur at the same production function callsites."
+    },
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/dev-startup-build-plugin.mjs",
+      "symbol": "devStartupBuildPlugin",
+      "mode": "adapter",
+      "rationale": "The first suite-owned Forge development main transform graph binds its terminal Vite hooks and one PID-filtered Win32_Process receipt to the authorized launch."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs",
+    "apps/desktop/scripts/performance-benchmark/dev-startup-build.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  },
+  "attributeGroups": [
+    "identity"
+  ]
+}

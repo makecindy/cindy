@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-http-physical-end",
+  "names": [
+    "http.physical.end"
+  ],
+  "capability": "D06",
+  "module": "engine.request",
+  "description": "http.physical.end: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "errorClass": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "cancelled",
+        "conflict",
+        "http-error",
+        "invalid-request",
+        "none",
+        "payload-too-large",
+        "preparation-error",
+        "rate-limit",
+        "server-error",
+        "transport-or-unknown"
+      ]
+    },
+    "errorReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "bad-request-unspecified",
+        "body-exceeds",
+        "cancelled",
+        "operation-conflict",
+        "payload-too-large",
+        "rate-limit",
+        "unspecified",
+        "upstream-5xx"
+      ]
+    },
+    "httpStatus": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "transport"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "cancelled",
+        "completed",
+        "end",
+        "error",
+        "failed",
+        "failure",
+        "fetch-threw",
+        "start",
+        "started",
+        "success",
+        "transport-error",
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {
+    "duration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/observability.ts",
+      "symbol": "installHttpDiagnostics",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

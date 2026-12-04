@@ -1,3 +1,4 @@
+import { noteDatabaseRendered } from '@/lib/continuousCollection';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -12,6 +13,7 @@ import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBound
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
+import { hasFinalReplyIngress, noteFinalReplyLayout, reportReplyRowsCommittedInViewport } from '@/lib/replyReceiptProbe';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
@@ -7084,6 +7086,9 @@ export function MessageStream({
     latestInlinePlanKey && visibleRenderItems.some((item) => item.key === latestInlinePlanKey),
   );
   useLayoutEffect(() => {
+    if (sessionId) { noteDatabaseRendered(messages, scrollRef.current); reportReplyRowsCommittedInViewport(sessionId, scrollRef.current); }
+  });
+  useLayoutEffect(() => {
     if (!onInlinePlanVisibilityChange) return;
     if (!latestInlinePlanKey) {
       onInlinePlanVisibilityChange(null);
@@ -7701,6 +7706,11 @@ export function withAssistantAvatar(
   );
 }
 
+function FinalReplyLayoutReceipt({ sessionId, persistId }: { sessionId: string; persistId: string }) {
+  useLayoutEffect(() => { noteFinalReplyLayout(sessionId, persistId); }, [sessionId, persistId]);
+  return null;
+}
+
 const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
@@ -7944,6 +7954,10 @@ const MessageItem = memo(function MessageItem({
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
           />
+          {sessionId && message.turnCompleted === true && assistantIsTurnFinal === true
+            && !message.isStreaming && sessionRunning === false && !assistantForkBlocked
+            && hasFinalReplyIngress(sessionId, message.clientId)
+            && <FinalReplyLayoutReceipt sessionId={sessionId} persistId={message.clientId} />}
         </>,
       );
     case 'tool_use':

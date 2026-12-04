@@ -1,0 +1,1272 @@
+{
+  "schemaVersion": 1,
+  "description": "Coverage expectations preserved from collection-v1 report; required is report-level, distinct from per-event field required. Bindings resolved from sourceCapabilities/name/aliases/unit, absent bindings remain explicit expectations, never fake producers.",
+  "fields": [
+    {
+      "capability": "D01",
+      "name": "workingSet",
+      "aliases": [
+        "workingSetBytes"
+      ],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "privateCommit",
+      "aliases": [
+        "privateCommitBytes"
+      ],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "jsUsed",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "jsLimit",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "external",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "arrayBuffer",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D01",
+      "name": "oilpan",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "deprecated-replaced",
+      "policyReason": "whole-renderer-oilpan-is-not-target-isolate-cppheap",
+      "replacementRefs": [
+        "D01:targetIsolateCppHeapBytes"
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "systemCommit",
+      "aliases": [
+        "systemCommitBytes"
+      ],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D02",
+      "name": "observedLifetime",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D02"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D02",
+      "name": "osStartTime",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D02"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D03",
+      "name": "delay",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D03"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D03",
+      "name": "pause",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D03"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D03",
+      "name": "inputDelay",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D03"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D04",
+      "name": "cpuDelta",
+      "aliases": [
+        "cpuDeltaMs"
+      ],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D04",
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D04",
+      "name": "cpuWallInterval",
+      "aliases": [
+        "wallIntervalMs"
+      ],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D04",
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D04",
+      "name": "cpuPercentOneCore",
+      "aliases": [],
+      "unit": "percent-one-core",
+      "required": true,
+      "sourceCapabilities": [
+        "D04",
+        "D01"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D04",
+      "name": "setterCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D04"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D05",
+      "name": "queue",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D05",
+      "name": "execution",
+      "aliases": [
+        "workerExecution"
+      ],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D05",
+      "name": "encode",
+      "aliases": [],
+      "unit": "ms",
+      "required": false,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "deprecated-replaced",
+      "policyReason": "postmessage-call-is-not-pure-native-encoder",
+      "replacementRefs": [
+        "D05:postMessageRequestSyncMs",
+        "D05:postMessageResponseSyncMs"
+      ]
+    },
+    {
+      "capability": "D05",
+      "name": "delivery",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D05",
+      "name": "rows",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D05",
+      "name": "bytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "optional-deferred",
+      "policyReason": "node-messageport-native-wire-bytes-not-exposed",
+      "replacementRefs": []
+    },
+    {
+      "capability": "D06",
+      "name": "physicalRequestCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D06"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D06",
+      "name": "fetchInvocationCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D06"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D06",
+      "name": "timeToHeaders",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D06"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D06",
+      "name": "backoff",
+      "aliases": [],
+      "unit": "ms",
+      "required": false,
+      "sourceCapabilities": [
+        "D06"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "optional-deferred",
+      "policyReason": "actual-retry-wait-endpoints-not-exposed",
+      "replacementRefs": []
+    },
+    {
+      "capability": "D07",
+      "name": "duration",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D07"
+      ],
+      "applicableWhen": "product-turn-v1: actual Session.send entry to product terminal in one process clock; native receipt lifetime and pre-dispatch exits do not satisfy this definition"
+    },
+    {
+      "capability": "D07",
+      "name": "queueDepth",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D07"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D07",
+      "name": "toolCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D07"
+      ],
+      "applicableWhen": "product-turn-v1: actual unique executed tool IDs within this send; intentions/unproven coverage remain null; old native counts not reinterpreted"
+    },
+    {
+      "capability": "D08",
+      "name": "bodyBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D08"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D08",
+      "name": "embeddedImageCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D08"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D08",
+      "name": "imageBase64Bytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D08"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D08",
+      "name": "imageDecodedBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D08"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D09",
+      "name": "segmentBytes",
+      "aliases": [
+        "utf8Bytes"
+      ],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D09"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D09",
+      "name": "toolCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D09"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D09",
+      "name": "cachedTokens",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D09"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "optional-deferred",
+      "policyReason": "provider-segment-cache-hit-not-exposed",
+      "replacementRefs": []
+    },
+    {
+      "capability": "D10",
+      "name": "reasoningTokens",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D10"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D10",
+      "name": "duration",
+      "aliases": [],
+      "unit": "ms",
+      "required": false,
+      "sourceCapabilities": [
+        "D10"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "optional-deferred",
+      "policyReason": "provider-internal-reasoning-duration-not-exposed",
+      "replacementRefs": []
+    },
+    {
+      "capability": "D11",
+      "name": "chunkCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D11"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D11",
+      "name": "flushCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D11"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D11",
+      "name": "commitCount",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D11"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D11",
+      "name": "visibilityDelay",
+      "aliases": [],
+      "unit": "ms",
+      "required": false,
+      "sourceCapabilities": [
+        "D11"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "optional-deferred",
+      "policyReason": "physical-presentation-feedback-not-exposed",
+      "replacementRefs": []
+    },
+    {
+      "capability": "D12",
+      "name": "duration",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D12"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D12",
+      "name": "statusEntries",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D12"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D12",
+      "name": "untrackedFiles",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D12"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D12",
+      "name": "eligibleFileBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D12"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "frames",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "maxFrameIntervalMs",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "refreshHz",
+      "aliases": [],
+      "unit": "hz",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "jsTimerGap",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "residentBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "nativeHeapBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "javaHeapBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "jsHeapBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D13",
+      "name": "threads",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D13"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "cpuCumulative",
+      "aliases": [],
+      "unit": "us",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "workingSet",
+      "aliases": [
+        "workingSetBytes"
+      ],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "ioRead",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "ioWrite",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "modules",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D14",
+      "name": "moduleSourceBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D14"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D15",
+      "name": "observerCpu",
+      "aliases": [],
+      "unit": "us",
+      "required": false,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "deprecated-replaced",
+      "policyReason": "no-isolated-whole-observer-chain-cpu",
+      "replacementRefs": [
+        "D15:componentCpu"
+      ]
+    },
+    {
+      "capability": "D15",
+      "name": "observerBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "deprecated-replaced",
+      "policyReason": "no-additive-whole-observer-byte-boundary",
+      "replacementRefs": [
+        "D15:stageBytes"
+      ]
+    },
+    {
+      "capability": "D15",
+      "name": "dropped",
+      "aliases": [],
+      "unit": "count",
+      "required": true,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability"
+    },
+    {
+      "capability": "D15",
+      "name": "sampleInterval",
+      "aliases": [],
+      "unit": "ms",
+      "required": false,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "collector/platform exposes this measurement; runtime receipt decides applicability",
+      "policyStatus": "deprecated-replaced",
+      "policyReason": "no-global-sampler-cadence",
+      "replacementRefs": [
+        "D15:samplerActualIntervals"
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "targetIsolateCppHeapBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Trusted collector manifest enabled=true; explicit disabled/not-requested is not applicable; unsupported-field is explicit unavailable endpoint.",
+      "policyStatus": "active",
+      "metricGroup": "target-isolate-cppheap",
+      "scope": "Target renderer isolate CppHeap brief used bytes, not all renderer Blink/Oilpan. Each enabled capture window and valid target identity.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.heap-probe",
+          "field": "embedderHeapUsedSize"
+        }
+      ],
+      "reportContract": "target-isolate-cppheap-v1"
+    },
+    {
+      "capability": "D05",
+      "name": "postMessageRequestSyncMs",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "D05 transport exercised/expected in this run; each direction separate.",
+      "policyStatus": "active",
+      "metricGroup": "postmessage-sync",
+      "scope": "Actual synchronous MessagePort.postMessage request call including clone/enqueue, excluding envelope construction; never pure encoder time.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-db.encode",
+          "field": "postMessageSyncMs"
+        }
+      ],
+      "reportContract": "postmessage-request-v1"
+    },
+    {
+      "capability": "D05",
+      "name": "postMessageResponseSyncMs",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D05"
+      ],
+      "applicableWhen": "D05 transport exercised/expected in this run; each direction separate.",
+      "policyStatus": "active",
+      "metricGroup": "postmessage-sync",
+      "scope": "Actual synchronous MessagePort.postMessage response call including clone/enqueue, excluding envelope construction; never pure encoder time.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-db.encode",
+          "field": "postMessageSyncMs"
+        }
+      ],
+      "reportContract": "postmessage-response-v1"
+    },
+    {
+      "capability": "D15",
+      "name": "componentCpu",
+      "aliases": [],
+      "unit": "us",
+      "required": true,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "Scanner always; recorder only actual desktop collector; platform observer when that producer ran; report output requires verified sidecar.",
+      "policyStatus": "active",
+      "metricGroup": "component-cpu",
+      "scope": "Dedicated recorder process user/system CPU per unique sink; scanner and render/write shared-process interval CPU separately. No whole-chain total.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "ledgerSelector": "component-cpu-v1"
+    },
+    {
+      "capability": "D15",
+      "name": "stageBytes",
+      "aliases": [],
+      "unit": "bytes",
+      "required": true,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "Scanner always; recorder/export for actual desktop collector; platform producer when run; report output requires verified sidecar.",
+      "policyStatus": "active",
+      "metricGroup": "stage-bytes",
+      "scope": "Logical bytes separately by recorder ingress/write/retained/evicted, export read/write, scanner IO stage, report output. Never add stages.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "ledgerSelector": "stage-bytes-v1"
+    },
+    {
+      "capability": "D15",
+      "name": "samplerActualIntervals",
+      "aliases": [],
+      "unit": "ms",
+      "required": true,
+      "sourceCapabilities": [
+        "D15"
+      ],
+      "applicableWhen": "Only observed sampler families and scopes; explicit zero opportunities not-applicable, unknown applicability remains missing.",
+      "policyStatus": "active",
+      "metricGroup": "sampler-intervals",
+      "scope": "Actual successive observations per sampler, producer, subject, clock, sink and capture window. First sample null is not configured cadence.",
+      "policyVersion": "metric-policy-v2-20261201",
+      "ledgerSelector": "sampler-intervals-v1"
+    },
+    {
+      "capability": "D01",
+      "name": "jsTotal",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Main V8 isolate aggregate; not whole process memory",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-resource.main-js",
+          "field": "jsTotal"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "jsAvailable",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Main V8 isolate aggregate; not whole process memory",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-resource.main-js",
+          "field": "jsAvailable"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "nativeContexts",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Main V8 context inventory",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-resource.main-js",
+          "field": "nativeContexts"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "detachedContexts",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Main V8 context inventory",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-resource.main-js",
+          "field": "detachedContexts"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "usedSize",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Opt-in target renderer isolate; independent optional CDP counters; overlapping categories",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.heap-probe",
+          "field": "usedSize"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "totalSize",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Opt-in target renderer isolate; independent optional CDP counters; overlapping categories",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.heap-probe",
+          "field": "totalSize"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "backingStorageSize",
+      "aliases": [],
+      "unit": "bytes",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Opt-in target renderer isolate; independent optional CDP counters; overlapping categories",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.heap-probe",
+          "field": "backingStorageSize"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "cachedSessions",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "cachedSessions"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "cachedMessages",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "cachedMessages"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "cachedCharacters",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "cachedCharacters"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "evictableSessions",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "evictableSessions"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "evictableCharacters",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "evictableCharacters"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "protectedSessions",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "protectedSessions"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "activeViewSessions",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "activeViewSessions"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "messageBudget",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "messageBudget"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "characterBudget",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "Message-store reference inventory; characters are UTF-16 estimator units, not bytes",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache",
+          "field": "characterBudget"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "removedRows",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "After production purge/soft eviction; removed references do not prove heap or RSS release",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache-release",
+          "field": "removedRows"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "removedCharacters",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "After production purge/soft eviction; removed references do not prove heap or RSS release",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache-release",
+          "field": "removedCharacters"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "remainingRows",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "After production purge/soft eviction; removed references do not prove heap or RSS release",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache-release",
+          "field": "remainingRows"
+        }
+      ]
+    },
+    {
+      "capability": "D01",
+      "name": "remainingCharacters",
+      "aliases": [],
+      "unit": "count",
+      "required": false,
+      "sourceCapabilities": [
+        "D01"
+      ],
+      "applicableWhen": "Memory diagnostics in SDK versions that declare this point; absent old captures remain unmeasured",
+      "scope": "After production purge/soft eviction; removed references do not prove heap or RSS release",
+      "explicitBindings": [
+        {
+          "pointId": "desktop-renderer.message-cache-release",
+          "field": "remainingCharacters"
+        }
+      ]
+    }
+  ],
+  "reportPolicy": {
+    "version": "metric-policy-v2-20261201",
+    "previous": "collection-v1-legacy-required-66",
+    "newGroupCount": 5,
+    "meaning": "Report expectations only; historical raw wire semantics and execution outcomes are unchanged. Group and applicable-instance counts are separate."
+  }
+}

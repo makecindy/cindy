@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-request-reasoning-timing",
+  "names": [
+    "pi.request.reasoning-timing"
+  ],
+  "capability": "D10",
+  "module": "engine.pi",
+  "description": "Pi runtime native thinking-event arrival pair; never supplier internal reasoning time or a cross-clock duration.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "attributes": {
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "sdk"
+      ]
+    },
+    "logicalRequestId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "parentAttemptId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "parentRetryAttemptId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "preparationSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "requestSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "runtimeId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "systemCacheHit": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    },
+    "transportAttempt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "usageSource": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "native-provider-receipt"
+      ]
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "provider-event-arrival-not-internal"
+      ]
+    },
+    "pairStatus": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "paired",
+        "missing-start",
+        "missing-end",
+        "clock-invalid"
+      ]
+    },
+    "blockIndex": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    }
+  },
+  "measurements": {
+    "observedReasoningStreamDuration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "missing-thinking-start/missing-thinking-end/clock-invalid"
+    },
+    "reasoningDuration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "provider-internal-duration-not-exposed"
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/collection-receipt.ts",
+      "symbol": "collectPiRequestReceipt",
+      "mode": "literal"
+    },
+    {
+      "file": "packages/maker-core/src/agents/pi/collection-source.ts",
+      "symbol": "installWithToolObservation",
+      "mode": "native-boundary",
+      "rationale": "Bounded native phase receipts enter collectPiRequestReceipt; prepared/stream/fetch boundaries stay distinct. collection.test.ts evaluates generated source and native executable evidence is retained separately."
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

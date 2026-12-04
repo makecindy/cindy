@@ -2,6 +2,13 @@ import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
+import { dbCollectionContext } from '../collection';
+import { observeWorkerResources, type ResourceWorker, type WorkerResourceObservation } from './workerResources.js';
+import { registerPrivateWorkerMemory } from './privateWorkerMemory.js';
+import { startDiagnosticSpan, type DiagnosticSpan } from '../../performance-trace/otel.js';
+import { collectionEnabled, collectionFingerprint, collectionIdentity, metric, observeCollection } from '../../performance-trace/collection-context';
+
+let collectionTransportGeneration = 0;
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
@@ -26,6 +33,7 @@ import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/in
 
 import {
   createDbTransportError,
+  localWorkerDurations,
   DB_TRANSPORT_NOT_SENT,
   DB_TRANSPORT_OUTCOME_UNKNOWN,
   DB_RPC_CANCELLED,
@@ -42,6 +50,8 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+// tsx and esbuild keepNames can emit this helper inside serialized worker functions.
+const __name = (fn, name) => Object.defineProperty(fn, 'name', { value: name, configurable: true });
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
@@ -2658,15 +2668,23 @@ setDatabase(workerData || {});
 
 parentPort.on('message', async (req) => {
   const startedAt = performance.timeOrigin + performance.now();
-  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
+  const startedNs = req.collectTiming || req.monotonicTiming ? process.hrtime.bigint().toString() : undefined;
+  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now(),
+    ...(startedNs ? { monotonic: { pid: process.pid, startedNs, finishedNs: process.hrtime.bigint().toString() } } : {}) });
   try {
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
     const result = await dispatch(req.op, req.args);
-    parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
+    const response = { id: req.id, ok: true, result, timing: timing() };
+    const postStart=performance.now();
+    parentPort.postMessage(response);
+    if(req.collectTiming)parentPort.postMessage({event:'rpc-transfer',payload:{id:req.id,durationMs:performance.now()-postStart,origin:performance.timeOrigin}});
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
-    parentPort.postMessage({ id: req.id, ok: false, error: rpcError(err), timing: timing() });
+    const response = { id: req.id, ok: false, error: rpcError(err), timing: timing() };
+    const postStart=performance.now();
+    parentPort.postMessage(response);
+    if(req.collectTiming)parentPort.postMessage({event:'rpc-transfer',payload:{id:req.id,durationMs:performance.now()-postStart,origin:performance.timeOrigin}});
   }
 });
 `;
@@ -2678,6 +2696,8 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  diagnostic?: DiagnosticSpan;
+  dispatchedNs: bigint;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -2697,6 +2717,7 @@ function elapsedMs(from: number, to: number): number {
 interface QueuedRpc {
   replan?: ReplanRpcLimit;
   preSend?: () => void;
+  diagnostic?: DiagnosticSpan;
   enqueuedAt: number;
   req: RpcRequest;
   transferList: unknown[];
@@ -2768,6 +2789,7 @@ export interface WorkerThreadTransportOptions {
 }
 
 export class WorkerThreadTransport implements DbTransport {
+  private readonly collectionId = `${collectionIdentity()}:db:${++collectionTransportGeneration}`;
   private static readonly RPC_TIMEOUT_MS = 30_000;
   private static readonly MAX_TIMED_OUT_RPCS = 128;
   private static readonly DEFAULT_MAX_IN_FLIGHT_RPCS = 128;
@@ -2777,6 +2799,7 @@ export class WorkerThreadTransport implements DbTransport {
   private static readonly DEFAULT_MAX_BACKGROUND_QUEUED_RPCS = 32;
 
   private worker: Worker;
+  private releasePrivateMemory?: () => void;
   // Logs from different workers share a process, including after a worker restart.
   private static nextId = 1;
   private closed = false;
@@ -2797,6 +2820,10 @@ export class WorkerThreadTransport implements DbTransport {
   constructor(opts: WorkerThreadTransportOptions = {}) {
     this.opts = opts;
     this.worker = this.spawnWorker();
+    const worker=this.worker,threadId=worker.threadId;
+    this.releasePrivateMemory=registerPrivateWorkerMemory({worker,generation:this.collectionId,
+      isCurrent:()=>!this.closed&&!this.closing&&this.worker===worker&&worker.threadId===threadId&&threadId>0,
+      readSqlite:releaseSqlite=>this.send('privateMemoryDiagnostic',{releaseSqlite})});
   }
 
   send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R> {
@@ -2809,9 +2836,23 @@ export class WorkerThreadTransport implements DbTransport {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
     }
     const id = WorkerThreadTransport.nextId++;
-    const req: RpcRequest = { id, op, args };
+    const req: RpcRequest = { id, op, args, collectTiming: collectionEnabled('D05', 'desktop.database') };
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
+    const safeOp = ['rawAll', 'rawGet', 'query', 'queryOne', 'run', 'exec', 'tx', 'closeDb', 'worktreeReferences'].includes(op) ? op : 'other';
+    const diagnostic = startDiagnosticSpan(`db.rpc.${safeOp}`);
+    req.monotonicTiming = !!diagnostic;
+    const collectionStart = performance.now();
+    const operationId = `${this.collectionId}:${id}`;
+    const logical = dbCollectionContext();
+    if (collectionEnabled('D05','desktop.database')) {
+      const sql = args && typeof args === 'object' && 'sql' in args && typeof args.sql === 'string' ? args.sql : undefined;
+      observeCollection('db.enqueue', 'D05', [], { queryName: safeOp,
+        fingerprint: sql === undefined ? null : collectionFingerprint(sql), fingerprintDomain: collectionIdentity(),
+        cursor: logical?.cursor ?? null, snapshotVersion: logical?.snapshotVersion ?? null,
+        logicalQuery: logical?.logicalQuery ?? null, logicalOperationId: logical?.logicalOperationId ?? null,
+        logicalOperationStatus: logical ? 'named-query' : 'caller-has-no-logical-context' }, { operationId });
+    }
     return new Promise<R>((resolve, reject) => {
       const queued: QueuedRpc = {
         replan,
@@ -2819,8 +2860,14 @@ export class WorkerThreadTransport implements DbTransport {
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
-        resolve: resolve as (value: unknown) => void,
-        reject,
+        diagnostic,
+        resolve: (value: unknown) => { diagnostic?.end(true);
+          observeCollection('db.settled', 'D05', [metric('total', performance.now() - collectionStart, 'ms'),
+            metric('rows', Array.isArray(value) ? value.length : null, 'count', 'non-array-result'),
+            metric('bytes', null, 'bytes', 'not-serialized-for-observation'), metric('scannedRows', null, 'count', 'sqlite-scanstatus-not-exposed')],
+          { outcome: 'completed', logicalOperationId: logical?.logicalOperationId ?? null, snapshotVersion: logical?.snapshotVersion ?? null }, { operationId }); resolve(value as R); },
+        reject: (error: Error) => { diagnostic?.end(false);
+          observeCollection('db.settled', 'D05', [metric('total', performance.now() - collectionStart, 'ms')], { outcome: 'failed' }, { operationId }); reject(error); },
         budgetStartedAtMs: Date.now(),
         background,
       };
@@ -2829,7 +2876,7 @@ export class WorkerThreadTransport implements DbTransport {
         return;
       }
       if (!this.canEnqueue(queued)) {
-        reject(
+        queued.reject(
           createDbTransportError(
             DB_TRANSPORT_NOT_SENT,
             `db worker RPC queue overloaded: op="${op}" inFlight=${this.pending.size}` +
@@ -2862,6 +2909,7 @@ export class WorkerThreadTransport implements DbTransport {
 
   async close(): Promise<void> {
     if (this.closed || this.closing) return;
+    this.releasePrivateMemory?.();
     const canCloseGracefully = this.pending.size === 0 && this.queued.length === 0 && this.postedReplans.size === 0;
     const gracefulClose = canCloseGracefully ? this.send('closeDb') : null;
     // closeDb 仅在 transport 空闲时直发。已有 backlog 时不再把关闭请求排到队尾,
@@ -2883,6 +2931,15 @@ export class WorkerThreadTransport implements DbTransport {
 
   terminateForTest(): Promise<number> {
     return this.worker.terminate();
+  }
+
+  /** Optional observation only: direct Node APIs, never a business DB RPC. */
+  sampleWorkerResources(): Promise<WorkerResourceObservation> {
+    const worker = this.worker;
+    const threadId = worker.threadId;
+    const current = () => !this.closed && !this.closing && this.worker === worker
+      && Number.isInteger(threadId) && threadId > 0 && worker.threadId === threadId;
+    return observeWorkerResources(worker as unknown as ResourceWorker, current);
   }
 
   get isVecAvailable(): boolean {
@@ -3037,8 +3094,10 @@ export class WorkerThreadTransport implements DbTransport {
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
     this.pending.set(id, {
       op,
+      diagnostic: item.diagnostic,
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
+      dispatchedNs: process.hrtime.bigint(),
       resolve: item.resolve,
       reject: item.reject,
       timeout,
@@ -3046,7 +3105,14 @@ export class WorkerThreadTransport implements DbTransport {
       background: item.background,
     });
     try {
+      const postStarted = item.req.collectTiming ? performance.now() : undefined;
       this.worker.postMessage(item.req, item.transferList as never);
+      if (postStarted !== undefined) {
+        const postDuration = performance.now() - postStarted;
+        observeCollection('db.encode', 'D05', [metric('postMessageSyncMs', postDuration, 'ms')],
+          { direction: 'request', boundary: 'postMessage-sync-serialization-and-enqueue-not-pure-encode' },
+          { operationId: `${this.collectionId}:${id}` });
+      }
     } catch (err) {
       clearTimeout(timeout);
       this.releaseReplan(id);
@@ -3085,6 +3151,7 @@ export class WorkerThreadTransport implements DbTransport {
     let workerTerminated = false;
     worker.on('message', (msg: WorkerMessage) => this.handleMessage(msg));
     worker.on('error', (err) => {
+      this.releasePrivateMemory?.();
       if (workerTerminated) return;
       workerTerminated = true;
       const error = toError(err);
@@ -3095,6 +3162,7 @@ export class WorkerThreadTransport implements DbTransport {
       this.emitTerminated({ code: null, signal: null, error });
     });
     worker.on('exit', (code) => {
+      this.releasePrivateMemory?.();
       if (workerTerminated) return;
       workerTerminated = true;
       const err = new Error(`db worker exited with code ${code}`);
@@ -3108,7 +3176,10 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private createWorker(): Worker {
-    const { onCorruption: _onCorruption, ...workerData } = this.opts;
+    const { onCorruption: _onCorruption, ...baseWorkerData } = this.opts;
+    const privateEnabled=process.env.CINDY_PERFORMANCE_PRIVATE_MEMORY==='1';
+    const workerData={...baseWorkerData,...(privateEnabled?{privateMemoryDiagnostics:{enabled:true,
+      extensionDirectory:process.env.CINDY_PERFORMANCE_SQLITE_MEMORY_DIR || process.resourcesPath}}:{})};
     // 显式 workerScriptPath 用于真实文件 worker 校验，不能被临时 inline fallback 覆盖。
     if (this.opts.workerScriptPath) {
       return new Worker(this.resolveWorkerScriptPath(), { workerData });
@@ -3145,6 +3216,14 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private handleMessage(msg: WorkerMessage): void {
+    const receivedNs = process.hrtime.bigint();
+    if ('event' in msg && msg.event === 'rpc-transfer') {
+      observeCollection('db.encode', 'D05', [metric('structuredCloneAndEnqueue', msg.payload.durationMs, 'ms'),
+        metric('postMessageSyncMs', msg.payload.durationMs, 'ms')],
+        { direction: 'response', workerClockDomain: `worker:${this.collectionId}:${msg.payload.origin}`, boundary: 'postMessage-sync-serialization-and-enqueue-not-pure-encode' },
+        { operationId: `${this.collectionId}:${msg.payload.id}` });
+      return;
+    }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
       // A timed-out response still reports the health of this connection. Close
@@ -3173,6 +3252,23 @@ export class WorkerThreadTransport implements DbTransport {
         }
         return;
       }
+      const sameClock = localWorkerDurations(msg.timing, pending.dispatchedNs, receivedNs);
+      observeCollection('db.stages', 'D05', [metric('queue', pending.dispatchedAt - pending.enqueuedAt, 'ms'),
+        metric('workerExecution', msg.timing ? msg.timing.finishedAt - msg.timing.startedAt : null, 'ms', 'worker-timing-unavailable'),
+        metric('workerWait', sameClock?.workerWait, 'ms', 'worker-monotonic-clock-unavailable-or-invalid'),
+        metric('encode', null, 'ms', 'see-db.encode-postMessage-boundary'),
+        metric('delivery', sameClock?.delivery, 'ms', 'worker-monotonic-clock-unavailable-or-invalid')],
+      { workerStartedEpochMs: msg.timing?.startedAt ?? null, workerFinishedEpochMs: msg.timing?.finishedAt ?? null,
+        clockCalibration: sameClock ? 'same-process-hrtime' : 'unavailable-worker-monotonic-clock',
+        boundary: 'worker-response-ready-to-main-receive-includes-clone-and-scheduling' }, { operationId: `${this.collectionId}:${msg.id}` });
+      pending.diagnostic?.end(msg.ok, {
+        'db.queue_ms': Math.max(0, pending.dispatchedAt - pending.enqueuedAt),
+        ...(msg.timing ? {
+          'db.execution_ms': Math.max(0, msg.timing.finishedAt - msg.timing.startedAt),
+        } : {}),
+        ...(sameClock ? { 'db.worker_wait_ms': sameClock.workerWait, 'db.delivery_ms': sameClock.delivery } : {}),
+        'db.in_flight': this.pending.size, 'db.queued': this.queued.length,
+      });
       this.pending.delete(msg.id);
       clearTimeout(pending.timeout);
       if (receivedAt - pending.enqueuedAt >= 250) {

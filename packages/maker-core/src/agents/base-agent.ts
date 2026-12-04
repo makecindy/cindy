@@ -1,3 +1,6 @@
+import { LOCAL_INPUT_PROVENANCE, LOCAL_BOUND_INPUT_PROVENANCE, type LocalInputProvenance, type BoundInputProvenance } from '../input-dispatch-observation.js';
+import { LOCAL_COLLECTION_CONTEXT, type EngineObservationContext } from '../observability.js';
+import { LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER, type LocalProviderDiagnosticObserver } from './shared/response-observation.js';
 /**
  * BaseAgent — Claude Code / Codex 等具体 agent 的统一抽象。
  *
@@ -2490,7 +2493,65 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   request?: Record<string, unknown>;
 }>;
 
+/** Main-owned diagnostics; symbols are never decoded from remote SendOptions. */
+export const NATIVE_TURN_OBSERVER = Symbol('cindy.native-turn-observer');
+/** Main-owned, local-only timing hook. Never serialize it into remote SendOptions. */
+export const LOCAL_INPUT_CONVERSION_OBSERVER = Symbol('cindy.local-input-conversion-observer');
+/** Local native-input confirmation only. No string/wire equivalent or content fields. */
+export const LOCAL_INPUT_ACCEPTANCE_OBSERVER = Symbol('cindy.local-input-acceptance-observer');
+export type LocalInputAcceptanceReceipt = {
+  engine: 'codex'; source: 'codex-turn-start-response'; nativeInputId: string; outcome: 'accepted';
+} | {
+  engine: 'pi'; source: 'pi-prompt-rpc-response'; nativeInputId: string; outcome: 'accepted' | 'rejected';
+};
+export type LocalInputAcceptanceObserver = (receipt: LocalInputAcceptanceReceipt) => void;
+export interface LocalInputAcceptanceCapture {
+  onReceipt: LocalInputAcceptanceObserver;
+  onSettled(): void;
+  /** Exact Codex queue object under its accepted native key; never serialized or cloned. */
+  onNativeEvent?(event: AgentEvent, nativeInputId: string): void;
+  /** A second native key or unavailable identity revokes all proofs from this capture. */
+  onNativeEventInvalidated?(): void;
+}
+
+export const LOCAL_TOOL_RESULT_OBSERVER = Symbol('cindy.local-tool-result-observer');
+export const LOCAL_REQUEST_PREPARATION_OBSERVER = Symbol('cindy.local-request-preparation-observer');
+export interface LocalRequestPreparation {
+  requestSequence: number;
+  preparationMs?: number;
+  payloadBytes?: number;
+  diagnosticProjectionMs?: number;
+  toolCount?: number;
+  messageCount?: number;
+}
+export type LocalRequestPreparationObserver = (value: LocalRequestPreparation) => void;
+export interface LocalToolResultObservation {
+  /** The translator determined there is no displayable text or media for this result. */
+  displaySuppressed?: true;
+  toolUseId: string;
+  parentToolUseId?: string;
+  isError: boolean;
+}
+export type LocalToolResultObserver = (result: LocalToolResultObservation) => void;
+export interface NativeTurnObservation {
+  onUnavailable?(reason: 'capacity' | 'invalid-identity'): void;
+  onAccepted(identity: { engine: 'codex' | 'claude-code'; threadId: string; turnId: string; coveragePhase?: 'terminal-only' }, options?: { linkedObservations?: NativeTurnObservation[] }): {
+    onEvent(event: AgentEvent): void;
+    /** Native completion or actual handle close. Not a synthetic done event. */
+    onClosed(): void;
+  } | undefined;
+}
+
 export interface SendOptions {
+  readonly [LOCAL_INPUT_PROVENANCE]?: LocalInputProvenance;
+  readonly [LOCAL_BOUND_INPUT_PROVENANCE]?: BoundInputProvenance;
+  readonly [LOCAL_COLLECTION_CONTEXT]?: EngineObservationContext;
+  readonly [LOCAL_REQUEST_PREPARATION_OBSERVER]?: LocalRequestPreparationObserver;
+  readonly [NATIVE_TURN_OBSERVER]?: NativeTurnObservation;
+  readonly [LOCAL_INPUT_ACCEPTANCE_OBSERVER]?: LocalInputAcceptanceObserver;
+  readonly [LOCAL_INPUT_CONVERSION_OBSERVER]?: (outcome: 'start' | 'success' | 'failure') => void;
+  readonly [LOCAL_TOOL_RESULT_OBSERVER]?: LocalToolResultObserver;
+  readonly [LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER]?: LocalProviderDiagnosticObserver;
   readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;

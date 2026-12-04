@@ -1,3 +1,4 @@
+import {bindRendererTurnObservation} from '../performance-trace/renderer-turn-binding.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
@@ -153,12 +154,9 @@ export function deliverSessionEvent(
       resolvedContent,
     });
   } else {
-    deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
-      sessionId: session.id,
-      event: broadcastEvent,
-      persistId,
-      resolvedContent,
-    });
+    const payload = {sessionId:session.id,event:broadcastEvent,persistId,resolvedContent};
+    bindRendererTurnObservation(payload,session,event);
+    deps.broadcastToAllWindows(MAKER_PUSH.EVENT,payload);
     deps.handleAgentIslandEventAfterBroadcast(session, broadcastEvent);
   }
   if (shouldMarkTurnTerminalIdleAfterBroadcast) {
