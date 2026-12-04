@@ -224,6 +224,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
+import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
   beginProjectImportWait?: ProjectToolPorts['beginProjectImportWait'];
@@ -785,6 +786,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
         discardWorktree: async (sessionId) => {
           await WorktreeManager.removeWorktreeForSession(sessionId);
+        },
+        modelGroupStart: {
+          prepare: (...args) => getModelGroupStartBridge()?.prepare(...args) ?? Promise.resolve(null),
+          attach: (...args) => { getModelGroupStartBridge()?.attach(...args); },
         },
         broadcastCreated: broadcastSessionCreated,
       }),

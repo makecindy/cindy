@@ -70,6 +70,20 @@ const productionIdentityDeps = {
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
   // Broadcast refreshes the default-on snapshot the request path reads.
   setRuntimePluginDefaultsFrom: (): void => {},
+  // Host-tool poll guard and idle-reaper hooks added to runtime & host-tool entrypoints.
+  inFlightHostToolCalls: new Map<string, number>(),
+  hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
+  getHostToolPollGuard: () => ({
+    pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),
+    clearPlugin: () => {},
+    clear: () => {},
+  }),
+  getGhostIdleReaper: () => ({
+    onRuntimeStateChanged: () => {},
+    reset: () => {},
+    dispose: () => {},
+  }),
+  noteGhostRuntimeActivity: (): void => {},
 };
 
 /**

@@ -5976,7 +5976,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
     // back over the acknowledged child or its retry state.
-    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id && s.deviceLinkDeviceId === deviceId);
+    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id
+      && (s.deviceLinkDeviceId === deviceId || s.canonicalDeviceId === deviceId));
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
     openCollabSession(row.id, undefined, row.pendingLocalCreation);

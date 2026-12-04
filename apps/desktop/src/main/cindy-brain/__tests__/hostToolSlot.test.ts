@@ -1258,9 +1258,9 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
       type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
     }, () => true);
     expect(helperRes).toBe(f.result);
-    // Entry (1) only before createRuntime; total reads stay <= 4 (entry, authorize, admit, post-close).
+    // Entry (1) only before createRuntime; total reads stay <= 5 (entry, post-paceIdlePoll, authorize, admit, post-close).
     expect(createRuntimeReads).toBe(1);
-    expect(reads).toBeLessThanOrEqual(4);
+    expect(reads).toBeLessThanOrEqual(5);
 
     reads = 0;
     const schedRes = await api.requestPluginHostToolCall('dashboard', {
@@ -1268,7 +1268,7 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
     }, () => true);
     expect(schedRes).toBe(f.result);
     expect(createRuntimeReads).toBe(1);
-    expect(reads).toBeLessThanOrEqual(4);
+    expect(reads).toBeLessThanOrEqual(5);
 
     // Mid-call revocation across an async boundary inside operation() still fails closed.
     f.invoke.mockImplementationOnce(async () => {

@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "余量尽矣",
-      "unread": "余量未得读",
-      "empty": "尚无带余量之名籍",
-      "low": "{{n}} 名籍将见底",
-      "usedOne": "{{name}} 已尽",
-      "usedMany": "{{n}} 名籍已尽",
-      "fineOne": "{{name}} 余量尚裕",
-      "fineBoth": "两名籍余量皆裕",
-      "fineAll": "{{n}} 名籍余量皆裕",
-      "count": "名籍凡 {{n}}"
+    "routing": {
+      "scopeMerged": "供方",
+      "scopeRoutes": "智能路由",
+      "left": "{{name}} 尚余 {{n}}%。",
+      "unread": "{{name}} 余量未读。",
+      "expiring_other": "{{count}} 份配额将届期而未尽",
+      "expiringShort": "将届期",
+      "expiringBadge_other": "{{count}} 份将届期",
+      "accounts_other": "{{count}} 个名籍",
+      "sources_other": "{{count}} 源",
+      "models_other": "{{count}} 模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未读",
+      "a11y": "{{name}}，余 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "皆将见底",
-      "low": "{{n}} 将见底",
-      "usedAll": "皆已尽",
+    "alert": {
+      "none": "余量尽矣",
       "used": "{{n}} 已尽",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 已尽"
     },
     "cell": {
       "payg": "计量",
@@ -1900,6 +1901,9 @@
       "reorderHint": "拖之，或以操作菜单调其次序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "余量之域",
+      "routingManage": "理智能路由",
+      "routingOpenLayer": "观 {{name}} 之所成",
       "needsInput_other": "{{n}} 件差事待君定夺",
       "unreadCount_other": "{{n}} 件未阅",
       "moreRunning": "+{{n}} 件方行",
@@ -14756,6 +14760,7 @@
         "busy": "语音正为他处通话、朗读、试听或听写所占，请毕之再试。",
         "connection": "语音连接中断，未遣之文已留。",
         "microphone": "麦克风已止，请查权柄与设备连接后再续。",
+        "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "speechTimeout": "声应逾时"
