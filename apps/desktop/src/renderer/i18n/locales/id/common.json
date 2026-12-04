@@ -25932,6 +25932,7 @@
       "code": "Kode",
       "document": "Dokumen",
       "qa": "Pertanyaan"
-    }
+    },
+    "scoreFromTier": "· dari tingkat {{tier}}"
   }
 }

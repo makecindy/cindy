@@ -25937,6 +25937,7 @@
       "code": "Code",
       "document": "Dokument",
       "qa": "Frage"
-    }
+    },
+    "scoreFromTier": "· aus Stufe {{tier}}"
   }
 }

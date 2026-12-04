@@ -25823,6 +25823,7 @@
       "code": "코드",
       "document": "문서",
       "qa": "질의"
-    }
+    },
+    "scoreFromTier": "· {{tier}} 단계 값"
   }
 }

@@ -26208,6 +26208,7 @@
       "code": "Code",
       "document": "Document",
       "qa": "Question"
-    }
+    },
+    "scoreFromTier": "· palier {{tier}}"
   }
 }

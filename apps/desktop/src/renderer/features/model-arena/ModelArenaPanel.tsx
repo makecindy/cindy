@@ -29,6 +29,18 @@ import {
 
 const BOARDS: ArenaBoard[] = ['code', 'work', 'chat'];
 
+/** `arena:code:2026-11-22:High` 里的档位；与本机档位不同才算"借用"。 */
+function borrowedTier(decision: RouteDecision): string | null {
+  const source = decision.scoreSource;
+  const effort = decision.route?.effort;
+  if (!source || !effort) return null;
+  const parts = source.split(':');
+  const tier = parts.length >= 5 ? parts[parts.length - 1] : null;
+  if (!tier) return null;
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return norm(tier) === norm(effort) ? null : tier;
+}
+
 export function ModelArenaPanel() {
   const { t } = useTranslation();
   const [board, setBoard] = useState<ArenaBoard>('code');
@@ -177,7 +189,15 @@ export function ModelArenaPanel() {
                   </span>
                 )}
                 {decision.score != null && (
-                  <span className="tabular-nums text-text-tertiary">{decision.score}</span>
+                  <span className="tabular-nums text-text-tertiary">
+                    {decision.score}
+                    {/* 借用别的档位成绩时要写出来源，别让这个数字看起来是本档实测的。 */}
+                    {borrowedTier(decision) && (
+                      <span className="ml-1 text-10">
+                        {t('modelArena.scoreFromTier', { tier: borrowedTier(decision) })}
+                      </span>
+                    )}
+                  </span>
                 )}
               </div>
               <div className="mt-1 text-text-secondary">

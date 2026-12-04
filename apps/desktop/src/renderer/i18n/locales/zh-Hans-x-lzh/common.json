@@ -25823,6 +25823,7 @@
       "code": "程式",
       "document": "文书",
       "qa": "问答"
-    }
+    },
+    "scoreFromTier": "· 取于 {{tier}} 档"
   }
 }

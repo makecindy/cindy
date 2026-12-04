@@ -25823,6 +25823,7 @@
       "code": "コード",
       "document": "文書",
       "qa": "質問"
-    }
+    },
+    "scoreFromTier": "· {{tier}} 段の値"
   }
 }

@@ -25818,6 +25818,7 @@
       "code": "程式碼",
       "document": "文件",
       "qa": "問答"
-    }
+    },
+    "scoreFromTier": "· 取自 {{tier}} 檔"
   }
 }

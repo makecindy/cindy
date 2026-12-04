@@ -25790,7 +25790,8 @@
       "code": "Code",
       "document": "Document",
       "qa": "Question"
-    }
+    },
+    "scoreFromTier": "· from {{tier}} tier"
   },
   "shortcuts": {
     "palette": {
