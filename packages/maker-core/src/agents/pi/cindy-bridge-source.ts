@@ -130,8 +130,7 @@ export function macPiOpenCommand(command: string, env: Record<string, string | u
     '{ unknown=1 }',
     "END { for (k in saved) if (!disabled[k]) unknown=1; exit !(ok && !unknown) }'",
   ].join('\n');
-  return [
-    'if [ "$(command -v open)" -ef /usr/bin/open ]; then',
+  const declaration = [
     'open() (',
     'set +u',
     'case "$CINDY_CLI_PROXY_BRIDGE_URL" in ' + bridge + '|' + bridge + '/)',
@@ -141,6 +140,13 @@ export function macPiOpenCommand(command: string, env: Record<string, string | u
     'fi ;; esac',
     'command open "$@"',
     ')',
+  ].join('\n');
+  // Parse the trusted declaration only after looking up open. Bash otherwise
+  // expands a user's multiword alias in the function header before running if.
+  // Keep the user's command outside eval and preserve its original quoting.
+  return [
+    'if [ "$(command -v open)" -ef /usr/bin/open ]; then',
+    "eval '" + declaration.replace(/'/g, "'\\''") + "'",
     'fi',
     command,
   ].join('\n');

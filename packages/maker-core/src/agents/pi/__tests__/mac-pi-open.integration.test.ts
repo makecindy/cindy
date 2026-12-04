@@ -32,6 +32,9 @@ it.skipIf(process.platform !== 'darwin')('removes only the owned proxy from open
       writeFileSync(scutil, '#!/bin/sh\ncat <<\'PROXY\'\n' + settings + '\nPROXY\nexit ' + status, { mode: 0o700 });
       return execFileSync('/bin/bash', ['-c', wrapper], { env, encoding: 'utf8' }).trimEnd().split('\n');
     };
+    const aliased = "shopt -s expand_aliases\nalias open='echo user-open'\n"
+      + macPiOpenCommand('echo ordinary; open file', env);
+    expect(execFileSync('/bin/bash', ['-c', aliased], { env, encoding: 'utf8' })).toBe('ordinary\nuser-open file\n');
     const disabled = '<dictionary> {\n  HTTPEnable : 0\n  HTTPProxy : example.test\n}';
     expect(run(disabled)).toEqual([
       'unset|unset|unset|' + explicit + '|example.test|app with spaces',
