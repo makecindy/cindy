@@ -96,6 +96,45 @@ describe('Goal dormant session restore', () => {
     expect(deps.wireSession).toHaveBeenCalledWith(replacement);
   });
 
+  it('rebuilds a fence-retired live session instead of handing the stale runtime to Goal', async () => {
+    const stale = {
+      ...fakeSession(),
+      hasPendingSoftRetirement: vi.fn().mockReturnValue(true),
+      closeAfterCurrentTurn: vi.fn().mockResolvedValue('closed' as const),
+    } as unknown as Session;
+    const replacement = fakeSession();
+    const deps = baseDeps({
+      maker: {
+        getSession: vi.fn().mockReturnValue(stale),
+        getSessionMeta: vi.fn().mockResolvedValue(META),
+        createSession: vi.fn().mockResolvedValue(replacement),
+      },
+    });
+
+    await expect(restoreSessionForGoal('session-1', deps)).resolves.toBe(replacement);
+    expect(stale.closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
+    expect(deps.maker.createSession).toHaveBeenCalledOnce();
+    expect(deps.wireSession).toHaveBeenCalledWith(replacement);
+  });
+
+  it('keeps a live session whose soft retirement is still deferred behind a busy turn', async () => {
+    const live = {
+      ...fakeSession(),
+      hasPendingSoftRetirement: vi.fn().mockReturnValue(true),
+      closeAfterCurrentTurn: vi.fn().mockResolvedValue('deferred' as const),
+    } as unknown as Session;
+    const deps = baseDeps({
+      maker: {
+        getSession: vi.fn().mockReturnValue(live),
+        getSessionMeta: vi.fn().mockResolvedValue(META),
+        createSession: vi.fn(),
+      },
+    });
+
+    await expect(restoreSessionForGoal('session-1', deps)).resolves.toBe(live);
+    expect(deps.maker.createSession).not.toHaveBeenCalled();
+  });
+
   // ACP harness §5, unit: a promoted Lead can be dormant when Goal restores it,
   // before bootstrap could deliver its briefing. Exercise the real Goal restore,
   // common Orca preparation and ACP prompt boundary without replacing the native id.

@@ -54,7 +54,18 @@ export async function restoreSessionForGoal(
   // A failed close leaves the Session in Maker's live map with status=error.
   // Do not hand that poisoned object back to Goal: Maker.createSession owns the
   // retry-close-then-rebuild boundary for this exact state.
-  if (live && live.getStatus?.() !== 'error') return live;
+  if (live && live.getStatus?.() !== 'error') {
+    // 栅栏/关停门（评审 PRRT_kwDOTgdRUs6_3Rxe）：保存触发的软退役在闲态落定
+    // 后落到下方重建路径（maker 等待关停后按 id 重建，重建自带新鲜读值与冷
+    // 清扫等待）；已起关停同样重建。'deferred'（后台仍忙）按原运行时快速
+    // 返回，回合收口收敛。Goal 直发不经发送事务的预检分支，门在这里闭合。
+    const closingNow = live.hasStartedClosing?.()
+      ? true
+      : live.hasPendingSoftRetirement?.()
+        ? (await live.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+        : false;
+    if (!closingNow) return live;
+  }
 
   const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
   if (!meta) {
