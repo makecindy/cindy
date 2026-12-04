@@ -8375,6 +8375,8 @@ export type GhostAgentModelsResult =
         strategy: string;
         candidateCount: number;
         effort?: string;
+        /** Present for merged-provider model routes expanded from a parent source route. */
+        parent?: { id: string; name: string };
       }>;
     }
   | { ok: false; errorCode: 'PERMISSION_DENIED' | 'NOT_AVAILABLE'; message: string };

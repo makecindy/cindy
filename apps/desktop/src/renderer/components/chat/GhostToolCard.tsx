@@ -68,11 +68,7 @@ import {
   subscribeGhostCards,
   type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
-import {
-  dispatchGhostCardAction,
-  prepareRemoteModelRoutes,
-  routeForPicker,
-} from '@/cindy-brain/ghostCardActions';
+import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
@@ -285,7 +281,6 @@ function GhostCardCanvas({
   remoteRef.current = remote;
   useEffect(() => {
     if (!remote) return;
-    prepareRemoteModelRoutes();
     return retainRemoteCardSession(remote.deviceId, remote.sessionId);
   }, [remote?.deviceId, remote?.sessionId]);
   const remotePrompt = useRemoteCardPromptFor(callId);
@@ -844,8 +839,8 @@ function GhostCardCanvas({
           const clearLabel = el.dataset.ghostModelClearLabel || undefined;
           setModelAsk({
             actionId,
-            // The card states its model relative to the computer it runs on.
-            initial: routeForPicker(initial, remoteRef.current),
+            // GhostCardModelSelect runs in the card host's own coordinate frame via `deviceId`.
+            initial,
             ...(clearAction && clearLabel ? { clearAction, clearLabel } : {}),
             rect: { top: f.top - o.top + r.top, left: f.left - o.left + r.left, width: r.width, height: r.height },
           });
@@ -1168,6 +1163,7 @@ function GhostCardCanvas({
       {modelAsk ? (
         <GhostCardModelSelect
           rect={modelAsk.rect}
+          deviceId={remote?.deviceId}
           initial={modelAsk.initial}
           clearOption={modelAsk.clearAction && modelAsk.clearLabel ? {
             label: modelAsk.clearLabel,
