@@ -18252,6 +18252,18 @@
       "orcaFromWorker": "Pesan dari Worker",
       "orcaFromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",
       "orcaFromWorkerNamed": "Pesan dari Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} laporan Worker",
+        "task": "Tugas lain",
+        "autoDone": "Dikirim balik otomatis saat Worker selesai",
+        "autoFailed": "Worker berhenti karena galat · dikirim balik otomatis",
+        "openWorker": "Lihat di panel kolaborasi",
+        "openTask": "Buka tugas",
+        "expand": "Tampilkan pesan lengkap",
+        "collapse": "Ciutkan"
+      },
       "hookChannelFrom": "Dari {{channel}}",
       "deviceSentMobileNamed": "Dikirim dari ponsel “{{name}}”",
       "deviceSentMobile": "Dikirim dari ponsel",

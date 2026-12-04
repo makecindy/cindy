@@ -316,6 +316,8 @@ import {
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
+import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
+import { AgentMessageView } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
@@ -3594,7 +3596,11 @@ const RenderItemView = memo(function RenderItemView({
             <CompanionCardMarkdown messageKey={item.key} text={text} actions={actions} />
           )}
         />
-      ) : item.message.orcaCard
+      ) : item.message.agentSender && item.message.orcaCard
+        ? (
+          <OrcaAgentMessage message={item.message} messageKey={item.key} actions={actions} />
+        )
+        : item.message.orcaCard
         ? (
           <>
             {item.message.sessionOrigin ? (
@@ -6642,6 +6648,7 @@ function MobileAutoResumeActionRow({
 
 // Orca 协同卡片:Lead 派活(dispatch)/ worker 回报(report)。与 SubagentCard 共用 CollabCardShell
 // chrome(同款 leadingIcon+title+可折叠 body),视觉一致;数据路径仍是 message.orcaCard,不碰 parentUuid。
+// 宿主盖章的 Lead / Worker 互发消息走 OrcaAgentMessage;这里只剩派活卡与没有宿主来源的旧互发行。
 // Lead 派活和 worker 回报均默认收起;正文可选中(长按复制)。识别/文案抽取在 @/session/orcaCollab。
 function OrcaCollabCard({ card, screenWidth, blockKey }: {
   card: OrcaCollabCardModel; screenWidth?: number; blockKey: string;
@@ -6727,6 +6734,42 @@ const ViewabilityGatedMathFormula = memo(function ViewabilityGatedMathFormula({
     />
   );
 });
+
+/**
+ * Orca Lead / Worker message the host stamped (agentMeta.origin.kind='orca'): reply-side sender row + rail +
+ * five-line Markdown preview (Desktop AgentMessage). Paths in the report belong to the sender's task and computer,
+ * so the body gets no file context of its own: task-local paths stay text and media resolve only from public URLs,
+ * never from this (receiving) task's same-named files. `cindy-ui` blocks stay inert text (no rich answers).
+ */
+function OrcaAgentMessage({ message, messageKey, actions }: {
+  message: NormalizedRemoteMessage; messageKey: string; actions: MessageActions;
+}) {
+  const styles = useMessageReadingStyles();
+  const sender = message.agentSender!;
+  const display = useMemo(() => messageSenderDisplay(sender, message.body), [sender, message.body]);
+  const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
+  const bodyLineHeight = StyleSheet.flatten(styles.messageText)?.lineHeight ?? lineHeight.body;
+  const senderSessionId = message.sessionOrigin?.senderSessionId;
+  const openOrigin = actions.onOpenOriginSession;
+  const onOpen = openOrigin && senderSessionId && parseSourceSessionTarget(senderSessionId)
+    ? () => openOrigin(senderSessionId)
+    : undefined;
+  return (
+    <AgentMessageView
+      sender={sender}
+      display={display}
+      blockKey={JSON.stringify([actions.remoteDeviceId, messageKey])}
+      bodyLineHeight={bodyLineHeight}
+      onOpen={onOpen}
+      renderBody={(text) => (
+        <ChatFilePathContext.Provider value={null}>
+          <MarkdownBody publicMediaOnly pinContentWidth markdownImageCacheKey={messageKey} layout={layout} text={text}
+            selectable onOpenPayload={actions.onOpenPayload} onOpenSessionLink={actions.onOpenSessionLink} />
+        </ChatFilePathContext.Provider>
+      )}
+    />
+  );
+}
 
 /** A frozen task result reads like a reply: same Markdown, links and file chips (Desktop MarkdownRenderer). */
 function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; actions: MessageActions; messageKey: string;
@@ -6973,6 +7016,7 @@ function MarkdownBodyBase({
         renderManagedImage,
         onOpenMedia: openMarkdownMedia,
         onOpenSessionLink,
+        publicMediaOnly,
         sessionLinkTitles,
         SpanText,
         streaming,
@@ -6980,7 +7024,7 @@ function MarkdownBodyBase({
     ),
     // renderInline also reads translated fallback labels. Invalidate completed
     // memoized text blocks when useTranslation refreshes its bound translator.
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7477,6 +7521,7 @@ function renderInline(
     onOpenMedia?: (url: string, title: string, kind: 'video') => void;
     onOpenPayload?: (payload: MessagePayload) => void;
     onOpenSessionLink?: (url: string) => void;
+    publicMediaOnly?: boolean;
     sessionLinkTitles?: Readonly<Record<string, string>>;
     /** 块可选中且 iOS 时为 MarkdownSelectableSpan(嵌套进 UITextView 原生树);缺省 RN Text。 */
     SpanText?: typeof Text;
@@ -7516,7 +7561,7 @@ function renderInline(
     case 'link': {
       if (inline.managedMediaKind) {
         const mediaKind = inline.managedMediaKind;
-        const openManagedMedia = ctx.onOpenMedia
+        const openManagedMedia = ctx.onOpenMedia && !ctx.publicMediaOnly
           ? () => ctx.onOpenMedia?.(inline.url, inline.text, mediaKind)
           : undefined;
         return (
@@ -7662,7 +7707,8 @@ function renderInline(
       );
     }
     case 'image': {
-      const managedPreview = ctx.renderManagedImage?.(inline);
+      const direct = isMobileMarkdownImageDirectUrl(inline.url);
+      const managedPreview = !ctx.publicMediaOnly && ctx.renderManagedImage?.(inline);
       if (managedPreview) {
         return (
           <Text key={spanKey(`image:${index}:${inline.url}`)} testID="message.markdownManagedImage">{managedPreview}</Text>
@@ -7670,17 +7716,19 @@ function renderInline(
       }
       // openImage 由上层可选注入 → 缺席时 chip 不可点,下划线也必须跟着不加
       // (clickableInlineStyle 保证两者同源)。
-      const openImageChip = openImage ? () => openImage(inline.url, inline.alt) : undefined;
+      const onPress = openImage && (direct || !ctx.publicMediaOnly)
+        ? () => openImage(inline.url, inline.alt)
+        : undefined;
       // 缺少路径上下文时保留文字入口；合法受管图由上面的 MediaPreview 取件。
-      if (!isMobileMarkdownImageDirectUrl(inline.url)) {
+      if (!direct) {
         const imageChipText = inline.alt
           ? mobileMarkdownImageAltChipText(inline.alt)
           : i18n.t('message.renderer.imageFallbackTitle');
         return (
           <SpanText
             key={spanKey(`image:${index}:${inline.url}`)}
-            onPress={openImageChip}
-            style={clickableInlineStyle(styles, openImageChip, ctx.baseStyle)}
+            onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle)}
             testID="message.markdownInlineImageChip"
           >
             {imageChipText}
@@ -7694,7 +7742,7 @@ function renderInline(
       return (
         <Text
           key={`image:${index}:${inline.url}`}
-          onPress={openImage ? () => openImage(inline.url, inline.alt) : undefined}
+          onPress={onPress}
           testID="message.markdownInlineImage"
         >
           <View style={size}>
@@ -11144,7 +11192,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
   }, [resolveRemoteMedia]);
   const resolveImageUrl = (raw: string): string | null => {
-    if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
+    if (nativeProps.publicMediaOnly && !isMobileMarkdownImageDirectUrl(raw)) return null;
     return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
       : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
   };
@@ -11172,7 +11220,7 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
   const [width, setWidth] = useState(0);
   const raw = richMediaSource(node);
   if (!raw || (node.kind !== 'image' && node.kind !== 'video' && node.kind !== 'audio')) return null;
-  if (body.publicMediaOnly && !/^https?:\/\//i.test(raw)) {
+  if (body.publicMediaOnly && !isMobileMarkdownImageDirectUrl(raw)) {
     return <Text style={styles.messageText}>{richString(node, 'alt') || richString(node, 'label') || '◇'}</Text>;
   }
   if (node.kind === 'video' && youtubeVideo(raw)) return (

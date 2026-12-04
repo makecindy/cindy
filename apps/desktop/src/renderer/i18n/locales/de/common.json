@@ -18221,6 +18221,18 @@
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
       "orcaFromWorkerNamed": "Nachricht vom Worker „{{role}}“",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} Worker-Berichte",
+        "task": "Andere Aufgabe",
+        "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+        "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+        "openWorker": "Im Zusammenarbeitsbereich anzeigen",
+        "openTask": "Aufgabe öffnen",
+        "expand": "Ganze Nachricht anzeigen",
+        "collapse": "Einklappen"
+      },
       "hookChannelFrom": "Aus {{channel}}",
       "deviceSentMobileNamed": "Vom Smartphone „{{name}}“ gesendet",
       "deviceSentMobile": "Vom Smartphone gesendet",

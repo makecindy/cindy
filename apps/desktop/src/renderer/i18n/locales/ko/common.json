@@ -18180,6 +18180,18 @@
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
       "orcaFromWorkerNamed": "Worker \"{{role}}\"에서 온 메시지",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 보고 {{count}}개",
+        "task": "다른 작업",
+        "autoDone": "Worker 완료 후 자동으로 반환됨",
+        "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+        "openWorker": "협업 패널에서 보기",
+        "openTask": "작업 열기",
+        "expand": "전체 보기",
+        "collapse": "접기"
+      },
       "hookChannelFrom": "{{channel}}에서",
       "deviceSentMobileNamed": "휴대폰 \"{{name}}\"에서 보냄",
       "deviceSentMobile": "휴대폰에서 보냄",

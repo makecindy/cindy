@@ -18180,6 +18180,18 @@
       "orcaFromWorker": "Worker からのメッセージ",
       "orcaFromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
       "orcaFromWorkerNamed": "Worker「{{role}}」からのメッセージ",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker の報告 {{count}} 件",
+        "task": "別のタスク",
+        "autoDone": "Worker の完了後に自動で返送",
+        "autoFailed": "Worker が異常終了 · 自動で返送",
+        "openWorker": "協同パネルで表示",
+        "openTask": "タスクを開く",
+        "expand": "全文を表示",
+        "collapse": "折りたたむ"
+      },
       "hookChannelFrom": "{{channel}} から",
       "deviceSentMobileNamed": "スマートフォン「{{name}}」から送信",
       "deviceSentMobile": "スマートフォンから送信",
