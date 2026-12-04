@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type ResumableFileTransferRequest } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type ResumableFileTransferRequest } from '@cindy/device-link';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
@@ -31,7 +31,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,

@@ -14166,6 +14166,8 @@
       "title": "Create a buddy",
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
+      "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
       "duplicateName": "That name is taken. Choose a name you can easily tell apart.",
@@ -17562,6 +17564,7 @@
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -26164,5 +26167,10 @@
         "restoreDetail": "Services resume automatically as soon as the device comes online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Allow remote terminal",
+    "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
+    "saveError": "Could not update the remote terminal setting. Try again."
   }
 }

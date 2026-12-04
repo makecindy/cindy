@@ -14284,6 +14284,8 @@
       "title": "Criar um amigo",
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
+      "remoteDefaultModelRequired": "Defina um modelo padrão disponível para os amigos em {{device}} e tente novamente.",
+      "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo padrão de amigos.",
       "modelForThisBot": "Esta seleção vale apenas para este amigo.",
       "duplicateName": "Esse nome já está em uso. Escolha um nome fácil de distinguir.",
@@ -17684,6 +17686,7 @@
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
+      "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
       "retryTitle": "Reenviar a última mensagem",
@@ -26441,5 +26444,10 @@
         "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Permitir terminal remoto",
+    "allowHint": "Permita que seus dispositivos conectados à mesma conta abram um shell interativo neste computador com suas permissões de usuário locais. Nunca disponível para convidados de tarefas compartilhadas. Desativar encerra imediatamente os terminais remotos ativos.",
+    "saveError": "Não foi possível atualizar a configuração de terminal remoto. Tente novamente."
   }
 }

@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：65。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：66。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -78,6 +78,7 @@
 | `mobile.provider-shares` | mobile | 供应商分享管理：我分享的供应商、分享详情与选择供应商 | app/provider-shares/index.tsx / app/provider-shares/detail.tsx / app/provider-shares/pick.tsx |
 | `mobile.relay-join` | mobile | 扫码加入自建中转 | app/relay-join.tsx |
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
+| `mobile.remote-terminal` | mobile | 远程终端 | app/devices/terminal/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
 | `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
 
@@ -153,6 +154,7 @@
 | apps/mobile/app/devices/index.tsx | HomeScreen | `mobile.home` |
 | apps/mobile/app/devices/manage/[deviceId].tsx | DeviceInformationScreen | `mobile.device-management` |
 | apps/mobile/app/devices/manage.tsx | DeviceManagementScreen | `mobile.device-management` |
+| apps/mobile/app/devices/terminal/[deviceId].tsx | RemoteTerminalRoute | `mobile.remote-terminal` |
 | apps/mobile/app/files/[sessionId].tsx | RemoteFileBrowserScreen | `mobile.files` |
 | apps/mobile/app/files/preview/[sessionId].tsx | RemoteFilePreviewScreen | `mobile.files` |
 | apps/mobile/app/incoming-share.tsx | IncomingShareScreen | `mobile.chat.incoming-share` |
@@ -280,6 +282,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `mobile.provider-shares` | unassigned（外部贡献 PR 引入；页面 owner 待维护者认领） | legacy | — | 手机分享管理新入口；沿用 Mobile 主题、Typography 与设置分组行，未声明整体设计系统迁移 | 2026-11-24 仅完成静态检查与组件测试；模拟器 / 真机 Light·Dark 与真实电脑↔手机流程未验证，补齐前不记为已验收 |
 | `mobile.relay-join` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.remote-desktop` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
+| `mobile.remote-terminal` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.resources` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.settings` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 

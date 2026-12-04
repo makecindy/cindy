@@ -608,16 +608,34 @@ export default function IncomingShareScreen() {
                 const openNewTask = () => {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
-                  const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
-                  choose('new', () => router.dismissTo(hasOpenNewTask && !explicitDevice ? '/sessions/new' : {
-                    pathname: '/sessions/new',
-                    params: {
-                      deviceId: selectedDevice.deviceId,
-                      deviceName: selectedDevice.name,
-                      deviceOptions: serializeNewSessionDeviceOptions(devices),
-                      ...(explicitDevice ? { deviceExplicit: '1' } : {}),
-                    },
-                  }), explicitDevice);
+                  const state = navigation.getState?.();
+                  // Match POP_TO's nearest active route, not an earlier draft on another computer.
+                  let existingNewRoute;
+                  if (state) {
+                    for (let index = state.index; index >= 0; index -= 1) {
+                      const route = state.routes[index];
+                      if (route?.name !== 'sessions/new') continue;
+                      existingNewRoute = route;
+                      break;
+                    }
+                  }
+                  const existingParams = existingNewRoute?.params as Record<string, string | undefined> | undefined;
+                  // Preserve existing params on an already-open /sessions/new route:
+                  // StackRouter POP_TO without merge replaces params with {}.
+                  const nextRoute = existingNewRoute && !explicitDevice
+                    ? existingParams && Object.keys(existingParams).length > 0
+                      ? { pathname: '/sessions/new' as const, params: existingParams }
+                      : '/sessions/new' as const
+                    : {
+                      pathname: '/sessions/new' as const,
+                      params: {
+                        deviceId: selectedDevice.deviceId,
+                        deviceName: selectedDevice.name,
+                        deviceOptions: serializeNewSessionDeviceOptions(devices),
+                        ...(explicitDevice ? { deviceExplicit: '1' } : {}),
+                      },
+                    };
+                  choose('new', () => router.dismissTo(nextRoute), explicitDevice);
                 };
                 return (
                   <View style={styles.newTaskRowWrap}>

@@ -14113,6 +14113,8 @@
       "title": "建立夥伴",
       "generate": "產生夥伴",
       "modelRequired": "請在上方選擇可用模型後繼續。",
+      "remoteDefaultModelRequired": "請先在「{{device}}」設定可用的夥伴預設模型，再試一次。",
+      "remoteCreateUnconfirmed": "尚未確認是否已在「{{device}}」建立。重試可開啟同一位夥伴。",
       "modelFollowsDefault": "跟隨夥伴預設模型。",
       "modelForThisBot": "此選擇僅用於這位夥伴。",
       "duplicateName": "已有同名夥伴，換一個更容易分辨的名字吧。",
@@ -17484,6 +17486,7 @@
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
+      "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -26046,5 +26049,10 @@
         "restoreDetail": "裝置重新上線後自動恢復各項服務。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "允許遠端終端",
+    "allowHint": "允許已登入的同帳號裝置以目前系統使用者權限在此電腦開啟互動式終端。絕不對共享任務訪客開放；關閉後將立即中斷所有活躍遠端終端。",
+    "saveError": "無法更新遠端終端設定，請重試。"
   }
 }

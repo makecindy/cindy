@@ -35,6 +35,7 @@ import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialog
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
+import { readUpdateRelaunchScheduleBusy } from '../../../desktop/src/main/updateRelaunchSafety.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
@@ -606,6 +607,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    hasRunningRuns(): Promise<boolean> {
+      return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
+    },
     async stop() {
       stopping = true;
       await host.resetScheduler({ interrupted: true });

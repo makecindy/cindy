@@ -14284,6 +14284,8 @@
       "title": "Créer un ami",
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
+      "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
       "duplicateName": "Ce nom est déjà pris. Choisissez un nom facile à distinguer.",
@@ -17684,6 +17686,7 @@
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
+      "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -26440,5 +26443,10 @@
         "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Autoriser le terminal à distance",
+    "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
+    "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
   }
 }

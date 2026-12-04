@@ -7,6 +7,7 @@ import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -45,6 +46,7 @@ import {
   DeviceLinkClient,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
+  DL_REMOTE_TERMINAL_CHANNEL,
   FILE_PEER_CHANNEL,
   RESUMABLE_FILE_TRANSFER_CHANNEL,
   isProviderSharePeer,
@@ -179,6 +181,7 @@ import {
   getControllerDisplayName,
   setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
+  invalidateRemoteTerminalAuthorization,
   setWolRemoteHandler,
 } from './dispatch.desktop';
 import {
@@ -846,6 +849,7 @@ function retriggerReopenForControlledDevices(): void {
 let appliedSettingsSnapshot: {
   remoteControlEnabled: boolean;
   remoteDesktopEnabled: boolean;
+  remoteTerminalEnabled: boolean;
   revokedControllers: string[];
 } | null = null;
 /**
@@ -3250,6 +3254,22 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
 }
 
 /**
+ * 切换「允许远程终端」显式开关:落盘 + 本地广播；关闭时立即终止全部活跃远程终端会话。
+ */
+export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> {
+  await writeDeviceLinkSetting('remoteTerminalEnabled', enabled);
+  if (appliedSettingsSnapshot) {
+    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteTerminalEnabled: enabled };
+  }
+  broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
+  if (!enabled) {
+    invalidateRemoteTerminalAuthorization();
+    getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+  }
+  log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
+}
+
+/**
  * 切换「保持电脑唤醒」:落盘 + 立即 start/stop 本机 powerSaveBlocker。
  * 与被控授权 / relay 连接无关,是纯本机本地偏好。
  */
@@ -3406,10 +3426,11 @@ function refreshAppliedSettingsSnapshot(): void {
     appliedSettingsSnapshot = null;
     return;
   }
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } = readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
 }
@@ -3425,11 +3446,12 @@ function pollExternalSettingsChange(
 ): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } =
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } =
     prefetchedSettings ?? readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
   // Apply the same permission boundary for an external settings write before
@@ -3437,6 +3459,17 @@ function pollExternalSettingsChange(
   // continuity entries inside the previous permission generation.
   syncRemoteControlAccessGeneration();
   if (!prev) return;
+
+  if (prev.remoteTerminalEnabled !== remoteTerminalEnabled) {
+    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
+    if (!remoteTerminalEnabled) {
+      invalidateRemoteTerminalAuthorization();
+      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+    }
+    log.info(
+      `remote terminal ${remoteTerminalEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+    );
+  }
 
   if (prev.remoteControlEnabled !== remoteControlEnabled) {
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });
@@ -3871,14 +3904,15 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
-  // Cleanup is best effort over the existing link. A late file answer or resumable
-  // transfer cancel must never reopen a user-closed remote session just to dispose
-  // its remote state.
-  const firstArg = args[0] as { action?: unknown } | null | undefined;
-  const isExistingLinkFileCleanup =
-    (channel === FILE_PEER_CHANNEL && firstArg?.action === 'close') ||
-    (channel === RESUMABLE_FILE_TRANSFER_CHANNEL && firstArg?.action === 'cancel');
-  if (isExistingLinkFileCleanup) {
+  // Cleanup is best effort over the existing link. A late file/terminal close or
+  // resumable transfer cancel must never reopen a user-closed remote session just
+  // to dispose its remote state.
+  const firstArg = args[0] as { action?: unknown; op?: unknown } | null | undefined;
+  const isExistingLinkCleanup =
+    (channel === FILE_PEER_CHANNEL && firstArg?.action === 'close')
+    || (channel === DL_REMOTE_TERMINAL_CHANNEL && firstArg?.op === 'close')
+    || (channel === RESUMABLE_FILE_TRANSFER_CHANNEL && firstArg?.action === 'cancel');
+  if (isExistingLinkCleanup) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {
@@ -3891,7 +3925,7 @@ async function remoteInvokeLive(
       );
     }
     if (!client?.isLinkReady(deviceId))
-      throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (): Promise<InvokeResultPayload> => {
