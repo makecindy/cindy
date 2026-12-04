@@ -65,6 +65,10 @@ import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
+import {
+  PRE_RUN_HOOK_SKIP_EXIT_CODE,
+  PRE_RUN_HOOK_UTILITY_SERVICE_NAME,
+} from './scheduler-host/pre-run-hook-protocol.js';
 
 /**
  * 瞬时网络错误的 wire payload (main → renderer)。code 永远存在 (Node 的 ErrnoException
@@ -586,6 +590,38 @@ function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   return _disposeStarted;
 }
 
+/**
+ * 判断 `child-process-gone` 是否为定时任务前置检查钩子 (`cindy-schedule-hook`)
+ * 按 pre-run-hook 协议以退出码 2 正常跳过本轮。
+ *
+ * Electron 跨平台差异（已对照生产 SLS 日志与 Chromium `GetTerminationStatus` 核实）：
+ * - Windows (`win32`): `GetExitCodeProcess` 返回原始退出码 `2`，Chromium 将其归类为
+ *   `reason='crashed'`（兼容未来改为 `'abnormal-exit'`）, `exitCode=2`。
+ * - POSIX (`darwin` / `linux`): `waitpid` 返回原始 `wstatus = (exitCode << 8)`，
+ *   Chromium 对 `WIFEXITED && WEXITSTATUS != 0` 归类为 `reason='abnormal-exit'`，
+ *   `exitCode=512`（亦兼容未来解码后的 `exitCode=2`，`WIFEXITED` 状态为 256 的倍数，
+ *   不会碰撞；POSIX 下 `reason='crashed'` 仅对应信号崩溃，绝不放行）。
+ */
+export function isPreRunHookProtocolSkip(
+  details: Pick<Electron.Details, 'type' | 'reason' | 'exitCode' | 'name'>,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (details.type !== 'Utility' || details.name !== PRE_RUN_HOOK_UTILITY_SERVICE_NAME) {
+    return false;
+  }
+  if (platform === 'win32') {
+    return (
+      (details.reason === 'crashed' || details.reason === 'abnormal-exit') &&
+      details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
+    );
+  }
+  return (
+    details.reason === 'abnormal-exit' &&
+    (details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE << 8 ||
+      details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE)
+  );
+}
+
 export function installQuitHandler(timeoutMs = 2000): void {
   if (_installed) return;
   _installed = true;
@@ -748,7 +784,8 @@ export function installQuitHandler(timeoutMs = 2000): void {
   // ── Layer 5: 其它子进程死亡 (GPU / utility / shared worker …) —— 只记日志 ──
   // GPU 崩溃 Chromium 会自行重启 GPU 进程,utility 崩溃影响面局部,都不值得
   // 整个 app 退出;但此前这些事件完全无日志,「app 卡死/白屏前发生过什么」
-  // 无从追溯 (issue #758)。clean-exit / killed 是正常回收,降级 info。
+  // 无从追溯 (issue #758)。clean-exit / killed 是正常回收,降级 info;
+  // cindy-schedule-hook 按 pre-run-hook 协议以退出码 2 正常跳过本轮同样降级 info。
   const gpuCrashTracker = createGpuCrashTracker();
   app.on('child-process-gone', (_event, details) => {
     const desc =
@@ -758,6 +795,10 @@ export function installQuitHandler(timeoutMs = 2000): void {
       (details.serviceName ? ` serviceName=${details.serviceName}` : '');
     if (details.reason === 'clean-exit' || details.reason === 'killed') {
       log.info(desc);
+      return;
+    }
+    if (isPreRunHookProtocolSkip(details)) {
+      log.info(`${desc} (expected pre-run hook skip)`);
       return;
     }
     log.error(desc);
