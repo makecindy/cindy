@@ -7358,13 +7358,14 @@ assertRouteCurrent();
     };
     let threadReleaseProof: Promise<void> | undefined;
     startup.whenThreadReleased = () => threadReleaseProof ??= host.whenThreadOwnerReleased(threadOwner);
-    function criticalThreadRpcOptions(): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
+    function criticalThreadRpcOptions(method?: typeof Method.TurnStart): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
       const linkActivity = hosted?.linkActivity;
       if (!linkActivity) return { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS };
       return {
         timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
         extendWhileProgress: {
           lastProgressAt: () => linkActivity().lastActivityAt,
+          ...(method === Method.TurnStart ? { lastApprovalAt: () => linkActivity().lastWalkApprovalAt } : {}),
           idleMs: HOSTED_THREAD_RPC_IDLE_MS,
           maxMs: HOSTED_THREAD_RPC_MAX_MS,
           describe: () => describeDeviceHostedLinkActivity(linkActivity()),
@@ -15585,7 +15586,7 @@ assertRouteCurrent();
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               // **发出后再复检**：RPC 在途期间 Stop / close / 撤单都拦不住它——
               // 计时器早已清空，cancelOverloadRetry 无从取消；abort() 又因为
@@ -15686,7 +15687,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(),
+            ...criticalThreadRpcOptions(Method.TurnStart),
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15791,7 +15792,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);

@@ -371,6 +371,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
+    walkApproval: observer?.walkApproval,
     onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
       observer?.onClosed?.(reason, error, idleReclaimed);
@@ -394,6 +395,35 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
+  // An outstanding guest prompt must retain its request id across repeated member polls.
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
   // Existing relay tests only observed closed frames, not the consuming handle.
   // An unfinished EOF also follows the existing group failure policy (§6.1).
