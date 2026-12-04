@@ -2526,6 +2526,7 @@ export class DeviceLinkClient {
     return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
       dst, priority,
       slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      options?.cancelBeforeWrite,
     )).catch(logAdmissionError);
   }
 
