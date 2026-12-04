@@ -662,6 +662,73 @@ it('reopens the same sidebar section at its measured height in memory', async ()
   }
 });
 
+// Plugin popovers should never flash a forced 320px blank frame: honor declared
+// initialHeight (or compact 48px when omitted), remember measured height per
+// placement across reopen in memory, clear on owner switch, and signal reveal state.
+// Tier: unit (jsdom).
+it('honors declared initialHeight, remembers measured height, and reports reveal state for plugin popovers', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onRevealStateChange = vi.fn();
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const popover = (placement: string, initialHeight?: number) => (
+    <McpAppCard sessionId="task-a" clientId="demo:popover" title="Quota"
+      chrome="panel" sizing="popover" composerPlacement={placement}
+      initialHeight={initialHeight}
+      onRevealStateChange={onRevealStateChange}
+      source={{ instanceId: 'demo', viewId: 'popover' }} />
+  );
+  setDataOwnerGeneration('popover-owner');
+  const persist = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    // 1. Declared initialHeight (168) is used immediately instead of forcing 320px.
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('168px');
+    const dialog = container.querySelector('dialog')!;
+    await act(async () => state.intersections.get(dialog)!([{ isIntersecting: true }]));
+    expect(onRevealStateChange).toHaveBeenCalledWith('loading');
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 214 } });
+    });
+    expect(height()).toBe('214px');
+    expect(onRevealStateChange).toHaveBeenLastCalledWith('ready');
+
+    // 2. Reopening the same placement restores measured height (214px) without localStorage writes.
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('214px');
+
+    // 3. Another placement without initialHeight starts compact (48px), not 320px.
+    await act(async () => root.render(popover('no-initial')));
+    expect(height()).toBe('48px');
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(persist).not.toHaveBeenCalled();
+
+    // 4. Switching data owner clears remembered popover heights.
+    await act(async () => root.render(null));
+    setDataOwnerGeneration('another-popover-owner');
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('168px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
+
 // Regression for Windows reconnects: a pre-result size is a transient loading
 // layout and must not replace the remembered outer height or enter the cache.
 // Desktop history regression, unit: drop renderer modules but keep the profile storage.

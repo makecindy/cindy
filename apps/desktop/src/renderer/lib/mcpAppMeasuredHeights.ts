@@ -27,8 +27,8 @@ function openCache(dataOwnerId: string | null): McpAppMeasuredHeights {
   return cache;
 }
 
-// Sidebar sections reuse their measured height only within this renderer.
-function openSidebarCache() {
+// Sidebar sections and popovers reuse their measured height only within this renderer.
+function openSessionHeightCache() {
   const heights = new Map<string, number>();
   return {
     get: (key: string) => heights.get(key),
@@ -42,7 +42,8 @@ function openSidebarCache() {
 
 let ownerId = getDataOwnerGeneration().dataOwnerId;
 export let desktopMcpAppHeights = openCache(ownerId);
-export let desktopSidebarMcpAppHeights = openSidebarCache();
+export let desktopSidebarMcpAppHeights = openSessionHeightCache();
+export let desktopPopoverMcpAppHeights = openSessionHeightCache();
 if (typeof window !== 'undefined') {
   subscribeDataOwnerGeneration(() => {
     const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
@@ -50,7 +51,8 @@ if (typeof window !== 'undefined') {
     desktopMcpAppHeights.dispose();
     ownerId = nextOwnerId;
     desktopMcpAppHeights = openCache(ownerId);
-    desktopSidebarMcpAppHeights = openSidebarCache();
+    desktopSidebarMcpAppHeights = openSessionHeightCache();
+    desktopPopoverMcpAppHeights = openSessionHeightCache();
   });
   window.addEventListener('pagehide', () => { void desktopMcpAppHeights.flush(); });
 }
