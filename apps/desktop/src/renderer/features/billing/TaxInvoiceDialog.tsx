@@ -1,0 +1,746 @@
+import { useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { Copy, Mail, X } from 'lucide-react';
+import { Trans, useTranslation } from 'react-i18next';
+
+import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { FormField } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
+import {
+  BILLING_SUPPORT_EMAIL,
+  type BillingPaymentHistoryRecord,
+  type BillingTaxInvoice,
+  type BillingTaxInvoiceStatus,
+  type BillingTaxInvoiceTitleType,
+} from '../../../shared/billing';
+import { billingApi } from './api';
+import { formatBillingAmount as formatMoney } from './money';
+import { isSupportedBillingProvider } from './purchaseSupport';
+
+const GMAIL_COMPOSE_URL = 'https://mail.google.com/mail/?view=cm&fs=1';
+const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+const ACTIVE_TAX_INVOICE_STATUSES = new Set<BillingTaxInvoiceStatus>([
+  'REQUESTED',
+  'SENT',
+  'ISSUED',
+  'VOID_REQUESTED',
+]);
+
+export function isActiveTaxInvoice(
+  invoice: BillingTaxInvoice | null | undefined,
+): invoice is BillingTaxInvoice {
+  return Boolean(invoice && ACTIVE_TAX_INVOICE_STATUSES.has(invoice.status));
+}
+
+function maskedOrderId(id: string): string {
+  return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+}
+
+function formatDate(iso: string, locale: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+interface TaxInvoiceDialogProps {
+  order: BillingPaymentHistoryRecord | null;
+  defaultEmail: string;
+  onClose: () => void;
+  onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefresh: () => void;
+  onFallbackToMail: (order: BillingPaymentHistoryRecord) => void;
+}
+
+export function TaxInvoiceDialog({
+  order,
+  defaultEmail,
+  onClose,
+  onInvoiceChange,
+  onRefresh,
+  onFallbackToMail,
+}: TaxInvoiceDialogProps) {
+  return (
+    <Dialog.Root open={order !== null} onOpenChange={(next) => !next && onClose()}>
+      {order && (
+        <TaxInvoiceDialogContent
+          key={`${order.recordId}:${order.taxInvoice?.id ?? 'new'}:${order.taxInvoice?.status ?? 'none'}`}
+          order={order}
+          defaultEmail={defaultEmail}
+          onClose={onClose}
+          onInvoiceChange={onInvoiceChange}
+          onRefresh={onRefresh}
+          onFallbackToMail={onFallbackToMail}
+        />
+      )}
+    </Dialog.Root>
+  );
+}
+
+function TaxInvoiceDialogContent({
+  order,
+  defaultEmail,
+  onClose,
+  onInvoiceChange,
+  onRefresh,
+  onFallbackToMail,
+}: {
+  order: BillingPaymentHistoryRecord;
+  defaultEmail: string;
+  onClose: () => void;
+  onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefresh: () => void;
+  onFallbackToMail: (order: BillingPaymentHistoryRecord) => void;
+}) {
+  const activeInvoice = isActiveTaxInvoice(order.taxInvoice) ? order.taxInvoice : null;
+  if (activeInvoice) {
+    return (
+      <TaxInvoiceDetailView
+        order={order}
+        invoice={activeInvoice}
+        onClose={onClose}
+        onInvoiceChange={onInvoiceChange}
+        onRefresh={onRefresh}
+      />
+    );
+  }
+  return (
+    <TaxInvoiceRequestForm
+      order={order}
+      defaultEmail={defaultEmail}
+      onClose={onClose}
+      onInvoiceChange={onInvoiceChange}
+      onRefresh={onRefresh}
+      onFallbackToMail={onFallbackToMail}
+    />
+  );
+}
+
+function TaxInvoiceRequestForm({
+  order,
+  defaultEmail,
+  onClose,
+  onInvoiceChange,
+  onRefresh,
+  onFallbackToMail,
+}: {
+  order: BillingPaymentHistoryRecord;
+  defaultEmail: string;
+  onClose: () => void;
+  onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefresh: () => void;
+  onFallbackToMail: (order: BillingPaymentHistoryRecord) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const { confirm } = useConfirmDialog();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const sendLockRef = useRef(false);
+
+  const [titleType, setTitleType] = useState<BillingTaxInvoiceTitleType>('personal');
+  const [title, setTitle] = useState('');
+  const [deliveryEmail, setDeliveryEmail] = useState(() => defaultEmail.trim());
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [titleError, setTitleError] = useState<string | undefined>();
+  const [emailError, setEmailError] = useState<string | undefined>();
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const amount = order.amount == null
+    ? t('billing.orders.history.unknownAmount')
+    : formatMoney(order.amount, order.currency, locale);
+  const paymentMethod = isSupportedBillingProvider(order.provider ?? undefined)
+    ? t(`billing.providers.${order.provider}`)
+    : t('billing.orders.invoice.notAvailable');
+  const providerTransactionId = order.providerTransactionId ?? t('billing.orders.invoice.notAvailable');
+
+  const submitPersonal = async () => {
+    if (submitting) return;
+    const trimmedTitle = title.trim();
+    const trimmedEmail = deliveryEmail.trim();
+    let hasError = false;
+    if (!trimmedTitle) {
+      setTitleError(t('billing.orders.invoice.selfService.errors.titleRequired'));
+      titleInputRef.current?.focus();
+      hasError = true;
+    } else {
+      setTitleError(undefined);
+    }
+    if (!trimmedEmail || trimmedEmail.length > 254 || !SINGLE_EMAIL_PATTERN.test(trimmedEmail)) {
+      setEmailError(t('billing.orders.invoice.selfService.errors.emailInvalid'));
+      if (!hasError) emailInputRef.current?.focus();
+      hasError = true;
+    } else {
+      setEmailError(undefined);
+    }
+    if (hasError) return;
+
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await billingApi.createTaxInvoice({
+        sourceType: order.sourceType,
+        sourceId: order.sourceId,
+        titleType: 'personal',
+        title: trimmedTitle,
+        deliveryEmail: trimmedEmail,
+        contactName: contactName.trim() || null,
+        contactPhone: contactPhone.trim() || null,
+      });
+      if (result.ok) {
+        onInvoiceChange(order.recordId, result.invoice);
+        toast.success(t('billing.orders.invoice.selfService.toasts.submitted'));
+        onClose();
+        return;
+      }
+      if (result.reason === 'UNSUPPORTED') {
+        onFallbackToMail(order);
+        return;
+      }
+      if (result.reason === 'INVALID_PARAMS') {
+        setSubmitError(t('billing.orders.invoice.selfService.errors.invalidParams'));
+        return;
+      }
+      setSubmitError(t('billing.orders.invoice.selfService.errors.notAvailable'));
+      onRefresh();
+    } catch {
+      setSubmitError(t('billing.orders.invoice.selfService.errors.submitFailed'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const copySupportEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(BILLING_SUPPORT_EMAIL);
+      toast.success(t('billing.orders.invoice.emailCopied'));
+    } catch {
+      toast.error(t('billing.orders.invoice.emailCopyFailed'));
+    }
+  };
+
+  const sendCompanyEmail = () => {
+    if (sendLockRef.current) return;
+    sendLockRef.current = true;
+    const subject = t('billing.orders.invoice.emailSubject', { orderId: order.sourceId });
+    const body = t('billing.orders.invoice.emailBody', {
+      orderId: order.sourceId,
+      providerTransactionId,
+      application: 'Cindy',
+      paymentMethod,
+      amount,
+      invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint'),
+    });
+    const mailto = `mailto:${BILLING_SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    const gmailComposeUrl = `${GMAIL_COMPOSE_URL}&${new URLSearchParams({
+      to: BILLING_SUPPORT_EMAIL,
+      su: subject,
+      body,
+    }).toString()}`;
+
+    const openGmailFallback = async () => {
+      try {
+        const confirmed = await confirm({
+          title: t('billing.orders.invoice.gmailFallbackTitle'),
+          description: t('billing.orders.invoice.gmailFallbackDescription'),
+          confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
+          cancelText: t('billing.actions.close'),
+          autoFocusConfirm: true,
+        });
+        if (!confirmed) return false;
+        const result = await window.electronAPI.openExternal(gmailComposeUrl);
+        return result.success;
+      } catch {
+        return false;
+      }
+    };
+
+    void window.electronAPI
+      .openExternal(mailto)
+      .then(async (result) => {
+        if (result.success) {
+          onClose();
+          return;
+        }
+        if (await openGmailFallback()) {
+          onClose();
+          return;
+        }
+        toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
+      })
+      .catch(async () => {
+        if (await openGmailFallback()) {
+          onClose();
+          return;
+        }
+        toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
+      })
+      .finally(() => {
+        sendLockRef.current = false;
+      });
+  };
+
+  const canSubmitPersonal =
+    title.trim().length > 0 && deliveryEmail.trim().length > 0 && !submitting;
+
+  return (
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
+      <Dialog.Content
+        onPointerDownOutside={(event) => {
+          if (submitting) event.preventDefault();
+        }}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          titleInputRef.current?.focus();
+        }}
+        className={cn(
+          'modal-panel fixed left-1/2 top-1/2 z-modal-nested flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
+          '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
+          'text-[var(--text-primary)] focus:outline-none',
+        )}
+        aria-describedby={undefined}
+      >
+        <form
+          className="flex min-h-0 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (titleType === 'personal') {
+              void submitPersonal();
+            } else {
+              sendCompanyEmail();
+            }
+          }}
+        >
+          <div className="flex shrink-0 items-start justify-between gap-4 px-6 pb-1 pt-5">
+            <div>
+              <Dialog.Title className="text-lg font-medium">
+                {t('billing.orders.invoice.title')}
+              </Dialog.Title>
+              <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t('billing.orders.invoice.selfService.subtitle')}
+              </p>
+            </div>
+            <Dialog.Close asChild>
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={submitting}
+                className="w-8 shrink-0 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
+                aria-label={t('billing.actions.close')}
+              >
+                <X size={16} aria-hidden />
+              </Button>
+            </Dialog.Close>
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
+            <section
+              aria-label={t('billing.orders.invoice.selfService.orderSummaryLabel')}
+              className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-hover-soft)] px-3.5 py-2.5"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-12 font-medium text-[var(--text-primary)]">
+                  {order.paidAt ? formatDate(order.paidAt, locale) : t('billing.orders.history.unknownPaidAt')}
+                  <span className="font-normal text-[var(--text-secondary)]">
+                    {' · '}
+                    {paymentMethod}
+                  </span>
+                </p>
+                <p className="mt-0.5 truncate font-mono text-11 text-[var(--text-tertiary)]">
+                  {maskedOrderId(order.sourceId)}
+                </p>
+              </div>
+              <p className="shrink-0 text-right text-14 font-medium tabular-nums text-[var(--text-primary)]">
+                {amount}
+              </p>
+            </section>
+
+            <SegmentedControl
+              value={titleType}
+              onValueChange={(next) => {
+                setTitleType(next);
+                setSubmitError(null);
+              }}
+              aria-label={t('billing.orders.invoice.selfService.titleTypeLabel')}
+              density="md"
+              fullWidth
+              disabled={submitting}
+              options={[
+                { value: 'personal', label: t('billing.orders.invoice.selfService.personalTab') },
+                { value: 'company', label: t('billing.orders.invoice.selfService.companyTab') },
+              ]}
+            />
+
+            {titleType === 'personal' ? (
+              <>
+                <FormField
+                  label={t('billing.orders.invoice.fields.invoiceTitle')}
+                  required
+                  error={titleError}
+                >
+                  {(control) => (
+                    <Input
+                      id={control.id}
+                      aria-describedby={control['aria-describedby']}
+                      aria-invalid={control['aria-invalid']}
+                      aria-required={control['aria-required']}
+                      error={control.error}
+                      inputRef={titleInputRef}
+                      maxLength={200}
+                      value={title}
+                      disabled={submitting}
+                      placeholder={t('billing.orders.invoice.selfService.titlePlaceholder')}
+                      onChange={(value) => {
+                        setTitle(value);
+                        if (titleError) setTitleError(undefined);
+                        if (submitError) setSubmitError(null);
+                      }}
+                    />
+                  )}
+                </FormField>
+
+                <FormField
+                  label={t('billing.orders.invoice.selfService.deliveryEmail')}
+                  required
+                  error={emailError}
+                >
+                  {(control) => (
+                    <Input
+                      id={control.id}
+                      aria-describedby={control['aria-describedby']}
+                      aria-invalid={control['aria-invalid']}
+                      aria-required={control['aria-required']}
+                      error={control.error}
+                      inputRef={emailInputRef}
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      spellCheck={false}
+                      maxLength={254}
+                      value={deliveryEmail}
+                      disabled={submitting}
+                      placeholder={t('billing.orders.invoice.selfService.emailPlaceholder')}
+                      onChange={(value) => {
+                        setDeliveryEmail(value);
+                        if (emailError) setEmailError(undefined);
+                        if (submitError) setSubmitError(null);
+                      }}
+                    />
+                  )}
+                </FormField>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField label={t('billing.orders.invoice.selfService.contactOptional')}>
+                    {(control) => (
+                      <Input
+                        id={control.id}
+                        maxLength={100}
+                        value={contactName}
+                        disabled={submitting}
+                        placeholder={t('billing.orders.invoice.selfService.contactPlaceholder')}
+                        onChange={setContactName}
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t('billing.orders.invoice.selfService.phoneOptional')}>
+                    {(control) => (
+                      <Input
+                        id={control.id}
+                        type="tel"
+                        maxLength={40}
+                        value={contactPhone}
+                        disabled={submitting}
+                        placeholder={t('billing.orders.invoice.selfService.phonePlaceholder')}
+                        onChange={setContactPhone}
+                      />
+                    )}
+                  </FormField>
+                </div>
+
+                {submitError && <ErrorNotice message={submitError} />}
+
+                <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                  {t('billing.orders.invoice.selfService.holdHint')}
+                </p>
+              </>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <p className="text-12 leading-[1.55] text-[var(--text-secondary)]">
+                  <Trans
+                    i18n={i18n}
+                    t={t}
+                    i18nKey="billing.orders.invoice.personalInvoicePolicy"
+                    components={{
+                      strong: <strong className="font-semibold text-[var(--text-primary)]" />,
+                    }}
+                  />
+                </p>
+                <p className="text-12 leading-[1.55] text-[var(--text-secondary)]">
+                  {t('billing.orders.invoice.selfService.companyMailHint')}{' '}
+                  <button
+                    type="button"
+                    onClick={() => void copySupportEmail()}
+                    className="font-mono text-[var(--text-primary)] underline decoration-[var(--border-default)] underline-offset-2 transition-colors hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  >
+                    {BILLING_SUPPORT_EMAIL}
+                  </button>
+                </p>
+                <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
+                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.orderId')} value={order.sourceId} mono />
+                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.providerTransactionId')} value={providerTransactionId} mono />
+                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.amount')} value={amount} />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center justify-end gap-2 px-6 pb-5 pt-4">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={submitting}
+              onClick={onClose}
+            >
+              {t('billing.actions.close')}
+            </Button>
+            {titleType === 'personal' ? (
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!canSubmitPersonal}
+              >
+                {submitting
+                  ? t('billing.orders.invoice.selfService.submitting')
+                  : t('billing.orders.invoice.selfService.submitAction')}
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+              >
+                <Mail className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+                {t('billing.orders.invoice.sendAction')}
+              </Button>
+            )}
+          </div>
+        </form>
+      </Dialog.Content>
+    </Dialog.Portal>
+  );
+}
+
+function TaxInvoiceDetailView({
+  order,
+  invoice,
+  onClose,
+  onInvoiceChange,
+  onRefresh,
+}: {
+  order: BillingPaymentHistoryRecord;
+  invoice: BillingTaxInvoice;
+  onClose: () => void;
+  onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefresh: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const [canceling, setCanceling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const amount = formatMoney(invoice.amount, invoice.currency, locale);
+  const titleLabel = invoice.titleType === 'company'
+    ? t('billing.orders.invoice.selfService.companyTab')
+    : t('billing.orders.invoice.selfService.personalTab');
+
+  const copyInvoiceNumber = async () => {
+    if (!invoice.invoiceNumber) return;
+    try {
+      await navigator.clipboard.writeText(invoice.invoiceNumber);
+      toast.success(t('billing.orders.invoice.selfService.toasts.numberCopied'));
+    } catch {
+      toast.error(t('billing.orders.invoice.selfService.toasts.numberCopyFailed'));
+    }
+  };
+
+  const handleCancel = async () => {
+    if (canceling) return;
+    setCanceling(true);
+    setError(null);
+    try {
+      const result = await billingApi.cancelTaxInvoice(invoice.id);
+      if (result.ok) {
+        onInvoiceChange(order.recordId, result.invoice);
+        toast.success(t('billing.orders.invoice.selfService.toasts.canceled'));
+        onClose();
+        return;
+      }
+      if (result.reason === 'NOT_ALLOWED') {
+        setError(t('billing.orders.invoice.selfService.errors.cancelNotAllowed'));
+        onRefresh();
+        return;
+      }
+      setError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
+      onRefresh();
+    } catch {
+      setError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
+    } finally {
+      setCanceling(false);
+    }
+  };
+
+  return (
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
+      <Dialog.Content
+        onPointerDownOutside={(event) => {
+          if (canceling) event.preventDefault();
+        }}
+        className={cn(
+          'modal-panel fixed left-1/2 top-1/2 z-modal-nested flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
+          '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
+          'text-[var(--text-primary)] focus:outline-none',
+        )}
+        aria-describedby={undefined}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-4 px-6 pb-1 pt-5">
+          <div>
+            <Dialog.Title className="text-lg font-medium">
+              {t('billing.orders.invoice.selfService.detailTitle')}
+            </Dialog.Title>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
+            </p>
+          </div>
+          <Dialog.Close asChild>
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={canceling}
+              className="w-8 shrink-0 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
+              aria-label={t('billing.actions.close')}
+            >
+              <X size={16} aria-hidden />
+            </Button>
+          </Dialog.Close>
+        </div>
+
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
+          <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
+            <InvoiceInfoRow
+              label={t('billing.orders.invoice.selfService.statusLabel')}
+              value={t(`billing.orders.invoice.selfService.statuses.${invoice.status}`)}
+            />
+            <InvoiceInfoRow
+              label={t('billing.orders.invoice.fields.invoiceTitle')}
+              value={`${invoice.title} (${titleLabel})`}
+            />
+            <InvoiceInfoRow
+              label={t('billing.orders.invoice.fields.amount')}
+              value={amount}
+              tabular
+            />
+            {invoice.deliveryEmail && (
+              <InvoiceInfoRow
+                label={t('billing.orders.invoice.selfService.deliveryEmail')}
+                value={invoice.deliveryEmail}
+              />
+            )}
+            {invoice.invoiceNumber && (
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] items-center gap-3 px-3.5 py-2.5 text-12">
+                <span className="text-[var(--text-secondary)]">
+                  {t('billing.orders.invoice.selfService.invoiceNumber')}
+                </span>
+                <div className="flex min-w-0 items-center justify-end gap-1.5">
+                  <span className="min-w-0 break-all text-right font-mono text-11 text-[var(--text-primary)]">
+                    {invoice.invoiceNumber}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyInvoiceNumber()}
+                    aria-label={t('billing.orders.invoice.selfService.copyNumber')}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                  >
+                    <Copy size={12} aria-hidden />
+                  </button>
+                </div>
+              </div>
+            )}
+            {invoice.issuedAt && (
+              <InvoiceInfoRow
+                label={t('billing.orders.invoice.selfService.issuedAt')}
+                value={formatDate(invoice.issuedAt, locale)}
+                tabular
+              />
+            )}
+          </div>
+
+          {error && <ErrorNotice message={error} />}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between gap-2 px-6 pb-5 pt-4">
+          <div>
+            {invoice.status === 'REQUESTED' && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={canceling}
+                onClick={() => void handleCancel()}
+              >
+                {canceling
+                  ? t('billing.orders.invoice.selfService.canceling')
+                  : t('billing.orders.invoice.selfService.cancelAction')}
+              </Button>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            disabled={canceling}
+            onClick={onClose}
+          >
+            {t('billing.actions.close')}
+          </Button>
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  );
+}
+
+function InvoiceInfoRow({
+  label,
+  value,
+  mono = false,
+  tabular = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  tabular?: boolean;
+}) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] gap-3 px-3.5 py-2.5 text-12">
+      <span className="text-[var(--text-secondary)]">{label}</span>
+      <span
+        className={cn(
+          'min-w-0 break-all text-right text-[var(--text-primary)]',
+          mono && 'font-mono text-11',
+          tabular && 'tabular-nums',
+        )}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}

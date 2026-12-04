@@ -622,6 +622,7 @@ function SettingsViewContent() {
                     key={`billing:${dataOwnerId ?? 'none'}`}
                     accountId={dataOwnerId}
                     accountName={user?.name ?? null}
+                    accountEmail={user?.email ?? null}
                   />
                 </section>
               </div>

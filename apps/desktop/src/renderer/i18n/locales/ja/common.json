@@ -22888,6 +22888,64 @@
           "contact": "担当者名",
           "phone": "電話番号",
           "email": "メールアドレス"
+        },
+        "selfService": {
+          "subtitle": "請求書の宛名と送付先を入力すると、自動で発行手続きに進みます。",
+          "orderSummaryLabel": "注文情報",
+          "titleTypeLabel": "宛名区分",
+          "personalTab": "個人宛て",
+          "companyTab": "企業名義",
+          "titlePlaceholder": "氏名または「個人」",
+          "deliveryEmail": "送付先メール",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "担当者（任意）",
+          "contactPlaceholder": "担当者名",
+          "phoneOptional": "電話番号（任意）",
+          "phonePlaceholder": "電話番号",
+          "holdHint": "決済から 7 日後に経理へ自動連携され、発行後に上記メールへ送付されます。",
+          "companyMailHint": "公印押印済みの経費精算説明書と注文情報を以下へお送りください：",
+          "submitAction": "申請を送信",
+          "submitting": "送信中…",
+          "detailTitle": "請求書の状況",
+          "statusLabel": "ステータス",
+          "invoiceNumber": "請求書番号",
+          "copyNumber": "請求書番号をコピー",
+          "issuedAt": "発行日",
+          "cancelAction": "申請を取り下げる",
+          "canceling": "取り下げ中…",
+          "statuses": {
+            "REQUESTED": "申請済み",
+            "SENT": "発行中",
+            "ISSUED": "発行済み",
+            "VOID_REQUESTED": "取消処理中",
+            "VOIDED": "取消済み",
+            "REJECTED": "却下",
+            "CANCELED": "取り下げ済み"
+          },
+          "statusHints": {
+            "REQUESTED": "決済から 7 日後に経理へ送付されます。それまでは取り下げ可能です。",
+            "SENT": "経理へ発行を依頼済みです。発行され次第メールで届きます。",
+            "ISSUED": "請求書を発行し、送付先メールへ送信しました。",
+            "VOID_REQUESTED": "経理による取消処理の完了を待っています。",
+            "VOIDED": "この請求書は取り消されました。",
+            "REJECTED": "申請は却下されました。再度申請できます。",
+            "CANCELED": "申請は取り下げられました。再度申請できます。"
+          },
+          "toasts": {
+            "submitted": "請求書を申請しました",
+            "canceled": "請求書申請を取り下げました",
+            "numberCopied": "請求書番号をコピーしました",
+            "numberCopyFailed": "請求書番号のコピーに失敗しました"
+          },
+          "errors": {
+            "titleRequired": "請求書の宛名を入力してください",
+            "emailInvalid": "有効な送付先メールアドレスを入力してください",
+            "invalidParams": "宛名とメールアドレスを確認して再試行してください",
+            "notAvailable": "この注文は現在請求書を申請できません",
+            "submitFailed": "請求書の申請に失敗しました。しばらくしてから再試行してください",
+            "cancelNotAllowed": "すでに経理処理に入っているため取り下げできません",
+            "cancelFailed": "取り下げに失敗しました。更新して再試行してください"
+          }
         }
       },
       "states": {

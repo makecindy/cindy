@@ -48,6 +48,7 @@ import {
   type BillingPendingPlanChange,
   type BillingPurchasedGiftCard,
   type BillingSubscription,
+  type BillingTaxInvoice,
 } from '../../../shared/billing';
 import type {
   ModelAccessBalance,
@@ -70,6 +71,7 @@ import { GiftCardPurchaseDialog } from './GiftCardPurchaseDialog';
 import { GiftCardEmailDialog } from './GiftCardEmailDialog';
 import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
 import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
+import { isActiveTaxInvoice, TaxInvoiceDialog } from './TaxInvoiceDialog';
 import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
@@ -293,6 +295,7 @@ export function BillingPage() {
       key={`billing:${dataOwnerId ?? 'none'}`}
       accountId={dataOwnerId}
       accountName={user?.name ?? null}
+      accountEmail={user?.email ?? null}
     />
   );
 }
@@ -300,10 +303,13 @@ export function BillingPage() {
 export function BillingSettingsSection({
   accountId,
   accountName = null,
+  accountEmail = null,
 }: {
   accountId: string | null;
   /** 账号昵称，礼品卡署名默认用它。 */
   accountName?: string | null;
+  /** 账号邮箱，自助开票默认预填接收邮箱。 */
+  accountEmail?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -1336,10 +1342,20 @@ export function BillingSettingsSection({
           >
             <OrderHistoryCard
               orders={orderHistory.records}
+              taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
+              defaultInvoiceEmail={accountEmail ?? ''}
               hasMore={orderHistory.nextCursor !== null}
               page={orderHistory.previousCursors.length + 1}
               loading={loadingOrders}
               error={ordersError}
+              onTaxInvoiceChange={(recordId, invoice) => {
+                setOrderHistory((current) => ({
+                  ...current,
+                  records: current.records.map((item) =>
+                    item.recordId === recordId ? { ...item, taxInvoice: invoice } : item,
+                  ),
+                }));
+              }}
               onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
               onNext={() => {
                 if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
@@ -2160,19 +2176,25 @@ type BillingRequest = {
 
 export function OrderHistoryCard({
   orders,
+  taxInvoiceSupported = false,
+  defaultInvoiceEmail = '',
   hasMore,
   page,
   loading,
   error,
+  onTaxInvoiceChange,
   onNext,
   onPrevious,
   onRetry,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
+  taxInvoiceSupported?: boolean;
+  defaultInvoiceEmail?: string;
   hasMore: boolean;
   page: number;
   loading: boolean;
   error: boolean;
+  onTaxInvoiceChange?: (recordId: string, invoice: BillingTaxInvoice) => void;
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
@@ -2180,6 +2202,10 @@ export function OrderHistoryCard({
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
+  const [taxInvoiceRecordId, setTaxInvoiceRecordId] = useState<string | null>(null);
+  const activeTaxInvoiceOrder = taxInvoiceRecordId
+    ? (orders.find((order) => order.recordId === taxInvoiceRecordId) ?? null)
+    : null;
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
     setRequest({
       kind,
@@ -2188,6 +2214,13 @@ export function OrderHistoryCard({
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
+  };
+  const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
+    if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
+      setTaxInvoiceRecordId(order.recordId);
+      return;
+    }
+    openRequest(order, 'invoice');
   };
   const copyOrderId = async (orderId: string) => {
     try {
@@ -2283,15 +2316,23 @@ export function OrderHistoryCard({
                     : order.amountPaidMinor === 0 ? 'billing.orders.history.noPayment'
                       : 'billing.orders.states.completed')}
               </span>
-              {order.amount !== null && (
+              {isActiveTaxInvoice(order.taxInvoice) ? (
                 <Button
                   variant="secondary"
-                  onClick={() => openRequest(order, 'invoice')}
+                  onClick={() => openInvoiceAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  {t(`billing.orders.invoice.selfService.statuses.${order.taxInvoice.status}`)}
+                </Button>
+              ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED')) ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
                   {t('billing.orders.invoice.action')}
                 </Button>
-              )}
+              ) : null}
               <Button
                 variant="secondary"
                 onClick={() => openRequest(order, 'refund')}
@@ -2312,6 +2353,19 @@ export function OrderHistoryCard({
           </div>
         </div>
       )}
+      <TaxInvoiceDialog
+        order={activeTaxInvoiceOrder}
+        defaultEmail={defaultInvoiceEmail}
+        onClose={() => setTaxInvoiceRecordId(null)}
+        onInvoiceChange={(recordId, invoice) => {
+          onTaxInvoiceChange?.(recordId, invoice);
+        }}
+        onRefresh={onRetry}
+        onFallbackToMail={(fallbackOrder) => {
+          setTaxInvoiceRecordId(null);
+          openRequest(fallbackOrder, 'invoice');
+        }}
+      />
       <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
     </section>
   );

@@ -22980,6 +22980,64 @@
           "contact": "Kontak",
           "phone": "Nomor telepon",
           "email": "Email"
+        },
+        "selfService": {
+          "subtitle": "Masukkan detail faktur untuk mengajukan permintaan secara otomatis.",
+          "orderSummaryLabel": "Ringkasan pesanan",
+          "titleTypeLabel": "Jenis nama faktur",
+          "personalTab": "Pribadi",
+          "companyTab": "Perusahaan",
+          "titlePlaceholder": "Nama Anda atau “Pribadi”",
+          "deliveryEmail": "Email penerima",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Kontak (opsional)",
+          "contactPlaceholder": "Nama kontak",
+          "phoneOptional": "Telepon (opsional)",
+          "phonePlaceholder": "Nomor telepon",
+          "holdHint": "Permintaan dikirim ke keuangan 7 hari setelah pembayaran dan faktur akan dikirim melalui email setelah terbit.",
+          "companyMailHint": "Kirim surat pernyataan penggantian biaya berstempel perusahaan dan detail pesanan ke",
+          "submitAction": "Kirim Permintaan",
+          "submitting": "Mengirim…",
+          "detailTitle": "Status Faktur",
+          "statusLabel": "Status",
+          "invoiceNumber": "Nomor faktur",
+          "copyNumber": "Salin nomor faktur",
+          "issuedAt": "Tanggal terbit",
+          "cancelAction": "Batalkan Permintaan",
+          "canceling": "Membatalkan…",
+          "statuses": {
+            "REQUESTED": "Menunggu",
+            "SENT": "Diproses",
+            "ISSUED": "Terbit",
+            "VOID_REQUESTED": "Pembatalan",
+            "VOIDED": "Dibatalkan",
+            "REJECTED": "Ditolak",
+            "CANCELED": "Ditarik"
+          },
+          "statusHints": {
+            "REQUESTED": "Akan dikirim ke keuangan 7 hari setelah pembayaran. Anda dapat membatalkannya sebelum itu.",
+            "SENT": "Sudah dikirim ke keuangan. Faktur akan dikirim ke email Anda setelah terbit.",
+            "ISSUED": "Faktur telah diterbitkan dan dikirim ke email penerima.",
+            "VOID_REQUESTED": "Menunggu tim keuangan membatalkan faktur ini.",
+            "VOIDED": "Faktur ini telah dibatalkan.",
+            "REJECTED": "Permintaan ditolak. Anda dapat mengajukan ulang.",
+            "CANCELED": "Permintaan ditarik. Anda dapat mengajukan ulang."
+          },
+          "toasts": {
+            "submitted": "Permintaan faktur terkirim",
+            "canceled": "Permintaan faktur dibatalkan",
+            "numberCopied": "Nomor faktur disalin",
+            "numberCopyFailed": "Gagal menyalin nomor faktur"
+          },
+          "errors": {
+            "titleRequired": "Masukkan nama faktur.",
+            "emailInvalid": "Masukkan alamat email yang valid.",
+            "invalidParams": "Periksa nama faktur dan email lalu coba lagi.",
+            "notAvailable": "Faktur tidak dapat diajukan untuk pesanan ini saat ini.",
+            "submitFailed": "Gagal mengirim permintaan faktur. Coba lagi nanti.",
+            "cancelNotAllowed": "Permintaan sudah diproses keuangan dan tidak dapat dibatalkan.",
+            "cancelFailed": "Gagal membatalkan permintaan. Muat ulang lalu coba lagi."
+          }
         }
       },
       "states": {

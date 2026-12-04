@@ -23208,6 +23208,64 @@
           "contact": "Pessoa de contacto",
           "phone": "Número de telefone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Introduza os dados de faturação para submeter o pedido automaticamente.",
+          "orderSummaryLabel": "Resumo da encomenda",
+          "titleTypeLabel": "Tipo de titular",
+          "personalTab": "Particular",
+          "companyTab": "Empresa",
+          "titlePlaceholder": "O seu nome ou “Particular”",
+          "deliveryEmail": "E-mail de entrega",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contacto (opcional)",
+          "contactPlaceholder": "Nome do contacto",
+          "phoneOptional": "Telefone (opcional)",
+          "phonePlaceholder": "Número de telefone",
+          "holdHint": "O pedido é enviado à contabilidade 7 dias após o pagamento e a fatura será enviada por e-mail assim que emitida.",
+          "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados da encomenda para",
+          "submitAction": "Submeter pedido",
+          "submitting": "A submeter…",
+          "detailTitle": "Estado da fatura",
+          "statusLabel": "Estado",
+          "invoiceNumber": "Número da fatura",
+          "copyNumber": "Copiar número da fatura",
+          "issuedAt": "Data de emissão",
+          "cancelAction": "Retirar pedido",
+          "canceling": "A retirar…",
+          "statuses": {
+            "REQUESTED": "Pendente",
+            "SENT": "Em emissão",
+            "ISSUED": "Emitida",
+            "VOID_REQUESTED": "A anular",
+            "VOIDED": "Anulada",
+            "REJECTED": "Recusada",
+            "CANCELED": "Retirada"
+          },
+          "statusHints": {
+            "REQUESTED": "Será enviado à contabilidade 7 dias após o pagamento. Pode retirá-lo antes disso.",
+            "SENT": "Enviado à contabilidade. Receberá a fatura por e-mail assim que for emitida.",
+            "ISSUED": "A fatura foi emitida e enviada para o e-mail indicado.",
+            "VOID_REQUESTED": "A aguardar anulação pela contabilidade.",
+            "VOIDED": "Esta fatura foi anulada.",
+            "REJECTED": "Este pedido foi recusado. Pode submeter um novo pedido.",
+            "CANCELED": "Este pedido foi retirado. Pode submeter um novo pedido."
+          },
+          "toasts": {
+            "submitted": "Pedido de fatura submetido",
+            "canceled": "Pedido de fatura retirado",
+            "numberCopied": "Número da fatura copiado",
+            "numberCopyFailed": "Não foi possível copiar o número da fatura"
+          },
+          "errors": {
+            "titleRequired": "Introduza o titular da fatura.",
+            "emailInvalid": "Introduza um endereço de e-mail válido.",
+            "invalidParams": "Verifique o titular e o e-mail e tente novamente.",
+            "notAvailable": "Não é possível pedir fatura para esta encomenda de momento.",
+            "submitFailed": "Falha ao submeter o pedido. Tente novamente mais tarde.",
+            "cancelNotAllowed": "O pedido já está em tratamento e não pode ser retirado.",
+            "cancelFailed": "Falha ao retirar o pedido. Atualize e tente novamente."
+          }
         }
       },
       "states": {

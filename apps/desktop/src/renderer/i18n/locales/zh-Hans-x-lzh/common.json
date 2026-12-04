@@ -22888,6 +22888,64 @@
           "contact": "联系人",
           "phone": "联系电话",
           "email": "邮箱"
+        },
+        "selfService": {
+          "subtitle": "具填发票诸项，呈递后自入开票之序。",
+          "orderSummaryLabel": "单据大略",
+          "titleTypeLabel": "抬头之别",
+          "personalTab": "个人抬头",
+          "companyTab": "企业抬头",
+          "titlePlaceholder": "填姓名或“个人”",
+          "deliveryEmail": "收票邮址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "联系人（可略）",
+          "contactPlaceholder": "联系人姓名",
+          "phoneOptional": "电话（可略）",
+          "phonePlaceholder": "电话号码",
+          "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
+          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "submitAction": "呈递开票",
+          "submitting": "呈递中…",
+          "detailTitle": "开票进度",
+          "statusLabel": "状态",
+          "invoiceNumber": "发票编号",
+          "copyNumber": "誊录编号",
+          "issuedAt": "开票之日",
+          "cancelAction": "撤回所请",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待开票",
+            "SENT": "开票中",
+            "ISSUED": "已开票",
+            "VOID_REQUESTED": "红冲中",
+            "VOIDED": "已作废",
+            "REJECTED": "已驳回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
+            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "ISSUED": "发票既成，已发至收票邮址。",
+            "VOID_REQUESTED": "方候司库红冲作废。",
+            "VOIDED": "此票已作废。",
+            "REJECTED": "此请未准，可复呈之。",
+            "CANCELED": "此请已撤，可复呈之。"
+          },
+          "toasts": {
+            "submitted": "开票之请已呈递",
+            "canceled": "开票之请已撤回",
+            "numberCopied": "发票编号已誊录",
+            "numberCopyFailed": "誊录编号未成，请重试"
+          },
+          "errors": {
+            "titleRequired": "请填发票抬头",
+            "emailInvalid": "请填有效之收票邮址",
+            "invalidParams": "请核抬头与邮址后再试",
+            "notAvailable": "此单现不可开票，请刷新后再试",
+            "submitFailed": "呈递未成，请少顷再试",
+            "cancelNotAllowed": "此请已入司库之序，今不可撤回",
+            "cancelFailed": "撤回未成，请刷新后再试"
+          }
         }
       },
       "states": {
