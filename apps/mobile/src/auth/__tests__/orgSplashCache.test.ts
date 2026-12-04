@@ -100,6 +100,42 @@ describe('Mobile orgSplashCache', () => {
     expect(dark?.uri).toMatch(/^file:\/\/\/mock\/org-splash\/.*\.webp$/);
   });
 
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：从实际缓存解析启动图时，完整复用另一主题素材的
+   *   状态栏样式也回退，但本主题显式配置和独立背景仍优先。
+   * - Bug／规则依据：PR #15452 状态栏对比度评审。
+   * - 现有覆盖缺口：双主题素材测试未覆盖只有一套素材的配置。
+   * - 最小失败输入：仅浅色图、白底和深色图标，系统切换到深色模式。
+   * - tier：unit，内存文件系统和假下载，无网络或计时器等待。
+   */
+  it.each([
+    { theme: 'dark', bg: null, style: null, expected: 'dark' },
+    { theme: 'light', bg: null, style: null, expected: 'light' },
+    { theme: 'dark', bg: null, style: 'light', expected: 'light' },
+    { theme: 'dark', bg: '#111111', style: null, expected: 'light' },
+  ] as const)('resolves status bar fallback for $theme with background $bg and style $style', async ({
+    theme, bg, style, expected,
+  }) => {
+    const fs = createMemoryFs();
+    const membership = makeMembership();
+    const splash = membership.orgSplash!;
+    const mobile = theme === 'dark'
+      ? { ...splash.mobile, darkUrl: null, bgDark: bg, statusBarDark: style }
+      : { ...splash.mobile, lightUrl: null, bgLight: bg, statusBarLight: style };
+    await syncMobileOrgSplashCache({ ...membership, orgSplash: { ...splash, mobile } }, {
+      fsAdapter: fs,
+      fetchImpl: vi.fn(async () => new Response(PNG_BYTES)),
+      isTablet: false,
+    });
+    const active = readActiveMobileOrgSplashSync(fs);
+    const chosen = resolveMobileOrgSplashPresentation(active, { theme, isTablet: false, isLandscape: false });
+    expect(chosen).toMatchObject({
+      backgroundColor: bg ?? (theme === 'dark' ? '#FFFFFF' : '#111111'),
+      statusBarStyle: expected,
+    });
+  });
+
   it('on tablet falls back to desktop landscape or mobile portrait when dedicated tablet artwork is omitted', async () => {
     const fs = createMemoryFs();
     const fetchMock = vi.fn(async (input: string | URL | Request) => {

@@ -337,14 +337,20 @@ export function resolveMobileOrgSplashPresentation(
 ): MobileOrgSplashPresentation | null {
   if (!splash) return null;
   const { theme, isTablet, isLandscape } = options;
-  const pickFromSlot = (slot: MobileCachedSlot): { uri: string; bg: string | null } | null => {
-    const uri = theme === 'dark' ? (slot.darkUri ?? slot.lightUri) : (slot.lightUri ?? slot.darkUri);
+  const dark = theme === 'dark';
+  const pickFromSlot = (slot: MobileCachedSlot) => {
+    const themedUri = dark ? slot.darkUri : slot.lightUri;
+    const themedBg = dark ? slot.bgDark : slot.bgLight;
+    const uri = themedUri ?? (dark ? slot.lightUri : slot.darkUri);
     if (!uri) return null;
-    const bg = theme === 'dark' ? (slot.bgDark ?? slot.bgLight) : (slot.bgLight ?? slot.bgDark);
-    return { uri, bg };
+    return {
+      uri,
+      bg: themedBg ?? (dark ? slot.bgLight : slot.bgDark),
+      inheritsMobileStyle: slot === splash.mobile && !themedUri && !themedBg,
+    };
   };
 
-  let chosen: { uri: string; bg: string | null } | null = null;
+  let chosen: ReturnType<typeof pickFromSlot>;
   if (isTablet) {
     chosen = pickFromSlot(splash.tablet)
       ?? (isLandscape ? pickFromSlot(splash.desktopFallback) : null)
@@ -355,9 +361,11 @@ export function resolveMobileOrgSplashPresentation(
   }
   if (!chosen) return null;
 
-  const statusBarStyle: OrgSplashStatusBarStyle = theme === 'dark'
-    ? (splash.mobile.statusBarDark ?? 'light')
-    : (splash.mobile.statusBarLight ?? 'dark');
+  const themedStyle = dark ? splash.mobile.statusBarDark : splash.mobile.statusBarLight;
+  const fallbackStyle = dark ? splash.mobile.statusBarLight : splash.mobile.statusBarDark;
+  const statusBarStyle = themedStyle
+    ?? (chosen.inheritsMobileStyle ? fallbackStyle : null)
+    ?? (dark ? 'light' : 'dark');
 
   return {
     uri: chosen.uri,
