@@ -55,7 +55,7 @@ import { onProviderPresentationChanged } from '../maker-host/provider-presentati
 import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
-import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
+import { readProviderAccountUsage, readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import {
   readClaudeSubscriptionUsageSnapshotForDeviceLink,
@@ -69,6 +69,11 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
+import {
+  observePluginEngineCapacityQuota,
+  onSubscriptionCapacityChanged,
+  readMenubarCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
@@ -363,6 +368,10 @@ export class QuotaOverviewService {
     });
   }
 
+  rebuildLocalQuotaView(): void {
+    this.scheduleRebuild(0);
+  }
+
   /** Asks every subscription reader to refresh; their broadcasts trigger the rebuild. */
   refresh(force: boolean): void {
     if (!this.started) return;
@@ -426,6 +435,9 @@ export class QuotaOverviewService {
         this.balance = null;
         this.balanceBackoff = null;
         this.scheduleRebuild(0);
+      }),
+      onSubscriptionCapacityChanged(() => {
+        this.scheduleRebuild();
       }),
       authManager.onAuthStateChange((state) => {
         if (!state.isAuthenticated) {
@@ -626,9 +638,12 @@ export class QuotaOverviewService {
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
       readLocalPluginAccountQuotaModels,
+      readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
+      readBailianPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: force }),
+      readStepFunPlan: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: force }),
       readOpenCodeGo: (providerId) => readOpenCodeGoAccountUsage({ providerId, forceRefresh: force }),
       readZhipu: (providerId) => readZhipuCodingPlanAccountUsage({ providerId, forceRefresh: force }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
@@ -829,6 +844,7 @@ export class QuotaOverviewService {
         force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
       );
       if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (value) observePluginEngineCapacityQuota(key, 'default', value, Date.now());
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;
     } catch (error) {

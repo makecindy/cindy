@@ -769,7 +769,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 新建 hook 会话默认预建独立 worktree(并发隔离); deps 组装与
       // maker-ipc/register.ts 的 use_worktree 分支同款。失败由 dispatcher
       // 回退共享目录。
-      prepareWorktree: async (workingDir) => {
+      prepareWorktree: async (workingDir, options) => {
         try {
           const prep = await prepareHandoffWorktree(
             {
@@ -785,6 +785,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             },
             undefined, // hook 派发没有 dispatcher session, 直接从 workingDir 解析 base repo
             workingDir,
+            options?.signal ? { signal: options.signal } : undefined,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {

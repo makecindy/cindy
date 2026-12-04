@@ -5,6 +5,8 @@
     "refresh": "QR-Code aktualisieren"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
+    "companionPayloadDescription": "Erlaube ausgewählten Plugins, den Inhalt der Modellanfragen in der Hauptunterhaltung dieses Freundes zu lesen und zu ändern, wenn auf diesem Computer eine unterstützte Modellverbindung verwendet wird.",
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
     "nativeHooksUnsupported": "Werkzeug-Hooks unterstützen nur lokales Claude Code und Pi.",
@@ -44,6 +46,28 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Tarifkontingent"
+    },
+    "bailian": {
+      "dashboard": "Bailian-Kontingent öffnen",
+      "title": "Bailian-Kontingent",
+      "connect": "Bailian verbinden",
+      "disconnect": "Bailian trennen",
+      "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
+      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "error": {
+        "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
+        "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
+        "rate-limited": "Bailian begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy konnte den Bailian-Kontingentdienst nicht erreichen. Prüfe deine Netzwerkverbindung.",
+        "server": "Bailian kann das Kontingent momentan nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "Die Bailian-CLI hat Kontingentdaten zurückgegeben, die Cindy nicht lesen konnte.",
+        "throttled": "Das Kontingent wurde kürzlich aktualisiert. Versuche es später erneut.",
+        "unknown": "Cindy konnte das Bailian-Kontingent nicht laden. Versuche es erneut.",
+        "updating": "Die Bailian-Verbindung wurde geändert. Aktualisiere, um das Kontingent zu laden."
+      }
+    },
     "kimi": {
       "refresh": "Kontingent aktualisieren",
       "usage": "Kimi Code-Nutzung anzeigen",
@@ -973,6 +997,11 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -1143,6 +1172,19 @@
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
@@ -1745,7 +1787,19 @@
       "deviceSub": "Einer deiner anderen Computer",
       "full": "Voll",
       "notStarted": "Startet bei Nutzung",
-      "fromDevice": "Von {{name}}"
+      "fromDevice": "Von {{name}}",
+      "weeklyCapacity": "Gesch. Wochenumfang",
+      "monthlyCapacity": "Gesch. Monatsumfang",
+      "windowCapacity": "Gesch. Fensterumfang",
+      "capacitySub": "{{remaining}} übrig · ~{{tokens}} Token",
+      "capacityTokensOnly": "~{{tokens}} Token",
+      "capacityLeftOnly": "{{remaining}} übrig",
+      "capacityLocalOnly": "Lokale Schätzung",
+      "capacityDetail": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
+      "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -1765,18 +1819,16 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin-Engine"
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
-      "subscriptionEstimate": "Geschätzter Abo-Wert {{amount}}",
-      "estimateNote": "Abonnementwert = was die Nutzung zu API-Referenzpreisen kosten würde. Das ist keine Rechnung.",
       "deviceSelf": "dieses Gerät ({{name}}, live)",
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}.",
-      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
+      "allDevices": "Alle Geräte = {{list}}."
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1836,13 +1888,16 @@
       "usageTitle": "Nutzung",
       "wideCaptionMoney_one": "Letzter {{n}} Tag · Abonnementwert",
       "wideCaptionMoney_other": "Letzte {{n}} Tage · Abonnementwert",
+      "wideCaptionTokens_one": "Letzter {{n}} Tag · Token-Nutzung",
+      "wideCaptionTokens_other": "Letzte {{n}} Tage · Token-Nutzung",
       "scopeLocal": "Dieser Computer",
       "scopeAll": "Alle Geräte",
       "noUsage": "Keine Nutzung",
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
@@ -1881,7 +1936,13 @@
       "unreadCount_other": "{{n}} ungelesen",
       "moreRunning": "+{{n}} laufen",
       "runningCount_one": "{{n}} läuft",
-      "runningCount_other": "{{n}} laufen"
+      "runningCount_other": "{{n}} laufen",
+      "listPlans": "Tarife",
+      "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer."
+    },
+    "plans": {
+      "meta": "{{remaining}} übrig · ~{{tokens}} Token · {{percent}}%",
+      "metaNoTokens": "{{remaining}} übrig · {{percent}}%"
     }
   },
   "settings": {
@@ -2436,6 +2497,7 @@
         "visibilityHint": "0 % blendet das Hintergrundbild aus; 100 % zeigt es ohne Überlagerung.",
         "desktopVisibilityLabel": "Desktop-Transparenz",
         "desktopVisibilityHint": "Zeigt den Desktop und Fenster hinter Cindy. Text und Bedienelemente bleiben klar.",
+        "desktopVisibilityHintWindows": "Zeigt den Desktop und Fenster hinter Cindy. Text und Bedienelemente bleiben klar. Ist der Desktop nach dem Einschalten nicht zu sehen, die App neu starten, damit die Änderung wirksam wird.",
         "desktopBlurLabel": "Desktop-Unschärfe",
         "desktopBlurHint": "Verwischt den Desktop hinter dem Fenster. 0 schaltet den Effekt aus, höhere Werte verstärken ihn. Systeme ohne einstellbare Stärke verwenden ihren Standardeffekt.",
         "desktopBlurSwitchHint": "Verwischt den Desktop hinter dem Fenster mit dem Windows-Systemeffekt. Erfordert Windows 11 Version 22H2 oder neuer. Nach dem Ausschalten die App neu starten, damit die Änderung wirksam wird.",
@@ -5938,10 +6000,16 @@
     "composer": {
       "title": "Nachrichteneingabe",
       "sendShortcut": {
-        "label": "Mit {{shortcut}} senden",
+        "label": "Senden-Kurzbefehl",
         "hint": "Enter sendet. Shift+Enter fügt einen Zeilenumbruch ein.",
-        "ariaLabel": "Mit {{shortcut}} Nachrichten senden",
-        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein."
+        "hintSmart": "Einzelne Zeilen werden mit Enter gesendet. Mehrzeilige Nachrichten mit {{shortcut}}; Enter fügt einen Zeilenumbruch ein.",
+        "ariaLabel": "Kurzbefehl zum Senden von Nachrichten",
+        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Senden während der Ausführung",
@@ -7843,7 +7911,8 @@
         "deleteFailed": "Löschen fehlgeschlagen",
         "disconnected": "Alle Remote-Verbindungen getrennt",
         "disconnectFailed": "Remote-Verbindung konnte nicht getrennt werden",
-        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet"
+        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet",
+        "remotePowerControlToggleFailed": "Einstellung für Ruhezustand und Neustart aus der Ferne konnte nicht aktualisiert werden"
       },
       "control": "Steuern",
       "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
@@ -7881,7 +7950,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -7920,6 +7991,31 @@
         "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
         "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
         "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet."
+      },
+      "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
+      "remotePowerControlHint": "Standardmäßig deaktiviert, um versehentliche Unterbrechungen zu vermeiden. Wenn aktiviert, können andere Geräte deines Kontos nach Bestätigung den Ruhezustand oder Neustart dieses Computers anfordern. Wake-on-LAN funktioniert ohne diese Option.",
+      "wol": {
+        "wakeButton": "Aufwecken",
+        "wakeAria": "{{name}} über LAN aufwecken",
+        "waking": "Wecke auf…",
+        "waitingOnline": "Warte…",
+        "sent": "Wake-on-LAN-Paket an „{{name}}“ gesendet. Warte auf Verbindung…",
+        "alreadyOnline": "„{{name}}“ ist bereits online.",
+        "proxyUpdateRequired": "Aktualisiere Cindy auf einem Online-Computer im selben LAN, um Wake-on-LAN zu nutzen.",
+        "rateLimited": "Zu viele Aufweck-Anfragen. Bitte kurz warten und erneut versuchen.",
+        "noLanProxy": "Kein Online-Computer mit Cindy im selben LAN kann dieses Gerät derzeit aufwecken.",
+        "failed": "„{{name}}“ konnte nicht aufgeweckt werden.",
+        "sleepButton": "Ruhezustand",
+        "sleepAria": "{{name}} in den Ruhezustand versetzen",
+        "sleepConfirmTitle": "„{{name}}“ in den Ruhezustand versetzen?",
+        "sleepConfirmDescription": "„{{name}}“ wechselt in den Ruhezustand und pausiert aktive Fernverbindungen. Laufende Aufgaben können unterbrochen werden.",
+        "sleepConfirmAction": "In Ruhezustand",
+        "sleepSent": "Ruhezustand-Befehl an „{{name}}“ gesendet.",
+        "sleepDisabled": "Fern-Ruhezustand ist auf „{{name}}“ deaktiviert.",
+        "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden.",
+        "trustedProxy": "Weck-Proxy",
+        "trustedProxyAria": "{{name}} erlauben, das Wake-on-LAN-Netzwerkprofil dieses Computers zu speichern",
+        "trustedProxyFailed": "Autorisierung des Weck-Proxys konnte nicht aktualisiert werden."
       }
     },
     "imBot": {
@@ -10340,6 +10436,42 @@
         "projectLoading": "Projekteinstellungen werden gelesen…",
         "projectReadFailed": "Projekteinstellungen konnten nicht gelesen werden. Versuche es erneut."
       },
+      "reviews": {
+        "tab": "Bewertungen",
+        "edit": "Bewertung bearbeiten",
+        "noText": "Noch keine Textbewertungen",
+        "moderationPending": "In Prüfung · Nur für dich sichtbar",
+        "moderationRejected": "Nicht freigegeben · Nur für dich sichtbar",
+        "noPublicReviews": "Noch keine öffentlichen Bewertungen",
+        "title": "Bewertungen und Rezensionen",
+        "view": "Rezensionen ansehen",
+        "mine": "Meine Rezension",
+        "all": "Alle Rezensionen",
+        "reviewPlugin": "{{name}} bewerten",
+        "rating": "Bewertung",
+        "stars_one": "{{count}} Stern",
+        "stars_other": "{{count}} Sterne",
+        "textOptional": "Rezensionstext (optional)",
+        "submit": "Rezension senden",
+        "update": "Rezension aktualisieren",
+        "cancel": "Abbrechen",
+        "action": "Bewerten",
+        "distribution": "Bewertungsverteilung",
+        "open": "Plugin bewerten",
+        "collapse": "Rezension schließen",
+        "choosePlugin": "Plugin auswählen",
+        "loading": "Rezension wird geladen…",
+        "loadFailed": "Die Rezension konnte nicht geladen oder gespeichert werden.",
+        "notInstalled": "Installiere dieses Plugin, um es zu bewerten.",
+        "more": "Mehr laden",
+        "count": "Bewertungen: {{count}}",
+        "score": "{{value}} · Bewertungen: {{count}}",
+        "anonymousToggle": "Anonym",
+        "anonymousAuthor": "Anonymer Nutzer",
+        "noReviews": "Noch keine Bewertungen",
+        "publicName": "Wird als {{name}} veröffentlicht",
+        "signIn": "Melde dich an, um dieses Plugin zu bewerten."
+      },
       "usage": {
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
@@ -11544,6 +11676,7 @@
     "modelWeeklyLabel": "{{model}} wöchentlich",
     "usedPercent": "{{percent}} % genutzt",
     "remainingPercent": "{{percent}} % verbleibend",
+    "exhausted": "Aufgebraucht",
     "resetIn": "Zurücksetzung in {{duration}}",
     "resetPending": "Warten auf Aktualisierung der Zurücksetzung",
     "resetAt": "Zurücksetzung {{at}}",
@@ -11566,7 +11699,9 @@
     "paceTrendFast": "Schneller Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendNormal": "Normaler Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendSlow": "Langsamer Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
-    "includedLabel": "Einschließlich {{name}}"
+    "includedLabel": "Einschließlich {{name}}",
+    "capacityLine": "{{remaining}} übrig / {{full}} gesamt (~{{tokens}} Token)",
+    "capacityLineNoTokens": "{{remaining}} übrig / {{full}} gesamt"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -14017,6 +14152,8 @@
       "title": "Freund erstellen",
       "generate": "Freund erstellen",
       "modelRequired": "Wähle oben ein verfügbares Modell, um fortzufahren.",
+      "remoteDefaultModelRequired": "Lege auf {{device}} ein verfügbares Standardmodell für Freunde fest und versuche es erneut.",
+      "remoteCreateUnconfirmed": "Die Erstellung auf {{device}} ist unbestätigt. Versuche es erneut, um denselben Freund zu öffnen.",
       "modelFollowsDefault": "Verwendet das Standardmodell für Freunde.",
       "modelForThisBot": "Diese Auswahl gilt nur für diesen Freund.",
       "duplicateName": "Dieser Name ist vergeben. Wähle einen Namen, den du leicht unterscheiden kannst.",
@@ -16007,6 +16144,7 @@
       "addRemoteProject": "Remote-Projekt hinzufügen"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias des Kontopools",
       "displayPricing": {
         "components": {
           "text": "Text",
@@ -17286,11 +17424,15 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "onlyMine": "Nur meine Fragen anzeigen",
+      "showAll": "Alle Fragen anzeigen",
       "you": "Du",
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
       "attachmentOnly_other": "{{count}} Anhänge",
+      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
+      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
       "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
       "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
     },
@@ -17381,6 +17523,9 @@
       "usageLimitAutoContinueTitle": "Wenn du bis zum Zurücksetzen des Nutzungslimits nichts unternommen hast, wird diese Aufgabe automatisch fortgesetzt",
       "usageLimitAutoContinueCancel": "Abbrechen",
       "usageLimitAutoContinueCancelTitle": "Automatische Fortsetzung abbrechen. Der Fehler und „Erneut versuchen“ bleiben verfügbar.",
+      "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+      "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
+      "networkRecoveryAutoContinueTitle": "Diese Aufgabe wird automatisch fortgesetzt, sobald die Verbindung wiederhergestellt ist, sofern du nicht vorher eingreifst",
       "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
       "usageLimitReachedWithReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Die Nutzung wird voraussichtlich um {{resetAt}} zurückgesetzt.",
       "usageLimitReachedNoReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Warte, bis das Limit zurückgesetzt wird, oder wechsle vor dem erneuten Versuch zu einem anderen Modell.",
@@ -17504,6 +17649,10 @@
       "later": "Nicht jetzt",
       "continueFailed_one": "{{count}} Sitzung konnte nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen.",
       "continueFailed_other": "{{count}} Sitzungen konnten nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} unterbrochene Aufgabe(n) automatisch fortgesetzt",
+      "waitingNetworkToast": "{{count}} unterbrochene Aufgabe(n) gefunden; wird automatisch fortgesetzt, sobald das Netzwerk zurück ist"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
@@ -17936,6 +18085,7 @@
         "labelFailed": "Erneute Verbindung fehlgeschlagen",
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+        "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",
@@ -18106,6 +18256,18 @@
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
       "orcaFromWorkerNamed": "Nachricht vom Worker „{{role}}“",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} Worker-Berichte",
+        "task": "Andere Aufgabe",
+        "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+        "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+        "openWorker": "Im Zusammenarbeitsbereich anzeigen",
+        "openTask": "Aufgabe öffnen",
+        "expand": "Ganze Nachricht anzeigen",
+        "collapse": "Einklappen"
+      },
       "hookChannelFrom": "Aus {{channel}}",
       "deviceSentMobileNamed": "Vom Smartphone „{{name}}“ gesendet",
       "deviceSentMobile": "Vom Smartphone gesendet",
@@ -18135,6 +18297,7 @@
       "editStopTimeout": "Zeitüberschreitung beim Warten auf das Beenden der Aufgabe – versuch es erneut",
       "editQueueNotEmpty": "Diese Sitzung hat Nachrichten in der Warteschlange – sende oder entferne sie vor dem Bearbeiten",
       "editNotLast": "In dieser Sitzung gibt es eine neuere Nachricht – diese ist nicht mehr die neueste und kann nicht bearbeitet werden",
+      "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
       "editPendingPersist": "Diese Nachricht wurde noch nicht gesendet und kann noch nicht bearbeitet werden",
       "editFailed": "Bearbeiten und erneutes Senden fehlgeschlagen. Versuch es erneut",
       "editCancel": "Abbrechen",
@@ -18190,9 +18353,11 @@
         "summaryEmpty": "Nach dieser Nachricht wurden keine Änderungen an Projektdateien erkannt. Wenn du fortfährst, wird der spätere Chat entfernt.",
         "summaryEmptyWithNote": "Nachfolgende Nachrichten werden verworfen.",
         "runningNotice": "Die Aufgabe läuft noch. Bei Bestätigung wird sie beendet, bevor das Zurücksetzen neu berechnet und ausgeführt wird.",
+        "batchRunningNotice": "Die Aufgabe läuft noch. Beende sie, bevor du diese Nachrichtengruppe zurücksetzt.",
         "runningQueueNotice": "Nachrichten in der Warteschlange bleiben pausiert und werden nicht automatisch gesendet.",
         "summaryPrefix": "{{count}} Dateien, ",
         "linesSuffix": "Zeilen",
+        "queuedBatchMessages": "Diese Nachrichten aus demselben Durchlauf werden gemeinsam zurückgenommen:",
         "errorHint": "Tipp: Du kannst eine neue Sitzung abzweigen und dort weiterarbeiten.",
         "cancel": "Abbrechen",
         "confirm": "Zurücksetzen bestätigen",
@@ -19009,12 +19174,14 @@
         "flat": "Flache Liste",
         "device": "Gerät",
         "dialogue": "Chat",
-        "automation": "Automatisierung"
+        "automation": "Automatisierung",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "filterGroupByDeviceManualTip": "Bei manueller Sortierung ist die Gruppierung nach Gerät nicht verfügbar",
       "deviceGroup": {
@@ -19074,7 +19241,8 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -19394,6 +19562,10 @@
         "rename": "Projekt umbenennen",
         "pin": "Projekt anheften",
         "unpin": "Projekt lösen",
+        "hideProject": "Projekt ausblenden",
+        "hideProjectTitle": "{{name}} in der Projektliste ausblenden?",
+        "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte.",
+        "hideProjectFailed": "Das Projekt konnte nicht ausgeblendet werden.",
         "removeFromSidebar": "Projekt aus Cindy entfernen…",
         "removeFromSidebarConfirmTitle": "{{name}} aus Cindy entfernen?",
         "removeFromSidebarConfirmDescription": "Aktive Aufgaben: {{count}}. Sie bleiben unter Unterhaltungen verfügbar.",
@@ -19430,7 +19602,8 @@
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
-        "device": "Gerät"
+        "device": "Gerät",
+        "im": "IM"
       },
       "taskStatusHeading": "Sitzungsstatus",
       "taskStatus": {
@@ -19471,7 +19644,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {
@@ -22561,7 +22734,8 @@
       "complete": "Abgeschlossen",
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
-      "capacityLimited": "Modelldienst ausgelastet"
+      "capacityLimited": "Modelldienst ausgelastet",
+      "networkWaiting": "Warte auf Netzwerk"
     },
     "turns": "{{used}} Runden",
     "turnsWithMax": "{{used}} / {{max}} Runden",
@@ -22588,6 +22762,7 @@
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
     "usageResumeNotice": "Nutzungslimit zurückgesetzt — Ziel wird weiterverfolgt",
     "capacityRetryNotice": "Modelldienst war ausgelastet — Ziel wird erneut versucht",
+    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
     "complete": {
       "record": "Ziel erreicht · {{turns}} Runden · {{duration}}"
     },
@@ -22972,6 +23147,64 @@
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
           "email": "E-Mail"
+        },
+        "selfService": {
+          "subtitle": "Geben Sie Ihre Rechnungsdaten ein, um die Anfrage automatisch einzureichen.",
+          "orderSummaryLabel": "Bestellübersicht",
+          "titleTypeLabel": "Rechnungsempfänger",
+          "personalTab": "Privatperson",
+          "companyTab": "Unternehmen",
+          "titlePlaceholder": "Ihr Name oder „Privat“",
+          "deliveryEmail": "E-Mail für Zustellung",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Kontakt (optional)",
+          "contactPlaceholder": "Kontaktname",
+          "phoneOptional": "Telefon (optional)",
+          "phonePlaceholder": "Telefonnummer",
+          "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
+          "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
+          "submitAction": "Anfrage senden",
+          "submitting": "Wird gesendet…",
+          "detailTitle": "Rechnungsstatus",
+          "statusLabel": "Status",
+          "invoiceNumber": "Rechnungsnummer",
+          "copyNumber": "Rechnungsnummer kopieren",
+          "issuedAt": "Ausstellungsdatum",
+          "cancelAction": "Anfrage zurückziehen",
+          "canceling": "Wird zurückgezogen…",
+          "statuses": {
+            "REQUESTED": "Ausstehend",
+            "SENT": "In Bearbeitung",
+            "ISSUED": "Ausgestellt",
+            "VOID_REQUESTED": "Stornierung läuft",
+            "VOIDED": "Storniert",
+            "REJECTED": "Abgelehnt",
+            "CANCELED": "Zurückgezogen"
+          },
+          "statusHints": {
+            "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
+            "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
+            "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
+            "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
+            "VOIDED": "Diese Rechnung wurde storniert.",
+            "REJECTED": "Diese Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",
+            "CANCELED": "Diese Anfrage wurde zurückgezogen. Sie können eine neue Anfrage stellen."
+          },
+          "toasts": {
+            "submitted": "Rechnungsanfrage gesendet",
+            "canceled": "Rechnungsanfrage zurückgezogen",
+            "numberCopied": "Rechnungsnummer kopiert",
+            "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
+          },
+          "errors": {
+            "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
+            "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
+            "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",
+            "notAvailable": "Für diese Bestellung kann derzeit keine Rechnung angefordert werden.",
+            "submitFailed": "Rechnungsanfrage fehlgeschlagen. Bitte versuchen Sie es später erneut.",
+            "cancelNotAllowed": "Diese Anfrage wird bereits bearbeitet und kann nicht mehr zurückgezogen werden.",
+            "cancelFailed": "Zurückziehen fehlgeschlagen. Bitte aktualisieren und erneut versuchen."
+          }
         }
       },
       "states": {
@@ -25250,7 +25483,19 @@
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden."
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "capacity": {
+      "weeklyLabel": "Gesch. Wochenumfang",
+      "monthlyLabel": "Gesch. Monatsumfang",
+      "readyFull": "{{full}} ({{remaining}} übrig · ~{{tokens}} Token)",
+      "readyTokens": "{{full}} (~{{tokens}} Token)",
+      "readyRemaining": "{{full}} ({{remaining}} übrig)",
+      "warmingProgress": "Kalibrierung ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "provenance": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "provenanceCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "warmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung auf diesem Computer."
+    }
   },
   "sessionNotify": {
     "finished": "Diese Aufgabe hat ihre Runde abgeschlossen. Ihre endgültige Antwort:",
@@ -25412,6 +25657,9 @@
       "back": "Zurück zum smarten Routing",
       "name": "Name",
       "nameHint": "Wird in der Modellauswahl angezeigt.",
+      "note": "Verwendungshinweis",
+      "noteHint": "Beschreibe, wofür sich diese Route eignet, damit die KI sie passend auswählen kann.",
+      "notePlaceholder": "z. B. komplexe Architektur, tiefes Debugging oder einfache Routineaufgaben",
       "routeType": "Routentyp",
       "routeTypeModel": "Eigene Route",
       "routeTypeProvider": "Zusammengefasster Anbieter",

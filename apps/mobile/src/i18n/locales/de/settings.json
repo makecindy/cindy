@@ -204,7 +204,10 @@
     "checkFailedDetail": "Update-Prüfung fehlgeschlagen: {{detail}}",
     "checkFailed": "Update-Prüfung fehlgeschlagen. Versuch es später erneut.",
     "currentLabel": "Aktuelle Version",
-    "pairedDesktopLabel": "Version des gekoppelten Computers"
+    "pairedDesktopLabel": "Version des gekoppelten Computers",
+    "tryBetaHint": "Vorabversionen testen? Auf unserer Website ansehen ›",
+    "tryBetaHintAccessibility": "Cindy-Downloadseite im Browser für Vorabversionen öffnen",
+    "releaseNotesAction": "Versionshinweise"
   },
   "betaChannel": {
     "title": "Beta-Kanal",

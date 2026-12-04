@@ -142,6 +142,11 @@ vi.mock('../../usageBroadcaster.js', () => ({
 vi.mock('../schedule.js', () => ({
   broadcastSchedulerChanged: effects.fn('broadcastSchedulerChanged'),
 }));
+vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
+  clearLocalCapacityTurnInFlight: effects.fn('clearLocalCapacityTurnInFlight'),
+}));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
   setSessionProvider: vi.fn(),
@@ -414,9 +419,9 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     lastReportedModelUsageBySession: new Map(),
     claudeOutputLagTimingGuard: new ClaudeOutputLagTimingGuard(),
     lastReportedCostUsdBySession: new Map<string, number>(),
-    unpricedSubscriptionValueMarker: () => ({
+    unpricedSubscriptionValueMarker: (currency: 'USD' | 'CNY' = 'USD') => ({
       amount: 0,
-      currency: 'USD',
+      currency,
       approximate: true,
       kind: 'value-estimate',
       estimateReasons: ['subscription-value'],
@@ -595,6 +600,16 @@ describe('production Session event pipeline', () => {
         sessionTurnGeneration: current.session.getTurnGeneration(),
       }));
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 45_000);
+    } finally { await current.dispose(); }
+  });
+
+  it('holds the capacity baseline while a foreground turn is in flight and releases it when the turn settles', async () => {
+    const current = harness();
+    try {
+      current.emit(event('status', { isRunning: true }));
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex');
+      current.emit(event('done'));
+      expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
     } finally { await current.dispose(); }
   });
 
@@ -2579,6 +2594,41 @@ describe('usage through the production event pipeline', () => {
   // #12433 (unit): ACP completes without a built-in engine source, but its
   // report must reach the model ledger once and refresh consumers after the write.
   // A device-hosted engine has no persisted Session on the execution device.
+  // Unit, enterprise capture: the actual ACP receipt enters the policy sink once
+  // and never on either remote path. Existing ACP tests only checked the personal ledger.
+  it.each(['local', 'device', 'ssh'])('reports a settled ACP turn to enterprise usage only locally (%s)', async location => {
+    const h = harness(undefined, 'acp');
+    if (location === 'device') Object.defineProperty(h.session, 'agentDeviceId', { value: 'device-2' });
+    if (location === 'ssh') Object.defineProperty(h.session, 'remoteHostId', { value: 'remote' });
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    const record = vi.fn();
+    installCompanyUsageCapture(() => record);
+    installExecutionReporting({
+      direct: (id, kind) => id === providerId && kind === 'acp',
+      available: () => true, challenge: () => null, issue: async () => null, redeem: async () => undefined,
+    });
+    try {
+      h.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 3 }));
+      const receipt = event('done', { type: 'acp/prompt_end', usageModel: 'gemini-4-neon-xhigh',
+        usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 3 });
+      h.emit(receipt);
+      h.emit(receipt);
+      await microtasks();
+      if (location === 'local') {
+        expect(record).toHaveBeenCalledExactlyOnceWith([{ model: 'gemini-4-neon-xhigh', input: 100, output: 20, cacheRead: 10, cacheWrite: 0 }]);
+        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({ providerId }));
+      } else {
+        expect(record).not.toHaveBeenCalled();
+      }
+    } finally {
+      installCompanyUsageCapture(() => undefined);
+      installExecutionReporting(undefined);
+      await h.dispose();
+    }
+  });
+
   it.each([null, 'device-2'])('settles reported ACP tokens and distinguishes zero from missing usage (device: %s)', async (agentDeviceId) => {
     const h = harness(undefined, 'acp');
     Object.defineProperty(h.session, 'agentDeviceId', { value: agentDeviceId });
@@ -2594,6 +2644,9 @@ describe('usage through the production event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         agentKind: 'acp', model: 'original-model', sessionId: 'task',
+        attribution: agentDeviceId ? undefined : expect.objectContaining({
+          provider: 'plugin:other', harness: 'plugin:other', billingSource: 'unknown',
+        }),
         money: expect.objectContaining({ kind: 'value-estimate', currency: 'USD', amount: expect.closeTo(0.013841, 10) }),
         inputTokensDelta: 2161, outputTokensDelta: 15, cacheReadTokensDelta: 9459, cacheCreateTokensDelta: 0,
       }));
@@ -2933,6 +2986,52 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([
+    ['remoteHostId', undefined],
+    ['remoteHostId', false],
+    ['agentDeviceId', undefined],
+  ] as const)('attributes Pi request receipts only with model evidence on the reporting device (%s, %s)', async (location, modelConfirmed) => {
+    const h = harness();
+    pricing(false);
+    Object.defineProperty(h.session, location, { value: 'remote-computer' });
+    const write = vi.fn(async () => ({ changed: false }));
+    effects.fn('getDbClient').mockReturnValue({ tx: write });
+    h.emit(event('account_usage', { type: 'pi/request_usage', usage: {
+      settlementId: 'remote-settlement',
+      receipts: [{ ...segment, modelConfirmed, id: 'pi:remote', recordedAt: Date.now(), unpriced: true }],
+    } }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(write).toHaveBeenCalledWith('usage.recordPiUsage', [expect.objectContaining({
+      model: 'test-model', inputTokens: 100,
+      attribution: location === 'remoteHostId'
+        ? { provider: 'unknown', billingSource: 'unknown', ...(modelConfirmed === false ? { modelUnconfirmed: true } : {}) }
+        : undefined,
+    })]);
+    await h.dispose();
+  });
+
+  // Unit, #14779: the done entry must keep a legacy Pi total without assigning it
+  // to the selected model. The SSH request-receipt test has a model on every receipt.
+  it.each(['missing segments', 'unconfirmed segment'] as const)('marks SSH Pi aggregate usage with %s as unconfirmed', async evidence => {
+    const h = harness();
+    try {
+      pricing(false);
+      Object.defineProperty(h.session, 'remoteHostId', { value: 'ssh-host' });
+      h.deps.readSessionModelForUsage.mockResolvedValue('selected-model');
+      const turnUsage = evidence === 'missing segments' ? tokens : {
+        ...tokens, segmentsComplete: true, segments: [{ ...segment, model: 'selected-model', modelConfirmed: false }],
+      };
+      h.emit(event('done', { usage: turnUsage }, { source: 'pi' }));
+      await flushSessionPiTurnUsage();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'pi', model: 'selected-model', inputTokensDelta: 100,
+        attribution: { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true },
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('leaves unavailable Pi pricing pending so terminal replay can finish it', async () => {
     const h = harness();
     pricing(false);
@@ -3159,11 +3258,14 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordTurnSpend')).toHaveBeenCalledTimes(subscription ? 0 : 1);
       expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledTimes(subscription ? 0 : 1);
       if (source === 'codex') {
-        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
+        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(subscription ? 1 : 2);
         expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
           model: `test-model#billing=${subscription ? 'subscription' : 'api'}`,
           money: expect.objectContaining({ kind: subscription ? 'value-estimate' : 'actual-cost' }),
-          inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0,
+          inputTokensDelta: subscription ? 100 : 0,
+          outputTokensDelta: subscription ? 20 : 0,
+          cacheReadTokensDelta: subscription ? 10 : 0,
+          cacheCreateTokensDelta: 0,
         }));
         expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
           turnUsageDetails: expect.objectContaining({
@@ -3177,6 +3279,43 @@ describe('usage through the production event pipeline', () => {
       await h.dispose();
     },
   );
+
+  // 单测：CNY 账本下跑 USD 订阅参考价时，Codex 与 Pi 的 token 行和估值行必须落在同一 USD 币种下，
+  // 不能再出现 Phase 1 落 CNY token=N/金额=0、Phase 2 落 USD token=0/金额=$X 的拆分双行。
+  it('writes Codex and Pi subscription tokens and estimates in quote currency on a CNY ledger', async () => {
+    const h = harness();
+    pricing(true);
+    effects.fn('currentLedgerCurrency').mockReturnValue('CNY');
+    const piWrites = vi.fn(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: piWrites, queryOne: async () => null });
+
+    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }, { source: 'codex' }));
+    await microtasks();
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(1);
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex',
+      model: 'test-model#billing=subscription',
+      money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate' }),
+      inputTokensDelta: 100,
+      outputTokensDelta: 20,
+      cacheReadTokensDelta: 10,
+    }));
+
+    h.emit(event('account_usage', {
+      type: 'pi/request_usage',
+      usage: {
+        ...usage('pi'),
+        settlementId: 'cny-ledger-pi-sub',
+        receipts: [{ ...segment, recordedAt: Date.now(), id: 'pi:cny-sub-1' }],
+      },
+    }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(piWrites).toHaveBeenCalledTimes(2);
+    for (const [, rows] of piWrites.mock.calls as unknown as Array<[string, Array<{ currency: string; model: string }>]>) {
+      expect(rows[0]).toMatchObject({ currency: 'USD', model: 'test-model#billing=subscription' });
+    }
+    await h.dispose();
+  });
 
   // Unit regression: local billing may recognize a saved custom provider even
   // when this Codex run explicitly used a gateway key. Only the direct run
@@ -3357,6 +3496,22 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
+  it.each(['remoteHostId', 'agentDeviceId'] as const)('counts only SSH Claude per-model deltas in product usage (%s)', async location => {
+    const h = harness();
+    pricing(false);
+    Object.defineProperty(h.session, location, { value: 'remote-computer' });
+    h.emit(event('done', {
+      total_cost_usd: 0, modelUsageCumulativeStartsAtZero: true,
+      modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 20, costUSD: 0 } },
+    }, { source: 'claude-code' }));
+    await microtasks();
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'claude-opus-5-5', inputTokensDelta: 100, outputTokensDelta: 20,
+      attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
+    }));
+    await h.dispose();
+  });
+
   // #6777, unit: the previous remote cases only exercised token fallback. A shared Codex
   // done needs one executor-priced estimate on the assistant, even with both kinds of cache.
   it.each(['authorized', 'legacy', 'unbound', 'different task', 'different source', 'missing price', 'gateway mode', 'API pool member', 'invalid currency'] as const)(
@@ -3469,6 +3624,9 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledWith('task', 130);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model, money: undefined, inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10,
+        attribution: location === 'remoteHostId'
+          ? { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true }
+          : undefined,
       }));
       expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
         clientId: 'assistant-row',
@@ -3491,7 +3649,7 @@ describe('usage through the production event pipeline', () => {
       Object.defineProperty(h.session, location, { value: 'remote-computer' });
       effects.fn('readClaudeApiKey').mockReturnValue('test-key');
       h.deps.readSessionModelForUsage.mockRejectedValue(new Error('model unavailable'));
-      h.emit(event('done', { usage: usage('codex') }));
+      h.emit(event('done', { usage: { promptTokens: 100, completionTokens: 20, cachedTokens: 10 } }));
       await microtasks();
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model: 'unknown', money: undefined, inputTokensDelta: 100, outputTokensDelta: 20,
@@ -3613,6 +3771,38 @@ describe('usage through the production event pipeline', () => {
     expect(tokenWrite.inputTokensDelta).toBe(reliable ? 100 : 101);
     expect(tokenWrite.attribution.modelUnconfirmed).toBe(confirmed && reliable ? undefined : true);
     await h.dispose();
+  });
+
+  // Unit, #14779: the SSH done and request entries must preserve each token row's
+  // confirmation. Local tests cover this predicate only with known billing routes.
+  it.each(['done', 'account_usage'] as const)('preserves per-model confirmation for SSH Codex %s', async type => {
+    const h = harness(undefined, 'codex');
+    try {
+      pricing(false);
+      Object.defineProperty(h.session, 'remoteHostId', { value: 'ssh-host' });
+      h.emit(event(type, {
+        type: type === 'account_usage' ? 'codex/usage_receipt' : 'codex/event/task_complete',
+        usage: {
+          promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+          execution: { model: 'selected-model', providerId: 'xd', credentialMode: 'gateway-key' },
+          segments: [
+            { ...segment, id: 'codex:1:1', model: 'served-model', modelConfirmed: true },
+            { ...segment, id: 'codex:1:2', model: 'selected-model', modelConfirmed: false },
+          ],
+        },
+      }, { source: 'codex' }));
+      await microtasks();
+      const tokenWrites = effects.fn('recordModelTurnUsage').mock.calls
+        .map(([row]) => row).filter(row => row.inputTokensDelta > 0);
+      expect(tokenWrites).toEqual([
+        expect.objectContaining({ model: 'served-model', inputTokensDelta: 100,
+          attribution: { provider: 'unknown', billingSource: 'unknown' } }),
+        expect.objectContaining({ model: 'selected-model', inputTokensDelta: 100,
+          attribution: { provider: 'unknown', billingSource: 'unknown', modelUnconfirmed: true } }),
+      ]);
+    } finally {
+      await h.dispose();
+    }
   });
 
   it('keeps confirmation with each Codex model in a mixed turn', async () => {

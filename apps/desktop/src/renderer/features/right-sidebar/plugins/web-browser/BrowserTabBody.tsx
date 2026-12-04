@@ -35,6 +35,7 @@ import { Gauge, RotateCw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
+import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationIndicator';
 
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -50,6 +51,7 @@ import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrows
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
 import { closeTab } from '../../store';
 import { useBrowserWebview, type UseBrowserWebviewResult } from '../../hooks/useBrowserWebview';
+import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
@@ -409,6 +411,14 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
   const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
+  const swipeIndicator = useBrowserWebviewSwipe({
+    webview: browser.webview,
+    enabled: tabVisible && comment.mode === 'off',
+    canGoBack: browser.canGoBack,
+    canGoForward: browser.canGoForward,
+    goBack: browser.goBack,
+    goForward: browser.goForward,
+  });
   // 页面评论的落点是主窗 composer 的「N 条注释」胶囊。detached 独立子窗口
   // (SidebarWindowLayout)只挂 RightSidebarShell、不挂 ChatInput,评论写进
   // 子窗口自己的 composerDraftStore 无处可发(还会误报成功 toast),故子窗口里
@@ -519,6 +529,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       >
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
+        <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
         {/* 评论模式提示条:点选中显示操作说明,固定在 slot 顶部居中,不挡 chrome。 */}
         {comment.mode === 'selecting' && (
           <div
