@@ -11,6 +11,7 @@ import {
   effectivePluginWindowMinutes,
   parsePluginQuotaWindowLabel,
   pluginQuotaWindowKind,
+  selectPluginWindowsForModel,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import {
@@ -35,6 +36,7 @@ import type { OpenCodeGoUsageSnapshot } from '../../shared/opencodeGoUsage.js';
 import type { ZhipuCodingPlanQuotaSnapshot } from '../../shared/providerAccountUsage.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
+import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
 import { readPluginEngineBinding, readPluginEnginePool } from '../plugin-engine-accounts/store.js';
 import { resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
@@ -43,6 +45,12 @@ import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
 const WEEK_MINUTES = 10_080;
 const MONTH_MINUTES = 43_200;
+
+function capacityPoolKeyForWindow(minutes: number): string {
+  if (minutes > 0 && minutes <= 6 * 60) return CAPACITY_FIVE_HOUR_POOL_KEY;
+  if (minutes >= 28 * 1440) return CAPACITY_MONTHLY_POOL_KEY;
+  return CAPACITY_WEEKLY_POOL_KEY;
+}
 
 export interface LiveCapacityWindow {
   poolKey: string;
@@ -94,9 +102,21 @@ export function getSubscriptionCapacityStore(): SubscriptionCapacityStore {
   return defaultStore;
 }
 
-export function readCachedPluginCapacityWindows(scopeKey: string): readonly PluginQuotaWindow[] | undefined {
+export function resolveObservedPluginCapacityPool(
+  scopeKey: string,
+  model: string,
+  nowMs: number,
+): Pick<LiveCapacityWindow, 'poolKey' | 'poolLabel'> | null | undefined {
   ensurePluginWindowsOwner();
-  return latestPluginWindowsByAccount.get(scopeKey);
+  const cached = latestPluginWindowsByAccount.get(scopeKey);
+  if (!cached) return undefined;
+  const live = livePluginCapacityWindows(cached, nowMs);
+  const pools = pluginCapacityWindows(live);
+  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, { strictModelMatch: true });
+  if (selected.windows.length === 0) return null;
+  const groupKey = selected.groupName ? capacityGroupPoolKey(selected.groupName) : null;
+  const pool = pools.length === 1 ? pools[0] : pools.find((entry) => entry.poolKey === groupKey);
+  return pool ? { poolKey: pool.poolKey, poolLabel: pool.poolLabel } : null;
 }
 
 export function onSubscriptionCapacityChanged(listener: () => void): () => void {
@@ -183,6 +203,14 @@ export function clearProviderAccountCapacity(
   store.clearAccount(providerCapacityAccountKey(providerId));
 }
 
+export function clearRotatedProviderCapacity(
+  providerId: string,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  if (isAppSessionBoundaryPending()) return;
+  if (store.clearAccount(providerCapacityAccountKey(providerId))) store.flush();
+}
+
 function epochSecondsToMs(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value * 1000 : null;
 }
@@ -247,7 +275,7 @@ export function extractCodexCapacityWindows(
     if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
     const windowMinutes =
       chosen.windowMinutes && chosen.windowMinutes > 0 ? chosen.windowMinutes : WEEK_MINUTES;
-    const poolKey = windowMinutes <= 6 * 60 ? CAPACITY_FIVE_HOUR_POOL_KEY : CAPACITY_WEEKLY_POOL_KEY;
+    const poolKey = capacityPoolKeyForWindow(windowMinutes);
     return [
       {
         poolKey,
@@ -268,12 +296,22 @@ export function extractPluginCapacityWindows(
   usage: GhostHarnessUsage | null | undefined,
   nowMs: number,
 ): LiveCapacityWindow[] {
-  const raw = (usage?.windows ?? []).filter(
+  return pluginCapacityWindows(livePluginCapacityWindows(usage?.windows, nowMs));
+}
+
+function livePluginCapacityWindows(
+  windows: readonly PluginQuotaWindow[] | undefined,
+  nowMs: number,
+): PluginQuotaWindow[] {
+  return (windows ?? []).filter(
     (row) =>
       typeof row.remainingPercent === 'number' &&
       Number.isFinite(row.remainingPercent) &&
       (row.resetsAt === undefined || row.resetsAt > nowMs),
   );
+}
+
+function pluginCapacityWindows(raw: readonly PluginQuotaWindow[]): LiveCapacityWindow[] {
   if (raw.length === 0) return [];
 
   const grouped = new Map<string, { label: string; rows: PluginQuotaWindow[] }>();
@@ -317,10 +355,11 @@ export function extractPluginCapacityWindows(
   }
 
   const main = pickMainWindow(raw);
+  const windowMinutes = effectivePluginWindowMinutes(main) ?? WEEK_MINUTES;
   return [
     {
-      poolKey: CAPACITY_WEEKLY_POOL_KEY,
-      windowMinutes: effectivePluginWindowMinutes(main) ?? WEEK_MINUTES,
+      poolKey: capacityPoolKeyForWindow(windowMinutes),
+      windowMinutes,
       usedPercent: Math.min(100, Math.max(0, 100 - main.remainingPercent)),
       resetsAtMs: epochMs(main.resetsAt),
     },
@@ -352,17 +391,20 @@ export function extractZhipuCapacityWindows(
   nowMs: number,
 ): LiveCapacityWindow[] {
   if (!snapshot || snapshot.noPlan) return [];
-  const chosen = snapshot.weekly ?? snapshot.fiveHour;
+  const weekly = snapshot.weekly && (snapshot.weekly.resetsAt === null || snapshot.weekly.resetsAt > nowMs)
+    ? snapshot.weekly
+    : null;
+  const chosen = weekly ?? snapshot.fiveHour;
   if (!chosen || typeof chosen.usedPercent !== 'number' || !Number.isFinite(chosen.usedPercent)) {
     return [];
   }
   const resetsAtMs = epochMs(chosen.resetsAt);
   if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
-  const isWeekly = Boolean(snapshot.weekly);
+  const windowMinutes = weekly ? WEEK_MINUTES : 300;
   return [
     {
-      poolKey: isWeekly ? CAPACITY_WEEKLY_POOL_KEY : CAPACITY_FIVE_HOUR_POOL_KEY,
-      windowMinutes: isWeekly ? WEEK_MINUTES : 300,
+      poolKey: capacityPoolKeyForWindow(windowMinutes),
+      windowMinutes,
       usedPercent: chosen.usedPercent,
       resetsAtMs,
     },
@@ -385,13 +427,7 @@ export function extractKimiCapacityWindows(
   const monthly = live.find((w) => w.id.includes('month'));
   const chosen = weekly ?? monthly ?? live[0]!;
   const minutes = kimiUsageWindowMinutes(chosen.id) ?? (monthly ? MONTH_MINUTES : WEEK_MINUTES);
-  const poolKey = weekly
-    ? CAPACITY_WEEKLY_POOL_KEY
-    : monthly
-      ? CAPACITY_MONTHLY_POOL_KEY
-      : minutes <= 6 * 60
-        ? CAPACITY_FIVE_HOUR_POOL_KEY
-        : CAPACITY_WEEKLY_POOL_KEY;
+  const poolKey = capacityPoolKeyForWindow(minutes);
   return [
     {
       poolKey,
@@ -418,11 +454,7 @@ export function extractOpenCodeGoCapacityWindows(
   const monthly = live.find((w) => w.id === 'monthly');
   const chosen = weekly ?? monthly ?? live[0]!;
   const minutes = chosen.id === 'weekly' ? WEEK_MINUTES : chosen.id === 'monthly' ? MONTH_MINUTES : 300;
-  const poolKey = weekly
-    ? CAPACITY_WEEKLY_POOL_KEY
-    : monthly
-      ? CAPACITY_MONTHLY_POOL_KEY
-      : CAPACITY_FIVE_HOUR_POOL_KEY;
+  const poolKey = capacityPoolKeyForWindow(minutes);
   return [
     {
       poolKey,
@@ -586,6 +618,42 @@ export function readCapacityEstimatesForWindows(
       updatedAtMs: nowMs,
     });
   });
+}
+
+export function readMenubarCapacityEstimates(
+  source: MenubarSubscriptionInput,
+  nowMs: number,
+  store: SubscriptionCapacityStore = defaultStore,
+): SubscriptionCapacityEstimate[] {
+  if (source.pooled || source.device || source.shared) return [];
+  const limits = source.windows.filter((window) => window.kind !== 'scoped' &&
+    (window.resetsAtMs === null || window.resetsAtMs > nowMs));
+  if (limits.length === 0) return [];
+  if (source.family === 'plugin') {
+    const ref = parsePluginEngineProviderId(source.providerId);
+    if (!ref) return [];
+    const windows = limits.map((window) => ({
+      label: window.displayLabel ?? window.label ?? '',
+      remainingPercent: 100 - window.usedPercent,
+      windowMinutes: window.windowMinutes,
+      ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+    }));
+    return readCapacityEstimatesForWindows(
+      pluginCapacityAccountKey(ref.engineKey), pluginCapacityWindows(windows), nowMs, store,
+    );
+  }
+  const scopeKey = source.family === 'claude' ? claudeCapacityAccountKey()
+    : source.family === 'codex' ? codexCapacityAccountKey()
+    : providerCapacityAccountKey(source.providerId);
+  const main = limits.find((window) => window.kind === 'week') ?? limits.reduce((longest, window) =>
+    window.windowMinutes > longest.windowMinutes ? window : longest);
+  const windowMinutes = main.windowMinutes || WEEK_MINUTES;
+  return readCapacityEstimatesForWindows(scopeKey, [{
+    poolKey: capacityPoolKeyForWindow(windowMinutes),
+    windowMinutes,
+    usedPercent: main.usedPercent,
+    resetsAtMs: main.resetsAtMs,
+  }], nowMs, store);
 }
 
 export function readClaudeCapacityEstimates(

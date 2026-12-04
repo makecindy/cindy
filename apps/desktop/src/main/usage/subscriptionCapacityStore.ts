@@ -105,7 +105,7 @@ export class SubscriptionCapacityStore {
   }
 
   /** Removes all stored records for an account (e.g. after explicit sign-out or account removal). */
-  clearAccount(accountScopeKey: string): void {
+  clearAccount(accountScopeKey: string): boolean {
     const target = this.filePath();
     const file = this.load(target);
     const prefix = `${accountScopeKey}|`;
@@ -120,6 +120,7 @@ export class SubscriptionCapacityStore {
       this.scheduleSave(target);
       this.notify();
     }
+    return removed;
   }
 
   /** Immediately flushes any pending write to disk. */

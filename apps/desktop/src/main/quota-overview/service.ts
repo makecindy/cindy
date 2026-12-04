@@ -70,23 +70,10 @@ import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import {
-  claudeCapacityAccountKey,
-  codexCapacityAccountKey,
   observePluginEngineCapacityQuota,
   onSubscriptionCapacityChanged,
-  pluginCapacityAccountKey,
-  providerCapacityAccountKey,
-  readCapacityEstimatesForWindows,
-  type LiveCapacityWindow,
+  readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
-import {
-  CAPACITY_MONTHLY_POOL_KEY,
-  CAPACITY_WEEKLY_POOL_KEY,
-  capacityGroupPoolKey,
-  compactCapacityPoolLabel,
-} from '@cindy/maker-shared/subscription-capacity';
-import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
@@ -647,7 +634,7 @@ export class QuotaOverviewService {
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
       readLocalPluginAccountQuotaModels,
-      readSubscriptionCapacity: (source, atMs) => readCapacityForMenubarSource(source, atMs),
+      readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
@@ -1115,67 +1102,4 @@ function shouldFallbackToLegacyBalance(error: unknown): boolean {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function readCapacityForMenubarSource(source: MenubarSubscriptionInput, nowMs: number) {
-  if (source.device || source.shared || source.windows.length === 0) return [];
-  const limits = source.windows.filter((w) => w.kind !== 'scoped');
-  if (limits.length === 0) return [];
-
-  let scopeKey: string;
-  if (source.family === 'claude') {
-    scopeKey = claudeCapacityAccountKey('default');
-  } else if (source.family === 'codex') {
-    scopeKey = codexCapacityAccountKey('default');
-  } else if (source.family === 'plugin') {
-    const ref = parsePluginEngineProviderId(source.providerId);
-    if (!ref) return [];
-    scopeKey = pluginCapacityAccountKey(ref.engineKey, 'default');
-  } else {
-    scopeKey = providerCapacityAccountKey(source.providerId);
-  }
-
-  const liveWindows: LiveCapacityWindow[] = [];
-  if (source.family === 'plugin') {
-    const grouped = new Map<string, { label: string; rows: typeof limits }>();
-    let allGrouped = true;
-    for (const row of limits) {
-      const parsed = parsePluginQuotaWindowLabel(row.displayLabel ?? row.label ?? '');
-      if (!parsed.groupName) {
-        allGrouped = false;
-        break;
-      }
-      const poolKey = capacityGroupPoolKey(parsed.groupName);
-      const label = compactCapacityPoolLabel(parsed.groupName);
-      const entry = grouped.get(poolKey);
-      if (entry) entry.rows.push(row);
-      else grouped.set(poolKey, { label, rows: [row] });
-    }
-    if (allGrouped && grouped.size >= 2) {
-      for (const [poolKey, { label, rows }] of grouped) {
-        const weekly = rows.find((r) => r.kind === 'week');
-        const main = weekly ?? rows.reduce((a, b) => (b.windowMinutes > a.windowMinutes ? b : a));
-        liveWindows.push({
-          poolKey,
-          poolLabel: label,
-          windowMinutes: main.windowMinutes || 10_080,
-          usedPercent: main.usedPercent,
-          resetsAtMs: main.resetsAtMs,
-        });
-      }
-    }
-  }
-  if (liveWindows.length === 0) {
-    const weekly = limits.find((w) => w.kind === 'week');
-    const main = weekly ?? limits.reduce((a, b) => (b.windowMinutes > a.windowMinutes ? b : a));
-    const poolKey =
-      !weekly && main.windowMinutes >= 28 * 1440 ? CAPACITY_MONTHLY_POOL_KEY : CAPACITY_WEEKLY_POOL_KEY;
-    liveWindows.push({
-      poolKey,
-      windowMinutes: main.windowMinutes || 10_080,
-      usedPercent: main.usedPercent,
-      resetsAtMs: main.resetsAtMs,
-    });
-  }
-  return readCapacityEstimatesForWindows(scopeKey, liveWindows, nowMs);
 }

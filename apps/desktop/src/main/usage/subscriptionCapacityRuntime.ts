@@ -6,11 +6,9 @@
  * models that do not report `usagePrice`).
  */
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { selectPluginWindowsForModel } from '@cindy/maker-shared/plugin-engine-quota';
 import {
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
-  compactCapacityPoolLabel,
 } from '@cindy/maker-shared/subscription-capacity';
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -28,7 +26,7 @@ import {
   getSubscriptionCapacityStore,
   pluginCapacityAccountKey,
   providerCapacityAccountKey,
-  readCachedPluginCapacityWindows,
+  resolveObservedPluginCapacityPool,
   resolveLocalPluginAccountId,
   resolveLocalSubscriptionAccountId,
 } from './subscriptionCapacityQuota.js';
@@ -145,20 +143,9 @@ function resolvePluginPoolKey(
   model: string,
   nowMs: number,
   store: SubscriptionCapacityStore,
-): { poolKey: string; poolLabel?: string } {
-  const cachedWindows = readCachedPluginCapacityWindows(scopeKey);
-  if (cachedWindows?.length) {
-    const selected = selectPluginWindowsForModel(cachedWindows, { id: model }, nowMs);
-    if (selected.groupName) {
-      return {
-        poolKey: capacityGroupPoolKey(selected.groupName),
-        poolLabel: compactCapacityPoolLabel(selected.groupName),
-      };
-    }
-    if (selected.singleGroup) {
-      return { poolKey: CAPACITY_WEEKLY_POOL_KEY };
-    }
-  }
+): { poolKey: string; poolLabel?: string } | null {
+  const observed = resolveObservedPluginCapacityPool(scopeKey, model, nowMs);
+  if (observed !== undefined) return observed;
   const existing = store.readPoolRecords(scopeKey);
   if (existing.length === 1) {
     return { poolKey: existing[0]!.poolKey, poolLabel: existing[0]!.poolLabel };
@@ -209,7 +196,7 @@ function resolveTurnTarget(
     if (!accountId) return null;
     const scopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
     const pool = resolvePluginPoolKey(scopeKey, pluginRef.providerId, model, nowMs, store);
-    return { accountScopeKey: scopeKey, poolKeys: [pool] };
+    return pool ? { accountScopeKey: scopeKey, poolKeys: [pool] } : null;
   }
 
   const poolRef = resolveSubscriptionPoolProvider(providerId);

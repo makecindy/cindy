@@ -11,8 +11,9 @@ import {
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
 } from '@cindy/maker-shared/subscription-capacity';
+import { pluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
 
-vi.mock('../appSessionState.js', () => ({
+vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (name: string) => path.join(os.tmpdir(), name),
@@ -20,11 +21,15 @@ vi.mock('../appSessionState.js', () => ({
 
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
 import {
+  clearRotatedProviderCapacity,
   extractCodexCapacityWindows,
   extractOpenCodeGoCapacityWindows,
   extractPluginCapacityWindows,
   extractZhipuCapacityWindows,
   observePluginEngineCapacityQuota,
+  observeZhipuCapacityQuota,
+  providerCapacityAccountKey,
+  readMenubarCapacityEstimates,
   readPluginEngineCapacityEstimates,
   recordSubscriptionCapacityTurn,
 } from '../subscriptionCapacityRuntime.js';
@@ -198,6 +203,53 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     store.flush();
     expect(fs.existsSync(path.resolve(relativeDir))).toBe(false);
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY)?.status).toBe('warming');
+  });
+
+  it.each([undefined, 'gemini-flash'])('calibrates a single named plugin pool with model scope %j', (modelScope) => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'single-plugin-pool.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12);
+    const window = { label: 'Gemini Models · Weekly', remainingPercent: 100, resetsAt: now + 7 * 86_400_000,
+      ...(modelScope ? { models: [modelScope] } : {}) };
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', { updatedAt: now, windows: [window] }, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-plugin-session', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'gemini-flash', billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    const next = { updatedAt: now + 2_000, windows: [{ ...window, remainingPercent: 80 }] };
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', next, now + 2_000, store);
+    expect(readPluginEngineCapacityEstimates('antigravity:agy', 'default', next, now + 2_000, store))
+      .toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
+  });
+
+  it('reads a ready five-hour menubar estimate and discards it durably on key rotation', () => {
+    const fileFor = () => path.join(tmpDir, 'provider-pools.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const providerId = 'zhipu-coding';
+    const now = Date.UTC(2026, 11, 2, 12);
+    const resetsAt = now + 5 * 3_600_000;
+    const snapshot = {
+      kind: 'zhipu-coding-plan-quota' as const, noPlan: false, level: 'pro' as const,
+      fiveHour: { usedPercent: 10, resetsAt }, weekly: { usedPercent: 80, resetsAt: now - 1 }, fetchedAt: now,
+    };
+    observeZhipuCapacityQuota(providerId, snapshot, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-zhipu-session', agentKind: 'claude-code', providerId,
+      model: 'glm', billingRoute: 'provider-api', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observeZhipuCapacityQuota(providerId, { ...snapshot, fiveHour: { usedPercent: 30, resetsAt } }, now + 2_000, store);
+    const restarted = new SubscriptionCapacityStore(fileFor);
+    expect(readMenubarCapacityEstimates({
+      kind: 'subscription', id: providerId, providerId, family: 'zhipu', logoSvg: '', brand: 'GLM',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now + 2_000,
+      windows: [{ kind: 'session', usedPercent: 30, resetsAtMs: resetsAt, windowMinutes: 300 }],
+    }, now + 2_000, restarted)).toMatchObject([{ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, status: 'ready', fullUsd: 75 }]);
+
+    clearRotatedProviderCapacity(providerId, restarted);
+    expect(new SubscriptionCapacityStore(fileFor).readPoolRecords(providerCapacityAccountKey(providerId))).toEqual([]);
   });
 
   it('extracts Codex webSnapshot, isolates 5h pools, and blocks BYOK provider-api turns from polluting subscription pools', () => {

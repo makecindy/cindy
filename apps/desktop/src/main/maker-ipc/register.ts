@@ -347,6 +347,7 @@ import {
   mergeDiscoveredRuntimeModels,
   findCatalogModel,
   remoteProviderDisableKey,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   isOrganizationManagedProvider,
   type ProviderView,
@@ -1531,6 +1532,7 @@ import { refreshAnthropicModelsFromProbe } from '../maker-host/model-discovery/a
 import { refreshOpenAiMediaModels } from '../maker-host/model-discovery/openai-media.js';
 import { refreshXaiMediaModels } from '../maker-host/model-discovery/xai-media.js';
 import { testProviderConnection } from '../maker-host/provider-diagnostics.js';
+import { clearRotatedProviderCapacity } from '../usage/subscriptionCapacityQuota.js';
 import {
   readProviderAccountUsage,
   setAccountUsageKeyReader,
@@ -8672,8 +8674,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(result.ok ? { afterCommit } : {}) };
     },
     readCustomProviderKeyForMutation,
-    storeCustomProviderKey,
-    removeCustomProviderKey,
+    storeCustomProviderKey: (providerId, agent, value) => {
+      const saved = storeCustomProviderKey(providerId, agent, value);
+      if (saved) clearRotatedProviderCapacity(runtimeCustomProviderId(providerId));
+      return saved;
+    },
+    removeCustomProviderKey: (providerId, agent) => {
+      const removed = removeCustomProviderKey(providerId, agent);
+      if (removed.success) clearRotatedProviderCapacity(runtimeCustomProviderId(providerId));
+      return removed;
+    },
     oauthLogout: async (providerId) => {
       if (subscriptionAccountKind(providerId)) { logoutSubscriptionAccount(providerId); await syncSubscriptionAccountUsage(providerId); return; }
       if (isCodexAccountProvider(providerId)) { await logoutCodexAccount(providerId); return; }
