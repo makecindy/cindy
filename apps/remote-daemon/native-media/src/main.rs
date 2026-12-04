@@ -118,11 +118,21 @@ async fn main() {
         ],
     });
 
-    let mut host = MediaHost::new(events_tx.clone());
+    let (failure_tx, mut failures) = mpsc::unbounded_channel();
+    let mut host = MediaHost::new(events_tx.clone(), failure_tx);
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
 
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            biased;
+            Some(failure) = failures.recv() => {
+                host.handle_failure(failure).await;
+                continue;
+            }
+            line = lines.next_line() => line,
+        };
+        let Ok(Some(line)) = line else { break };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -287,6 +297,7 @@ async fn main() {
     }
 
     host.stop(None, "stdin-eof").await;
+    drop(host);
     drop(events_tx);
     let _ = writer_task.await;
 }

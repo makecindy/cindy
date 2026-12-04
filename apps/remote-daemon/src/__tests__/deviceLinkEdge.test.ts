@@ -13,10 +13,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import {
   MACHINE_STATUS_CHANNEL,
+  DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
   type Envelope,
@@ -128,6 +129,56 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     relay = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
+
+  it.each(['LINK_NOT_OPEN', 'BACKPRESSURE'] as const)(
+    'contains %s while sending results and still serves the next controller', async (code) => {
+      const transport = await createLoopbackRelay();
+      relay = transport;
+      const rootDir = path.join(tmpRoot, 'reply-delivery');
+      const server = new RemoteDaemonServer({ rootDir, adapter: {
+        platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
+      }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+      daemon = server;
+      await server.start();
+      const onInvoke = vi.fn().mockResolvedValueOnce('completed').mockRejectedValueOnce(new Error('upstream failed'))
+        .mockResolvedValueOnce('next-result');
+      desktop = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke });
+      await desktop.connect();
+      const running = new DeviceLinkEdge({ daemon: server, getWsUrl: () => transport.url, getToken: async () => 'fixture' });
+      edge = running;
+      const send = running.client.sendInvokeResult.bind(running.client);
+      const attempted = vi.fn((peer: string, id: string, reply: Parameters<typeof send>[2]) => {
+        if (peer === 'first') throw new DeviceLinkError(code, 'delivery failed');
+        send(peer, id, reply);
+      });
+      running.client.sendInvokeResult = attempted;
+      running.start();
+      const open = async (peer: string) => {
+        const accepted = transport.nextFrame((env) => env.kind === 'link-accept' && env.dst === peer);
+        transport.sendToDaemon({ v: PROTOCOL_VERSION, kind: 'link-open', src: peer, dst: 'daemon-dev-1', id: 'open-' + peer,
+          payload: { controllerName: 'Fixture', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' } });
+        await accepted;
+      };
+      await transport.nextFrame((env) => env.kind === 'hello');
+      await open('first');
+      await open('second');
+      const invoke = (peer: string, id: string, channel: string = MACHINE_STATUS_CHANNEL) => transport.sendToDaemon({
+        v: PROTOCOL_VERSION, kind: 'invoke', src: peer, dst: 'daemon-dev-1', id, payload: { channel, args: [] },
+      });
+      invoke('first', 'completed');
+      await vi.waitFor(() => expect(attempted).toHaveBeenCalledWith('first', 'completed', { ok: true, result: 'completed' }));
+      invoke('first', 'failed');
+      await vi.waitFor(() => expect(attempted).toHaveBeenCalledWith('first', 'failed', {
+        ok: false, error: { code: 'IPC_ERROR', message: 'upstream failed' },
+      }));
+      invoke('first', 'blocked', 'fixture-disallowed');
+      const next = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'next');
+      invoke('second', 'next');
+      expect((await next).payload).toEqual({ ok: true, result: 'next-result' });
+      expect(attempted.mock.calls.map(([, id]) => id)).toEqual(['completed', 'failed', 'blocked', 'next']);
+      expect(onInvoke).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('enforces link-open/allowlist gates, routes remote desktop locally during Cindy upgrade, and survives transient relay loss', async () => {
     relay = await createLoopbackRelay();

@@ -8,11 +8,13 @@ import {
 import {
   computeAllowlistHash,
   DeviceLinkClient,
+  DeviceLinkError,
   REMOTE_INVOKE_ALLOWLIST,
   type DeviceLinkClientOptions,
   type DeviceLinkStatus,
   type Envelope,
   type InvokePayload,
+  type InvokeResultPayload,
   type LinkClosePayload,
   type LinkOpenPayload,
   type WsLike,
@@ -174,7 +176,9 @@ export class DeviceLinkEdge {
 
     this.unbind.push(
       this.client.onFrame((env: Envelope) => {
-        void this.handleFrame(env);
+        void this.handleFrame(env).catch(() => {
+          console.warn('[cindy-remote-daemon] device-link frame handling failed');
+        });
       }),
     );
   }
@@ -273,7 +277,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'invoke' && env.id) {
       const payload = env.payload as InvokePayload | undefined;
       if (!payload || typeof payload.channel !== 'string') {
-        this.client.sendInvokeResult(src, env.id, {
+        this.sendInvokeResult(src, env.id, {
           ok: false,
           error: { code: 'IPC_ERROR', message: '[INVALID_REQUEST] missing channel' },
         });
@@ -282,7 +286,7 @@ export class DeviceLinkEdge {
       const settings = this.daemon.getSettings();
       const revoked = settings.revokedControllers.includes(src);
       if (!settings.remoteControlEnabled || revoked) {
-        this.client.sendInvokeResult(src, env.id, {
+        this.sendInvokeResult(src, env.id, {
           ok: false,
           error: {
             code: revoked ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED',
@@ -292,7 +296,7 @@ export class DeviceLinkEdge {
         return;
       }
       if (!REMOTE_INVOKE_ALLOWLIST.has(payload.channel)) {
-        this.client.sendInvokeResult(src, env.id, {
+        this.sendInvokeResult(src, env.id, {
           ok: false,
           error: {
             code: 'CHANNEL_NOT_ALLOWED',
@@ -302,22 +306,36 @@ export class DeviceLinkEdge {
         return;
       }
 
+      let reply: InvokeResultPayload;
       try {
         const result = await this.daemon.routeInboundInvoke(
           src,
           payload.channel,
           Array.isArray(payload.args) ? payload.args : [],
         );
-        this.client.sendInvokeResult(src, env.id, { ok: true, result });
+        reply = { ok: true, result };
       } catch (err) {
-        this.client.sendInvokeResult(src, env.id, {
+        reply = {
           ok: false,
           error: {
             code: 'IPC_ERROR',
             message: err instanceof Error ? err.message : String(err),
           },
-        });
+        };
       }
+      this.sendInvokeResult(src, env.id, reply);
+    }
+  }
+
+  private sendInvokeResult(peer: string, id: string, reply: InvokeResultPayload): void {
+    try {
+      this.client.sendInvokeResult(peer, id, reply);
+    } catch (error) {
+      if (error instanceof DeviceLinkError && (
+        error.code === 'LINK_NOT_OPEN' || error.code === 'NOT_CONNECTED' || error.code === 'BACKPRESSURE' ||
+        error.code === 'DEVICE_OFFLINE'
+      )) return;
+      throw error;
     }
   }
 }

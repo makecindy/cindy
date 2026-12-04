@@ -88,8 +88,11 @@ impl ActiveSession {
             dt.abort();
         }
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.tasks.lock().await);
-        for task in handles {
+        for task in &handles {
             task.abort();
+        }
+        for task in handles {
+            let _ = task.await;
         }
         if let Some(dc) = self.data_channel.lock().await.take() {
             let _ = dc.close().await;
@@ -100,14 +103,47 @@ impl ActiveSession {
 
 pub struct MediaHost {
     events_tx: mpsc::UnboundedSender<HostEvent>,
+    failure_tx: mpsc::UnboundedSender<MediaFailure>,
     active: Option<ActiveSession>,
 }
 
+pub struct MediaFailure {
+    session: Arc<AtomicBool>,
+    reason: &'static str,
+}
+
+fn fail_session(
+    sender: &mpsc::UnboundedSender<MediaFailure>,
+    session: &Arc<AtomicBool>,
+    reason: &'static str,
+) {
+    if !session.swap(true, Ordering::SeqCst) {
+        let _ = sender.send(MediaFailure {
+            session: Arc::clone(session),
+            reason,
+        });
+    }
+}
+
 impl MediaHost {
-    pub fn new(events_tx: mpsc::UnboundedSender<HostEvent>) -> Self {
+    pub fn new(
+        events_tx: mpsc::UnboundedSender<HostEvent>,
+        failure_tx: mpsc::UnboundedSender<MediaFailure>,
+    ) -> Self {
         Self {
             events_tx,
+            failure_tx,
             active: None,
+        }
+    }
+
+    pub async fn handle_failure(&mut self, failure: MediaFailure) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.stopped, &failure.session))
+        {
+            self.stop(None, failure.reason).await;
         }
     }
 
@@ -314,6 +350,7 @@ impl MediaHost {
         // Connection state tracking with 5s transient disconnect grace window.
         {
             let events_tx = self.events_tx.clone();
+            let failure_tx = self.failure_tx.clone();
             let lease_ref = lease.clone();
             let stopped_ref = Arc::clone(&stopped);
             let pc_weak = Arc::downgrade(&pc);
@@ -323,6 +360,7 @@ impl MediaHost {
             let disconnect_task = Arc::clone(&disconnect_task);
             pc.on_peer_connection_state_change(Box::new(move |state| {
                 let events_tx = events_tx.clone();
+                let failure_tx = failure_tx.clone();
                 let lease_ref = lease_ref.clone();
                 let stopped_ref = Arc::clone(&stopped_ref);
                 let pc_weak = pc_weak.clone();
@@ -361,8 +399,7 @@ impl MediaHost {
                     } else if state == RTCPeerConnectionState::Disconnected {
                         let mut guard = disconnect_task.lock().await;
                         if guard.is_none() {
-                            let events_tx_inner = events_tx.clone();
-                            let lease_inner = lease_ref.clone();
+                            let failure_tx_inner = failure_tx.clone();
                             let stopped_inner = Arc::clone(&stopped_ref);
                             let pc_weak_inner = pc_weak.clone();
                             *guard = Some(tokio::spawn(async move {
@@ -375,12 +412,7 @@ impl MediaHost {
                                     if pc_ref.connection_state()
                                         == RTCPeerConnectionState::Disconnected
                                     {
-                                        stopped_inner.store(true, Ordering::SeqCst);
-                                        let _ = pc_ref.close().await;
-                                        let _ = events_tx_inner.send(HostEvent::Stopped {
-                                            lease: lease_inner,
-                                            reason: "disconnected-timeout".to_string(),
-                                        });
+                                        fail_session(&failure_tx_inner, &stopped_inner, "disconnected-timeout");
                                     }
                                 }
                             }));
@@ -392,11 +424,7 @@ impl MediaHost {
                         if let Some(handle) = disconnect_task.lock().await.take() {
                             handle.abort();
                         }
-                        stopped_ref.store(true, Ordering::SeqCst);
-                        let _ = events_tx.send(HostEvent::Stopped {
-                            lease: lease_ref,
-                            reason: label.to_string(),
-                        });
+                        fail_session(&failure_tx, &stopped_ref, label);
                     }
                 })
             }));
@@ -749,8 +777,7 @@ impl MediaHost {
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let cursor_ref = Arc::clone(&latest_cursor);
                     let stdin_slot = Arc::clone(&h264_stdin);
-                    let events_tx = self.events_tx.clone();
-                    let lease_ref = lease.clone();
+                    let failure_tx = self.failure_tx.clone();
                     tasks.lock().await.push(tokio::spawn(async move {
                         let Ok(mut child) = Command::new(&executable)
                             .args(&args)
@@ -760,12 +787,7 @@ impl MediaHost {
                             .kill_on_drop(true)
                             .spawn()
                         else {
-                            if !stopped_ref.swap(true, Ordering::SeqCst) {
-                                let _ = events_tx.send(HostEvent::Stopped {
-                                    lease: lease_ref,
-                                    reason: "capture-helper-spawn-failed".to_string(),
-                                });
-                            }
+                            fail_session(&failure_tx, &stopped_ref, "capture-helper-spawn-failed");
                             return;
                         };
                         if let Some(child_stdin) = child.stdin.take() {
@@ -773,12 +795,7 @@ impl MediaHost {
                         }
                         let Some(mut stdout) = child.stdout.take() else {
                             let _ = child.kill().await;
-                            if !stopped_ref.swap(true, Ordering::SeqCst) {
-                                let _ = events_tx.send(HostEvent::Stopped {
-                                    lease: lease_ref,
-                                    reason: "capture-helper-no-stdout".to_string(),
-                                });
-                            }
+                            fail_session(&failure_tx, &stopped_ref, "capture-helper-no-stdout");
                             return;
                         };
                         let mut framer = H264StreamFramer::new();
@@ -817,12 +834,7 @@ impl MediaHost {
                         }
                         let _ = stdin_slot.lock().await.take();
                         let _ = child.kill().await;
-                        if !stopped_ref.swap(true, Ordering::SeqCst) {
-                            let _ = events_tx.send(HostEvent::Stopped {
-                                lease: lease_ref,
-                                reason: "capture-helper-exited".to_string(),
-                            });
-                        }
+                        fail_session(&failure_tx, &stopped_ref, "capture-helper-exited");
                     }));
                 }
                 VideoSourceConfig::WindowsDisplay {
@@ -844,8 +856,7 @@ impl MediaHost {
                         let bg_ref = Arc::clone(&bg_flag);
                         let kf_ref = Arc::clone(&keyframe_needed);
                         let cursor_ref = Arc::clone(&latest_cursor);
-                        let events_tx = self.events_tx.clone();
-                        let lease_ref = lease.clone();
+                        let failure_tx = self.failure_tx.clone();
                         let effective_cursor_overlay = source_cursor_overlay || cursor_overlay;
                         let target_fps = fps.clamp(5, 60);
                         tasks.lock().await.push(tokio::spawn(async move {
@@ -860,12 +871,7 @@ impl MediaHost {
                             ) {
                                 Ok(c) => Arc::new(Mutex::new(c)),
                                 Err(_) => {
-                                    if !stopped_ref.swap(true, Ordering::SeqCst) {
-                                        let _ = events_tx.send(HostEvent::Stopped {
-                                            lease: lease_ref,
-                                            reason: "windows-capture-init-failed".to_string(),
-                                        });
-                                    }
+                                    fail_session(&failure_tx, &stopped_ref, "windows-capture-init-failed");
                                     return;
                                 }
                             };
@@ -926,12 +932,7 @@ impl MediaHost {
                                     _ => {
                                         consecutive_errors = consecutive_errors.saturating_add(1);
                                         if consecutive_errors >= 10 {
-                                            if !stopped_ref.swap(true, Ordering::SeqCst) {
-                                                let _ = events_tx.send(HostEvent::Stopped {
-                                                    lease: lease_ref,
-                                                    reason: "windows-capture-failed".to_string(),
-                                                });
-                                            }
+                                            fail_session(&failure_tx, &stopped_ref, "windows-capture-failed");
                                             break;
                                         }
                                     }
@@ -943,12 +944,7 @@ impl MediaHost {
                     #[cfg(not(target_os = "windows"))]
                     {
                         let _ = (x, y, width, height, scale_factor, fps, max_edge, source_cursor_overlay);
-                        if !stopped.swap(true, Ordering::SeqCst) {
-                            let _ = self.events_tx.send(HostEvent::Stopped {
-                                lease: lease.clone(),
-                                reason: "windows-capture-unsupported".to_string(),
-                            });
-                        }
+                        fail_session(&self.failure_tx, &stopped, "windows-capture-unsupported");
                     }
                 }
             }
@@ -1200,7 +1196,8 @@ mod tests {
     #[tokio::test]
     async fn loopback_webrtc_h264_video_and_input_datachannel_end_to_end() {
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-        let mut host = MediaHost::new(events_tx);
+        let (failure_tx, mut failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx.clone());
 
         // Build a viewer PeerConnection mirroring Cindy's viewerRuntime.js.
         let mut viewer_me = MediaEngine::default();
@@ -1438,7 +1435,29 @@ mod tests {
         assert_eq!(reply.get("id").and_then(Value::as_str), Some("hb-1"));
         assert_eq!(reply.get("ok").and_then(Value::as_bool), Some(true));
 
-        host.stop(Some("lease-test"), "test-complete").await;
+        let stale = Arc::new(AtomicBool::new(false));
+        fail_session(&failure_tx, &stale, "stale-session");
+        host.handle_failure(failures.try_recv().unwrap()).await;
+        assert!(host.active.is_some());
+        let session = Arc::clone(&host.active.as_ref().unwrap().stopped);
+        let (task_started_tx, task_started_rx) = tokio::sync::oneshot::channel();
+        let (task_ended_tx, task_ended_rx) = tokio::sync::oneshot::channel::<()>();
+        host.active.as_ref().unwrap().tasks.lock().await.push(tokio::spawn(async move {
+            let _ = task_started_tx.send(());
+            std::future::pending::<()>().await;
+            let _ = task_ended_tx.send(());
+        }));
+        task_started_rx.await.unwrap();
+        fail_session(&failure_tx, &session, "failed");
+        fail_session(&failure_tx, &session, "duplicate");
+        host.handle_failure(failures.try_recv().unwrap()).await;
+        assert!(failures.try_recv().is_err());
+        assert!(host.active.is_none());
+        assert!(task_ended_rx.await.is_err());
+        assert!(matches!(
+            std::iter::from_fn(|| events_rx.try_recv().ok()).last(),
+            Some(HostEvent::Stopped { lease, reason }) if lease == "lease-test" && reason == "failed"
+        ));
         let _ = viewer_pc.close().await;
     }
 }
