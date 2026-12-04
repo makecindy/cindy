@@ -71,6 +71,10 @@ import { AgentNetSettingsGroup } from '@/device-link/AgentNetSettingsGroup';
 import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
 import {
+  resolveMobileDownloadPageUrl,
+  shouldShowIosBetaWebsiteHint,
+} from '@/settings/betaPreviewHint';
+import {
   isPushSupported,
   readPushEnabled,
   syncPushRegistration,
@@ -668,6 +672,14 @@ export default function SettingsScreen() {
             ? t('settings.version.updateMethodPackage')
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
+  const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
+    platform: Platform.OS,
+    isReviewMode: REVIEW_MODE,
+    isTestFlightBuild: IS_TESTFLIGHT_BUILD,
+  });
+  const openIosBetaWebsite = useCallback(() => {
+    void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
+  }, []);
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -767,6 +779,13 @@ export default function SettingsScreen() {
             更新方式与检查结果写在分组下方。检查不可用或审核模式时不显示检查行。 */}
         <SettingsGroup
           footer={updateMethodHint}
+          footerAction={showIosBetaWebsiteHint ? {
+            accessibilityLabel: t('settings.version.tryBetaHintAccessibility'),
+            accessibilityRole: 'link',
+            label: t('settings.version.tryBetaHint'),
+            onPress: openIosBetaWebsite,
+            testID: 'settings.version.betaWebsiteHint',
+          } : null}
           footerTestID="settings.updateMethod"
           messages={[updateMessage ? { text: updateMessage, testID: 'settings.updateMessage' } : null]}
           testID="settings.version"

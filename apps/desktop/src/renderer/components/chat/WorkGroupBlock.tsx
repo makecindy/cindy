@@ -1,4 +1,6 @@
 import {
+  MAX_LIVE_WORK_ACTIVITIES,
+  pickLiveWorkPreview,
   projectWorkTimeline,
   type WorkTimelineNode,
   segmentTeammateWork,
@@ -10,12 +12,13 @@ import {
  * ---------------------------------------------------------------------------
  * 「工作过程」组 — 运行中的连续动作由 MessageStream 聚成稳定 work_group;
  * turn 完成后再用外层 work_group 收起此前持续可见的 assistant 工作文字,
- * 文字之间的动作段仍保留为内层 work_group。运行中默认展示最近 5 条活动。
+ * 文字之间的动作段仍保留为内层 work_group。运行中默认展示最近 3 条活动。
  *
  * 交互契约:
- *   - 运行中动作组默认露出 latest-five preview;点组头在最近 5 条与全部明细
+ *   - 运行中动作组默认露出最近 3 条的 preview;最近 3 条都已结束而更早仍有调用在跑时,
+ *     最近那条仍在跑的调用占第一行(并行慢调用不被挤出)。点组头在 preview 与全部明细
  *     之间切换,不会把活动完全隐藏。完成态默认 collapsed。
- *   - 运行中若展开也不会露出更多内容(全部活动 ≤ 5 条且没有 preview 之外的
+ *   - 运行中若展开也不会露出更多内容(全部活动 ≤ 3 条且没有 preview 之外的
  *     子项),组头不提供折叠交互也不显示箭头,避免"点了闪一下又弹回来"。
  *   - 完成态外组展开后直接显示 assistant 文字,动作仍是内层「已工作 Xs」。
  *   - 运行态或完成态的动作组展开后直接显示 thinking 内容和工具行;长 thinking
@@ -53,9 +56,9 @@ import { cn } from '@/lib/utils';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { Collapse } from '@/components/ui/collapse';
-import { WorkGroupPreviewScope } from './AttachmentCollectionContext';
 import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
+import { WorkGroupPreviewScope } from './AttachmentCollectionContext';
 
 import {
   WORK_STEP_CHEVRON_CLASS,
@@ -64,10 +67,11 @@ import {
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
+import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
-import { ThinkingText } from './ThinkingText';
+import { ThinkingSheenText, ThinkingText } from './ThinkingText';
 import {
-  projectRecentWorkActivities,
+  projectLiveWorkPreview,
   projectWorkActivities,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
@@ -98,8 +102,8 @@ export type WorkGroupChild =
 
 export type LiveWorkActivity = ProjectedWorkActivity;
 
-/** 运行中默认只露出最近 5 条真实活动,与 Slack 远控的滚动窗口同一思路。 */
-export const MAX_LIVE_WORK_ACTIVITIES = 5;
+/** 运行中默认露出的活动行数,Desktop、Mobile 与 Host 投影的活动行共用(maker-shared)。 */
+export { MAX_LIVE_WORK_ACTIVITIES };
 
 /** 把一段可见 thinking 投影成单行动作;empty / redacted 不生成内容行。 */
 function thinkingActivityForMessage(message: ChatMessage): ProjectedThinkingActivity | null {
@@ -115,7 +119,7 @@ export function collectLiveWorkActivities(
   childItems: WorkGroupChild[],
   isStreaming: boolean,
 ): LiveWorkActivity[] {
-  return projectRecentWorkActivities(childItems, isStreaming, MAX_LIVE_WORK_ACTIVITIES);
+  return projectLiveWorkPreview(childItems, isStreaming).activities;
 }
 
 export interface WorkGroupBlockProps {
@@ -179,6 +183,7 @@ function ToolActivityRow({
           toolResult={activity.toolResult}
           showRawCommand
           timelineState={node?.state}
+          timelineLive={node?.live}
           status={activity.status}
           intentOverride={activity.intentOverride}
           repeatCount={activity.repeatCount}
@@ -242,15 +247,29 @@ function ThinkingActivityRow({
             : 'cursor-default',
         )}
       >
-        <span
-          ref={textRef}
-          className={cn(
-            'work-step-label min-w-0 text-14 italic text-[var(--thinking-body-text)]',
-            expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+        <span className="work-step-text">
+          <span
+            ref={textRef}
+            className={cn(
+              'work-step-label min-w-0 text-14 italic text-[var(--thinking-body-text)]',
+              expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+            )}
+            title={expanded ? undefined : activity.content}
+          >
+            <ThinkingText content={expanded ? rawContent : activity.content} />
+          </span>
+          {node?.live && (
+            <WorkStepSheen>
+              <span
+                className={cn(
+                  'work-step-label min-w-0 text-14 italic',
+                  expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+                )}
+              >
+                <ThinkingSheenText content={expanded ? rawContent : activity.content} />
+              </span>
+            </WorkStepSheen>
           )}
-          title={expanded ? undefined : activity.content}
-        >
-          <ThinkingText content={expanded ? rawContent : activity.content} />
         </span>
         {canExpand && (
           <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
@@ -297,6 +316,7 @@ function ToolLineRow({
           message={message}
           showRawCommand
           timelineState={node?.state}
+          timelineLive={node?.live}
           status={line.status}
           repeatCount={line.repeatCount}
           descriptorOverride={line.descriptor}
@@ -333,11 +353,20 @@ function ThinkingLineRow({
           ACTIVITY_ROW_HOVER_SURFACE_CLASS,
         )}
       >
-        <span
-          className="work-step-label min-w-0 truncate text-14 italic text-[var(--thinking-body-text)]"
-          title={line.text}
-        >
-          <ThinkingText content={line.text} />
+        <span className="work-step-text">
+          <span
+            className="work-step-label min-w-0 truncate text-14 italic text-[var(--thinking-body-text)]"
+            title={line.text}
+          >
+            <ThinkingText content={line.text} />
+          </span>
+          {node?.live && (
+            <WorkStepSheen>
+              <span className="work-step-label min-w-0 truncate text-14 italic">
+                <ThinkingSheenText content={line.text} />
+              </span>
+            </WorkStepSheen>
+          )}
         </span>
         <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
           <ChevronRight size={13} />
@@ -726,8 +755,10 @@ function ActivityWorkGroupBlock({
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
   // A Host that projects running lines makes the folded preview need no detail read.
-  // Older Hosts omit them and keep the latest-five detail tail below.
-  const workLines = !compact && isStreaming ? deferred?.lines : undefined;
+  // Older Hosts omit them and keep the detail-tail preview below. Lines from a Host older
+  // than the three-line preview hold up to five rows; pick the same rows a current Host would.
+  const hostLines = !compact && isStreaming ? deferred?.lines : undefined;
+  const workLines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
   const lineMode = workLines !== undefined;
   // Register before paint. Switching back to a running task remounts this group;
   // a passive effect can lag 50–300ms behind the stream's mount, showing a
@@ -737,18 +768,12 @@ function ActivityWorkGroupBlock({
     () => deferredRef.current?.setVisible?.(expanded, !compact),
     [deferred?.owner, deferred?.key, deferred?.livePreview, expanded, compact],
   );
-  // 多取一条即可判断展开是否能露出更多活动，显示仍只取最近 5 条。
-  const recentActivities = useMemo(
-    () =>
-      !compact && isStreaming && !lineMode
-        ? projectRecentWorkActivities(childItems, true, MAX_LIVE_WORK_ACTIVITIES + 1)
-        : [],
+  // 多取一条即可判断展开是否能露出更多活动;显示最近 3 条,更早仍在跑的慢调用占第一行。
+  const livePreview = useMemo(
+    () => (!compact && isStreaming && !lineMode ? projectLiveWorkPreview(childItems, true) : null),
     [childItems, isStreaming, compact, lineMode],
   );
-  const liveActivities = useMemo(
-    () => recentActivities.slice(-MAX_LIVE_WORK_ACTIVITIES),
-    [recentActivities],
-  );
+  const liveActivities = useMemo(() => livePreview?.activities ?? [], [livePreview]);
   // preview 只投影 tools / thinking；嵌套组、rendered 文字和 redacted thinking
   // 只在展开态可见，存在它们时展开仍有意义。
   const hasBeyondPreviewChild = useMemo(
@@ -768,7 +793,7 @@ function ActivityWorkGroupBlock({
     (!!deferred && !deferred.previewComplete) ||
     !isStreaming ||
     hasBeyondPreviewChild ||
-    recentActivities.length > MAX_LIVE_WORK_ACTIVITIES;
+    livePreview?.hasHidden === true;
   const effectiveExpanded = expanded && canToggle;
   // Expanding keeps the running lines on screen until the detail read has rows to replace them.
   // The body opens right away (spinner only), so the handoff swaps rows inside an open Collapse.
@@ -778,7 +803,7 @@ function ActivityWorkGroupBlock({
     isStreaming &&
     (!effectiveExpanded || holdLines) &&
     (workLines ? workLines.length > 0 : liveActivities.length > 0);
-  // 完成态只计算一次完整摘要；运行态保持折叠时走上面的反向 latest-five
+  // 完成态只计算一次完整摘要；运行态保持折叠时走上面的反向 latest-N
   // 热路径，用户主动展开后才投影全部历史。
   const activityProjection = useMemo(
     () =>
@@ -889,9 +914,6 @@ function ActivityWorkGroupBlock({
             </span>
             <span className="work-group-title min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]">
               {summaryText}
-              {isStreaming && (
-                <span className="work-group-sheen" aria-hidden="true" data-label={summaryText} />
-              )}
             </span>
             {!compact && isStreaming && startedAtMs !== undefined && (
               <WorkGroupElapsed startedAtMs={startedAtMs} />

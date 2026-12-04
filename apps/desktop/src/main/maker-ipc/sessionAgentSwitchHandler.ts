@@ -741,12 +741,17 @@ export function createPendingAgentSwitchRegistry(
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
-      } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
+          (intent.runtimeSource !== 'agent' || intent.routeChangeAttribution?.reason === 'explicit')) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved) {
+        // A concrete set_session_runtime selection supersedes a deferred group
+        // route just like the picker. Other durable receipts retain their owner.
+        if (saved && (saved.choice.kind === 'route' || isUserPendingAgentSwitchIntent(intent))) {
+          if (!await persistence.clear(sessionId, saved.raw)) {
+            throwIpcError('PRECONDITION_FAILED', 'Model selection changed while staging the next send');
+          }
           clearedDeferredRoute = saved.choice.kind === 'route';
-          await persistence.clear(sessionId, saved.raw);
         }
       }
       assertCurrent();
@@ -1153,6 +1158,7 @@ export async function performSessionAgentSwitch(
     scheduledModelSwitch?: boolean;
     /** 仅限 main 内部：由智能路由选路或持续托管发起的切换，保留/更新智能路由绑定而不解绑。 */
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     /** 仅限 main 内部：记录此次路由切换的发起方与原因码。 */
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
     /**
@@ -1348,11 +1354,16 @@ export async function performSessionAgentSwitch(
       });
     }
   }
+  // 同机换来源时的组选只服务于用户亲手选择的来源。系统配置对齐、定时模型覆盖、智能路由等内部调用方
+  // 已经定好来源与位置，并在切换后按原路线继续应用，组选改写会让两边不一致(PR #11873 review)。
+  const userChoseSource = params.configStaged !== true && params.scheduledModelSwitch !== true &&
+    params.preserveModelGroupBinding !== true && !params.localSubscriptionAccount;
   if (
     builtinTarget &&
     params.applyNow === true &&
     params.providerGroupRelocation !== true &&
-    targetAgentDeviceId !== currentAgentDeviceId &&
+    (targetAgentDeviceId !== currentAgentDeviceId ||
+      (userChoseSource && typeof normalizedProviderId === 'string' && normalizedProviderId !== row.providerId)) &&
     deps.resolveProviderGroupTarget
   ) {
     const chosen = await readBeforeAgentSwitch(deps.resolveProviderGroupTarget(sessionId, {
@@ -1483,6 +1494,7 @@ export async function performSessionAgentSwitch(
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
         ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
@@ -1561,6 +1573,7 @@ export async function performSessionAgentSwitch(
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
       ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+      ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
       ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,

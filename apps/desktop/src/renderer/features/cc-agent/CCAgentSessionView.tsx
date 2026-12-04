@@ -271,7 +271,6 @@ import { useProviders } from '@/hooks/useProviders';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { chatEligibleSourcesForModel, getModel } from '@cindy/model-providers';
 import { useAuth } from '@/contexts/AuthContext';
-import { notifySharedTaskEnded } from '@/features/device-link/SharedTaskEndedNotice';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -315,7 +314,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
-import { decideRemoteSessionExit } from './remoteSessionExit';
+import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -493,7 +492,7 @@ import {
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
-import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry } from './lib/orcaWorkersRevealRetry';
+import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry, withOrcaTabLifecycle } from './lib/orcaWorkersRevealRetry';
 import { nextCollabEnabledEdge, type CollabEnabledBaseline } from './lib/collabEnabledEdge';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -648,6 +647,7 @@ interface CCAgentSessionViewProps {
    * 解耦。
    */
   compactToolbar?: boolean;
+  hideRuntimeControls?: boolean;
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -882,7 +882,7 @@ function sameDirectories(left: readonly string[], right: readonly string[]): boo
 }
 
 /**
- * Keep revocations for one session ordered by the last runtime-accepted grant set.
+ * Order writable directory edits by the last runtime-accepted grant set, including re-additions.
  * ChatInput reports the removed path (rather than another render-time array snapshot),
  * so two quick removals from [A, B] become [B] then [] instead of [B] and stale [A].
  */
@@ -908,29 +908,38 @@ export function createWritableDirRemovalQueue() {
     return lane;
   };
 
+  const update = (
+    sessionId: string,
+    observed: string[],
+    apply: (previous: string[]) => Promise<string[]>,
+  ) => {
+    const lane = getLane(sessionId, observed);
+    lane.pending += 1;
+    const operation = lane.tail.then(async () => {
+      const accepted = await apply([...lane.accepted]);
+      lane.accepted = [...accepted];
+      return accepted;
+    });
+    lane.tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation.finally(() => {
+      lane.pending -= 1;
+    });
+  };
+
   return {
+    update,
     remove(input: {
       sessionId: string;
       path: string;
       observed: string[];
       apply: (next: string[], previous: string[]) => Promise<string[]>;
     }): Promise<string[]> {
-      const lane = getLane(input.sessionId, input.observed);
-      lane.pending += 1;
-      const operation = lane.tail.then(async () => {
-        const previous = [...lane.accepted];
+      return update(input.sessionId, input.observed, (previous) => {
         const next = previous.filter((dir) => dir !== input.path);
-        if (sameDirectories(previous, next)) return previous;
-        const accepted = await input.apply(next, previous);
-        lane.accepted = [...accepted];
-        return accepted;
-      });
-      lane.tail = operation.then(
-        () => undefined,
-        () => undefined,
-      );
-      return operation.finally(() => {
-        lane.pending -= 1;
+        return sameDirectories(previous, next) ? Promise.resolve(previous) : input.apply(next, previous);
       });
     },
   };
@@ -1003,6 +1012,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  hideRuntimeControls = false,
   showRsbToggle = false,
   viewVisible = true,
   chatRealtime = true,
@@ -1078,6 +1088,7 @@ function CCAgentSessionContent({
   );
   const location = useLocation();
   useEffect(() => {
+    if (!window.electronAPI?.ghosts?.onSetupNavigate) return;
     return window.electronAPI.ghosts.onSetupNavigate((payload) => {
       // The session view owns the card even when it is embedded in a workdir
       // rail or Orca worker pane. Route parsing cannot identify those surfaces.
@@ -1340,17 +1351,10 @@ function CCAgentSessionContent({
   // 横幅)。listing tier 只订阅 'sessions'(列表,不开横幅),故只有真正打开会话才让对方看到被控。
   // 解析当前会话所属远程设备 id。store 有 origin 时取 store 值(随 store 变化更新,useMemo 让同设备
   // 返回同一字符串,避免下游 effect 无谓重跑)。
-  const wasRemoteSessionRef = useRef(false);
-  const lastRemoteSessionIdRef = useRef<string | undefined>(undefined);
   const storeRemoteDeviceId = useMemo(
     () => (sessionId ? getSessionDeviceId(sessionId) : undefined),
     [sessionId, remoteProjectSessions],
   );
-  // 切会话:在 render 阶段同步重置"曾是远程会话"标记(不靠 effect,避免新会话首帧误判)。
-  if (lastRemoteSessionIdRef.current !== sessionId) {
-    lastRemoteSessionIdRef.current = sessionId;
-    wasRemoteSessionRef.current = false;
-  }
   // 粘滞:本机 relay 瞬时重连会 clear() 掉镜像(含当前会话 origin)。此时回退到最后已知 deviceId,
   // 让当前远程会话在重连窗口内不被判成"已结束"——视图保留、RemoteSessionBanner 显示「重连中」、
   // 同步引擎仍绑定该设备(relay 回 online 自动重订阅 + 对账),子组件继续按远程处理。
@@ -1560,38 +1564,25 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
-  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失 → 优雅退回 /cc-agent,
-  // 避免停留在 session=null 的失效视图。但必须区分"消失"的来因(以 store 真相 + 本机链路状态判定):
-  //   - 本机 relay 瞬时重连(remoteConn==='reconnecting'):origin 是被本机断链 clear() 清掉的,
-  //     不是被控端没了 → **不退回**,保留视图让 banner 显示「重连中」,等 relay 回 online 再判定。
-  //   - relay 在线但 origin 仍没了:会话/设备真没了 →「被控端设备分片是否仍在」区分后退回:
-  //       · 会话被删/归档(分片仍在)→ 静默退回(删除流程自身已导航)。
-  //       · 设备掉线/关被控(整片移除)→ 提示「远程设备已离线」并退回。
-  useEffect(() => {
-    if (!sessionId) return;
-    if (storeRemoteDeviceId !== undefined) {
-      wasRemoteSessionRef.current = true;
-      return;
-    }
-    const dev0 = getStickySessionDeviceId(sessionId);
-    const decision = decideRemoteSessionExit({
-      hasOrigin: false,
-      wasRemote: wasRemoteSessionRef.current,
-      reconnecting: remoteConn === 'reconnecting',
-      deviceStillOnline: dev0 ? remoteProjectsStore.getDeviceIds().includes(dev0) : false,
-    });
-    if (!decision.exit) return;
-    wasRemoteSessionRef.current = false;
-    const sharedTaskEnded = ownsWindowRoute && notifySharedTaskEnded(dev0);
-    if (decision.toastOffline && !sharedTaskEnded) {
+  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失时按真实来因决定去留
+  // (整库 clear/HMR/重连不退回也不误报;设备明确 removeDevice 且 ownsWindowRoute 时提示并退回)。
+  useRemoteSessionExit({
+    sessionId,
+    storeRemoteDeviceId,
+    remoteDeviceId,
+    mirroredSession: sessionFromList,
+    remoteConn,
+    ownsWindowRoute,
+    onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
-    }
-    if (!ownsWindowRoute) {
-      log.info('remote session exit ignored by embedded sidebar view', { sessionId });
-      return;
-    }
-    navigate('/cc-agent', { replace: true });
-  }, [sessionId, storeRemoteDeviceId, remoteConn, navigate, ownsWindowRoute, t]);
+    },
+    onExit: () => {
+      navigate('/cc-agent', { replace: true });
+    },
+    onIgnoredByEmbeddedView: (ignoredSessionId) => {
+      log.info('remote session exit ignored by embedded sidebar view', { sessionId: ignoredSessionId });
+    },
+  });
 
   // F-COLLAB / 通用 stale 修复: serverSession 只在 sessionId 变化时拉一次, 之后
   // 永不更新; 而 `session = serverSession ?? sessionFromList`, serverSession 一旦
@@ -2839,6 +2830,7 @@ function CCAgentSessionContent({
         });
   const canSwitchToClaudeSubscription = useMemo(() => {
     if (
+      hideRuntimeControls ||
       remoteDeviceId ||
       session?.deviceLinkDeviceId ||
       agentDeviceId ||
@@ -2852,7 +2844,7 @@ function CCAgentSessionContent({
       (provider) =>
         provider.id === 'anthropic' && providerOffersModel(provider, session.model, 'claude-code'),
     );
-  }, [localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
+  }, [hideRuntimeControls, localProviders, remoteDeviceId, agentDeviceId, session?.agentKind, session?.model, session?.remoteHostId, session?.deviceLinkDeviceId]);
   /**
    * 余额不足横幅的「查看余额」出口 —— 只在计费面对当前账号可见时提供（cloud +
    * personal，与设置页「用量和计费」同一判据）。org / local / 未登录账号在 Cindy 里
@@ -3119,7 +3111,7 @@ function CCAgentSessionContent({
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
-    !readOnly && !!error && !isLiveSafetyRefusalError
+    !hideRuntimeControls && !readOnly && !!error && !isLiveSafetyRefusalError
       && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (!!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
     errorPersistId ?? error,
@@ -3701,6 +3693,7 @@ function CCAgentSessionContent({
   }, [taskUpdates]);
 
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
@@ -4458,30 +4451,32 @@ function CCAgentSessionContent({
     [sessionId, session?.extraDirs, refreshServerSession, t],
   );
 
+  const writableDirRemovalQueueRef = useRef<ReturnType<
+    typeof createWritableDirRemovalQueue
+  > | null>(null);
+  const writableDirRemovalQueue = (writableDirRemovalQueueRef.current ??=
+    createWritableDirRemovalQueue());
   const handleWritableDirsChange = useCallback(
     async (next: string[]) => {
       if (!sessionId) return;
       try {
-        await applyDirectoryGrantUpdate({
-          next,
-          previous: session?.writableDirs ?? [],
-          activate: (dirs) => makerApiFor(sessionId).setWritableDirs(sessionId, dirs),
-          refresh: refreshServerSession,
-        });
+        await writableDirRemovalQueue.update(sessionId, session?.writableDirs ?? [], (previous) =>
+          applyDirectoryGrantUpdate({
+            next,
+            previous,
+            activate: (dirs) => makerApiFor(sessionId).setWritableDirs(sessionId, dirs),
+            refresh: refreshServerSession,
+          }),
+        );
       } catch (err) {
         log.warn('writableDirs update failed', err);
         toast.error(t('ccAgent.layout.extraDirsSaveFailed'));
         return;
       }
     },
-    [sessionId, session?.writableDirs, refreshServerSession, t],
+    [sessionId, session?.writableDirs, refreshServerSession, t, writableDirRemovalQueue],
   );
 
-  const writableDirRemovalQueueRef = useRef<ReturnType<
-    typeof createWritableDirRemovalQueue
-  > | null>(null);
-  const writableDirRemovalQueue = (writableDirRemovalQueueRef.current ??=
-    createWritableDirRemovalQueue());
   const handleWritableDirRemove = useCallback(
     async (path: string) => {
       if (!sessionId) return;
@@ -5820,6 +5815,7 @@ function CCAgentSessionContent({
   // handleSend(声明在前一个 effect 之后),且守卫更严 —— 必须精确命中本视图的
   // sessionId,防止多视图(orca split / 多窗口)同时挂载时重复发送。
   useEffect(() => {
+    if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
       if (readOnly) return;
       if (payload.command !== 'issue') return;
@@ -6813,6 +6809,8 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
+  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -6853,6 +6851,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6932,6 +6931,7 @@ function CCAgentSessionContent({
             {/* 只隐藏已有同一错误活动行的过载重试；认证、额度等操作入口照常保留。 */}
             {showLiveErrorBanner && (
               <ErrorBanner
+                onReselectFailedModel={reselectFailedModel}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -7895,7 +7895,7 @@ function CCAgentSessionContent({
                       : undefined
                   }
                   botMentions={composerBotMentions}
-                  hideRuntimeControls={false}
+                  hideRuntimeControls={hideRuntimeControls}
                 />
                 </>
               )}
@@ -8165,7 +8165,13 @@ function CCAgentSessionContent({
         leadSessionId={collabSessionId ?? undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}
-        onCreate={requestEnableCollab}
+        onCreate={form => {
+          if (!collabSessionId) return;
+          const owner = getDataOwnerGeneration();
+          return withOrcaTabLifecycle(collabSessionId, 'enable', async () => {
+            if (isDataOwnerGenerationCurrent(owner)) await requestEnableCollab(form);
+          });
+        }}
         title={t('orca.createWorker.enableCollabTitle')}
         description={t('orca.createWorker.enableCollabDescription')}
         submitLabel={t('orca.createWorker.enableCollabSubmit')}

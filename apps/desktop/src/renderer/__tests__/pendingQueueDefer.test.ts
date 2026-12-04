@@ -86,6 +86,9 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
+import { buildRenderItems } from '../components/chat/MessageStream';
+import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
 
 const MODEL = 'claude-opus-4-7';
 const EFFORT = 'medium';
@@ -94,6 +97,7 @@ const WD = 'C:\\workspace';
 
 let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
 let messageCreatedHandler: ((payload: unknown) => void) | null = null;
+let messageDeletedHandler: ((payload: unknown) => void) | null = null;
 let remoteInvoke = vi.fn();
 
 const legacySend = vi.fn(async () => {});
@@ -197,6 +201,7 @@ function queued(clientId: string, text: string): QueuedMessage {
 function installElectronBridge(): void {
   projectionHandler = null;
   messageCreatedHandler = null;
+  messageDeletedHandler = null;
   remoteInvoke = vi.fn().mockResolvedValue(undefined);
   const w = (globalThis as unknown as { window?: Record<string, unknown> });
   if (!w.window) w.window = {};
@@ -220,6 +225,10 @@ function installElectronBridge(): void {
     },
     localDb: {
       messages: {
+        onDeleted: vi.fn((cb: (payload: unknown) => void) => {
+          messageDeletedHandler = cb;
+          return vi.fn();
+        }),
         onCreated: vi.fn((cb: (payload: unknown) => void) => {
           messageCreatedHandler = cb;
           return vi.fn();
@@ -257,6 +266,66 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
+  // #14996, unit: real coordinator -> input projection -> store deletion push
+  // -> MessageStream render items. Existing helper-only de-dup tests cannot see
+  // this race. Minimum input: one persisted image steer, delayed deletion.
+  it('shows the reclaimed image row after deletion and resumes it only once', async () => {
+    const sid = 'reclaimed-steer-render-projection';
+    makerChatStore.initGlobalListeners();
+    const item = queued('image-steer', 'retain the picture');
+    item.files = [{ id: 'image-file', name: 'fixture.png', path: `${WD}\\fixture.png`, ext: '.png', size: 1, category: 'image', mimeType: 'image/png' }];
+    item.chatMessage.images = [{ url: 'cindy-media://fixture-image', mimeType: 'image/png', originalName: 'fixture.png' }];
+    let running = true;
+    let uuid = '';
+    let releaseDeletion!: () => void;
+    const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
+    const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: send,
+      steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
+      abortSession: async () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'fixture-session',
+      touchUserSend: vi.fn(async () => {}) as never,
+      createUserMessage: vi.fn(async (_id, row) => {
+        messageCreatedHandler?.({ sessionId: sid, message: { ...row, id: 'row-image', sessionId: sid, createdAt: item.chatMessage.createdAt } });
+        return {} as never;
+      }),
+      emitProjection: p => projectionHandler?.(p),
+      rewindPersistedUserMessageAfterClear: async (_id, clientId) => {
+        await deletion;
+        messageDeletedHandler?.({ sessionId: sid, clientId, clientIds: [clientId] });
+      },
+    });
+    const rendered = () => {
+      const s = makerChatStore.getSnapshot(sid);
+      return appendPendingQueueItems(buildRenderItems(s.messages).items, s.pendingQueue.map(q => q.chatMessage), s.messages);
+    };
+    await coordinator.steer(sid, item);
+    expect(makerChatStore.getSnapshot(sid).messages.map(m => m.clientId)).toContain(item.clientId);
+    coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    await expect.poll(() => coordinator.getProjection(sid).queueAbortPending).toBe(false);
+    // This is the real pre-delete overlap, not a duplicate-ID helper fixture.
+    expect(coordinator.getProjection(sid).pendingQueue).toHaveLength(1);
+    releaseDeletion();
+    await expect.poll(() => rendered().filter(row => row.type === 'message' && row.pending).length).toBe(1);
+    const row = rendered().find(row => row.type === 'message' && row.pending);
+    expect(row?.type === 'message' && row.message.images).toEqual(item.chatMessage.images);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    running = false;
+    coordinator.resume(sid);
+    coordinator.resume(sid);
+    await expect.poll(() => send.mock.calls.length).toBe(1);
+    await expect.poll(() => coordinator.getProjection(sid).pendingQueue.length).toBe(0);
+    expect(send.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+      content: expect.arrayContaining([expect.objectContaining({ type: 'image', path: item.files[0]!.path })]),
+    }));
+  });
+
   it('sends a prepared enqueue intent and mirrors the returned projection', async () => {
     const sid = `enqueue-${Math.random().toString(36).slice(2, 8)}`;
     const file = {

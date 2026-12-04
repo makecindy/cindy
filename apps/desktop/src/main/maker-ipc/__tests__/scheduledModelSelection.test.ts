@@ -1156,6 +1156,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       disableRemotePluginAdmission?: boolean;
       disableRemoteProviders?: boolean;
       remoteProviders?: unknown[];
+      subscriptionProvider?: ProviderView;
     } = {},
   ) {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply.js');
@@ -1238,6 +1239,8 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         model: row.model,
         isTurnRunning: () => false,
         setModel: runtimeSetModel,
+        setEffort: vi.fn(),
+        setFastMode: vi.fn(),
       }),
       getSessionMeta: async () => ({
         agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
@@ -1245,6 +1248,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       closeSession: vi.fn(),
     };
     const providers = [
+      ...(portOverrides.subscriptionProvider ? [portOverrides.subscriptionProvider] : []),
       {
         id: 'anthropic',
         connected: true,
@@ -1267,6 +1271,9 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       },
     ];
     const readUsableAgentDeviceProviders = vi.fn(async () => (portOverrides.remoteProviders ?? providers));
+    const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow.js');
+    const resolveVerifiedContextWindowForSelection: SelectionPorts['resolveConfiguredContextWindow'] =
+      (catalog, agent, providerId, model, budget) => resolveVerifiedContextWindow(catalog, agent, providerId, model, budget);
     const handleSetModel = createHandleSetModel(() => ({
       maker,
       agentSwitchPending: pending,
@@ -1301,7 +1308,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       persistSessionFields,
       markRemoteSettingPersistedInsideHandler: vi.fn(),
       getDesktopProviderService: () => ({ listProviders: async () => providers }),
-      resolveConfiguredContextWindow: () => undefined,
+      resolveConfiguredContextWindow: resolveVerifiedContextWindowForSelection,
       readStoredSessionContextWindowBudget: async () => null,
       listSshCodexProviders: vi.fn(async () => []),
       getCodexProxyAuthInjectionState: () => null,
@@ -1328,6 +1335,30 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       cleanup: () => clearCurrentDbClient(),
     };
   }
+
+  // #15376 (unit): the confirmed window belongs to the newly selected subscription.
+  // Existing same-model tests use identical provider and base catalogs, hiding this mismatch.
+  it('lands a same-model Claude subscription change with an account-specific verified window', async () => {
+    const model = 'claude-opus-5-5';
+    const providerId = 'anthropic-sub-bbbbbbbb';
+    const provider = {
+      id: providerId, agents: ['claude-code'], connected: true, subscriptionPool: 'anthropic', routing: {},
+      models: { 'claude-code': [{ id: model, name: model, efforts: ['high'], defaultEffort: 'high',
+        contextWindow: 1_000_000, contextWindowVerified: true }] },
+    } as unknown as ProviderView;
+    const h = await setupSetModelHarness({
+      agentKind: 'cc', model, providerId: 'anthropic-sub-aaaaaaaa', scheduledModelBaseline: null,
+    }, { subscriptionProvider: provider });
+    try {
+      const result = await h.selectSameAgentModel(h.id, {
+        targetAgentKind: 'claude-code', model, providerId, effort: 'high', fastMode: false,
+        sameAgentSelection: true, confirmedContextWindow: 1_000_000,
+      }, true);
+      expect(result).toMatchObject({ deferred: false, effectiveProviderId: providerId, effectiveModelId: model });
+    } finally {
+      h.cleanup();
+    }
+  });
 
   it('updates a saved ACP plugin baseline on effort and model changes without hitting the temporary codex catalog', async () => {
     const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';

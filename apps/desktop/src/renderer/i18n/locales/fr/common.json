@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Ouvrir le tableau de bord Bailian",
+      "title": "Quota du compte Bailian",
+      "connect": "Connecter Bailian",
+      "disconnect": "Déconnecter Bailian",
+      "cliMissing": "Installez la CLI officielle Bailian (bl) pour vous connecter.",
+      "note": "Affiche le quota du compte Bailian connecté. La correspondance avec la clé du modèle n’est pas vérifiée. L’autorisation ne vaut que pour cette session.",
+      "error": {
+        "no-credentials": "Connectez un compte Bailian pour afficher son quota.",
+        "auth": "Bailian n’a pas pu autoriser la session de la CLI officielle. Reconnectez le compte.",
+        "rate-limited": "Bailian limite les demandes de quota. Réessayez plus tard.",
+        "network": "Cindy n’a pas pu joindre le service de quota Bailian. Vérifiez votre réseau.",
+        "server": "Bailian ne peut pas renvoyer le quota pour le moment. Réessayez plus tard.",
+        "invalid-response": "La CLI Bailian a renvoyé des données de quota illisibles par Cindy.",
+        "throttled": "Le quota a été actualisé récemment. Réessayez plus tard.",
+        "unknown": "Cindy n’a pas pu charger le quota du compte Bailian. Réessayez.",
+        "updating": "La connexion Bailian a changé. Actualisez pour charger le quota."
+      }
+    },
     "kimi": {
       "refresh": "Actualiser le quota",
       "usage": "Voir la consommation Kimi Code",
@@ -990,6 +1009,11 @@
       "addedAccounts_many": "{{count}} comptes ajoutés au groupe de fournisseurs {{provider}}"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installez Node.js et ajoutez le dossier de son exécutable au PATH utilisé pour lancer Cindy. Redémarrez Cindy et générez à nouveau la vérification préalable.",
+    "title": "Ces automatisations nécessitent Node.js",
+    "repair": "Cindy ne trouve pas node dans son PATH. Installez Node.js si nécessaire et exécutez node -p process.execPath dans un terminal. Pour chaque automatisation, remplacez uniquement xdt-node par ce chemin absolu entre guillemets. Conservez les arguments, testez la vérification préalable puis enregistrez."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajuster à la largeur",
@@ -999,6 +1023,7 @@
     "hint": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · C : copier la couleur · Échap : quitter",
     "hintWithLast": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · R : dernière zone · C : copier la couleur · Échap : quitter",
     "copy": "Copier",
+    "composerEntry": "Faire une capture d'écran…",
     "cancel": "Quitter la capture d'écran",
     "captureFailed": "Impossible de capturer l'écran",
     "permission": {
@@ -1037,6 +1062,7 @@
     },
     "ai": {
       "ask": "Demander à {{appName}}",
+      "attach": "Ajouter à la saisie",
       "translate": "Traduire",
       "explain": "Expliquer",
       "extract": "Extraire le texte"
@@ -1158,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tâches nécessitant votre attention : {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Impossible d'ouvrir le terminal",
+    "ended": "Connexion SSH fermée",
+    "disconnected": "Déconnecté (code de sortie {{code}})",
+    "reconnect": "Se reconnecter",
+    "retry": "Réessayer",
+    "errors": {
+      "SSH_NOT_READY": "Le SSH de cet appareil n'est pas encore prêt",
+      "SSH_NOT_FOUND": "Commande ssh introuvable sur cet ordinateur",
+      "SPAWN_FAILED": "Le terminal n'a pas pu démarrer"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Contrôle de l'écran de verrouillage",
@@ -1795,7 +1834,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Moteur de plugin"
     },
     "usage": {
       "recordedSpend": "Dépenses enregistrées {{amount}}",
@@ -1872,7 +1912,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Moteur de plugin"
       },
       "dailyAverage": "Moy. quotidienne",
       "paid": "Payé",
@@ -4584,6 +4625,7 @@
           "engines": "Prise en charge des moteurs",
           "enginesHint": "Le mode de compatibilité convertit les requêtes localement dans Cindy. Il est désactivé par défaut et peut être activé au besoin.",
           "engineUnsupported": "Non pris en charge",
+          "searchModelUnavailable": "Ce modèle nécessite le paramètre web_search_options de Chat Completions. Les moteurs de conversation de Cindy ne l’envoient pas.",
           "engineNotConfigured": "Non configuré",
           "engineNoFast": "Pas de Fast",
           "vision": {
@@ -7948,7 +7990,9 @@
         "updateAria": "Vérifier et gérer les mises à jour de {{name}}",
         "offlineReason": "Appareil hors ligne",
         "controlOffReason": "Le contrôle distant est désactivé pour cet appareil",
-        "notReadyReason": "Indisponible dans l'état actuel"
+        "notReadyReason": "Indisponible dans l'état actuel",
+        "menuAria": "Plus d'actions pour {{name}}",
+        "deleteOnlineReason": "Disponible une fois l'appareil hors ligne"
       },
       "updateDialog": {
         "title": "Mises à jour · {{name}}",
@@ -10228,6 +10272,7 @@
         "deleteDone": "Données de travail déplacées vers la corbeille",
         "deleteFailed": "Échec de la suppression",
         "pickFailed": "L'emplacement sélectionné n'est pas utilisable",
+        "noFileIdentity": "Ce disque ne fournit pas d'identifiants de fichier : la bibliothèque ne peut pas y être lue ou écrite de façon fiable. Choisissez un emplacement sur un disque local (NTFS / APFS).",
         "installLocationLabel": "Emplacement de stockage de la bibliothèque",
         "installLocationDefault": "Par défaut (emplacement géré par Cindy)",
         "installLocationPickedPrefix": "Sélectionné :",
@@ -10419,11 +10464,68 @@
         "projectLoading": "Lecture des paramètres du projet…",
         "projectReadFailed": "Impossible de lire les paramètres du projet. Réessayez."
       },
+      "reviews": {
+        "tab": "Avis",
+        "edit": "Modifier mon avis",
+        "noText": "Aucun avis écrit pour le moment",
+        "moderationPending": "En cours de modération · Visible uniquement par vous",
+        "moderationRejected": "Non approuvé · Visible uniquement par vous",
+        "noPublicReviews": "Aucun avis public pour le moment",
+        "title": "Notes et avis",
+        "view": "Voir les avis",
+        "mine": "Mon avis",
+        "all": "Tous les avis",
+        "reviewPlugin": "Évaluer {{name}}",
+        "rating": "Note",
+        "stars_one": "{{count}} étoile",
+        "stars_other": "{{count}} étoiles",
+        "stars_many": "{{count}} étoiles",
+        "textOptional": "Texte de l’avis (facultatif)",
+        "submit": "Publier l’avis",
+        "update": "Mettre à jour l’avis",
+        "cancel": "Annuler",
+        "action": "Évaluer",
+        "distribution": "Répartition des notes",
+        "open": "Évaluer le plugin",
+        "collapse": "Fermer l’avis",
+        "choosePlugin": "Choisir un plugin",
+        "loading": "Chargement de l’avis…",
+        "loadFailed": "Impossible de charger ou d’enregistrer l’avis.",
+        "notInstalled": "Installez ce plugin pour l’évaluer.",
+        "more": "Charger la suite",
+        "count": "Notes : {{count}}",
+        "score": "{{value}} · Notes : {{count}}",
+        "anonymousToggle": "Anonyme",
+        "anonymousAuthor": "Utilisateur anonyme",
+        "noReviews": "Aucun avis pour le moment",
+        "publicName": "Sera publié sous le nom {{name}}",
+        "signIn": "Connectez-vous pour évaluer ce plugin."
+      },
       "usage": {
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
+        "author": {
+          "title": "Appareils actifs",
+          "average": "Moyenne quotidienne sur 7 jours",
+          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
+          "kind": "Catégorie",
+          "below_minimum": "Moins de 5",
+          "suppressed": "Masqué",
+          "unavailable": "Aucune donnée",
+          "kinds": {
+            "total": "Total",
+            "tool": "Appels d’outils",
+            "execution": "Exécutions",
+            "main-view": "Pages du plug-in",
+            "panel": "Panneaux latéraux",
+            "task-view": "Pages de tâche",
+            "card-action": "Actions sur les cartes",
+            "control-point": "Points de contrôle",
+            "engine-turn": "Tours du moteur"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -17410,11 +17512,16 @@
       "label_many": "{{count}} nouveaux messages"
     },
     "messageNavRail": {
+      "onlyMine": "Afficher uniquement mes questions",
+      "showAll": "Afficher toutes les questions",
       "you": "Vous",
       "aria": "Navigation entre les prompts",
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
+      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
+      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
+      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
       "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
       "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
       "attachmentOnly_many": "{{count}} pièces jointes",
@@ -18070,7 +18177,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} jetons économisés",
+        "tokensBeforeAfter": "{{before}} → {{after}} jetons",
         "manual": "Compaction manuelle",
         "auto": "Compaction automatique",
         "aria": "Conversation compactée"
@@ -19639,7 +19746,7 @@
             "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
           },
           "moon": {
-            "title": "Reposez-vous l’esprit tranquille",
+            "title": "Profitez d’un moment de calme",
             "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
           },
           "sprout": {
@@ -24480,6 +24587,12 @@
     "presetReference": "Référence"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Autoriser l’envoi de fichiers sur Slack",
+    "slackAccess": "Autoriser l’envoi de fichiers dans {{team}}.",
+    "slackDm": "la conversation privée sélectionnée",
+    "slackChannel": "le canal sélectionné",
+    "slackSendThread": "Après autorisation dans {{team}}, {{file}} sera envoyé en réponse dans le fil de discussion. Destination : {{target}}.",
+    "slackSend": "Après autorisation, {{file}} sera envoyé à {{target}} dans {{team}}.",
     "title": "Autoriser la connexion du plugin",
     "description": "Ouvrez {{host}} sur cet appareil pour autoriser le plugin qui exécute cette tâche. Ses identifiants restent sur l'appareil d'origine."
   },
@@ -25659,6 +25772,10 @@
       "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
+      "invalidKey": "Clé API invalide",
+      "temporarilyUnavailable": "Temporairement indisponible",
+      "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
+      "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
