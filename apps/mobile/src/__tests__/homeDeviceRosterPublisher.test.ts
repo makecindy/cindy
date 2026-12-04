@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -132,11 +130,16 @@ describe('HomeDeviceRosterPublisher', () => {
     });
   });
 
-  it('gates all global roster store writes in HomeSurface through homeDeviceRosterPublisher', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8').replace(/\r\n/g, '\n');
-    expect(source).toContain('homeDeviceRosterPublisher.canPublish(');
-    expect(source).toContain('if (policy.publishIdentity)');
-    expect(source).toContain('if (policy.publishDirectory)');
-    expect(source).toContain('if (!policy.publishSearchModels) return;');
+  it('restores publication on focus without replacing a newer, different roster', () => {
+    const mac = { deviceId: 'mac', name: 'Mac' };
+    const replacement = { ...mac, deviceId: 'replacement' };
+    publisher.claim(1, 'drawer');
+    expect(publisher.reclaimOnFocus(1, 'primary', 'complete', [mac], [replacement])).toBe(false);
+    expect(publisher.canPublish(1, 'primary', 'complete', 1).publishIdentity).toBe(false);
+    expect(publisher.reclaimOnFocus(1, 'primary', 'complete', [mac], [mac])).toBe(true);
+    expect(publisher.canPublish(1, 'primary', 'complete', 1)).toEqual({
+      publishIdentity: true, publishDirectory: true, publishSearchModels: true,
+    });
+    expect(publisher.canPublish(1, 'drawer', 'complete', 1).publishDirectory).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 export type HomeDeviceRosterState = 'none' | 'partial' | 'complete' | 'cleared';
+type DeviceIdentity = { deviceId: string; name: string };
 
 export interface HomeDeviceRosterPublishPolicy {
   publishIdentity: boolean;
@@ -27,6 +28,22 @@ export class HomeDeviceRosterPublisher {
 
   claim(accountGeneration: number, ownerId: string): void {
     this.owner = { accountGeneration, ownerId };
+  }
+
+  reclaimOnFocus(
+    accountGeneration: number,
+    ownerId: string,
+    state: HomeDeviceRosterState,
+    local: readonly DeviceIdentity[],
+    published: readonly DeviceIdentity[],
+  ): boolean {
+    if (state !== 'complete') return false;
+    if (this.owner?.accountGeneration === accountGeneration && this.owner.ownerId === ownerId) return true;
+    if (local.length !== published.length) return false;
+    const names = new Map(published.map(device => [device.deviceId, device.name]));
+    if (!local.every(device => names.get(device.deviceId) === device.name)) return false;
+    this.claim(accountGeneration, ownerId);
+    return true;
   }
 
   resetForAccount(accountGeneration: number): void {

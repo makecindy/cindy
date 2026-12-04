@@ -214,6 +214,17 @@ describe('mobile Cindy Make links', () => {
     expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
   });
 
+  it.each(['missing', 'FORBIDDEN', 'cindy-make'] as const)('evicts history when %s arrives before the local cache result', async result => {
+    if (result === 'FORBIDDEN') state.maker.getSession.mockRejectedValue(new Error('[FORBIDDEN]'));
+    else state.maker.getSession.mockResolvedValue(result === 'missing' ? null : { id: 'new-task', source: result });
+
+    await renderGate();
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+    state.cachedHistory = true;
+    await renderGate();
+    expect(container.textContent).not.toContain('Composer');
+  });
+
   it('does not use cached history to unlock file routes before source verification', async () => {
     state.cachedHistory = true;
     state.status = 'stopped';

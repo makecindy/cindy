@@ -2247,8 +2247,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const blurredAt = homeBlurredAtRef.current;
       const forceFull = homeFullReloadOnFocusRef.current !== null;
       homeBlurredAtRef.current = null;
+      const canReuseRoster = homeDeviceRosterPublisher.reclaimOnFocus(
+        accountGeneration,
+        HOME_LIST_SUBSCRIPTION_OWNER,
+        deviceRosterStateRef.current,
+        devicesRef.current,
+        remoteSessionStore.getDeviceIdentity(),
+      );
       const plan = planHomeListFocusReturn({
-        forceFull,
+        forceFull: forceFull || !canReuseRoster,
         blurredAt,
         lastSyncedAt: lastSyncedAtRef.current,
         now: Date.now(),
@@ -2264,7 +2271,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
       refreshHomeScheduleIndexes();
       startSilentHomeSync();
-    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync]),
+    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync, accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER]),
   );
 
   // Close the focus ref synchronously on navigation blur (before React re-renders
@@ -2337,7 +2344,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         directoryAuthoritative,
       );
     }
-  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative, screenFocused]);
 
   useEffect(() => {
     if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;
@@ -2618,7 +2625,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       name: item.name,
       state: item.state,
     })));
-  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceModels, deviceRosterState, devices.length]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceModels, deviceRosterState, devices.length, screenFocused]);
   const searchOrigins = useMemo(() => conversationSearchOriginsFromDeviceModels(
     deviceModels,
     {

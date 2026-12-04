@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -32,6 +33,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
 }) {
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
+  const authOwner = getMobileAuthOwner();
   const { openLink, connectionEpoch, unsubscribe, status: relayStatus, getPresenceAvailability } = useDeviceLink();
   const focused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -60,7 +62,6 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const cachedSource = useSyncExternalStore(remoteSessionStore.subscribe, readSource);
   const knownSource = listed?.source === 'plugin-page' ? listed.source : cachedSource;
   const cachedHistory = useCachedSessionHistory(deviceId, sessionId, ownsSessionSubscription && knownSource === undefined);
-  const cachedHistoryRef = useRef(cachedHistory); cachedHistoryRef.current = cachedHistory;
   const task = useNewSessionCreationTask(sessionId);
   const pendingDialogueCreation = usePendingHostDialogueCreation(sessionId, deviceId);
   const localCreation = (task?.sessionId === sessionId && task.deviceId === deviceId
@@ -73,6 +74,8 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const [blockedScope, setBlockedScope] = useState<string | null>(null);
   // Reconnecting must not unmount content whose source was already confirmed for this owner.
   const [loaded, setLoaded] = useState<{ scope: string; source: string | null; page?: RemoteSession } | null>(null);
+  const loadedScopeRef = useRef(loaded?.scope);
+  loadedScopeRef.current = loaded?.scope;
 
   useEffect(() => {
     if (CINDY_MAKE_ENABLED && !renderPage) return;
@@ -88,7 +91,10 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       return;
     }
     const controller = new AbortController();
-    const cancelled = () => controller.signal.aborted;
+    const cancelled = () => controller.signal.aborted || !isMobileAuthOwnerCurrent(authOwner);
+    const forgetHistory = () => {
+      if (authOwner.accountId === (user?.id ?? '')) forgetCachedSessionHistory(deviceId, sessionId);
+    };
     setLookup({ key, status: 'loading' });
     // This deadline only closes this read attempt; it never tears down the shared link.
     const timeout = setTimeout(() => {
@@ -112,16 +118,14 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       .then(session => {
         if (cancelled()) return;
         if (session?.id === sessionId) {
-          if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source) && cachedHistoryRef.current) {
-            forgetCachedSessionHistory(deviceId, sessionId);
-          }
+          if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) forgetHistory();
           setBlockedScope(null);
           setLoaded({ scope, source: session.source ?? null, ...(session.source === 'plugin-page' ? { page: session } : {}) });
         }
-        else if (cachedRef.current || cachedHistoryRef.current) {
+        else if (loadedScopeRef.current !== scope || cachedRef.current) {
           setBlockedScope(scope);
           if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
-          if (cachedHistoryRef.current) forgetCachedSessionHistory(deviceId, sessionId);
+          forgetHistory();
         }
         setLookup(session?.id === sessionId
           ? { key, status: 'loaded' }
@@ -135,13 +139,13 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
         if (denied) {
           setBlockedScope(scope);
           if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
-          if (cachedHistoryRef.current) forgetCachedSessionHistory(deviceId, sessionId);
+          forgetHistory();
         }
         setLookup({ key, status: denied ? 'missing' : 'failed' });
       })
       .finally(() => clearTimeout(timeout));
     return () => { controller.abort(); clearTimeout(timeout); };
-  }, [key, scope, sessionId, deviceId, knownSource, maker, openLink, creationBlocked, focused, foreground, relayStatus, presence, Boolean(renderPage), listed?.source === 'plugin-page' ? listed : undefined]);
+  }, [key, scope, sessionId, deviceId, authOwner, user?.id, knownSource, maker, openLink, creationBlocked, focused, foreground, relayStatus, presence, Boolean(renderPage), listed?.source === 'plugin-page' ? listed : undefined]);
 
   const source = knownSource !== undefined ? knownSource : (
     loaded?.scope === scope ? loaded.source : undefined

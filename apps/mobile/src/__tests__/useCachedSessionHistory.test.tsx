@@ -27,6 +27,7 @@ vi.mock('@/auth/AuthContext', () => ({
 
 vi.mock('@/session/historyDiskStoreExpo', () => ({
   createHistoryDiskIO: (dir = 'history-views-v1') => ({
+    exists: async (name: string) => state.diskFiles.has(`${dir}/${name}`),
     files: async () => [...state.diskFiles.keys()]
       .filter(k => k.startsWith(`${dir}/`))
       .map(k => k.slice(dir.length + 1)),

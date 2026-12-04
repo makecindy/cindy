@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { HistoryDiskIO } from './historyDiskStore';
+import type { createHistoryDiskIO } from './historyDiskStoreExpo';
 
-let io: Promise<HistoryDiskIO> | undefined;
+let io: Promise<ReturnType<typeof createHistoryDiskIO>> | undefined;
 const disk = () => io ??= import('./historyDiskStoreExpo')
   .then(({ createHistoryDiskIO }) => createHistoryDiskIO('session-messages-v1'))
   .catch(error => { io = undefined; throw error; });
@@ -34,7 +34,7 @@ async function removeAll(operations: Array<() => Promise<void>>): Promise<void> 
 export const messageCacheStorage = {
   async hasItem(key: string): Promise<boolean> {
     const files = await disk();
-    if ((await files.files()).includes(`${key}.json`)) return true;
+    if (await files.exists(`${key}.json`)) return true;
     return (await AsyncStorage.getItem(key)) !== null;
   },
   async getItem(key: string): Promise<string | null> {
