@@ -498,7 +498,11 @@ export function acknowledgeGroupReply(sessionId: string, source: GroupReply): vo
 
 /** 添加/更新某会话的 attention(kind 变化也会重新广播,如 done→error)。默认 'done' 兼容旧调用。 */
 export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done', reply?: GroupReply): void {
-  if (reply && kind === 'done' && readGroupReplies.has(reply)) return;
+  if (reply && kind === 'done' && readGroupReplies.has(reply)) {
+    // Main recorded completion before the renderer debounce elapsed.
+    if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
+    return;
+  }
   // A previous unread result or any unscoped producer still owns its reminder.
   if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
   else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);

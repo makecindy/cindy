@@ -4556,7 +4556,10 @@ it('reads the matching task completion in the group and preserves independent at
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
   const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 30));
-  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting'];
+  const clearBridge = vi.fn().mockResolvedValue(undefined);
+  const originalBridge = window.electronAPI.notificationClearSessionAttention;
+  window.electronAPI.notificationClearSessionAttention = clearBridge;
+  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting', 'early'];
   const sources = new Map<string, NonNullable<ReturnType<typeof makerChatStore.getLastGroupTaskReply>>>();
   const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockImplementation(id => sources.get(id));
   const messages = ids.map((sessionId, index) => {
@@ -4564,7 +4567,7 @@ it('reads the matching task completion in the group and preserves independent at
     const clientId = 'group-cindy:' + executionId + ':1';
     const content = 'Answer ' + sessionId;
     if (sessionId !== 'extra-output') sources.set(sessionId, { clientId: sessionId === 'different-turn' ? 'other' : clientId, content, answerId: 'result' });
-    addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : 'done', sources.get(sessionId));
+    if (sessionId !== 'early') addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : 'done', sources.get(sessionId));
     return msg({ id: sessionId, sequence: index + 1, content, authorKind: 'bot', authorBotId: 'mimi',
       process: { groupId: 'g1', sessionId, clientId, executionId, deviceId: 'here' } });
   });
@@ -4573,13 +4576,16 @@ it('reads the matching task completion in the group and preserves independent at
     renderView();
     await screen.findByText('Answer matched');
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting']);
+    addSessionAttention('early', 'done', sources.get('early'));
+    expect(clearBridge).toHaveBeenCalledWith('early', 'passive');
+    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined]);
     expect(mocks.navigate).not.toHaveBeenCalled();
   } finally {
     rect.mockRestore();
     focus.mockRestore();
     source.mockRestore();
     ids.forEach(id => clearSessionAttention(id));
+    window.electronAPI.notificationClearSessionAttention = originalBridge;
   }
 });
 

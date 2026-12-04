@@ -3077,6 +3077,7 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  incompleteGroupInput?: string;
   lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
@@ -5144,11 +5145,18 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 作废 in-flight 的翻页 / 跳转补齐。
   bumpMessagesEpoch(sessionId);
   const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
   setState(
     sessionId,
     (s) => (s === state ? {
       ...s,
       messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
       hasMoreMessages: true,
       oldestMessageId: null,
       isLoadingMore: false,
@@ -7461,7 +7469,7 @@ export function handleStreamEvent(
       const accepted = incomingMeta?.replyToClientId;
       const answer = doneMessages.at(-1);
       let groupReply: SessionChatState['lastGroupTaskReply'];
-      if (!terminalCancelled && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
         && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
         && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
         && !answer.botTaskResults?.length && !answer.botLearning?.length) {
