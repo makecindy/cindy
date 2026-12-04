@@ -58,7 +58,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -306,13 +306,14 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
   grok: ['fill', 'fill2', 'fill3'],
   kimi: ['fill', 'fill2', 'fill3'],
   'opencode-go': ['fill', 'fill2', 'fill3'],
+  'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
@@ -614,10 +615,13 @@ class Builder {
   }
 
   private tokens(value: number): string {
-    const millions = value / 1e6;
-    if (millions >= 1000) return `${(millions / 1000).toFixed(1)}B`;
-    if (millions >= 1) return `${Math.round(millions)}M`;
-    return `${Math.round(millions * 1000)}K`;
+    const safe = Math.max(0, Number.isFinite(value) ? value : 0);
+    if (safe >= 999_500_000) return `${(safe / 1e9).toFixed(1)}B`;
+    if (safe >= 99_950_000) return `${Math.round(safe / 1e6)}M`;
+    if (safe >= 999_500) return `${(safe / 1e6).toFixed(1)}M`;
+    if (safe >= 99_950) return `${Math.round(safe / 1e3)}K`;
+    if (safe >= 999.5) return `${(safe / 1e3).toFixed(1)}K`;
+    return String(Math.round(safe));
   }
 
   private grouped(value: number): string {
@@ -1698,7 +1702,7 @@ class Builder {
   // ── Tasks ─────────────────────────────────────────────────────────────────
 
   private tasks(): { summary: string; tasks: MenubarTask[] } {
-    const sorted = [...this.input.tasks].sort((a, b) => b.valueToday - a.valueToday || b.tokensToday - a.tokensToday);
+    const sorted = [...this.input.tasks].sort((a, b) => b.tokensToday - a.tokensToday || b.valueToday - a.valueToday);
     const running = sorted.filter((task) => task.running).length;
     const count = sorted.length;
     const base = this.t('tasks.today', { count, n: count });
@@ -1706,7 +1710,7 @@ class Builder {
     return {
       summary: count ? summary : '',
       tasks: sorted.map((task) => {
-        const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model, this.tokens(task.tokensToday)];
+        const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model];
         if (task.contextPercent !== null) metaParts.push(this.t('tasks.context', { n: Math.round(task.contextPercent) }));
         return {
           sessionId: task.sessionId,
@@ -1912,19 +1916,24 @@ class Builder {
 
   private usage(): MenubarUsage {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
+    const tokenUnit = this.input.uiStrings.tokenUnit || 'tokens';
+    const dailyAverage = this.input.uiStrings.dailyAverage || 'Daily avg';
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
       const amount = (value: number | undefined) => value === undefined ? '—'
         : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      const monthDays = data.daily.slice(-30);
+      const monthTokens = monthDays.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0);
+      const summary = [`${this.tokens(monthTokens)} ${tokenUnit}`];
+      if (data.monthAmounts && data.monthAmounts.recorded > 0) {
+        summary.push(this.t('usage.recordedSpend', { amount: amount(data.monthAmounts.recorded) }));
+      } else if (monthTokens > 0) {
+        summary.push(`${dailyAverage} ${this.tokens(monthTokens / Math.max(1, monthDays.length))} ${tokenUnit}`);
+      }
       scopes[scope] = {
         daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
-        monthSummary: [
-          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
-          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
-        ],
-        monthLine: this.t('usage.spendLine', {
-          spent: amount(data.monthAmounts?.recorded), value: amount(data.monthAmounts?.estimated),
-        }),
+        monthSummary: summary,
+        monthLine: summary.join(' · '),
       };
     }
     const plans = this.planCapacities();
@@ -1936,7 +1945,7 @@ class Builder {
   }
 
   private usageNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): string {
-    const lines = [this.t('usage.estimateNote')];
+    const lines: string[] = [];
     if (scope === 'all' && devices.length > 1) {
       const list = devices
         .map((device) =>
@@ -2007,8 +2016,8 @@ class Builder {
     return {
       icon: null,
       lowest: tightest ? `${Math.round(this.remaining(tightest) ?? 0)}%` : hasSubscriptions ? '0%' : null,
-      today: today ? this.money(today.money.reduce((sum, value) => sum + value, 0)) : null,
-      task: running.length ? this.money(running.reduce((sum, task) => sum + task.valueToday, 0), this.taskMoneySymbol()) : null,
+      today: today ? this.tokens(today.tokens.reduce((sum, value) => sum + value, 0)) : null,
+      task: running.length ? this.tokens(running.reduce((sum, task) => sum + task.tokensToday, 0)) : null,
     };
   }
 
@@ -2081,8 +2090,8 @@ export function isLowOnEverything(input: MenubarBuildInput): boolean {
 }
 
 /**
- * Merges per-harness model rows into the menu's top models list: the leaders by money and by
- * tokens, so the panel can rank either metric without losing a model that leads only one.
+ * Merges per-harness model rows into the menu's top models list: token leaders first, then
+ * money leaders, so token-first views show the busiest models while retaining money-only items.
  */
 export interface MenubarModelUsageInput extends MenubarModelUsage {
   modelKey?: string;
@@ -2103,9 +2112,9 @@ export function topModels(rows: readonly MenubarModelUsageInput[], limit = 8): M
     }
   }
   const used = [...merged.values()].filter((row) => row.money > 0 || row.tokens > 0);
-  const byMoney = [...used].sort((a, b) => b.money - a.money || b.tokens - a.tokens).slice(0, limit);
   const byTokens = [...used].sort((a, b) => b.tokens - a.tokens || b.money - a.money).slice(0, limit);
-  return [...byMoney, ...byTokens.filter((row) => !byMoney.includes(row))];
+  const byMoney = [...used].sort((a, b) => b.money - a.money || b.tokens - a.tokens).slice(0, limit);
+  return [...byTokens, ...byMoney.filter((row) => !byTokens.includes(row))];
 }
 
 export { HARNESS_ORDER as MENUBAR_HARNESS_ORDER };

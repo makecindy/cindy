@@ -57,19 +57,26 @@ import {
 } from '@/lib/prStatus';
 import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import {
-  isRemoteDeviceMarkedDisconnected,
-  remoteProjectsStore,
-} from '@/features/device-link/remoteProjectsStore';
+import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
 import { createDeviceLanes } from '@/lib/deviceLane';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { createLogger } from '@/lib/logger';
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('PrRefsContext');
-/** Peer explicitly rejected `git-context:pr-refs:list` (older host): back off per lifecycleEpoch. */
-const REMOTE_REFS_UNSUPPORTED_BACKOFF_MS = 10 * 60_000;
 const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
+
+/**
+ * 对端明确不提供这条只读通道（如 Cindy Host 没有 git-context handler）。preload `remoteReadBridge`
+ * 已按链路代次记住、不再发出；这里只免掉每轮刷新的告警，失败标记照旧写入，归档判定保持 fail-closed。
+ */
+function logRemoteReadFailure(message: string, error: unknown, channel: string): void {
+  if (extractRemoteOptionalReadMiss(error, channel, { allowMissingHandler: false })) {
+    log.debug(message, 'channel unsupported by peer', channel);
+    return;
+  }
+  log.warn(message, redactSensitiveText(String(error)));
+}
 
 const EMPTY_REFS: SessionPrRef[] = [];
 const EMPTY_STATUSES: ReadonlyMap<string, PrStatusResult> = new Map();
@@ -434,9 +441,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const remoteRefsInFlight = useRef(new Map<string, number>());
   const remoteRefsFetchedAt = useRef(new Map<string, number>());
   const remoteRefsInvalidated = useRef(new Set<string>());
-  const remoteRefsUnsupportedDevices = useRef(
-    new Map<string, { lifecycleEpoch: number; at: number }>(),
-  );
   // 本机 / SSH 引用按会话回退:listAllPrRefs 有 2000 行上限,截断后的会话
   // 不会出现在启动缓存里。已注册消费者必须能走 listPrRefs(sessionId) 补齐,
   // 与远程 fetchRefsForRemoteSession 对称(2026-08-13 review P1)。
@@ -478,7 +482,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       store.clearAll();
       remoteRefsFetchedAt.current.clear();
       remoteRefsInvalidated.current.clear();
-      remoteRefsUnsupportedDevices.current.clear();
       localRefsFetchedAt.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
@@ -625,7 +628,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                       ? window.electronAPI.deviceLink.invoke(deviceId, channel, args)
                       : Promise.resolve([]),
                   (error) =>
-                    log.warn('remote MR statuses fetch failed', redactSensitiveText(String(error))),
+                    logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status'),
                 );
               })
             : await window.electronAPI.gitContext.getPrStatuses(batch);
@@ -651,7 +654,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'statuses', true);
-        log.warn('pr statuses fetch failed', String(err));
+        logRemoteReadFailure('pr statuses fetch failed', err, 'git-context:pr-status');
       } finally {
         // 身份匹配释放:标记可能已被新代请求覆盖,旧请求 settle 不得误删。
         if (inFlightSessions.current.get(sessionId) === gen) {
@@ -682,15 +685,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     // shard 缺失(尚未建立 / 设备已移除)照常尝试,语义见 isRemoteDeviceMarkedDisconnected。
     if (isRemoteDeviceMarkedDisconnected(deviceId)) return;
     if (unresponsiveDevicesStore.has(deviceId)) return;
-    const lifecycleEpoch = remoteProjectsStore?.getDeviceLifecycleEpoch?.(deviceId) ?? 0;
-    const unsupported = remoteRefsUnsupportedDevices.current.get(deviceId);
-    if (
-      unsupported &&
-      unsupported.lifecycleEpoch === lifecycleEpoch &&
-      Date.now() - unsupported.at < REMOTE_REFS_UNSUPPORTED_BACKOFF_MS
-    ) {
-      return;
-    }
     const gen = ownerGenRef.current;
     // 同代在飞才挡(见 inFlightSessions 注释)。
     if (remoteRefsInFlight.current.get(sessionId) === gen) return;
@@ -705,14 +699,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       try {
         const refs = (await remoteLanes.run(deviceId, async () => {
           if (gen !== ownerGenRef.current || !prConsumers.current.has(sessionId)) return;
-          const queuedUnsupported = remoteRefsUnsupportedDevices.current.get(deviceId);
-          if (
-            queuedUnsupported &&
-            queuedUnsupported.lifecycleEpoch === lifecycleEpoch &&
-            Date.now() - queuedUnsupported.at < REMOTE_REFS_UNSUPPORTED_BACKOFF_MS
-          ) {
-            return;
-          }
           return window.electronAPI.deviceLink.invoke(deviceId, REMOTE_PR_REFS_CHANNEL, [
             sessionId,
           ]);
@@ -731,23 +717,12 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           fetchStatusesForRefs(sessionId, refs);
         }
       } catch (err) {
-        if (extractRemoteOptionalReadMiss(err, REMOTE_PR_REFS_CHANNEL) !== null) {
-          // 被控端明确不支持 git-context:pr-refs:list（老端/白名单未放行）：按设备生命周期代次
-          // 退避 10 分钟，重连（lifecycleEpoch 递增）或显式失效时立即重探，避免周期/聚焦风暴。
-          if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
-            remoteRefsUnsupportedDevices.current.set(deviceId, {
-              lifecycleEpoch,
-              at: Date.now(),
-            });
-          }
-          log.debug('remote pr refs channel not allowed on peer', { deviceId });
-        } else {
-          // 断链/超时:不写时间戳,下个刷新周期(或行重挂载)立即重试。
-          if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
-            store.setRefreshError(sessionId, 'refs', true);
-          }
-          log.warn('remote pr refs fetch failed', String(err));
+        // 断链/超时:不写时间戳,下个刷新周期(或行重挂载)立即重试。对端明确不支持时
+        // 重试由 preload 本地短路,不再发帧;失败标记同样保留。
+        if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
+          store.setRefreshError(sessionId, 'refs', true);
         }
+        logRemoteReadFailure('remote pr refs fetch failed', err, REMOTE_PR_REFS_CHANNEL);
       } finally {
         // 身份匹配释放(同 inFlightSessions):旧代请求 settle 不得误删新代标记。
         if (remoteRefsInFlight.current.get(sessionId) === gen) {
@@ -764,7 +739,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const invalidateRemotePrRefs = useRef((sessionId: string) => {
     remoteRefsFetchedAt.current.delete(sessionId);
     const deviceId = prConsumers.current.get(sessionId)?.deviceId;
-    if (deviceId) remoteRefsUnsupportedDevices.current.delete(deviceId);
     if (!deviceId) {
       // A late read must not restore the invalidated TTL after the last consumer
       // leaves. Its existing finally path consumes this marker without refetching.
@@ -882,7 +856,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     ? window.electronAPI.deviceLink.invoke(targetDeviceId, channel, args)
                     : Promise.resolve([]),
                 (error) =>
-                  log.warn('remote hover MR status fetch failed', redactSensitiveText(String(error))),
+                  logRemoteReadFailure('remote hover MR status fetch failed', error, 'git-context:mr-status'),
               );
             })
           : await window.electronAPI.gitContext.getPrStatuses([query]);
@@ -895,7 +869,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         if (results.length > 0) store.applyStatuses(sessionId, results, startSeq);
       } catch (err) {
-        log.warn('hover pr status fetch failed', String(err));
+        logRemoteReadFailure('hover pr status fetch failed', err, 'git-context:pr-status');
       } finally {
         if (hoverStatusInFlight.current.get(cacheKey) === gen) {
           hoverStatusInFlight.current.delete(cacheKey);

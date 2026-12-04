@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "요금제 한도"
+    },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
       "title": "바이롄 계정 잔여 한도",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
-      "subscriptionEstimate": "구독 추정 가치 {{amount}}",
-      "estimateNote": "구독 환산 = 구독에서 쓴 양을 API 참고 가격으로 환산한 금액이며, 청구서가 아니에요.",
       "deviceSelf": "이 {{name}}(실시간)",
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}.",
-      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
+      "allDevices": "모든 기기 = {{list}}."
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1859,6 +1859,7 @@
       "back": "뒤로",
       "usageTitle": "사용량",
       "wideCaptionMoney_other": "최근 {{n}}일 · 구독 환산",
+      "wideCaptionTokens_other": "최근 {{n}}일 · 토큰 사용량",
       "scopeLocal": "이 컴퓨터",
       "scopeAll": "모든 기기",
       "noUsage": "사용량 없음",
@@ -2462,6 +2463,7 @@
         "visibilityHint": "0%에서는 배경화면을 숨기고, 100%에서는 원본 그대로 표시합니다.",
         "desktopVisibilityLabel": "바탕 화면 투명도",
         "desktopVisibilityHint": "Cindy 뒤의 바탕 화면과 창이 비칩니다. 텍스트와 컨트롤은 선명하게 유지됩니다.",
+        "desktopVisibilityHintWindows": "Cindy 뒤의 바탕 화면과 창이 비칩니다. 텍스트와 컨트롤은 선명하게 유지됩니다. 켠 후에도 바탕 화면이 비치지 않으면 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
         "desktopBlurLabel": "바탕 화면 흐림",
         "desktopBlurHint": "창 뒤의 바탕 화면을 흐리게 합니다. 0이면 꺼지고 값이 클수록 더 흐려집니다. 강도 조절을 지원하지 않는 시스템은 기본 효과를 사용합니다.",
         "desktopBlurSwitchHint": "Windows 시스템 효과로 창 뒤의 바탕 화면을 흐리게 합니다. Windows 11 버전 22H2 이상이 필요합니다. 끈 후에는 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
@@ -3875,6 +3877,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}}개 실행 중",
+          "awaiting_other": "{{count}}개 응답 대기",
+          "error_other": "{{count}}개 오류",
+          "idle_other": "{{count}}개 작업에서 사용 중",
+          "awaitingAtLeast": "{{amount}}+개 응답 대기",
+          "errorAtLeast": "{{amount}}+개 오류",
+          "idleAtLeast": "{{amount}}+개 작업에서 사용 중"
+        },
+        "status": {
+          "running": "실행 중",
+          "awaiting": "응답 대기",
+          "error": "오류",
+          "idle": "유휴"
+        },
+        "close": "닫기",
+        "title": "{{provider}} 사용 중인 작업",
+        "total_other": "총 {{count}}개",
+        "menu": "사용 중인 작업",
+        "activeGroup_other": "활성 <qty>{{count}}</qty>개",
+        "idleGroup_other": "유휴 <qty>{{count}}</qty>개",
+        "tip_other": "이 제공자를 사용하는 작업은 {{count}}개입니다. 클릭하여 보기",
+        "tipRunning_other": "이 제공자를 사용하는 작업 {{count}}개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "allShown_other": "전체 {{count}}개 표시됨",
+        "smartRouting": "스마트 라우팅",
+        "hint": "이 제공자의 사용을 줄이려면 작업을 열고 모델을 변경하세요. ‘스마트 라우팅’ 작업은 라우팅에서 조정하는 편이 더 효과적입니다.",
+        "totalAtLeast": "총 {{amount}}+개",
+        "activeGroupAtLeast": "활성 <qty>{{amount}}+</qty>개",
+        "idleGroupAtLeast": "유휴 <qty>{{amount}}+</qty>개",
+        "tipAtLeast": "이 제공자를 사용하는 작업은 {{amount}}+개입니다. 클릭하여 보기",
+        "tipRunningAtLeast": "이 제공자를 사용하는 작업 {{amount}}+개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "recentShown_other": "최근 활성 작업 {{count}}개 표시됨"
+      },
       "llamacpp": {
         "ownedElsewhere": "다른 Cindy 인스턴스에서 모델 서비스가 실행 중입니다. 해당 인스턴스에서 모델을 다운로드하거나 컨텍스트를 변경하거나, 먼저 서비스를 중지하세요.",
         "primaryPick": "우선 선택 · 먼저 사용",
@@ -7862,7 +7898,8 @@
         "deleteFailed": "삭제에 실패했습니다",
         "disconnected": "모든 원격 연결을 끊었습니다",
         "disconnectFailed": "원격 연결 끊기에 실패했습니다",
-        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다"
+        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다",
+        "remotePowerControlToggleFailed": "원격 절전 및 재시작 설정을 업데이트하지 못했습니다"
       },
       "control": "제어",
       "standbyHint": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
@@ -7941,6 +7978,31 @@
         "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
+      },
+      "remotePowerControl": "원격 절전 및 재시작 허용",
+      "remotePowerControlHint": "실수로 전원이 꺼지는 것을 방지하기 위해 기본적으로 꺼져 있습니다. 켜면 같은 계정의 다른 기기가 확인 후 이 컴퓨터의 절전 또는 재시작을 요청할 수 있습니다. Wake-on-LAN은 이 설정 없이도 작동합니다.",
+      "wol": {
+        "wakeButton": "원격 깨우기",
+        "wakeAria": "LAN으로 {{name}} 깨우기",
+        "waking": "깨우는 중…",
+        "waitingOnline": "연결 대기 중…",
+        "sent": "“{{name}}”에 Wake-on-LAN 패킷을 보냈습니다. 온라인 상태가 되기를 기다리는 중…",
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다.",
+        "sleepButton": "원격 절전",
+        "sleepAria": "{{name}}을(를) 절전 모드로 전환",
+        "sleepConfirmTitle": "“{{name}}”을(를) 절전 모드로 전환할까요?",
+        "sleepConfirmDescription": "“{{name}}”이(가) 절전 모드로 들어가고 원격 연결이 일시 중지됩니다. 실행 중인 작업이 중단될 수 있습니다.",
+        "sleepConfirmAction": "절전 모드로 전환",
+        "sleepSent": "“{{name}}”에 절전 명령을 보냈습니다.",
+        "sleepDisabled": "“{{name}}”에서 원격 절전이 꺼져 있습니다.",
+        "sleepFailed": "“{{name}}”을(를) 절전 모드로 전환하지 못했습니다.",
+        "trustedProxy": "깨우기 프록시",
+        "trustedProxyAria": "{{name}}이(가) 이 컴퓨터의 Wake-on-LAN 네트워크 정보를 캐시하도록 허용",
+        "trustedProxyFailed": "깨우기 프록시 권한을 업데이트하지 못했습니다."
       }
     },
     "imBot": {
@@ -14070,6 +14132,8 @@
       "title": "동반자 만들기",
       "generate": "동반자 만들기",
       "modelRequired": "위에서 사용 가능한 모델을 선택한 후 계속해 주세요.",
+      "remoteDefaultModelRequired": "{{device}}에서 사용할 수 있는 동반자 기본 모델을 설정한 후 다시 시도하세요.",
+      "remoteCreateUnconfirmed": "{{device}}에서 생성되었는지 확인할 수 없습니다. 같은 동반자를 열려면 다시 시도하세요.",
       "modelFollowsDefault": "동반자 기본 모델을 따릅니다.",
       "modelForThisBot": "이 선택은 이 동반자에게만 적용됩니다.",
       "duplicateName": "같은 이름의 동반자가 있습니다. 구분하기 쉬운 이름을 선택해 주세요.",
@@ -16051,6 +16115,7 @@
       "addRemoteProject": "원격 프로젝트 추가"
     },
     "modelSelector": {
+      "accountPoolAlias": "계정 풀 별칭",
       "displayPricing": {
         "components": {
           "text": "텍스트",
@@ -17441,6 +17506,7 @@
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "messageNotSent": "메시지를 보내지 못했습니다.",
+      "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
       "replyFailed": "답변을 완료하지 못했습니다",
       "queuedSendRecovery": "이전 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 그대로 보낼 수 있습니다. 새 메시지를 보내면 이전 메시지를 대체합니다.",
       "retryTitle": "마지막 메시지 다시 보내기",
@@ -18224,6 +18290,7 @@
       "editStopTimeout": "작업 중지 대기 시간이 초과되었습니다. 다시 시도하세요",
       "editQueueNotEmpty": "이 세션에 대기 중인 메시지가 있습니다. 먼저 전송하거나 제거한 후 편집하세요",
       "editNotLast": "세션에 더 새로운 메시지가 있어 이 메시지는 더 이상 최신이 아니므로 편집하여 재전송할 수 없습니다",
+      "editQueuedBatchFollower": "이 메시지는 앞선 메시지와 같은 턴에서 전송되었습니다. 해당 턴을 되돌린 후 다시 보내세요.",
       "editPendingPersist": "이 메시지는 아직 전송되지 않아 편집하여 재전송할 수 없습니다",
       "editFailed": "편집 재전송에 실패했습니다. 다시 시도하세요",
       "editCancel": "취소",
@@ -18279,9 +18346,11 @@
         "summaryEmpty": "이 메시지 이후의 채팅이 삭제됩니다. 프로젝트 파일은 변경되지 않았습니다.",
         "summaryEmptyWithNote": "이 메시지 이후의 대화는 폐기됩니다.",
         "runningNotice": "작업이 아직 실행 중입니다. 확인하면 작업을 중지한 뒤 최신 상태를 기준으로 되돌립니다.",
+        "batchRunningNotice": "작업이 실행 중입니다. 작업을 중지한 후 이 메시지 그룹을 되돌리세요.",
         "runningQueueNotice": "대기 중인 메시지는 일시 중지된 상태로 유지되며 자동 전송되지 않습니다.",
         "summaryPrefix": "총 {{count}}개 파일, ",
         "linesSuffix": "라인",
+        "queuedBatchMessages": "같은 턴에서 함께 취소될 메시지:",
         "errorHint": "팁: 새 세션을 fork 하여 편집을 계속할 수 있습니다.",
         "cancel": "취소",
         "confirm": "되돌리기 확인",
@@ -25510,6 +25579,9 @@
       "back": "스마트 라우팅으로 돌아가기",
       "name": "이름",
       "nameHint": "모델 선택에 표시되는 이름입니다.",
+      "note": "용도 메모",
+      "noteHint": "이 라우트를 언제 쓰면 좋은지 적어 두면 AI가 모델을 고를 때 참고합니다.",
+      "notePlaceholder": "예: 복잡한 설계·까다로운 디버깅, 또는 일상적인 가벼운 작업",
       "routeType": "라우트 유형",
       "routeTypeModel": "사용자 지정 라우트",
       "routeTypeProvider": "묶은 제공자",
@@ -26001,5 +26073,10 @@
         "restoreDetail": "기기가 온라인으로 돌아오면 모든 서비스가 자동으로 재개됩니다."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "원격 터미널 허용",
+    "allowHint": "같은 계정의 기기에서 현재 시스템 사용자 권한으로 이 컴퓨터의 대화형 셸을 열도록 허용합니다. 공유 작업 게스트에게는 절대 허용되지 않으며, 끄면 활성 원격 터미널이 즉시 종료됩니다.",
+    "saveError": "원격 터미널 설정을 업데이트할 수 없습니다. 다시 시도해 주세요."
   }
 }

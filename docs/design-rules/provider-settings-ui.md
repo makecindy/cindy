@@ -8,9 +8,9 @@
 
 All provider connections share one header pattern, independent of builtin/custom storage or login source.
 Model counts belong in the provider list, not the detail header. The fixed slots are: brand mark; connection display name and access type; account/source
-subtitle; connection status, at most one primary action and one overflow menu. Editing and deletion
+subtitle; optional tasks-in-use status (local connections only), connection status, at most one primary action and one overflow menu. Editing and deletion
 belong in that shared menu, not additional provider-specific icon buttons. Identity text is not an
-implicit expand/collapse target. At narrow widths, wrap the action group without clipping controls.
+implicit expand/collapse target. At narrow widths, move the tasks-in-use status into the first overflow-menu item before wrapping the action group without clipping controls. The pill appears only for nonempty usage and shares the connected pill’s 22px geometry; its status colors and the dialog rows use the existing task status semantics. The overflow button shows a running dot only when the pill is collapsed and tasks are running.
 Use existing Button, menu and themed settings styles; radii and hit targets follow §5, icon-only
 controls follow §14.6, and both Light/Dark follow §10. Account usage sits below the header identity
 row with the existing layer separation, not a nested card. Provider-specific authentication and

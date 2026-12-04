@@ -4481,9 +4481,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (baseline.agentKind !== 'acp' || live.agentKind !== 'acp' || live.remoteHostId
         || (live.agentDeviceId ?? null) !== expectedAgentDeviceId
-        || getSessionProvider(live.id) !== schedule.providerId?.trim()
-        || (targetModel !== 'default' && targetModel !== live.model)) {
+        || getSessionProvider(live.id) !== schedule.providerId?.trim()) {
         throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine route changed before dispatch');
+      }
+      if (targetModel !== 'default' && targetModel !== live.model) {
+        throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine did not apply the scheduled model');
       }
       return;
     }

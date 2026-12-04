@@ -149,7 +149,7 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
 }
 
 export function DeviceManagementList(props: DeviceManagementListProps) {
-  const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate } = props;
+  const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate, wolTargets, onRequestWolWake } = props;
   const { mode, colors } = useTheme();
   const { t } = useTranslation();
   const [offlineExpanded, setOfflineExpanded] = useState(false);
@@ -162,6 +162,10 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
     const name = deviceDisplayName(device.deviceId, device.name, devices);
     const info = deviceConnectionCardInfo(t, row, name, props);
     const { updateTarget, updating } = info;
+    const wolTarget = !device.online ? wolTargets?.get(device.deviceId) : undefined;
+    const wolPhase = wolTarget?.phase ?? 'idle';
+    const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
+    const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
     const trailing = updating ? (
       <HStack
         spacing={spacing.xs}
@@ -217,6 +221,72 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
           </HStack>
         </HStack>
       </Button>
+    ) : showWolAction ? (
+      wolPhase !== 'idle' ? (
+        <HStack
+          spacing={spacing.xs}
+          alignment="center"
+          modifiers={[fixedSize(), frame({ minHeight: 44 })]}
+          testID={`deviceManagement.wolWake.${device.deviceId}`}
+        >
+          <ProgressView modifiers={[controlSize('small')]} />
+          <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>
+            {wolPhase === 'waking'
+              ? t('devices.management.wol.wakingShort')
+              : t('devices.management.wol.waitingShort')}
+          </Text>
+        </HStack>
+      ) : (
+        <Button
+          onPress={() => {
+            if (wolTarget) onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
+          }}
+          modifiers={[
+            buttonStyle('plain'),
+            disabled(busy),
+            accessibilityLabel(t('devices.management.wol.wakeA11y', { name })),
+          ]}
+          testID={`deviceManagement.wolWake.${device.deviceId}`}
+        >
+          <HStack
+            modifiers={[
+              frame({ minWidth: 44, minHeight: 44 }),
+              contentShape(shapes.rectangle()),
+            ]}
+          >
+            <HStack
+              spacing={spacing.xs}
+              alignment="center"
+              modifiers={[
+                padding({ horizontal: spacing.sm, vertical: spacing.xs }),
+                background(colors.surfaceChip, shapes.capsule()),
+                fixedSize(),
+              ]}
+            >
+              <Image systemName="power" size={iconSize.xs} color={colors.statusReady} />
+              <Text
+                modifiers={[
+                  font({ textStyle: 'caption', weight: 'medium' }),
+                  foregroundStyle(colors.textPrimary),
+                ]}
+              >
+                {t('devices.management.wol.wakeButton')}
+              </Text>
+            </HStack>
+          </HStack>
+        </Button>
+      )
+    ) : showWolUpgradeHint ? (
+      <Text
+        modifiers={[
+          font({ textStyle: 'caption' }),
+          secondaryText,
+          padding({ bottom: spacing.sm }),
+        ]}
+        testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}
+      >
+        {t('devices.management.wol.proxyUpdateRequired')}
+      </Text>
     ) : null;
 
     return (
