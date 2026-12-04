@@ -595,7 +595,7 @@ export function persistGroupPlugin(groupPlugin: boolean): void {
   }
 }
 
-const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
+export const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideAutomations',
   inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
 };
@@ -614,7 +614,7 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-const HIDE_IM_KEYS: Record<TaskListMode, string> = {
+export const HIDE_IM_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideIm',
   inbox: 'cc-agent.sidebar.filter.inbox.hideIm',
 };
@@ -633,7 +633,7 @@ export function persistHideIm(hide: boolean, mode: TaskListMode): void {
   }
 }
 
-const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
+export const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
   inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 };
