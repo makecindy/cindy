@@ -79,7 +79,11 @@ vi.mock('../AppearanceSection', () => ({ AppearanceSection: () => {
 } }));
 vi.mock('../SubagentModelSection', () => ({ SubagentModelSection: Stub }));
 vi.mock('../AuxiliaryModelSection', () => ({ AuxiliaryModelSection: Stub }));
-const providersStub = vi.hoisted(() => ({ mounts: 0, cachedSmartRoutes: false }));
+const providersStub = vi.hoisted(() => ({
+  mounts: 0,
+  cachedSmartRoutes: false,
+  beforeRoutingRender: undefined as (() => void) | undefined,
+}));
 vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>(),
   hasCachedSmartRoutes: () => providersStub.cachedSmartRoutes,
@@ -89,6 +93,7 @@ vi.mock('../ProvidersSection', async () => {
   // 记下挂载次数，并像真实左栏那样在「智能路由」和供应商之间来回切换。
   function ProvidersSection({ routing, onRoutingChange }: { routing?: boolean; onRoutingChange?: (next: boolean) => void }) {
     useEffect(() => { providersStub.mounts += 1; }, []);
+    if (routing) providersStub.beforeRoutingRender?.();
     return <button type="button" data-testid="providers-stub" data-routing={String(!!routing)} onClick={() => onRoutingChange?.(!routing)} />;
   }
   return { ProvidersSection };
@@ -544,6 +549,29 @@ describe('SettingsView Escape', () => {
     fireEvent.click(providersTab);
 
     expect(location()).toBe('/settings?tab=model-groups&route=work-main');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+  });
+
+  it('finishes switching from a provider to smart routing after clicking the Providers sidebar tab mid-switch', async () => {
+    renderSettings('/settings?tab=providers');
+    const provider = await screen.findByTestId('providers-stub');
+    let releaseRouting!: () => void;
+    const routingReady = new Promise<void>((resolve) => { releaseRouting = resolve; });
+    const suspendRouting = vi.fn(() => { throw routingReady; });
+    providersStub.beforeRoutingRender = suspendRouting;
+    try {
+      fireEvent.click(provider);
+      await waitFor(() => expect(suspendRouting).toHaveBeenCalled());
+      expect(location()).toBe('/settings?tab=providers');
+      expect(provider.getAttribute('data-routing')).toBe('false');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
+    } finally {
+      providersStub.beforeRoutingRender = undefined;
+      await act(async () => { releaseRouting(); });
+    }
+
+    expect(location()).toBe('/settings?tab=model-groups');
     expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
   });
 
