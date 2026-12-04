@@ -18,6 +18,17 @@ const shareIds = new WeakMap<SharePayload[], string>();
 // with a native tombstone persist that fence themselves.
 let rejectedSnapshot: string | null = null;
 
+/** Native messages can carry paths or payloads, so diagnostics only keep the kind and code. */
+type NativeFailure = { stage: 'clear' | 'read'; name: string; code?: string };
+
+function describeNativeFailure(stage: NativeFailure['stage'], error: unknown): NativeFailure {
+  const name = error instanceof Error ? error.name : typeof error;
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' || typeof code === 'number'
+    ? { stage, name, code: String(code) }
+    : { stage, name };
+}
+
 function releaseFence(snapshot: string): void {
   if (rejectedSnapshot === snapshot) rejectedSnapshot = null;
 }
@@ -27,15 +38,20 @@ function releaseFence(snapshot: string): void {
  * because the single slot can never expose this capture again. A read that still
  * returns them means the share is present and must stay unacknowledged.
  */
-function slotReleased(snapshot: string): boolean {
-  if (!native) return true;
+function slotReleased(snapshot: string): { released: boolean; failures: NativeFailure[] } {
+  if (!native) return { released: true, failures: [] };
+  const failures: NativeFailure[] = [];
   try {
-    if (native.clearSnapshot(snapshot)) return true;
-  } catch { /* Locked or a failed synchronous write: the read below decides. */ }
+    if (native.clearSnapshot(snapshot)) return { released: true, failures };
+  } catch (error) {
+    // Locked or a failed synchronous write: the read below decides.
+    failures.push(describeNativeFailure('clear', error));
+  }
   try {
-    return native.readSnapshot() !== snapshot;
-  } catch {
-    return false;
+    return { released: native.readSnapshot() !== snapshot, failures };
+  } catch (error) {
+    failures.push(describeNativeFailure('read', error));
+    return { released: false, failures };
   }
 }
 
@@ -71,7 +87,7 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
       // effect. Otherwise keep the share fenced so it cannot replay, and let
       // the retry below report the failure.
       rejectedSnapshot = snapshot;
-      if (slotReleased(snapshot)) { releaseFence(snapshot); return; }
+      if (slotReleased(snapshot).released) { releaseFence(snapshot); return; }
       throw error;
     }
   }
@@ -152,8 +168,9 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     // Never report a share as acknowledged unless its captured bytes are gone.
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
-  if (slotReleased(snapshot)) { releaseFence(snapshot); return; }
-  mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
+  const release = slotReleased(snapshot);
+  if (release.released) { releaseFence(snapshot); return; }
+  mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed', { failures: release.failures });
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.
   throw new Error('INCOMING_SHARE_ACK_FAILED');

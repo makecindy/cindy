@@ -1,4 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+// Static imports keep the sink attached to the module instance the subject imported
+// before an earlier test's vi.resetModules().
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 
 const native = vi.hoisted(() => ({
   readSnapshot: vi.fn(),
@@ -446,4 +450,33 @@ it('rejects acknowledgement or discard of a non-empty array with no captured nat
   expect(() => discardSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
   expect(native.clearSnapshot).not.toHaveBeenCalled();
   expect(native.discardSnapshot).not.toHaveBeenCalled();
+});
+
+// 测试价值：真实 clearSharedPayloads 的失败诊断；可观察结果是确认失败时诊断仍带原生异常类型与
+// 错误码，但不含原生 message 里的路径或内容。依据：确认失败持续发生时，移动端调试日志需要保留
+// 故障分类依据（mobile-development.md「iOS 入站分享的消费与取消」）。
+// 缺口：既有用例只断言抛错，未覆盖诊断内容。最小失败输入：clear 与回读都抛带 name／code 的错。tier：unit。
+it('keeps the sanitized native error kind and code in the acknowledgement failure diagnostic', () => {
+  const records: string[] = [];
+  setMobileDebugSink((level, scope, args) => { records.push(serializeMobileDebugRecord(level, scope, args)); });
+  try {
+    const bytes = '[{"type":"text","value":"lost"}]';
+    native.readSnapshot.mockReturnValue(bytes);
+    const raw = getSharedPayloads();
+    native.clearSnapshot.mockImplementation(() => {
+      throw Object.assign(new Error('App Group locked for /var/mobile/secret.txt'), { name: 'IncomingShareSlotError', code: 'EAGROUPBUSY' });
+    });
+    native.readSnapshot.mockImplementation(() => {
+      throw Object.assign(new Error('read failed for file:///var/mobile/secret.txt'), { name: 'IncomingShareSlotReadError', code: 'EREADLOCKED' });
+    });
+    expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
+    const log = records.join('');
+    expect(log).toContain('IncomingShareSlotError');
+    expect(log).toContain('EAGROUPBUSY');
+    expect(log).toContain('IncomingShareSlotReadError');
+    expect(log).toContain('EREADLOCKED');
+    expect(log).not.toContain('secret.txt');
+  } finally {
+    setMobileDebugSink(undefined);
+  }
 });
