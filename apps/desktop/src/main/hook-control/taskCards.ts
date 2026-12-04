@@ -52,17 +52,25 @@ export function createOfficialCardRequests() {
     result(result: FeishuCardResult) { waiting.get(result.operationId)?.(result); },
     send(req: FeishuCardRequest, send: (frame: HookMessage) => boolean) {
       return new Promise<void>((resolve, reject) => {
-        const finish = (error?: string, refused = false) => {
+        const finish = (error?: string, serverCode?: string) => {
           clearTimeout(timer); waiting.delete(req.operationId);
-          if (error) reject(refused ? new CardUpdateRefused(error) : new Error(error)); else resolve();
+          if (error) {
+            // The wire accepts free text here. Log only machine codes and the suffix of our hash.
+            const errorCode = serverCode === undefined ? error
+              : /^(?:FEISHU_[0-9]{1,12}|CARD_[A-Z_]{1,64}|OUTCOME_UNKNOWN)$/.test(serverCode) ? serverCode : 'UNRECOGNIZED_CODE';
+            log.warn('Official Feishu card request failed', {
+              op: req.op, errorCode, operationSuffix: req.operationId.slice(-8),
+            });
+            reject(error === 'CARD_CONNECTION_UNAVAILABLE' || refusedBeforeUpdate(serverCode) ? new CardUpdateRefused(error) : new Error(error));
+          } else resolve();
         };
         const timer = setTimeout(() => finish('CARD_DELIVERY_UNKNOWN'), 15000);
         timer.unref?.();
         waiting.set(req.operationId, res => {
           if (res.cardId === req.cardId && res.revision === req.revision && res.requestId === req.requestId)
-            finish(res.ok ? undefined : officialCardFailure(res.error), refusedBeforeUpdate(res.error));
+            finish(res.ok ? undefined : officialCardFailure(res.error), res.error);
         });
-        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE', true);
+        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE');
       });
     },
   };
