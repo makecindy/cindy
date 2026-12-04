@@ -67,6 +67,11 @@ export interface PrepareGhostPanelsForDetachResult {
 
 const MERGE_BACK_DEDUP_WINDOW_MS = 5_000;
 
+interface InFlightGhostPanelDetach {
+  promise: Promise<GhostPanelDetachOutcome>;
+  settledOutcome: GhostPanelDetachOutcome | null;
+}
+
 interface RegisteredGhostPanelEntry {
   webview: GhostPanelWebviewHandle;
   instanceId: string;
@@ -74,7 +79,7 @@ interface RegisteredGhostPanelEntry {
   getTabId: () => string | undefined;
   getSupportsDetachHandshake: () => boolean;
   isAlive: () => boolean;
-  inFlight: Promise<GhostPanelDetachOutcome> | null;
+  inFlight: InFlightGhostPanelDetach | null;
   lastPreparedReason: GhostPanelDetachReason | null;
   lastPreparedAt: number | null;
   unregisterListeners: Set<() => void>;
@@ -243,13 +248,80 @@ export function clearGhostPanelDetachPrepared(tabIds: readonly string[]): void {
   }
 }
 
+function waitForInFlightPanelDetach(
+  entry: RegisteredGhostPanelEntry,
+  inFlight: InFlightGhostPanelDetach,
+  reason: GhostPanelDetachReason,
+  deadlineMs: number,
+): Promise<GhostPanelDetachOutcome> {
+  const tabId = entry.getTabId();
+  return new Promise<GhostPanelDetachOutcome>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      entry.unregisterListeners.delete(onUnregister);
+    };
+
+    const finish = (outcome: GhostPanelDetachOutcome, timedOutByCaller: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (
+        !timedOutByCaller &&
+        reason === 'merge-back' &&
+        outcome.status !== 'unmounted' &&
+        entry.inFlight === null &&
+        registeredPanels.has(entry)
+      ) {
+        entry.lastPreparedReason = 'merge-back';
+        entry.lastPreparedAt = Date.now();
+      }
+      if (timedOutByCaller) {
+        log.warn('plugin panel detach handshake timed out', {
+          instanceId: entry.instanceId,
+          reason,
+          deadlineMs,
+        });
+      }
+      resolve(outcome);
+    };
+
+    const onUnregister = () => {
+      finish({ tabId, instanceId: entry.instanceId, status: 'unmounted' }, false);
+    };
+
+    if (inFlight.settledOutcome !== null) {
+      finish(inFlight.settledOutcome, false);
+      return;
+    }
+
+    entry.unregisterListeners.add(onUnregister);
+    timer = setTimeout(() => {
+      if (inFlight.settledOutcome !== null) {
+        finish(inFlight.settledOutcome, false);
+        return;
+      }
+      finish({ tabId, instanceId: entry.instanceId, status: 'timeout' }, true);
+    }, deadlineMs);
+
+    void inFlight.promise.then((outcome) => {
+      finish(outcome, false);
+    });
+  });
+}
+
 function waitForSinglePanelDetach(
   entry: RegisteredGhostPanelEntry,
   reason: GhostPanelDetachReason,
   deadlineMs: number,
 ): Promise<GhostPanelDetachOutcome> {
   if (entry.inFlight) {
-    return entry.inFlight;
+    return waitForInFlightPanelDetach(entry, entry.inFlight, reason, deadlineMs);
   }
   const tabId = entry.getTabId();
   if (isSkippedPreparedEntry(entry, reason)) {
@@ -278,8 +350,8 @@ function waitForSinglePanelDetach(
   };
 
   let settled = false;
-  let pending: Promise<GhostPanelDetachOutcome> | null = null;
-  pending = new Promise<GhostPanelDetachOutcome>((resolve) => {
+  let inFlight: InFlightGhostPanelDetach | null = null;
+  const pending = new Promise<GhostPanelDetachOutcome>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanup = () => {
@@ -296,7 +368,11 @@ function waitForSinglePanelDetach(
       if (settled) return;
       settled = true;
       cleanup();
-      if (pending !== null && entry.inFlight === pending) entry.inFlight = null;
+      const outcome: GhostPanelDetachOutcome = { tabId, instanceId: entry.instanceId, status };
+      if (inFlight !== null) {
+        inFlight.settledOutcome = outcome;
+        if (entry.inFlight === inFlight) entry.inFlight = null;
+      }
       if (reason === 'merge-back' && status !== 'unmounted') {
         entry.lastPreparedReason = 'merge-back';
         entry.lastPreparedAt = Date.now();
@@ -308,7 +384,7 @@ function waitForSinglePanelDetach(
           deadlineMs,
         });
       }
-      resolve({ tabId, instanceId: entry.instanceId, status });
+      resolve(outcome);
     };
 
     const onIpcMessage: EventListener = (event) => {
@@ -345,7 +421,8 @@ function waitForSinglePanelDetach(
   });
 
   if (!settled) {
-    entry.inFlight = pending;
+    inFlight = { promise: pending, settledOutcome: null };
+    entry.inFlight = inFlight;
   }
   return pending;
 }

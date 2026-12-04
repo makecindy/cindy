@@ -323,6 +323,91 @@ describe('prepareGhostPanelsForDetach (SC1)', () => {
     expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(true);
   });
 
+  it('enforces each caller deadline when coalescing onto an already in-flight handshake', async () => {
+    const panelB = createMockWebview();
+    registerGhostPanelForDetach({
+      webview: panelB.webview,
+      instanceId: 'mivo',
+      tabId: 'tab-b',
+      supportsDetachHandshake: true,
+    });
+
+    // t=0: move 启动 1500ms 在途握手；t=100: merge-back 仅剩 500ms 预算并复用该在途握手。
+    let moveSettled = false;
+    const movePromise = prepareGhostPanelsForDetach(['tab-b'], { reason: 'move' }).then((res) => {
+      moveSettled = true;
+      return res;
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    let mergeSettled = false;
+    const mergePromise = prepareGhostPanelsForDetach(['tab-b'], {
+      reason: 'merge-back',
+      deadlineMs: 500,
+    }).then((res) => {
+      mergeSettled = true;
+      return res;
+    });
+
+    // 共用底层握手，不得重复发送 will-detach。
+    expect(panelB.sent).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(mergeSettled).toBe(false);
+    expect(moveSettled).toBe(false);
+
+    // 到达本次调用的 500ms 截止时间（t=600ms）立刻按超时放行，且不干扰原 move 调用继续等待。
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mergeSettled).toBe(true);
+    expect(moveSettled).toBe(false);
+    const mergeRes = await mergePromise;
+    expect(mergeRes).toEqual({
+      waitedCount: 1,
+      ackedCount: 0,
+      timedOutCount: 1,
+      outcomes: [{ tabId: 'tab-b', instanceId: 'mivo', status: 'timeout' }],
+    });
+
+    // 原 move 在 t=1400ms 收到回执后仍正常按 acked 结束。
+    await vi.advanceTimersByTimeAsync(800);
+    const reqB = (panelB.sent[0].payload as GhostPanelLifecycleMessage).requestId;
+    panelB.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: reqB,
+    });
+    const moveRes = await movePromise;
+    expect(moveRes.ackedCount).toBe(1);
+    expect(moveRes.timedOutCount).toBe(0);
+
+    // 若在较短预算内提前回执，双方均立刻按 acked 放行，且记录 merge-back 去重标记。
+    const panelC = createMockWebview();
+    registerGhostPanelForDetach({
+      webview: panelC.webview,
+      instanceId: 'mivo',
+      tabId: 'tab-c',
+      supportsDetachHandshake: true,
+    });
+    const moveC = prepareGhostPanelsForDetach(['tab-c'], { reason: 'move' });
+    await vi.advanceTimersByTimeAsync(100);
+    const mergeC = prepareGhostPanelsForDetach(['tab-c'], {
+      reason: 'merge-back',
+      deadlineMs: 500,
+    });
+    expect(panelC.sent).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(200);
+    const reqC = (panelC.sent[0].payload as GhostPanelLifecycleMessage).requestId;
+    panelC.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: reqC,
+    });
+    const [moveCRes, mergeCRes] = await Promise.all([moveC, mergeC]);
+    expect(moveCRes.ackedCount).toBe(1);
+    expect(mergeCRes.ackedCount).toBe(1);
+    expect(mergeCRes.timedOutCount).toBe(0);
+    expect(hasGhostPanelsForDetach(['tab-c'], { reason: 'teardown' })).toBe(false);
+  });
+
   it('matches full-page GhostMainViewHost via mainViewInstanceIds without touching tabbed or non-mainView panels of the same plugin', async () => {
     const mainView = createMockWebview();
     const taskTab = createMockWebview();

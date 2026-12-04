@@ -954,6 +954,86 @@ describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSideb
     });
   });
 
+  it('caps mergeSidebarWindowBack second pass to remaining 1500ms budget even when a newly mounted panel already has a longer in-flight handshake', async () => {
+    const setDetached = vi.fn(async () => ({ detached: false, lastOpen: true, open: false }));
+    const getContext = vi.fn(async () => ({
+      sessionId: 'sess-a' as string | null,
+      workdir: null,
+      remoteHostId: null,
+      available: true,
+    }));
+    window.electronAPI = {
+      rightSidebarWindow: { setDetached, getContext },
+    } as unknown as Window['electronAPI'];
+
+    const ghostA = makeOptInGhost('mivo', true);
+    const ghostB = makeOptInGhost('beta', true);
+    const panelA = render(
+      createElement(GhostWebviewBody, {
+        ghost: ghostA,
+        html: 'main-view.html',
+        tabId: 'g_a',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spyA = attachSendSpy(panelA.container);
+
+    // t=0ms: 整栏合并开始首轮握手（总预算 1500ms）。
+    let mergeDone = false;
+    const mergePromise = mergeSidebarWindowBack('sess-a').then(() => {
+      mergeDone = true;
+    });
+    expect(spyA.sent).toHaveLength(1);
+    expect(setDetached).not.toHaveBeenCalled();
+
+    // t=900ms: 新挂载的 panel B 因跨组移动启动了一轮 1500ms 握手（截止时间在 t=2400ms）。
+    await vi.advanceTimersByTimeAsync(900);
+    const tabB = addGlobalPluginTab('beta', { ghost: ghostB, view: 'main' })!;
+    setTabGroup(tabB.id, 'left');
+    const panelB = render(
+      createElement(GhostWebviewBody, {
+        ghost: ghostB,
+        html: 'main-view.html',
+        tabId: tabB.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spyB = attachSendSpy(panelB.container);
+    moveTabToGroup(tabB.id, 'right', null);
+    expect(spyB.sent).toHaveLength(1);
+    expect(spyB.sent[0].payload).toMatchObject({
+      phase: 'will-detach',
+      reason: 'move',
+      deadlineMs: 1500,
+    });
+    expect(getTabGroup(tabB.id)).toBe('left');
+
+    // t=1000ms: panel A 回执，整栏合并进入第二轮（仅剩 500ms 预算，复用 B 的在途握手且不重发）。
+    await vi.advanceTimersByTimeAsync(100);
+    spyA.replyDetachReady(spyA.sent[0].payload.requestId);
+    await flushMicrotasks(8);
+    expect(spyB.sent).toHaveLength(1);
+    expect(setDetached).not.toHaveBeenCalled();
+
+    // t=1499ms: 仍在剩余 500ms 内，继续等待 B 回执。
+    await vi.advanceTimersByTimeAsync(499);
+    expect(setDetached).not.toHaveBeenCalled();
+    expect(mergeDone).toBe(false);
+
+    // t=1500ms: 到达整次合并 1500ms 上限立刻放行 setDetached(false)，不等 B 到 2300ms 才回执。
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks(8);
+    expect(setDetached).toHaveBeenCalledTimes(1);
+    expect(mergeDone).toBe(true);
+    await mergePromise;
+
+    // B 在 t=2300ms 回执时，原跨组移动仍可正常完成。
+    await vi.advanceTimersByTimeAsync(800);
+    spyB.replyDetachReady(spyB.sent[0].payload.requestId);
+    await flushMicrotasks(8);
+    expect(getTabGroup(tabB.id)).toBe('right');
+  });
+
   it('supersedes in-flight openPluginInWindow and openPluginInSidebar placement intent so the latest choice wins', async () => {
     const open = vi.fn(async () => {});
     window.electronAPI = {
