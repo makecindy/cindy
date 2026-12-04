@@ -31,6 +31,7 @@ import { clearPromptPredictionSessionStopped } from './promptPredictionStopLedge
 import { finalizeTurnChangeSet } from '../turn-change-set/store.js';
 import { type OrcaTeamService } from './orcaTeamService.js';
 import { noteClaudeSessionTurnState } from '../maker-host/claude-session-background-activity.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import {
   isTerminalTurnErrorEvent,
   SessionTurnActivityTracker,
@@ -70,7 +71,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly interruptedTurnAutoResumeGuard: Pick<
     InterruptedTurnAutoResumeGuard,
     'noteAttemptEvent' | 'noteTurnStarted' | 'noteAttemptSettled' | 'noteProgress'
-  >;
+  > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   /** 限额自动继续：有实质产出时重算连续自动继续次数。 */
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
@@ -329,6 +330,10 @@ export function prepareSessionEvent(
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
+      if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && admitUsage?.() !== false) {
+        beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
+      }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && admitUsage?.() !== false && (!wasInTurn || !deps.turnUsageContextBySession.has(session.id))) {
         const context = captureTurnUsageContext(session.id, undefined, event.source, session.model);
@@ -427,7 +432,12 @@ export function prepareSessionEvent(
       // identity until done; a new product turn overwrites it using wasInTurn.
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
-      readTerminalTurnErrorSignals(attributedEvent, broadcastEvent);
+      readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
+        providerId: getSessionProvider(session.id),
+        hasRecoverableSessionContext:
+          session.resumedFromNativeSession === true ||
+          deps.interruptedTurnAutoResumeGuard.hasObservedProgress?.(session.id) === true,
+      });
     // 计划内 cc-mgr 升级窗口的 daemon 关闭(reason='remote_daemon_closed')是
     // 预期噪音: renderer 事件路径按同语义静默 banner, 这里同样不给 coordinator
     // 记 error —— 否则 paired-done 保留会让升级后的 projection 复现

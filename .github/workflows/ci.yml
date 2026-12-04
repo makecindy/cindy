@@ -550,11 +550,23 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-          cache: pnpm
-          # Share runner-only stores with the unit jobs, not the packaging matrix.
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            pnpm-workspace.yaml
+          package-manager-cache: false
+      # Host acceptance can use the full job budget. Restore setup-node's existing
+      # store caches, but do not archive the multi-GB store in a post-job hook:
+      # a cold macOS cache has cancelled this job after every acceptance passed.
+      - name: Locate pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path=$(pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+          node -p '"arch=" + process.arch' >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store (read only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          # Match the runner-only store key used by the unit jobs.
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
       - name: Select native Host dependencies (Linux and macOS)
         if: runner.os != 'Windows'
         shell: bash

@@ -44,6 +44,8 @@ export interface SessionEntryListProps {
   inboxRemoteRank?: number;
   hideInboxActions?: boolean;
   activeSessionId?: string;
+  /** Omitted: same as highlight. null: no chat route is active (for example files). */
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -103,6 +105,7 @@ export function SessionEntryRows({
   inboxRemoteRank,
   hideInboxActions = false,
   activeSessionId,
+  navigationActiveSessionId = activeSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -137,6 +140,7 @@ export function SessionEntryRows({
             inboxRemoteRank,
             hideInboxActions,
             isActive: entry.session.id === activeSessionId,
+            isNavigationActive: entry.session.id === navigationActiveSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
             isAttached: attachedSessionIds.has(entry.session.id),
             hasAttentionNotification: notifications.has(entry.session.id),
@@ -175,6 +179,7 @@ export function SessionEntryRows({
             inboxMode={inboxMode}
             hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}

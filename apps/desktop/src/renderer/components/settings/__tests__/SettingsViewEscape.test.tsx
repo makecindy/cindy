@@ -56,6 +56,7 @@ const { Stub, voicePage, slowSection } = vi.hoisted(() => ({
   Stub: () => null, voicePage: { real: false },
   slowSection: { promise: null as Promise<void> | null, attempts: 0 },
 }));
+vi.mock('../VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: Stub }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: Stub }));
 vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: Stub }));
 vi.mock('../UserProfileCard', () => ({ UserProfileCard: Stub }));
@@ -264,10 +265,11 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(screen.queryByText(cannotRefine)).toBeNull());
     expect(screen.getByText('settings.voiceInput.serviceSource.refiner.followHint')).toBeTruthy();
     expect(screen.queryByText(missingCredential)).toBeNull();
-  });
-  // Unit wiring regression (#8481): static context tests cannot prove status
-  // pushes update search before the voice page is mounted.
-  it('updates speaker-filter search after capability and enrollment status pushes', async () => {
+  }, 15_000);
+  // Unit wiring regression (#8481 + Linux parity): static context tests cannot prove status
+  // pushes update search before the voice page is mounted, including on Linux.
+  it.each(['darwin', 'linux'] as const)('updates speaker-filter search after capability and enrollment status pushes on %s', async (platform) => {
+    window.electronAPI.platform = platform;
     let publish!: (status: VoiceSpeakerFilterStatus) => void;
     const status: VoiceSpeakerFilterStatus = {
       supported: false, enrolled: false, modelState: 'missing', downloadedBytes: 0, totalBytes: 0,

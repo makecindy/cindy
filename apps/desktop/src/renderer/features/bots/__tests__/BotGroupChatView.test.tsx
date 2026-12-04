@@ -4,6 +4,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
+import { useLayoutEffect } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -28,6 +29,8 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
 import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
+import { ChatThreadPanel } from '../ChatThreadPanel';
+import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
@@ -7118,6 +7121,38 @@ describe('sidebar topic reply navigation', () => {
     mocks.thread.mockClear();
     return { view, value };
   }
+  it('pauses hidden topic reads, retains loaded replies, and catches up once on return', async () => {
+    const group = detail({ id: 'hidden-topic-group', serverBacked: true, historyRevision: 'hidden-topic-history' });
+    const root = msg({ id: rootId, content: 'Topic root' });
+    const reply = msg({ id: messageId, content: 'Retained reply', threadRootId: rootId, sequence: 2 });
+    const page = { ok: true, historyRevision: group.historyRevision, root, replies: [reply], hasMore: false };
+    mocks.thread.mockResolvedValue(page);
+    const panel = (visible: boolean) => <Tooltip.Provider>
+      <ChatThreadPanel group={group} rootId={rootId} visible={visible} embedded onClose={vi.fn()} />
+    </Tooltip.Provider>;
+    const notify = () => {
+      for (const push of mocks.pushes) push({ groupId: group.id, change: 'messages' });
+    };
+    const view = render(panel(false));
+    expect(mocks.thread).not.toHaveBeenCalled();
+    await act(async () => view.rerender(panel(true)));
+    expect(screen.getByText('Retained reply')).not.toBeNull();
+    expect(mocks.thread).toHaveBeenCalledTimes(1);
+
+    let finishRead!: (value: typeof page) => void;
+    mocks.thread.mockImplementationOnce(() => new Promise<typeof page>(resolve => { finishRead = resolve; }));
+    act(() => { notify(); notify(); });
+    expect(mocks.thread).toHaveBeenCalledTimes(2);
+    view.rerender(panel(false));
+    await act(async () => { notify(); finishRead(page); });
+    expect(mocks.thread).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Retained reply')).not.toBeNull();
+
+    mocks.thread.mockResolvedValue({ ...page, replies: [reply, msg({ id: 'catch-up', content: 'New reply', threadRootId: rootId, sequence: 3 })] });
+    await act(async () => view.rerender(panel(true)));
+    expect(mocks.thread).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('New reply')).not.toBeNull();
+  });
   it('highlights the exact reply again on a second click and returns to main chat', async () => {
     prepare();
     const view = renderView();
@@ -7586,5 +7621,79 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/live.png"]')).toBeTruthy());
     expect(screen.getByText('Edited live 201')).toBeTruthy();
     expect(screen.queryByText('Latest 1101')).toBeNull();
+  });
+
+  it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        id: 'g-sidebar',
+        serverBacked: true,
+        messages: [msg({ id: 'm-1', sequence: 1, content: 'hello group' })],
+      }),
+    });
+    mocks.groupId = 'g-sidebar';
+
+    let available = false;
+    let sessionId: string | null = null;
+    const collapsedBySession = new Map<string, boolean>([
+      ['dm-session-1', false],
+      ['bot-group:g-sidebar', false],
+    ]);
+    let collapsed = true;
+    const bridge: RightSidebarHostBridge = {
+      isCollapsed: () => collapsed,
+      setAvailable: (next) => {
+        available = next;
+      },
+      setSessionId: (next) => {
+        sessionId = next;
+        if (next) collapsed = collapsedBySession.get(next) ?? true;
+      },
+      setWorkdir: () => undefined,
+    };
+
+    // Mirrors CCAgentSessionView's useLayoutEffect RightSidebar registration.
+    function CompanionDmStub({ sid }: { sid: string }) {
+      useLayoutEffect(() => {
+        bridge.setAvailable(true);
+        bridge.setSessionId(sid);
+        return () => {
+          bridge.setAvailable(false);
+          bridge.setSessionId(null);
+        };
+      }, [sid]);
+      return <div data-testid="dm-stub" />;
+    }
+
+    function Switcher({ mode }: { mode: 'group' | 'dm' }) {
+      return (
+        <Tooltip.Provider>
+          <FeatureSidebarSlotProvider isCollapsed={false}>
+            <RightSidebarHostProvider value={bridge}>
+              {mode === 'group' ? <BotGroupChatView /> : <CompanionDmStub sid="dm-session-1" />}
+            </RightSidebarHostProvider>
+          </FeatureSidebarSlotProvider>
+        </Tooltip.Provider>
+      );
+    }
+
+    const view = render(<Switcher mode="group" />);
+    await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
+    expect(available).toBe(true);
+    expect(collapsed).toBe(false);
+
+    // Switch from group chat to companion DM: group cleanup must NOT run after DM's layout mount.
+    view.rerender(<Switcher mode="dm" />);
+    await act(async () => {});
+    expect(available).toBe(true);
+    expect(sessionId).toBe('dm-session-1');
+    expect(collapsed).toBe(false);
+
+    // Switch back to group chat: group restores available=true, sessionId, and open collapsed state.
+    view.rerender(<Switcher mode="group" />);
+    await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
+    expect(available).toBe(true);
+    expect(collapsed).toBe(false);
   });
 });

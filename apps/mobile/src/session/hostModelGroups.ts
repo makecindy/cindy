@@ -210,10 +210,17 @@ export function hostModelGroupHint(
   t: TFunction,
   options?: { omitEffort?: boolean },
 ): string {
+  const effortLabel = options?.omitEffort
+    ? ''
+    : group.effort
+      ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort })
+      : group.mixedEffort
+        ? t('models.modelGroups.picker.customEffort')
+        : '';
   return [
     t('models.modelGroups.sourceCount', { count: group.sources }),
     group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
-    !options?.omitEffort && group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
+    effortLabel,
   ].filter(Boolean).join(' · ');
 }
 
@@ -555,6 +562,18 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
   return result.exceptions.map((item) => (item.type === 'hours'
     ? t('models.modelGroups.why.exceptionHours', { name: item.viaRouteName ?? '' })
     : t(`models.modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('models.modelGroups.why.separator'));
+}
+
+/** 横幅「换到 X 继续」里的模型与来源名：跨电脑或分享时标出位置名，与桌面端同口径。 */
+export function formatHostModelGroupSwitchOfferModel(
+  offer: Pick<HostModelGroupSwitchOffer, 'modelName' | 'sourceName' | 'agentDeviceId'>,
+  t: TFunction,
+  deviceName: (agentDeviceId: string) => string,
+): string {
+  const source = offer.agentDeviceId
+    ? t('models.modelGroups.sourceOnDevice', { provider: offer.sourceName, device: deviceName(offer.agentDeviceId) })
+    : offer.sourceName;
+  return `${offer.modelName} · ${source}`;
 }
 
 /**

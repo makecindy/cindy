@@ -23,6 +23,14 @@ final class RejectionDefaults: UserDefaults {
 enum IncomingShareSlotTest {
   static func main() throws {
     let arguments = CommandLine.arguments
+    if arguments.count > 2 && arguments[1] == "--hold-brief" {
+      let lock = URL(fileURLWithPath: arguments[2])
+      try IncomingShareSlot.withLock(at: lock) {
+        FileHandle.standardOutput.write(Data([1]))
+        usleep(30_000)
+      }
+      return
+    }
     if arguments.count > 1 && ["--rejected", "--unknown"].contains(arguments[1]) {
       let persisted = UserDefaults(suiteName: arguments[2])!
       precondition(persisted.synchronize())
@@ -100,6 +108,20 @@ enum IncomingShareSlotTest {
     // An error must release the lock as well.
     do { try IncomingShareSlot.withLock(at: lock) { throw POSIXError(.EIO) } } catch {}
     try IncomingShareSlot.withLock(at: lock) {}
+    // Bounded nonblocking retry absorbs brief cross-process lock contention without blocking indefinitely.
+    let briefHolder = Process()
+    briefHolder.executableURL = URL(fileURLWithPath: arguments[0])
+    briefHolder.arguments = ["--hold-brief", lock.path]
+    let holderPipe = Pipe()
+    briefHolder.standardOutput = holderPipe
+    try briefHolder.run()
+    precondition(holderPipe.fileHandleForReading.readData(ofLength: 1) == Data([1]))
+    var retriedEntered = false
+    try IncomingShareSlot.withLock(at: lock, wait: false, retryTimeoutMs: 300) {
+      retriedEntered = true
+    }
+    briefHolder.waitUntilExit()
+    precondition(briefHolder.terminationStatus == 0 && retriedEntered, "Bounded retry failed to acquire lock after brief contention")
     let rejectionSuite = suite + "-rejections"
     let rejections = UserDefaults(suiteName: rejectionSuite)!
     defer { rejections.removePersistentDomain(forName: rejectionSuite); rejections.synchronize() }

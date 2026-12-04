@@ -23,7 +23,11 @@ import {
   type UserBrowserBackendOptions,
 } from './browser-backend/user-browser-backend.js';
 import { artifactSessionRoot } from './browser-backend/rsb-webview-artifacts.js';
-import { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
+import {
+  extractBrowserAvailability,
+  resolveBrowserAvailability,
+  type BrowserAvailability,
+} from './browser-availability.js';
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
@@ -44,6 +48,7 @@ import {
   probeOsSourceProfileReadAccess,
   readCopiedLoginsCdpPort,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   wrapRuntimeWithRealProfile,
   wrapRuntimeWithProfileLifecycleQueue,
   activeManagedProfileName,
@@ -618,7 +623,11 @@ function getBrowserMcpDeps(): {
  */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return extractBrowserAvailability(res.data);
+  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  return resolveBrowserAvailability(res.data, {
+    useRealProfile,
+    resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
+  });
 }
 
 /**

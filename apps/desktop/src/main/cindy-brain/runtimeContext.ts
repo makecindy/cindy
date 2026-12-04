@@ -9,13 +9,14 @@ export function createRuntimeContextProviders(control: ReturnType<typeof createR
       const sections: string[] = [];
       let chars = 0;
       const pending = control.run<GhostComposeContextPointData>('will-compose-context', sessionId,
-        async () => ({ sessionId, text: typeof text === 'function' ? text() : text }), async result => {
+        async () => ({ sessionId, text: typeof text === 'function' ? text() : text }), async (result, _data, _assertCurrent, markApplied) => {
           if (result.action !== 'context' || !result.blocks.length) return;
           const section = JSON.stringify({ sourcePlugin: { id: result.ghostId, name: result.ghostName }, blocks: result.blocks });
           const nextChars = chars + (sections.length ? 1 : 0) + section.length;
           if (nextChars > GHOST_CONTEXT_MAX_CHARS) throw new Error('Runtime context exceeds the reference-material budget');
           sections.push(section);
           chars = nextChars;
+          markApplied();
         }, signal);
       return pending?.then(() => sections.join('\n'));
     },
@@ -24,7 +25,7 @@ export function createRuntimeContextProviders(control: ReturnType<typeof createR
       let chars = 0;
       let truncated = false;
       const pending = control.run<GhostMemorySearchPointData>('will-search-memory', input.sessionId,
-        async () => input, async result => {
+        async () => input, async (result, _data, _assertCurrent, markApplied) => {
           if (result.action !== 'memories') return;
           for (const entry of result.entries) {
             if (input.type && entry.type && entry.type !== input.type) continue;
@@ -34,6 +35,7 @@ export function createRuntimeContextProviders(control: ReturnType<typeof createR
             hits.push({ ...entry, content, sourcePlugin: { id: result.ghostId, name: result.ghostName },
               ...(cut ? { truncated: true } : {}) });
             chars += content.length;
+            markApplied();
             if (cut) truncated = true;
           }
         });
