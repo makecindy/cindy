@@ -81,6 +81,7 @@ import { selectDefaultModels } from './model-default-selection.js';
 import { codexApiModelMetadata } from './codex-api-model-capabilities.js';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { isCindyRealtimeAlias } from '../../shared/realtimeVoice.js';
 import {
   MANAGED_OLLAMA_PROVIDER_ID,
   ollamaModelRefsEqual,
@@ -1201,8 +1202,10 @@ function projectXdGatewayMediaModels(
     }));
   const audioModels = gatewayModels
     .filter((model) =>
-      // V5 realtime voice candidates are consumed by Settings → Voice.
-      ['audio_speech', 'audio_transcription', 'audio_generation'].includes(
+      // Keep the dedicated voice aliases (including qualified variants) in the
+      // raw catalog for Settings → Voice, not in the provider's model list.
+      !isCindyRealtimeAlias(model.id.split(':', 1)[0]) &&
+      ['audio_speech', 'audio_transcription', 'audio_generation', 'realtime'].includes(
         model.mode ?? '',
       ),
     )
