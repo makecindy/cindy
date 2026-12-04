@@ -1107,4 +1107,139 @@ describe('RoutedDeviceLinkClient', () => {
       client.stop();
     },
   );
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过 DeviceLinkClient.openLink（带异步 preSendAsync）加入已运行 29 秒的共享签名认证队列，
+  //   验证认证在 29.95 秒就绪后、异步复验在 30.02 秒（跨过原队列 30 秒创建时间）返回时，不会因原队列创建时间被误报
+  //   relay authentication timed out before socket write；仍获授权则完成建链，撤权或签名会话变更仍可靠拒绝且清零计数。
+  // - 规则/Bug 依据：PR #14634 复审（6194125552 P2）：此前 ensureRelayChallenge 定时器先用 queue.startedAt 判超时再检查
+  //   peerChallenge 是否已 ready，导致晚加入的合法建链请求在等待桌面复验跨越原队列期限时被提前取消。
+  // - 现有覆盖缺口：此前背压测试在队列创建时间 1ms 内完成认证与复验，未覆盖晚加入条目跨越原队列 requestTimeoutMs 的边界。
+  // - 最小失败输入（unit）：t=0 创建共享认证队列，t=29s 加入 30s 期限的 openLink，t=29.95s 认证 ready，t=30.02s 桌面返回允许；
+  //   旧代码在 t=30s 触发 clearRelayChallenge 取消请求且写出 0 帧 link-open。
+  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
+  it.each(['allowed', 'revoked', 'session-changed'] as const)(
+    'bounds post-auth preSendAsync wait by the entry own deadline after crossing original queue age (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      let session = {};
+      let verifyOk = false;
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => verifyOk,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+        timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000, transportRetryIntervalMs: 1_000 },
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      // t=0s: unverified inbound frame opens a shared standalone probe queue for 'late-peer'.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'cold-peer-open',
+        src: 'late-peer',
+        payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+      });
+      const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+      expect(accounting.relayChallengeFrames).toBe(0);
+
+      // Advance 29s into the original 30s queue lifetime while peerChallenge stays 'needed'.
+      await vi.advanceTimersByTimeAsync(29_000);
+
+      // t=29s: late openLink with its own 30s deadline joins the shared auth queue.
+      let asyncChecks = 0;
+      let resolveSecondCheck: (() => void) | null = null;
+      let rejectSecondCheck: ((err: Error) => void) | null = null;
+      let settled: { ok: true; value: unknown } | { ok: false; error: unknown } | null = null;
+      const opening = client
+        .openLink('late-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+          preSendAsync: () => {
+            asyncChecks += 1;
+            if (asyncChecks === 1) return Promise.resolve();
+            return new Promise<void>((resolve, reject) => {
+              resolveSecondCheck = resolve;
+              rejectSecondCheck = reject;
+            });
+          },
+        })
+        .then(
+          (value) => { settled = { ok: true, value }; return value; },
+          (error) => { settled = { ok: false, error }; throw error; },
+        );
+      opening.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(1);
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      // t=29.95s: peerChallenge becomes ready; flushRelayChallenge starts async check #2.
+      await vi.advanceTimersByTimeAsync(949);
+      verifyOk = true;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'late-auth-resp',
+        src: 'late-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asyncChecks).toBe(2);
+      expect(resolveSecondCheck).not.toBeNull();
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+
+      // Cross t=30.00s (original queue creation age >= requestTimeoutMs) while desktop check #2 is still in flight.
+      await vi.advanceTimersByTimeAsync(69);
+      expect(settled).toBeNull();
+      expect(accounting.relayChallengeFrames).toBe(1);
+      expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+      if (mode === 'session-changed') {
+        session = {};
+        resolveSecondCheck!();
+        await expect(opening).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else if (mode === 'revoked') {
+        rejectSecondCheck!(new Error('PLUGIN_REVOKED'));
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+      } else {
+        resolveSecondCheck!();
+        await vi.advanceTimersByTimeAsync(1);
+        const sentOpen = ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer');
+        expect(sentOpen).toHaveLength(1);
+        expect(accounting.relayChallengeFrames).toBe(0);
+        expect(accounting.relayChallengeBytes).toBe(0);
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen[0]!.id,
+          src: 'late-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
+      client.stop();
+    },
+  );
 });

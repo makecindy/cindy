@@ -370,7 +370,14 @@ interface RelayChallengeQueue {
   standaloneProbe: boolean;
   /** Re-arms the queue timer at the ready-drain cadence when BACKPRESSURE defers a post-auth write. */
   rescheduleReadyDrain: () => void;
-  frames: Map<string, { env: Envelope; bytes: number; pending?: PendingRequest; verifying?: boolean }>;
+  frames: Map<string, {
+    env: Envelope;
+    bytes: number;
+    pending?: PendingRequest;
+    verifying?: boolean;
+    enqueuedAt: number;
+    enqueuedMonotonicAt: number;
+  }>;
 }
 
 export interface DeviceLinkClientOptions {
@@ -5792,28 +5799,41 @@ export class DeviceLinkClient {
     );
   }
 
-  private pruneRelayChallengeQueue(dst: string, queue: RelayChallengeQueue): boolean {
-    for (const [key, { env, bytes, pending }] of queue.frames) {
-      if (!pending || !env.id) continue;
-      if (this.pending.get(env.id) !== pending || pending.expireIfOverdue?.()) {
-        if (queue.frames.delete(key)) {
-          this.relayChallengeBytes -= bytes;
-          this.relayChallengeFrames--;
+  private pruneRelayChallengeQueue(dst: string, queue: RelayChallengeQueue, ready = false): boolean {
+    const now = Date.now();
+    const monoNow = this.monotonicNow();
+    for (const [key, entry] of queue.frames) {
+      const { env, bytes, pending } = entry;
+      if (pending && env.id) {
+        if (this.pending.get(env.id) !== pending || pending.expireIfOverdue?.()) {
+          if (queue.frames.delete(key)) {
+            this.relayChallengeBytes -= bytes;
+            this.relayChallengeFrames--;
+          }
+          continue;
+        }
+        if (pending.preSend) {
+          try {
+            pending.preSend();
+          } catch (error) {
+            if (queue.frames.delete(key)) {
+              this.relayChallengeBytes -= bytes;
+              this.relayChallengeFrames--;
+            }
+            this.rejectPendingPreSend(dst, env.id, pending, error);
+          }
         }
         continue;
       }
-      if (!pending.preSend) continue;
-      try {
-        pending.preSend();
-      } catch (error) {
+      if (ready && (now - entry.enqueuedAt >= this.timing.requestTimeoutMs
+        || monoNow - entry.enqueuedMonotonicAt >= this.timing.requestTimeoutMs)) {
         if (queue.frames.delete(key)) {
           this.relayChallengeBytes -= bytes;
           this.relayChallengeFrames--;
         }
-        this.rejectPendingPreSend(dst, env.id, pending, error);
       }
     }
-    if (!queue.standaloneProbe && queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
+    if ((!queue.standaloneProbe || ready) && queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
       this.clearRelayChallenge(dst);
       return false;
     }
@@ -5950,14 +5970,16 @@ export class DeviceLinkClient {
         this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         return;
       }
-      if (Date.now() - queue!.startedAt >= this.timing.requestTimeoutMs
-        || this.monotonicNow() - queue!.startedMonotonicAt >= this.timing.requestTimeoutMs) {
+      const ready = current.peerChallenge?.state(dst) === 'ready';
+      if (!ready
+        && (Date.now() - queue!.startedAt >= this.timing.requestTimeoutMs
+          || this.monotonicNow() - queue!.startedMonotonicAt >= this.timing.requestTimeoutMs)) {
         this.clearRelayChallenge(dst, new DeviceLinkError('BACKPRESSURE', 'relay authentication timed out before socket write'));
         return;
       }
-      if (!this.pruneRelayChallengeQueue(dst, queue!)) return;
+      if (!this.pruneRelayChallengeQueue(dst, queue!, ready)) return;
       try {
-        if (current.peerChallenge?.state(dst) === 'ready') this.flushRelayChallenge(dst, current);
+        if (ready) this.flushRelayChallenge(dst, current);
         else this.probeRelayChallenge(dst, queue!);
       } catch { /* 有界预算内再试。 */ }
       if (this.relayChallenges.get(dst) !== queue) return;
@@ -6197,7 +6219,13 @@ export class DeviceLinkClient {
           if (this.relayChallengeFrames >= 256 || this.relayChallengeBytes + bytes > 2 * MAX_FRAME_BYTES) {
             throw new DeviceLinkError('BACKPRESSURE', 'relay authentication queue is full');
           }
-          queue.frames.set(key, { env, bytes, pending: env.id ? this.pending.get(env.id) : undefined });
+          queue.frames.set(key, {
+            env,
+            bytes,
+            pending: env.id ? this.pending.get(env.id) : undefined,
+            enqueuedAt: Date.now(),
+            enqueuedMonotonicAt: this.monotonicNow(),
+          });
           this.relayChallengeFrames++;
           this.relayChallengeBytes += bytes;
         }
