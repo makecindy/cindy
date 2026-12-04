@@ -46,6 +46,8 @@ import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
+import { queueTaskTraceInput, traceSessionDelegation } from '../../performance-trace/task-chain.js';
+import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
@@ -240,6 +242,9 @@ function botTaskDispatchHarness(
     noteChannelTurnSource: () => noop,
     channelTurnSourceFor: noop,
     beginTurnChangeSetAtDispatch: asyncNoop,
+    queueTaskTraceInput,
+    traceSessionDelegation,
+    shouldRecycleHandoffWorktreeOnFailure,
     // Plugin-engine guards from register.ts use the real helpers.
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
     clearPendingTurnChangeSets: noop,
