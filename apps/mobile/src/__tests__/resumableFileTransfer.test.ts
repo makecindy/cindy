@@ -2535,6 +2535,95 @@ describe('Mobile resumableFileTransfer adapter', () => {
         expect(fake.fsFiles.has(destUri)).toBe(false);
         expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
       }
+
+      // Part I: Explicit `overwrite` when `reset()` fires between Android copy and source delete
+      //         AND restoring the original file from hidden backup fails with EIO. Existing cancel
+      //         cleanup (clearing UI list, removing `.part`, skipping `finalize`) must still run,
+      //         AND `receiveFile()` MUST surface the restore error with `backupUri` (not swallow
+      //         it into bare `FILE_TRANSFER_CANCELLED`), with original bytes intact in the backup.
+      for (const variant of ['delete-succeeds', 'delete-fails'] as const) {
+        authOwnerTesting.reset();
+        setMobileAuthOwner(`mobile-owner-overwrite-reset-restore-fail-${variant}`);
+        const originalBytes = new TextEncoder().encode(`ORIGINAL-OVERWRITE-RESET-${variant}`);
+        let copiedBeforeDelete!: () => void;
+        const pausedBetweenCopyAndDelete = new Promise<void>((r) => {
+          copiedBeforeDelete = r;
+        });
+        let releaseDeletePhase!: () => void;
+        const deletePhaseGate = new Promise<void>((r) => {
+          releaseDeletePhase = r;
+        });
+        let capturedBackupUri = '';
+        const fileName = `overwrite-reset-restore-fail-${variant}.bin`;
+        const destUri = `file:///doc/cindy-received/${fileName}`;
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri, fsFiles) => {
+            if (srcUri === destUri && dstUri.includes('.cindy-backup-')) {
+              capturedBackupUri = dstUri;
+              return;
+            }
+            if (srcUri.endsWith('.part') && dstUri === destUri) {
+              const stagedData = fsFiles.get(srcUri);
+              if (stagedData) fsFiles.set(dstUri, new Uint8Array(stagedData));
+              copiedBeforeDelete();
+              await deletePhaseGate;
+              if (variant === 'delete-fails') {
+                throw new Error('EIO: simulated source delete failure during overwrite');
+              }
+              return;
+            }
+            if (srcUri.includes('.cindy-backup-') && dstUri === destUri) {
+              throw new Error('EIO: simulated backup restore failure after reset');
+            }
+          },
+        });
+        fake.fsFiles.set(destUri, new Uint8Array(originalBytes));
+
+        const seenActions: string[] = [];
+        const baseInvoke = makeInvoke(
+          variant === 'delete-succeeds'
+            ? '68111111-1111-4111-8111-111111111111'
+            : '68222222-2222-4222-8222-222222222222',
+          fileName,
+        );
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (peer, channel, args, opts) => {
+            const req = args[0] as ResumableFileTransferRequest;
+            seenActions.push(req.action);
+            return baseInvoke(peer, channel, args, opts);
+          },
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: fileName },
+          conflictPolicy: 'overwrite',
+        });
+        await pausedBetweenCopyAndDelete;
+        mgr.reset({ allowRemoteCancel: false });
+        expect(mgr.list()).toEqual([]);
+        releaseDeletePhase();
+
+        let caught: (Error & { backupUri?: string }) | null = null;
+        try {
+          await dlPromise;
+        } catch (err) {
+          caught = err as Error & { backupUri?: string };
+        }
+        expect(caught).toBeTruthy();
+        expect(capturedBackupUri).toContain('.cindy-backup-');
+        expect(caught?.backupUri).toBe(capturedBackupUri);
+        expect(caught?.message).toContain('restore failed; backup preserved at');
+        expect(caught?.message).toContain(capturedBackupUri);
+        expect(caught?.message).toContain('simulated backup restore failure after reset');
+        expect(fake.fsFiles.get(capturedBackupUri)).toEqual(originalBytes);
+        expect(fake.fsFiles.has(destUri)).toBe(false);
+        expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
+        expect(seenActions).not.toContain('finalize');
+        expect(mgr.list()).toEqual([]);
+      }
     } finally {
       authOwnerTesting.reset();
     }

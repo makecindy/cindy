@@ -854,6 +854,7 @@ export function createMobileResumableFileTransferManager(
     ): Promise<MobileFileTransferRecord> => {
       item.commitLocked = false;
       const initialOffset = staged.size();
+      let preservedRestoreFailure: (Error & { backupUri?: string }) | null = null;
       try {
         assertEpochCurrent(epoch);
         const result = await runResumableDownload({
@@ -929,6 +930,15 @@ export function createMobileResumableFileTransferManager(
                   },
                 },
               );
+            } catch (commitError) {
+              if (
+                commitError instanceof Error &&
+                typeof (commitError as Error & { backupUri?: unknown }).backupUri === 'string' &&
+                (commitError as Error & { backupUri?: string }).backupUri
+              ) {
+                preservedRestoreFailure = commitError as Error & { backupUri?: string };
+              }
+              throw commitError;
             } finally {
               publishInProgress = false;
               if (deferredStagingCleanup) {
@@ -958,6 +968,7 @@ export function createMobileResumableFileTransferManager(
         emit();
         return { ...item.record };
       } catch (error) {
+        const surfacedError = preservedRestoreFailure ?? error;
         if (!isEpochCurrent(epoch) || transfers.get(id) !== item) {
           try {
             staged.remove();
@@ -968,14 +979,14 @@ export function createMobileResumableFileTransferManager(
             transfers.delete(id);
             emit();
           }
-          throw error;
+          throw surfacedError;
         }
         item.record.state = activeControl.isCancelled ? 'cancelled' : 'failed';
         item.record.errorCode =
-          extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
+          extractFileTransferErrorCode(surfacedError) ?? 'FILE_TRANSFER_UNAVAILABLE';
         item.record.updatedAt = now();
         emit();
-        throw error;
+        throw surfacedError;
       }
     };
 
