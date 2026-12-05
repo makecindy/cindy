@@ -1285,6 +1285,12 @@
       "settings": "操持",
       "sound": "声",
       "showConnectionInfo": "于画面显连线之讯",
+      "connectionRoute": "择路",
+      "routeAuto": "自动",
+      "routeDirect": "直连",
+      "routeRelay": "中继",
+      "connectionRouteHint": "自动依网路情形择路；跨境直连滞涩时可改走中继。",
+      "connectionRouteRelayUnavailable": "今网路未设中继，已自退为直连。",
       "fullscreen": "满屏",
       "exitFullscreen": "出满屏",
       "fps": "帧率",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程操控之设",
+      "devicesManage": "理设备",
       "gateTitle": "登门后观余量",
       "gateBody": "于 Cindy 中登门，或择「略登门」，此处即显订阅余量与今日耗用。",
       "settings": "掌理",
@@ -3267,17 +3273,21 @@
         "localHint": "未登门时不用 Cindy 名籍服务；请连支持实时 ASR 之服务，并设独立语音凭证。",
         "ariaLabel": "择语音服务来源",
         "options": {
-          "cindy": "Cindy 官方服务",
-          "byok": "自定语音服务"
+          "cindy": "Cindy 默认",
+          "byok": "自定"
         },
         "optionDescriptions": {
           "cindy": "用 Cindy 名籍之登门状态，无须设任何密钥",
-          "byok": "用具 ASR 之能之服务及其独立语音凭证"
+          "byok": "自择 Cindy AI 模型或自备实时 ASR 服务",
+          "cindyWithModel": "今用 {{model}} · 无须配钥"
         },
         "asr": {
           "label": "辨声模型",
           "hint": "语音转文字所用之 ASR 模型。",
-          "ariaLabel": "择语音识别模型"
+          "ariaLabel": "择语音识别模型",
+          "byokGroup": "自备服务（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 网关",
+          "cindyModelWithPrice": "{{model}} · 约 {{price}} / 分"
         },
         "connectionTest": {
           "action": "试连接",
@@ -3352,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。"
         },
         "manageProviders": "往模型供方",
-        "reset": "复预设"
+        "reset": "复预设",
+        "activeDefaultHint": "今用 {{model}} · Cindy 自为择优更替默认听写模型，无须配钥。"
       },
       "historyToggle": {
         "show": "展近期历史",
@@ -6595,6 +6606,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已毕，方安装…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此机须重新授权",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 须重新授权，方可续操此机。点此往规制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘办事，君放心。",
             "failed": "cua-driver 更新未成，请稍后再试"
@@ -9265,6 +9281,10 @@
       "yielded": {
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
+      },
+      "openCompanion": {
+        "label": "启同伴之谈",
+        "description": "启此同伴主谈，置游标于书讯处。"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
@@ -13497,7 +13517,10 @@
         "label": "点名同伴",
         "allBots": "诸同伴",
         "groupBuddyTag": "群中同伴",
-        "allBotsHint": "仅同伴"
+        "allBotsHint": "仅同伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "启私谈",
+        "copyName": "录其名"
       },
       "composer": {
         "label": "群议之讯",
@@ -16347,7 +16370,7 @@
         "free": "限时无偿",
         "discount": "省 {{percent}}%",
         "perMillion": "模型标准之价",
-        "fixedFx": "按定汇 1 USD = 6.7 CNY 约计",
+        "fixedFx": "按参考汇率约计",
         "subscriptionEstimate": "价值估算，非实际帐单",
         "discountedVsStandard": "折扣之中，较标准价省 {{percent}}%"
       },
@@ -22601,7 +22624,7 @@
       "upstreamResponseIdleTimeout": "模型久无所应，此轮已自断，以免空待无期。已成之工具调用皆存，径遣下一讯即可续之。",
       "codexHistoryOversized": "图之历史过巨，未能自复。请遣「继续」，Cindy 当接续今之差事。",
       "codexHistoryOversizedRemote": "此段历史中有过巨之图，远程压缩遣之不出。请于行 Codex 之机开此差事再遣，Cindy 将自略其图而续之。",
-      "codexCompactionNotConverging": "Codex 屡压上下文，而所占不减，此轮已止，免陷循环。占其地者乃固定说明与工具定义，压缩不能去。请新开一差事续之。",
+      "codexCompactionNotConverging": "Codex 屡压上下文，而所报占用未显减，此轮已自动止，免陷循环。其因未明。",
       "codexCompactionNotConvergingModelSwitch": "Codex 屡压上下文，而所占不减，此轮已止。此差事中途易过模型，Codex 仍依易前之上下文上限而断。请易回原模型，或新开一差事再续。",
       "turnNoEventTimeout": "此轮久无进展（模型、工具与后台处理程序俱寂），已自断以免空待无期。径遣下一讯即可续之。",
       "toolUseLoopDetected": "模型重复调用工具过多，Cindy 已止此轮，以免陷无尽循环。遣新讯即可续之。",
@@ -25616,6 +25639,7 @@
     "failed": "无法读取或更新账号。请检查 CLI 登录和网络连接后重试。",
     "unreachable": "暂时连不上账号服务，无法确认登录状态。请检查网络后重试。",
     "openDirectory": "启账号目录",
+    "claudeSettingsDirectoryHint": "用户钩子，读取此目录之 settings.json。各账号目录间，Cindy 不自动同步钩子，~/.claude 亦然。",
     "openDirectoryFailed": "账号目录未能启，或已移或已删。",
     "loginAgain": "重登",
     "login": "登录",
@@ -25780,8 +25804,8 @@
       "autoBalance": "他源限额偏紧或正繁忙，故先以此分担",
       "autoBalanceQuota": "权衡余量与负载，先择此源（尚余 {{left}}%）",
       "lessBusy": "他源方有事务在行，先用此闲源",
-      "paygFallback": "订阅与共享皆暂不可用，暂以按量之源兜底",
-      "paygReserve": "按量计费之源，待他源皆不可用再启",
+      "paygFallback": "主力与备用皆不可用，乃以按量之源兜底",
+      "paygReserve": "按量之源兜底，俟主力与备用皆不可用而启",
       "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及",
       "secondaryFallback": "主力之源暂不可用或方紧，改用备用之源",
       "secondaryReserve": "备用之级，主力尚可用时姑留之",
@@ -25881,8 +25905,7 @@
       "tier": "先后层级",
       "tierAria": "「{{name}}」之先后层级",
       "tierHint": "循「主力 → 备用 → 兜底」之序择用，同级之中依限额与负载自理。",
-      "tierDefault": "常例",
-      "tierFollowSource": "从其源",
+      "sourceTierHint": "诸源初皆为主力，可各定为备用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "备用",

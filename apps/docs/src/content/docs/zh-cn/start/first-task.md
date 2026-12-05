@@ -4,7 +4,7 @@ description: "选择登录方式和模型，用一段文本确认任务可以运
 sidebar:
   order: 3
 sources:
-  - "docs/product-rules/first-run-guide.md"
+  - "apps/desktop/src/renderer/features/first-run-guide/FirstRunGuide.tsx"
   - "docs/offline-buddy-setup.md"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
 verified: 2026-12-02

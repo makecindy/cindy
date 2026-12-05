@@ -4,6 +4,7 @@
  */
 
 import { SHARED_TASK_HOST_CHANNEL, type SharedTaskHostState } from '@cindy/device-link';
+import { isTaskBusyArchiveBlockedError } from '@cindy/maker-shared/device-link-contract';
 import {
   evaluateOfflineInboxIntentReplay,
   isOfflineArchiveIntent,
@@ -495,7 +496,7 @@ export function replayOfflineInboxIntentsForDevice(
         await safeRemoveIntent(intent.sessionId);
         if (!isNotFoundError(err)) {
           log.warn('offline inbox replay archive failed', err);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
       }
     }

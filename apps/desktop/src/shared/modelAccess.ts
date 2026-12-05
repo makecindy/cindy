@@ -246,6 +246,8 @@ export interface ModelAccessModelsResponse {
   schemaVersion: 1 | 2 | 3 | 4 | 5;
   accountTier?: ModelAccessAccountTier;
   models: ModelAccessGatewayModel[];
+  /** USD→CNY reference rate, only for clients that declare `exchange_rate`. */
+  exchangeRate?: { base: 'USD'; quote: 'CNY'; rate: number; publishedAt: string };
 }
 
 /** Secret-free enterprise connection status exposed to Settings. */

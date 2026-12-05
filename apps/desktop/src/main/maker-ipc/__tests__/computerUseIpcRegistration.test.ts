@@ -104,11 +104,32 @@ function loadRegisterComputerUseIpc(ipcMain: ReturnType<typeof createFakeIpcMain
     updateComputerDriver: stub(),
     beginComputerDriverMaintenance: () => () => {},
     isComputerDriverMaintenancePaused: () => false,
+    isComputerDriverBackgroundUpdateInstalling: () => false,
     ...deps,
   });
 }
 
 describe('computer-use IPC registration', () => {
+  it('rejects permission requests before probing or opening the guide during a background install', async () => {
+    const ipcMain = createFakeIpcMain([]);
+    const getComputerDriverStatus = vi.fn();
+    const openComputerPermissionPaneForStatus = vi.fn();
+    const grantComputerDriverPermissions = vi.fn();
+    loadRegisterComputerUseIpc(ipcMain, {
+      isComputerDriverBackgroundUpdateInstalling: () => true,
+      parseComputerPermissionGrantRequest,
+      getComputerPermissionGuideMode: () => 'drag',
+      getComputerDriverStatus,
+      openComputerPermissionPaneForStatus,
+      grantComputerDriverPermissions,
+    })();
+    await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_GRANT_PERMISSIONS)?.({}, { showGuide: true }))
+      .rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(getComputerDriverStatus).not.toHaveBeenCalled();
+    expect(openComputerPermissionPaneForStatus).not.toHaveBeenCalled();
+    expect(grantComputerDriverPermissions).not.toHaveBeenCalled();
+  });
+
   it('does not open the picker or start the driver if Settings closes during preflight', async () => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };

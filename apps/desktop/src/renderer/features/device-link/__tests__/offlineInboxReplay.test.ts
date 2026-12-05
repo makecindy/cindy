@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import type { OfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
@@ -414,5 +415,25 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(stillQueued?.kind).toBe('snooze');
     expect(stillQueued?.snoozedUntil).toBe(until);
     expect(notifySnoozeFailed).not.toHaveBeenCalled();
+  });
+
+  it('reports running rejection when patchMeta refuses archive due to busy background work', async () => {
+    const hostSession = makeSession({ imAttached: false });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
+
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice(
+      'dev-1',
+      makeDeps({
+        patchMeta: async () => {
+          throw new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+        },
+        notifyRejected,
+      }),
+    );
+
+    expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'running');
+    expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
   });
 });

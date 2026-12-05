@@ -1,4 +1,5 @@
 import { isDefinitiveRefreshError } from './authRefreshError.js';
+import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
 import type { HostUnavailable } from '../shared/hostStartFailure.js';
 import { syncSavedAccountsCore } from './authAccountVaultCore.js';
@@ -1661,6 +1662,28 @@ async function rememberResourceSession(
     },
     { waitWhileBusyAfterRotation: true },
   );
+}
+
+function scheduleDesktopOrgSplashSync(
+  membership: AuthMembership | null,
+  expectedAuthEpoch: number,
+  expectedUserId?: string,
+): void {
+  if (isPassiveSharedUserDataInstance()) return;
+  if (authStateEpoch !== expectedAuthEpoch) return;
+  if (expectedUserId && currentUser?.id !== expectedUserId) return;
+  let userDataPath: string;
+  try {
+    userDataPath = app.getPath('userData');
+  } catch {
+    return;
+  }
+  if (!userDataPath) return;
+  void syncDesktopOrgSplashCache({
+    userDataPath,
+    membership,
+    fetchImpl: (input, init) => desktopAuthFetch(input, { ...init, credentials: 'omit' }),
+  });
 }
 
 type ResourceSessionReplacementResult = 'stored' | 'stale' | 'missing';
@@ -4477,6 +4500,8 @@ function clearAuth(
   // 下次更新轮询就会把自己当 stable 用户,拉到错误的 manifest(见 manifestService
   // fetchManifest)。passive 只登出本进程,不改这个共享文件。
   if (!isPassiveSharedUserDataInstance()) {
+    // Startup artwork belongs to the active owner, not the persisted token.
+    clearActiveDesktopOrgSplash(app.getPath('userData'));
     canaryFlagStore.clear();
   }
   // provider key(XD / Mivo)是绑定账号的本机密钥,**不在登出时清** —— 同账号重新登录 /
@@ -5469,6 +5494,7 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
   const realm = activeAuthRealm;
   const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token));
   const membership = me.membership;
+  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id);
   if (
     authStateEpoch !== epochAtStart ||
     currentUser === null ||
@@ -6282,6 +6308,7 @@ async function runColdStartRefreshFlow(
       expectedAuthEpoch: flowAuthEpoch,
       expectedUserId: refreshData.membership.id,
     });
+    scheduleDesktopOrgSplashSync(refreshData.membership, flowAuthEpoch, refreshData.membership.id);
     scheduleRefresh(refreshData.accessToken);
     // XD / Mivo key 均为本地 only,不再在冷启动从服务器同步到本地。
     // 账号边界对账:换账号则清掉上一个账号留在本机的 provider key,同账号保留(不必重填)。
@@ -6565,6 +6592,7 @@ async function completeLogin(
       expectedAuthEpoch: loginEpoch,
       expectedUserId: nextUser.id,
     });
+    scheduleDesktopOrgSplashSync(outcome.membership, loginEpoch, nextUser.id);
     scheduleRefresh(outcome.accessToken);
     getProviderSecretStore().reconcileOwner(outcome.membership.id);
     pendingLoginTicket = null;
@@ -7453,6 +7481,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           expectedAuthEpoch: refreshEpoch,
           expectedUserId: nextUser.id,
         });
+        scheduleDesktopOrgSplashSync(data.membership, refreshEpoch, nextUser.id);
         scheduleRefresh(data.accessToken);
         notifyAccessTokenRefreshed();
         notifyRenderer();
@@ -7489,6 +7518,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
       });
       await migrateLocalProviderBindingsAfterCloudCommit(nextUser.id);
       persistedRefreshTokenNeedsIdentityCheck = false;
+      scheduleDesktopOrgSplashSync(data.membership, refreshEpoch, nextUser.id);
       scheduleRefresh(data.accessToken);
       notifyAccessTokenRefreshed();
       notifyRenderer();
