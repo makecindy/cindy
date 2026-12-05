@@ -120,6 +120,7 @@ export const BOT_DIRECTORY_IPC: readonly HostIpcEntry[] = [
     audience: ['local'],
     access: 'read',
     sender: 'trusted-app-renderer',
+    timeoutMs: 240_000,
     params: [],
     result: {
       type: 'oneOf',

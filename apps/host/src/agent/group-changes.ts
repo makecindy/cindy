@@ -313,7 +313,8 @@ export function createHostGroupChanges(ports: {
             actorReset = false;
             cursor = event.cursor;
             for (const row of event.changes as ChatChange[]) {
-              if (row.type === 'conversation.list.changed' || row.type === 'membership.changed') queueChange();
+              if (row.type === 'conversation.list.changed' || row.type === 'membership.changed'
+                || (row.type === 'actor.changed' && desktopViewing())) queueChange();
               else if (row.type === 'conversation.updated' || row.type === 'read.changed') {
                 if (typeof row.entityId === 'string' && (rooms.has(row.entityId) || listRooms.has(row.entityId)
                   || desktopView?.cursors.has(row.entityId))) queueChange(row.entityId);

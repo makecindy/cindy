@@ -41,7 +41,7 @@ const MAX_SHARE_SOURCE_CONCURRENCY = 4;
 
 interface GroupRead<T> {
   current(): boolean;
-  started: number;
+  freshUntil: number;
   promise: Promise<T>;
 }
 
@@ -491,11 +491,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     };
   }
 
-  const fresh = <T>(read: GroupRead<T> | undefined) => read?.current() && now() - read.started < LIST_TTL_MS ? read.promise : undefined;
-  const startRead = <T>(run: () => Promise<T>, onFail: (entry: GroupRead<T>) => void): GroupRead<T> => {
+  const fresh = <T>(read: GroupRead<T> | undefined) => read?.current() && now() < read.freshUntil ? read.promise : undefined;
+  const startRead = <T>(run: () => Promise<T>, onFail: (entry: GroupRead<T>) => void, ttlFromCompletion = false): GroupRead<T> => {
     const current = captureScope();
-    const entry = { current, started: now(), promise: run().then(result => {
+    const entry = { current, freshUntil: ttlFromCompletion ? Infinity : now() + LIST_TTL_MS, promise: run().then(result => {
       if (!current()) throw new Error('OWNER_CHANGED');
+      if (ttlFromCompletion) entry.freshUntil = now() + LIST_TTL_MS;
       return result;
     }).catch(error => { onFail(entry); throw error; }) };
     return entry;
@@ -562,11 +563,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         // The snapshot includes topic replies. Reuse the window's fallback to
         // the latest main-chat page only when those replies displaced its preview.
         const mainChat = !inactiveRoom(snapshot.room) && snapshot.messages.length && !botGroupListMessage(snapshot.messages)
-          ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' })).catch(() => [])
+          ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' }))
           : [];
+        if (!Array.isArray(mainChat)) throw new Error('INVALID_CHAT_RESPONSE');
         const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
         if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
-        return { summary: desktopGroupSummary(projection, person.capabilities, snapshot, Array.isArray(mainChat) ? mainChat : []), cursor };
+        return { summary: desktopGroupSummary(projection, person.capabilities, snapshot, mainChat), cursor };
       }));
     const deferred = desktopRateLimit;
     if (deferred?.current() && now() < deferred.retryAt) throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);
@@ -578,7 +580,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     try {
       const reading = fresh(desktopListRead) ?? (desktopListRead = startRead(readDesktopList, failed => {
         if (desktopListRead === failed) desktopListRead = undefined;
-      })).promise;
+      }, true)).promise;
       const { self, rooms } = await reading;
       if (!current()) throw new Error('OWNER_CHANGED');
       const groups = rooms.map(room => room.summary);

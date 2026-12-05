@@ -118,11 +118,12 @@ async function fixture(t, chat, feed) {
     }),
   });
   let held = false;
+  let now = NOW;
   const entry = createHostGroupEntry({
     captureAccess: () => { throw new Error('Local IPC used the remote write channel'); },
     profileHeld: () => held,
     profileHoldGeneration: () => Number(held),
-    now: () => NOW,
+    now: () => now,
     request: (...args) => chatRequest(chatUrl, ...args),
     ...(feed ? {
       endpoint: () => chatUrl,
@@ -172,6 +173,8 @@ async function fixture(t, chat, feed) {
   });
   return {
     calls, events, replies, setOwner, authEffects,
+    advance: ms => { now += ms; },
+    readDesktopGroups: () => entry.listDesktopGroups(),
     hold: () => { held = true; },
     files: () => ({
       entries: readdirSync(profile, { recursive: true }).sort(),
@@ -384,6 +387,57 @@ test('the roster keeps the main-chat preview when the snapshot contains only a t
   h.assertValidResult();
 });
 
+test('a failed main-chat backfill is retried without caching an empty preview', async t => {
+  const room = makeRoom(1);
+  let failed = true;
+  const h = await fixture(t, route => {
+    if (route === '/conversation-list-state') return [];
+    if (route === '/conversations') return [room];
+    if (route === `/conversations/${room.id}/snapshot`) return {
+      ...snapshot(room), messages: [{ ...message, threadRootId: id(9020) }],
+    };
+    if (route === `/conversations/${room.id}/messages`) {
+      return failed ? { status: 503, body: {} } : [message];
+    }
+    throw new Error('Unexpected Chat read');
+  });
+  assert.deepEqual(await h.invoke(), { ok: false, errorCode: 'SERVICE_ERROR', message: 'SERVICE_ERROR' });
+  failed = false;
+  const result = await h.invoke();
+  assert.equal(result.ok, true);
+  assert.equal(result.groups[0].lastMessage?.preview, 'fixture preview');
+  assert.equal(h.calls.filter(call => call.route.endsWith('/messages')).length, 2);
+  h.assertValidResult();
+});
+
+test('slow roster reads are shared past the cache TTL until the first read completes', { timeout: 5_000 }, async t => {
+  const room = makeRoom(1);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const h = await fixture(t, async route => {
+    if (route === '/conversation-list-state') return [];
+    if (route === '/conversations') return [room];
+    if (route === `/conversations/${room.id}/snapshot`) {
+      started.resolve();
+      await release.promise;
+      return snapshot(room);
+    }
+    throw new Error('Unexpected Chat read');
+  });
+  const first = h.invoke();
+  await started.promise;
+  h.advance(30_000);
+  const second = h.readDesktopGroups();
+  release.resolve();
+  const results = await Promise.all([first, second]);
+  assert.equal(results[0].ok, true);
+  assert.deepEqual(results[1], results[0]);
+  assert.deepEqual(await h.invoke(), results[0]);
+  assert.equal(h.calls.filter(call => call.route.endsWith('/snapshot')).length, 1);
+  h.assertValidResult();
+});
+
 test('a Chat change re-reads an unarchived roster row without a new polling path', { timeout: 5_000 }, async t => {
   const scope = Promise.withResolvers();
   const changed = Promise.withResolvers();
@@ -418,13 +472,14 @@ test('a Chat change re-reads an unarchived roster row without a new polling path
   h.assertValidResult();
 });
 
-test('unauthorized Chat reads during a hold never refresh or invalidate the account', async t => {
+test('unauthorized desktop roster reads never refresh or invalidate the account, including during a hold', async t => {
   let code = 'TOKEN_EXPIRED';
   const h = await fixture(t, route => route === '/conversation-list-state'
     ? [] : { status: 401, body: { error: { code } } });
+  const failure = { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
+  assert.deepEqual(await h.invoke(), failure);
   h.hold();
   const before = h.files();
-  const failure = { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
   assert.deepEqual(await h.invoke(), failure);
   code = 'ACCOUNT_UNAVAILABLE';
   assert.deepEqual(await h.invoke(), failure);

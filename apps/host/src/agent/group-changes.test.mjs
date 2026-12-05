@@ -87,11 +87,15 @@ test('desktop roster scopes share the connection budget and use notices outside 
   tick(150);
   assert.deepEqual(pushes, [desktop[0], desktop[16]]);
   assert.deepEqual(execution.map(([roomId]) => roomId), [null], 'the executor sees its actor feed but no list-only room');
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '2',
+    changes: [{ type: 'actor.changed' }] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'actor updates invalidate the full desktop roster');
   changes.ownerChanged();
   assert.equal(socket.readyState, 3);
   frame(socket, { type: 'changes', scope: roomScope(desktop[0]), cursor: '10', changes: [{ type: 'message.created' }] });
   tick(150);
-  assert.deepEqual(pushes, [desktop[0], desktop[16]], 'old-owner frames no longer invalidate the view');
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'old-owner frames no longer invalidate the view');
 });
 
 test('identity mismatch stops reconnecting until owner credentials change', async t => {
