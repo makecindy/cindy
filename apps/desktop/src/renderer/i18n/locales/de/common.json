@@ -6101,10 +6101,10 @@
     "composer": {
       "title": "Nachrichteneingabe",
       "sendShortcut": {
-        "label": "Senden-Kurzbefehl",
+        "label": "Mit {{shortcut}} senden",
         "hint": "Enter sendet. Shift+Enter fügt einen Zeilenumbruch ein.",
         "hintSmart": "Einzelne Zeilen werden mit Enter gesendet. Mehrzeilige Nachrichten mit {{shortcut}}; Enter fügt einen Zeilenumbruch ein.",
-        "ariaLabel": "Kurzbefehl zum Senden von Nachrichten",
+        "ariaLabel": "Mit {{shortcut}} Nachrichten senden",
         "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein.",
         "options": {
           "enter": "Enter",
@@ -19865,7 +19865,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Genieß einen ruhigen Moment",
+            "title": "Zeit zum Durchatmen",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {
@@ -26469,5 +26469,73 @@
     "allow": "Remote-Terminal erlauben",
     "allowHint": "Erlaube deinen Geräten mit demselben Konto, auf diesem Computer eine interaktive Shell mit deinen lokalen Benutzerrechten zu öffnen. Für Gäste geteilter Aufgaben niemals verfügbar. Das Deaktivieren beendet aktive Remote-Terminals sofort.",
     "saveError": "Die Einstellung für das Remote-Terminal konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "modelArena": {
+    "title": "Modell-Rangliste",
+    "description": "Arena-Agent-Werte und Kosten pro Aufgabe. Nur zur Routenwahl; es werden keine Anfragen gesendet.",
+    "boardLabel": "Wertung",
+    "board": {
+      "code": "Code",
+      "work": "Arbeit",
+      "chat": "Chat"
+    },
+    "onlyAvailable": "Nur Modelle, die dieser Rechner ausführen kann",
+    "available": "{{count}} Route(n)",
+    "notConnected": "Nicht verbunden",
+    "loading": "Lokaler Modellkatalog wird gelesen…",
+    "unavailable": "Lokaler Modellkatalog nicht lesbar. Bitte später erneut versuchen.",
+    "empty": "Auf diesem Rechner ist kein Modell verfügbar.",
+    "footer": "Arena {{asOf}} · {{total}} Modelle, {{available}} hier verfügbar",
+    "chartTitle": "Pareto-Front · bester Wert für den Preis",
+    "frontierLegend": "Front",
+    "availableLegend": "Hier verfügbar",
+    "chartAria": "Verteilung von Modellindex und Kosten pro Aufgabe",
+    "chartHint": "X ist der Medianpreis pro Aufgabe (log), Y der Arena-Index. Jeder Punkt der Front ist der beste Wert zu seinem Preis.",
+    "chartEmpty": "Zu wenig Kostendaten für ein Diagramm.",
+    "offFrontierLegend": "Verfügbar, außerhalb der Front",
+    "perTask": "pro Aufgabe",
+    "routesHere": "{{count}} Route(n) auf diesem Rechner",
+    "trialRequest": "Aufgabe testen",
+    "trialPlaceholder": "z. B. Absturz bei leerer Liste in einer Python-Funktion beheben",
+    "trialBudget": "Budget (Cent)",
+    "trialRun": "Route planen",
+    "trialAcceptance": "Besteht die Prüfung",
+    "trialInvalid": "Aufgabe und Budget prüfen: {{detail}}",
+    "trialEconomics": "Selbst {{self}}c · Delegiert {{routed}}c · Schwelle {{margin}} %",
+    "costBasisArena": "Kostenbasis: Arena-Median pro Aufgabe",
+    "action": {
+      "self": "Hier erledigen",
+      "delegate": "Delegieren",
+      "escalate": "Route wechseln",
+      "blocked": "Blockiert"
+    },
+    "reason": {
+      "front_desk_on_frontier": "Die Front liegt bereits auf der Kosten-/Qualitätsfront.",
+      "quality_required": "Die Front verfehlt die Qualitätsgrenze, eine stärkere Route ist nötig.",
+      "cost_margin_met": "Delegieren ist bei gleicher Qualität günstiger und überschreitet die Schwelle.",
+      "dispatch_margin_not_met": "Delegieren spart zu wenig für Übergabe und Prüfung.",
+      "previous_route_failed": "Die vorherige Route ist fehlgeschlagen; wechsle die Route.",
+      "user_selected_route": "Eine Route wurde ausdrücklich gewählt; das schlägt die Schwelle.",
+      "front_desk_infeasible": "Die Front-Route ist hier nicht nutzbar (Modell oder Stufe passt nicht), daher nur Delegieren.",
+      "no_feasible_route": "Keine Route kann diese Aufgabe innerhalb der Grenzen ausführen.",
+      "preferred_route_ineligible": "Die gewählte Route ist für diese Aufgabe nicht nutzbar.",
+      "preferred_route_missing": "Die gewählte Route fehlt im lokalen Katalog.",
+      "missing_failure_evidence": "Die Fehlerangaben sind unvollständig, daher kein Routenwechsel.",
+      "route_not_in_cindy_catalog": "Diese Route fehlt im lokalen Katalog.",
+      "effort_not_in_cindy_catalog": "Diese Stufe wird lokal nicht angeboten.",
+      "route_unavailable": "Diese Route ist derzeit nicht verfügbar.",
+      "missing_capability": "Dieser Route fehlt eine Fähigkeit, die die Aufgabe braucht.",
+      "no_comparable_task_score": "Kein vergleichbarer Wert für diese Aufgabenart und Stufe.",
+      "outside_budget_or_unknown_cost": "Kosten unbekannt oder über dem Budget.",
+      "outside_allowance_budget_or_unknown_usage": "Restkontingent unbekannt oder zu klein.",
+      "outside_deadline_or_unknown_duration": "Zeitlimit unbekannt oder zu kurz."
+    },
+    "trialTaskType": "Aufgabentyp",
+    "taskType": {
+      "code": "Code",
+      "document": "Dokument",
+      "qa": "Frage"
+    },
+    "scoreFromTier": "· aus Stufe {{tier}}"
   }
 }

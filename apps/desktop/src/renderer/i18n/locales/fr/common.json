@@ -6179,10 +6179,10 @@
     "composer": {
       "title": "Saisie des messages",
       "sendShortcut": {
-        "label": "Raccourci d'envoi",
+        "label": "Utiliser {{shortcut}} pour envoyer",
         "hint": "Enter envoie le message. Shift+Enter insère un saut de ligne.",
         "hintSmart": "Enter envoie les messages d'une ligne. {{shortcut}} envoie les messages multilignes ; Enter insère un saut de ligne.",
-        "ariaLabel": "Raccourci pour envoyer les messages",
+        "ariaLabel": "Utiliser {{shortcut}} pour envoyer les messages",
         "hintModifierEnter": "{{shortcut}} envoie le message. Enter insère un saut de ligne.",
         "options": {
           "enter": "Enter",
@@ -20078,7 +20078,7 @@
             "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
           },
           "moon": {
-            "title": "Profitez d’un moment de calme",
+            "title": "Reposez-vous l’esprit tranquille",
             "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
           },
           "sprout": {
@@ -26782,5 +26782,73 @@
     "allow": "Autoriser le terminal à distance",
     "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
     "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
+  },
+  "modelArena": {
+    "title": "Classement des modèles",
+    "description": "Scores des Agents Arena et coût par tâche. Sert uniquement au routage ; aucune requête n'est envoyée.",
+    "boardLabel": "Tableau",
+    "board": {
+      "code": "Code",
+      "work": "Travail",
+      "chat": "Dialogue"
+    },
+    "onlyAvailable": "Seulement les modèles exécutables sur cet ordinateur",
+    "available": "{{count}} route(s)",
+    "notConnected": "Non connecté",
+    "loading": "Lecture du catalogue local…",
+    "unavailable": "Catalogue local illisible. Réessayez dans un instant.",
+    "empty": "Aucun modèle disponible sur cet ordinateur.",
+    "footer": "Arena {{asOf}} · {{total}} modèles, {{available}} disponibles ici",
+    "chartTitle": "Frontière de Pareto · meilleur score pour le coût",
+    "frontierLegend": "Frontière",
+    "availableLegend": "Disponible ici",
+    "chartAria": "Répartition de l'indice des modèles selon le coût par tâche",
+    "chartHint": "L'axe X est le coût médian par tâche (échelle log), l'axe Y l'indice Arena. Chaque point de la frontière est le meilleur score à son prix.",
+    "chartEmpty": "Pas assez de données de coût pour tracer ce tableau.",
+    "offFrontierLegend": "Disponible, hors frontière",
+    "perTask": "par tâche",
+    "routesHere": "{{count}} route(s) sur cet ordinateur",
+    "trialRequest": "Essayer une tâche",
+    "trialPlaceholder": "ex. corriger un plantage de liste vide dans une fonction Python",
+    "trialBudget": "Budget (centimes)",
+    "trialRun": "Calculer la route",
+    "trialAcceptance": "Passe la revue",
+    "trialInvalid": "Vérifiez la tâche et le budget : {{detail}}",
+    "trialEconomics": "Ici {{self}}c · Délégué {{routed}}c · seuil {{margin}} %",
+    "costBasisArena": "base de coût : médiane Arena par tâche",
+    "action": {
+      "self": "Faire ici",
+      "delegate": "Déléguer",
+      "escalate": "Changer de route",
+      "blocked": "Bloqué"
+    },
+    "reason": {
+      "front_desk_on_frontier": "L'accueil est déjà sur la frontière coût/qualité.",
+      "quality_required": "L'accueil n'atteint pas le plancher de qualité : une route plus forte est requise.",
+      "cost_margin_met": "Déléguer coûte moins cher à qualité égale et dépasse le seuil.",
+      "dispatch_margin_not_met": "Déléguer économise trop peu pour payer le relais et la vérification.",
+      "previous_route_failed": "La route précédente a échoué ; on en change.",
+      "user_selected_route": "Une route a été choisie explicitement, ce qui prime sur le seuil.",
+      "front_desk_infeasible": "La route d'accueil est inutilisable ici (modèle ou palier incompatible) : seule la délégation reste.",
+      "no_feasible_route": "Aucune route ne peut exécuter cette tâche dans les limites.",
+      "preferred_route_ineligible": "La route choisie n'est pas utilisable pour cette tâche.",
+      "preferred_route_missing": "La route choisie est absente du catalogue local.",
+      "missing_failure_evidence": "Les informations d'échec sont incomplètes : pas de changement de route.",
+      "route_not_in_cindy_catalog": "Cette route est absente du catalogue local.",
+      "effort_not_in_cindy_catalog": "Ce palier n'est pas proposé localement.",
+      "route_unavailable": "Cette route n'est pas disponible pour l'instant.",
+      "missing_capability": "Cette route manque une capacité requise par la tâche.",
+      "no_comparable_task_score": "Aucun score comparable pour ce type de tâche et ce palier.",
+      "outside_budget_or_unknown_cost": "Coût inconnu ou au-delà du budget.",
+      "outside_allowance_budget_or_unknown_usage": "Quota restant inconnu ou insuffisant.",
+      "outside_deadline_or_unknown_duration": "Délai inconnu ou trop court."
+    },
+    "trialTaskType": "Type de tâche",
+    "taskType": {
+      "code": "Code",
+      "document": "Document",
+      "qa": "Question"
+    },
+    "scoreFromTier": "· palier {{tier}}"
   }
 }

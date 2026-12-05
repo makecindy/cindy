@@ -1,0 +1,1345 @@
+{
+  "schemaVersion": 1,
+  "source": "https://arena.ai/leaderboard/agent",
+  "asOf": "2026-11-22",
+  "capturedAt": "2026-12-02",
+  "sessions": 3175883,
+  "modelsInBoard": 69,
+  "notes": [
+    "每张榜是完整排名（69 个模型），含 Arena 指数与每任务中位成本；成本为 N/A 的模型只有分数。",
+    "usdPerTask 是 Arena 的长任务口径，比本机短任务实际开销高一个数量级，只能做相对比较；成本以本机实测为准。",
+    "task_type → 榜：code→code，document→work，chat/qa→chat。",
+    "同一模型不同推理档分数不同；这里按名字匹配，取该模型分最高的一档，并在结果里标出档位。",
+    "这份表只用于冷启动评分；成本以本机实测为准，Arena 的每任务成本是长任务口径。"
+  ],
+  "boards": {
+    "code": {
+      "url": "https://arena.ai/leaderboard/agent/code",
+      "rows": [
+        [
+          "Claude Fable 5.2",
+          "Max",
+          1487,
+          33.25
+        ],
+        [
+          "Claude Opus 5.5",
+          "Max",
+          1380,
+          19.39
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "Max",
+          1329,
+          null
+        ],
+        [
+          "Gemini 4 Neon",
+          "xHigh",
+          1327,
+          5.54
+        ],
+        [
+          "Claude Opus 5.5",
+          "High",
+          1315,
+          6.9
+        ],
+        [
+          "GPT-6.2 Astra",
+          "Max",
+          1313,
+          7.27
+        ],
+        [
+          "Gemini 4 Carbon",
+          "High",
+          1291,
+          5.38
+        ],
+        [
+          "GPT-6 Astra",
+          "Max",
+          1279,
+          18.46
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Max",
+          1275,
+          2.12
+        ],
+        [
+          "Claude Fable 5.1",
+          "Max",
+          1263,
+          null
+        ],
+        [
+          "GPT-6.2 Sol",
+          "Max",
+          1258,
+          1.94
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "High",
+          1244,
+          1.62
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Max",
+          1241,
+          2.92
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Medium",
+          1232,
+          1.2
+        ],
+        [
+          "Gemini 4 Hydrogen",
+          "xHigh",
+          1229,
+          2.56
+        ],
+        [
+          "GPT-6 Sol",
+          "Max",
+          1221,
+          6.06
+        ],
+        [
+          "Gemini 4 Argon",
+          "High",
+          1213,
+          2.32
+        ],
+        [
+          "Muse Wonder Full",
+          "Max",
+          1212,
+          null
+        ],
+        [
+          "Hy4",
+          null,
+          1203,
+          0.68
+        ],
+        [
+          "Claude Fable 5",
+          "High",
+          1195,
+          10.45
+        ],
+        [
+          "Qwen4-Max",
+          "xHigh",
+          1192,
+          0.92
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Medium",
+          1190,
+          0.28
+        ],
+        [
+          "Claude Opus 5",
+          "Max",
+          1175,
+          16.63
+        ],
+        [
+          "Kimi K3.1 Pro",
+          "Max",
+          1169,
+          2.38
+        ],
+        [
+          "GPT-5.6 Sol",
+          "xHigh",
+          1155,
+          3.05
+        ],
+        [
+          "Claude Haiku 5.5",
+          "High",
+          1147,
+          0.64
+        ],
+        [
+          "Inkling 2 Small",
+          null,
+          1142,
+          0.45
+        ],
+        [
+          "Grok 4.7",
+          "xHigh",
+          1133,
+          10.63
+        ],
+        [
+          "Muse Wonder",
+          "Max",
+          1131,
+          2.88
+        ],
+        [
+          "DeepSeek-V4.1-Flash-20261017",
+          "Max",
+          1127,
+          0.23
+        ],
+        [
+          "Muse Spark 1.3",
+          "Max",
+          1123,
+          1.44
+        ],
+        [
+          "GPT-6 Luna",
+          "Max",
+          1122,
+          0.18
+        ],
+        [
+          "GLM-5.2",
+          "Max",
+          1119,
+          2.11
+        ],
+        [
+          "MiMo-V2.6-Pro",
+          null,
+          1118,
+          0.27
+        ],
+        [
+          "Claude Sonnet 5",
+          "High",
+          1117,
+          2.76
+        ],
+        [
+          "Hy4 preview",
+          null,
+          1113,
+          null
+        ],
+        [
+          "Grok 4.6",
+          "xHigh",
+          1105,
+          3.78
+        ],
+        [
+          "GLM-5.3",
+          "Max",
+          1104,
+          2.19
+        ],
+        [
+          "MiMo-V2.6-Flash",
+          null,
+          1100,
+          0.11
+        ],
+        [
+          "Qwen3.8-Max",
+          null,
+          1095,
+          2.87
+        ],
+        [
+          "Muse Ember",
+          "Max",
+          1093,
+          0.03
+        ],
+        [
+          "Kimi K3",
+          "Max",
+          1088,
+          2.88
+        ],
+        [
+          "MiniMax-M3.1-Flash",
+          null,
+          1087,
+          0.5
+        ],
+        [
+          "GPT-6 Luna",
+          "Medium",
+          1083,
+          0.05
+        ],
+        [
+          "Gemini 3.8 Flash",
+          "High",
+          1083,
+          1.88
+        ],
+        [
+          "GPT-5.6 Terra",
+          "xHigh",
+          1074,
+          1.59
+        ],
+        [
+          "Qwen3.8-Flash-Next",
+          null,
+          1068,
+          0.53
+        ],
+        [
+          "GLM-5.3-Flash",
+          null,
+          1062,
+          0.39
+        ],
+        [
+          "Step 5 Preview",
+          null,
+          1061,
+          null
+        ],
+        [
+          "Qwen3.8-27B",
+          null,
+          1046,
+          1.06
+        ],
+        [
+          "Mistral Large 4",
+          null,
+          1042,
+          0.79
+        ],
+        [
+          "GPT-6 Luna",
+          "Low",
+          1034,
+          0.02
+        ],
+        [
+          "Gemini 3.7 Flash",
+          "High",
+          1031,
+          1.04
+        ],
+        [
+          "Inkling 2 Mini",
+          null,
+          1020,
+          0.3
+        ],
+        [
+          "Hy3",
+          null,
+          1015,
+          0.08
+        ],
+        [
+          "Qwen3.7-Max",
+          null,
+          992,
+          0.82
+        ],
+        [
+          "MiniMax-M3",
+          null,
+          991,
+          2.11
+        ],
+        [
+          "Beam 1.0 501B A23B",
+          null,
+          987,
+          null
+        ],
+        [
+          "Gemini 3.1 Pro Preview",
+          null,
+          984,
+          null
+        ],
+        [
+          "Spark-X2.6",
+          null,
+          977,
+          0.18
+        ],
+        [
+          "Muse Spark 1.2",
+          "xHigh",
+          976,
+          1.44
+        ],
+        [
+          "Qwen3.7-Plus",
+          null,
+          962,
+          0.37
+        ],
+        [
+          "Muse Spark 1.1",
+          null,
+          958,
+          null
+        ],
+        [
+          "Mistral Medium 3.5",
+          null,
+          918,
+          null
+        ],
+        [
+          "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B",
+          "NVFP4",
+          910,
+          null
+        ],
+        [
+          "Inkling",
+          null,
+          874,
+          null
+        ],
+        [
+          "Nemotron 3 Ultra",
+          null,
+          862,
+          null
+        ],
+        [
+          "Inkling-Small",
+          null,
+          839,
+          null
+        ],
+        [
+          "Solar Pro 4",
+          null,
+          777,
+          null
+        ]
+      ]
+    },
+    "work": {
+      "url": "https://arena.ai/leaderboard/agent/work",
+      "rows": [
+        [
+          "Claude Fable 5.2",
+          "Max",
+          1450,
+          21.66
+        ],
+        [
+          "Claude Opus 5.5",
+          "Max",
+          1321,
+          8.14
+        ],
+        [
+          "Gemini 4 Neon",
+          "xHigh",
+          1306,
+          3.7
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "Max",
+          1290,
+          6.57
+        ],
+        [
+          "Gemini 4 Carbon",
+          "High",
+          1286,
+          3.62
+        ],
+        [
+          "Claude Opus 5.5",
+          "High",
+          1268,
+          3.24
+        ],
+        [
+          "Claude Fable 5.1",
+          "Max",
+          1268,
+          12.65
+        ],
+        [
+          "GPT-6.2 Astra",
+          "Max",
+          1262,
+          5.18
+        ],
+        [
+          "GPT-6 Astra",
+          "Max",
+          1261,
+          12.95
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Max",
+          1236,
+          1.44
+        ],
+        [
+          "Gemini 4 Hydrogen",
+          "xHigh",
+          1235,
+          1.85
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Max",
+          1230,
+          1.79
+        ],
+        [
+          "GPT-6.2 Sol",
+          "Max",
+          1229,
+          1.42
+        ],
+        [
+          "Gemini 4 Argon",
+          "High",
+          1220,
+          1.68
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "High",
+          1203,
+          1.1
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Medium",
+          1202,
+          0.56
+        ],
+        [
+          "Muse Wonder Full",
+          "Max",
+          1194,
+          null
+        ],
+        [
+          "Qwen4-Max",
+          "xHigh",
+          1193,
+          0.65
+        ],
+        [
+          "Hy4",
+          null,
+          1186,
+          0.44
+        ],
+        [
+          "GPT-6 Sol",
+          "Max",
+          1181,
+          2.67
+        ],
+        [
+          "Claude Fable 5",
+          "High",
+          1179,
+          5.42
+        ],
+        [
+          "Claude Opus 5",
+          "Max",
+          1168,
+          9.23
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Medium",
+          1157,
+          0.2
+        ],
+        [
+          "Kimi K3.1 Pro",
+          "Max",
+          1146,
+          1.33
+        ],
+        [
+          "GPT-5.6 Sol",
+          "xHigh",
+          1138,
+          2.32
+        ],
+        [
+          "Muse Wonder",
+          "Max",
+          1123,
+          2.13
+        ],
+        [
+          "Inkling 2 Small",
+          null,
+          1118,
+          0.26
+        ],
+        [
+          "MiMo-V2.6-Pro",
+          null,
+          1113,
+          0.18
+        ],
+        [
+          "Grok 4.7",
+          "xHigh",
+          1112,
+          3.58
+        ],
+        [
+          "Claude Sonnet 5",
+          "High",
+          1111,
+          1.33
+        ],
+        [
+          "Muse Spark 1.3",
+          "Max",
+          1109,
+          0.79
+        ],
+        [
+          "DeepSeek-V4.1-Flash-20261017",
+          "Max",
+          1109,
+          0.16
+        ],
+        [
+          "Claude Haiku 5.5",
+          "High",
+          1106,
+          0.2
+        ],
+        [
+          "GPT-6 Luna",
+          "Max",
+          1103,
+          0.11
+        ],
+        [
+          "GLM-5.2",
+          "Max",
+          1099,
+          1.08
+        ],
+        [
+          "Gemini 3.8 Flash",
+          "High",
+          1098,
+          1.18
+        ],
+        [
+          "GLM-5.3",
+          "Max",
+          1097,
+          1.35
+        ],
+        [
+          "Muse Ember",
+          "Max",
+          1097,
+          0.02
+        ],
+        [
+          "Kimi K3",
+          "Max",
+          1095,
+          2.13
+        ],
+        [
+          "MiMo-V2.6-Flash",
+          null,
+          1093,
+          0.07
+        ],
+        [
+          "Hy4 preview",
+          null,
+          1091,
+          null
+        ],
+        [
+          "Qwen3.8-Max",
+          null,
+          1086,
+          1.71
+        ],
+        [
+          "Grok 4.6",
+          "xHigh",
+          1083,
+          2.89
+        ],
+        [
+          "GPT-5.6 Terra",
+          "xHigh",
+          1068,
+          0.94
+        ],
+        [
+          "GPT-6 Luna",
+          "Medium",
+          1065,
+          0.03
+        ],
+        [
+          "Step 5 Preview",
+          null,
+          1056,
+          1.06
+        ],
+        [
+          "MiniMax-M3.1-Flash",
+          null,
+          1051,
+          0.31
+        ],
+        [
+          "GLM-5.3-Flash",
+          null,
+          1047,
+          0.22
+        ],
+        [
+          "Qwen3.8-Flash-Next",
+          null,
+          1046,
+          0.31
+        ],
+        [
+          "Gemini 3.7 Flash",
+          "High",
+          1036,
+          0.58
+        ],
+        [
+          "Qwen3.8-27B",
+          null,
+          1030,
+          0.76
+        ],
+        [
+          "Inkling 2 Mini",
+          null,
+          1019,
+          0.18
+        ],
+        [
+          "GPT-6 Luna",
+          "Low",
+          1015,
+          0.01
+        ],
+        [
+          "Mistral Large 4",
+          null,
+          1013,
+          0.45
+        ],
+        [
+          "Hy3",
+          null,
+          1007,
+          0.06
+        ],
+        [
+          "Gemini 3.1 Pro Preview",
+          null,
+          1005,
+          0.52
+        ],
+        [
+          "Beam 1.0 501B A23B",
+          null,
+          1000,
+          null
+        ],
+        [
+          "Qwen3.7-Max",
+          null,
+          977,
+          0.59
+        ],
+        [
+          "MiniMax-M3",
+          null,
+          971,
+          1.09
+        ],
+        [
+          "Muse Spark 1.2",
+          "xHigh",
+          968,
+          0.7
+        ],
+        [
+          "Muse Spark 1.1",
+          null,
+          964,
+          null
+        ],
+        [
+          "Qwen3.7-Plus",
+          null,
+          963,
+          0.15
+        ],
+        [
+          "Spark-X2.6",
+          null,
+          956,
+          0.1
+        ],
+        [
+          "Mistral Medium 3.5",
+          null,
+          916,
+          null
+        ],
+        [
+          "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B",
+          "NVFP4",
+          896,
+          null
+        ],
+        [
+          "Nemotron 3 Ultra",
+          null,
+          859,
+          0.24
+        ],
+        [
+          "Inkling-Small",
+          null,
+          858,
+          null
+        ],
+        [
+          "Inkling",
+          null,
+          857,
+          null
+        ],
+        [
+          "Solar Pro 4",
+          null,
+          780,
+          0.06
+        ]
+      ]
+    },
+    "chat": {
+      "url": "https://arena.ai/leaderboard/agent/chat",
+      "rows": [
+        [
+          "Claude Fable 5.2",
+          "Max",
+          1373,
+          null
+        ],
+        [
+          "Claude Opus 5.5",
+          "Max",
+          1334,
+          3.82
+        ],
+        [
+          "Gemini 4 Neon",
+          "xHigh",
+          1324,
+          1.67
+        ],
+        [
+          "Gemini 4 Carbon",
+          "High",
+          1300,
+          1.73
+        ],
+        [
+          "Gemini 4 Hydrogen",
+          "xHigh",
+          1293,
+          1.03
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "Max",
+          1285,
+          null
+        ],
+        [
+          "Claude Fable 5.1",
+          "Max",
+          1267,
+          null
+        ],
+        [
+          "GPT-6 Astra",
+          "Max",
+          1258,
+          3.71
+        ],
+        [
+          "Gemini 4 Argon",
+          "High",
+          1242,
+          0.52
+        ],
+        [
+          "Claude Opus 5.5",
+          "High",
+          1241,
+          1.76
+        ],
+        [
+          "GPT-6.2 Astra",
+          "Max",
+          1230,
+          2.8
+        ],
+        [
+          "GPT-6.2 Sol",
+          "Max",
+          1227,
+          0.78
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Max",
+          1204,
+          0.77
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Max",
+          1191,
+          0.74
+        ],
+        [
+          "Muse Wonder Full",
+          "Max",
+          1177,
+          null
+        ],
+        [
+          "Claude Opus 5",
+          "Max",
+          1172,
+          3.07
+        ],
+        [
+          "Claude Fable 5",
+          "High",
+          1165,
+          3.17
+        ],
+        [
+          "Qwen4-Max",
+          "xHigh",
+          1164,
+          0.51
+        ],
+        [
+          "GPT-6.1 Sol",
+          "Medium",
+          1164,
+          0.29
+        ],
+        [
+          "Gemini 3.8 Flash",
+          "High",
+          1156,
+          0.64
+        ],
+        [
+          "Claude Sonnet 5.5",
+          "High",
+          1136,
+          null
+        ],
+        [
+          "GPT-5.6 Sol",
+          "xHigh",
+          1134,
+          1.06
+        ],
+        [
+          "Hy4",
+          null,
+          1133,
+          0.33
+        ],
+        [
+          "GPT-6 Sol",
+          "Max",
+          1132,
+          1.43
+        ],
+        [
+          "GPT-6.1 Terra",
+          "Medium",
+          1125,
+          0.15
+        ],
+        [
+          "Muse Spark 1.3",
+          "Max",
+          1110,
+          0.33
+        ],
+        [
+          "Kimi K3.1 Pro",
+          "Max",
+          1105,
+          0.57
+        ],
+        [
+          "Gemini 3.7 Flash",
+          "High",
+          1092,
+          null
+        ],
+        [
+          "Grok 4.7",
+          "xHigh",
+          1091,
+          2.72
+        ],
+        [
+          "Inkling 2 Small",
+          null,
+          1085,
+          0.14
+        ],
+        [
+          "DeepSeek-V4.1-Flash-20261017",
+          "Max",
+          1084,
+          0.12
+        ],
+        [
+          "MiMo-V2.6-Pro",
+          null,
+          1081,
+          0.15
+        ],
+        [
+          "Grok 4.6",
+          "xHigh",
+          1078,
+          null
+        ],
+        [
+          "MiMo-V2.6-Flash",
+          null,
+          1075,
+          0.07
+        ],
+        [
+          "Hy4 preview",
+          null,
+          1070,
+          null
+        ],
+        [
+          "Kimi K3",
+          "Max",
+          1069,
+          0.86
+        ],
+        [
+          "GLM-5.3",
+          "Max",
+          1069,
+          null
+        ],
+        [
+          "Claude Sonnet 5",
+          "High",
+          1065,
+          0.82
+        ],
+        [
+          "Qwen3.8-Max",
+          null,
+          1065,
+          0.92
+        ],
+        [
+          "Muse Wonder",
+          "Max",
+          1064,
+          0.96
+        ],
+        [
+          "GPT-6 Luna",
+          "Max",
+          1064,
+          0.08
+        ],
+        [
+          "Gemini 3.1 Pro Preview",
+          null,
+          1061,
+          null
+        ],
+        [
+          "Muse Ember",
+          "Max",
+          1059,
+          0.03
+        ],
+        [
+          "Claude Haiku 5.5",
+          "High",
+          1056,
+          0.05
+        ],
+        [
+          "GLM-5.2",
+          "Max",
+          1053,
+          0.49
+        ],
+        [
+          "Beam 1.0 501B A23B",
+          null,
+          1045,
+          null
+        ],
+        [
+          "GPT-5.6 Terra",
+          "xHigh",
+          1044,
+          0.41
+        ],
+        [
+          "GLM-5.3-Flash",
+          null,
+          1032,
+          0.1
+        ],
+        [
+          "Muse Spark 1.1",
+          null,
+          1023,
+          null
+        ],
+        [
+          "GPT-6 Luna",
+          "Medium",
+          1019,
+          0.03
+        ],
+        [
+          "Qwen3.7-Plus",
+          null,
+          1018,
+          0.11
+        ],
+        [
+          "Qwen3.8-Flash-Next",
+          null,
+          1011,
+          0.22
+        ],
+        [
+          "Muse Spark 1.2",
+          "xHigh",
+          1008,
+          0.44
+        ],
+        [
+          "Step 5 Preview",
+          null,
+          1001,
+          null
+        ],
+        [
+          "Qwen3.7-Max",
+          null,
+          998,
+          0.16
+        ],
+        [
+          "MiniMax-M3.1-Flash",
+          null,
+          996,
+          0.2
+        ],
+        [
+          "Qwen3.8-27B",
+          null,
+          988,
+          0.25
+        ],
+        [
+          "GPT-6 Luna",
+          "Low",
+          976,
+          0.01
+        ],
+        [
+          "Mistral Large 4",
+          null,
+          972,
+          0.26
+        ],
+        [
+          "Inkling 2 Mini",
+          null,
+          968,
+          0.09
+        ],
+        [
+          "Mistral Medium 3.5",
+          null,
+          959,
+          null
+        ],
+        [
+          "Hy3",
+          null,
+          946,
+          0.07
+        ],
+        [
+          "Spark-X2.6",
+          null,
+          927,
+          0.06
+        ],
+        [
+          "MiniMax-M3",
+          null,
+          925,
+          0.28
+        ],
+        [
+          "Nemotron 3 Ultra",
+          null,
+          916,
+          null
+        ],
+        [
+          "Inkling",
+          null,
+          907,
+          null
+        ],
+        [
+          "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B",
+          "NVFP4",
+          900,
+          null
+        ],
+        [
+          "Inkling-Small",
+          null,
+          891,
+          null
+        ],
+        [
+          "Solar Pro 4",
+          null,
+          858,
+          null
+        ]
+      ]
+    }
+  },
+  "matches": {
+    "deepseek-v4.1-flash": "DeepSeek-V4.1-Flash-20261017",
+    "deepseek-v4-flash": "DeepSeek-V4.1-Flash-20261017",
+    "hy4-preview": "Hy4 preview",
+    "mimo-v2.6-flash": "MiMo-V2.6-Flash",
+    "mimo-v2.6-pro": "MiMo-V2.6-Pro",
+    "glm-5.2": "GLM-5.2",
+    "glm-5.3": "GLM-5.3",
+    "glm-5.3-flash": "GLM-5.3-Flash",
+    "kimi-k3": "Kimi K3",
+    "minimax-m3": "MiniMax-M3",
+    "qwen3.8-max": "Qwen3.8-Max",
+    "qwen3.7-max": "Qwen3.7-Max",
+    "qwen3.7-plus": "Qwen3.7-Plus",
+    "grok-4.6": "Grok 4.6",
+    "grok-4.5": "Grok 4.5",
+    "hy3": "Hy3",
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+    "gpt-6.2-astra": "GPT-6.2 Astra",
+    "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gpt-6.1-terra": "GPT-6.1 Terra",
+    "gpt-6-astra": "GPT-6 Astra",
+    "gpt-6-sol": "GPT-6 Sol",
+    "gpt-6-luna": "GPT-6 Luna",
+    "gpt-5.6-sol": "GPT-5.6 Sol",
+    "gpt-5.6-terra": "GPT-5.6 Terra",
+    "anthropic/claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic/claude-opus-5-5": "Claude Opus 5.5",
+    "anthropic/claude-opus-5": "Claude Opus 5",
+    "anthropic/claude-sonnet-5": "Claude Sonnet 5",
+    "anthropic/claude-haiku-5-5": "Claude Haiku 5.5",
+    "google/gemini-4-argon": "Gemini 4 Argon",
+    "google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "google/gemini-3.8-flash": "Gemini 3.8 Flash",
+    "google/gemini-3.7-flash": "Gemini 3.7 Flash",
+    "meta/muse-ember": "Muse Ember",
+    "meta/muse-wonder": "Muse Wonder",
+    "meta/muse-spark-1.3": "Muse Spark 1.3",
+    "meta/muse-spark-1.2": "Muse Spark 1.2",
+    "openai/gpt-6.2-sol": "GPT-6.2 Sol",
+    "openai/gpt-6.2-astra": "GPT-6.2 Astra",
+    "openai/gpt-6.1-sol": "GPT-6.1 Sol",
+    "openai/gpt-6.1-terra": "GPT-6.1 Terra",
+    "openai/gpt-6-astra": "GPT-6 Astra",
+    "openai/gpt-6-sol": "GPT-6 Sol",
+    "openai/gpt-6-luna": "GPT-6 Luna",
+    "openai/gpt-5.6-sol": "GPT-5.6 Sol",
+    "openai/gpt-5.6-terra": "GPT-5.6 Terra",
+    "tencent/hy4-preview": "Hy4 preview",
+    "tencent/hy4": "Hy4",
+    "tencent/hy3": "Hy3",
+    "z-ai/glm-5.2": "GLM-5.2",
+    "z-ai/glm-5.3": "GLM-5.3",
+    "z-ai/glm-5.3-flash": "GLM-5.3-Flash",
+    "moonshotai/kimi-k3": "Kimi K3",
+    "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro",
+    "qwen/qwen3.8-max": "Qwen3.8-Max",
+    "qwen/qwen4-max": "Qwen4-Max",
+    "qwen/qwen3.8-27b": "Qwen3.8-27B",
+    "minimax/minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+    "minimax/minimax-m3": "MiniMax-M3",
+    "x-ai/grok-4.6": "Grok 4.6",
+    "x-ai/grok-4.7": "Grok 4.7",
+    "xai/grok-4.6": "Grok 4.6",
+    "xai/grok-4.7": "Grok 4.7",
+    "xai/grok-4.5": "Grok 4.5",
+    "deepseek/deepseek-v4.1-flash": "DeepSeek-V4.1-Flash-20261017",
+    "deepseek/deepseek-v4-flash": "DeepSeek-V4.1-Flash-20261017",
+    "deepseek/deepseek-v4-pro": "DeepSeek-V4-Pro",
+    "deepseek/deepseek-flash": "DeepSeek-V4.1-Flash-20261017"
+  }
+}

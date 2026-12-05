@@ -6004,10 +6004,10 @@
     "composer": {
       "title": "訊息輸入",
       "sendShortcut": {
-        "label": "傳送快速鍵",
+        "label": "使用 {{shortcut}} 傳送",
         "hint": "按 Enter 傳送，Shift+Enter 換行。",
         "hintSmart": "單行按 Enter 傳送；多行按 {{shortcut}} 傳送，Enter 換行。",
-        "ariaLabel": "傳送訊息快速鍵",
+        "ariaLabel": "使用 {{shortcut}} 傳送訊息",
         "hintModifierEnter": "按 {{shortcut}} 傳送，Enter 換行。",
         "options": {
           "enter": "Enter",
@@ -19762,7 +19762,7 @@
             "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
           },
           "moon": {
-            "title": "享受片刻寧靜",
+            "title": "可以安心休息了",
             "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
           },
           "sprout": {
@@ -26314,5 +26314,73 @@
     "allow": "允許遠端終端",
     "allowHint": "允許已登入的同帳號裝置以目前系統使用者權限在此電腦開啟互動式終端。絕不對共享任務訪客開放；關閉後將立即中斷所有活躍遠端終端。",
     "saveError": "無法更新遠端終端設定，請重試。"
+  },
+  "modelArena": {
+    "title": "模型榜",
+    "description": "Arena Agent 榜的分數與每任務成本；只用於選路，不發請求。",
+    "boardLabel": "分榜",
+    "board": {
+      "code": "程式碼",
+      "work": "工作",
+      "chat": "問答"
+    },
+    "onlyAvailable": "只看本機可用",
+    "available": "可用 {{count}} 條",
+    "notConnected": "未連線",
+    "loading": "讀取本機模型目錄…",
+    "unavailable": "讀不到本機模型目錄，請稍後再試。",
+    "empty": "本機沒有可用的模型。",
+    "footer": "Arena {{asOf}} · 共 {{total}} 個模型，本機可用 {{available}} 個",
+    "chartTitle": "Pareto 前緣 · 同等品質裡最便宜",
+    "frontierLegend": "前緣線",
+    "availableLegend": "本機可用",
+    "chartAria": "模型指數與每任務成本的分布圖",
+    "chartHint": "橫軸是每任務中位成本（對數），縱軸是 Arena 指數；線上每個點都是它價格檔位裡分數最高的模型。",
+    "chartEmpty": "這一榜沒有足夠的成本資料可畫圖。",
+    "offFrontierLegend": "可用但不在前緣",
+    "perTask": "每任務",
+    "routesHere": "本機可用 {{count}} 條路線",
+    "trialRequest": "試算一條任務",
+    "trialPlaceholder": "例如：修一個 Python 函式的空列表崩潰",
+    "trialBudget": "預算（美分）",
+    "trialRun": "試算路線",
+    "trialAcceptance": "通過驗收",
+    "trialInvalid": "請檢查任務與預算：{{detail}}",
+    "trialEconomics": "自辦 {{self}} 分 · 派單 {{routed}} 分 · 門檻 {{margin}}%",
+    "costBasisArena": "成本口徑：Arena 每任務中位",
+    "action": {
+      "self": "自己做",
+      "delegate": "派單",
+      "escalate": "換路線接手",
+      "blocked": "無法執行"
+    },
+    "reason": {
+      "front_desk_on_frontier": "前台就在成本／品質前緣上，自己做最划算。",
+      "quality_required": "前台達不到品質下限，必須交給更強的路線。",
+      "cost_margin_met": "同等品質下派單更便宜，且超過門檻。",
+      "dispatch_margin_not_met": "派單省得不夠多，不值得多一輪交接與驗收。",
+      "previous_route_failed": "上一條路線失敗了，換一條接手。",
+      "user_selected_route": "使用者明確指定了路線，優先於門檻。",
+      "front_desk_infeasible": "前台這條路線在目錄裡不可用（模型或推理檔位對不上），只能派單。",
+      "no_feasible_route": "沒有路線能在限制條件下跑完這個任務。",
+      "preferred_route_ineligible": "你選的路線這條任務用不了。",
+      "preferred_route_missing": "你選的路線不在本機目錄裡。",
+      "missing_failure_evidence": "失敗資訊不完整，無法據此換路線。",
+      "route_not_in_cindy_catalog": "這條路線不在本機目錄裡。",
+      "effort_not_in_cindy_catalog": "本機不提供這個推理檔位。",
+      "route_unavailable": "這條路線目前不可用。",
+      "missing_capability": "這條路線缺少任務需要的能力。",
+      "no_comparable_task_score": "這個任務類型與檔位沒有可比成績。",
+      "outside_budget_or_unknown_cost": "成本未知或超出預算。",
+      "outside_allowance_budget_or_unknown_usage": "額度剩餘未知或不夠。",
+      "outside_deadline_or_unknown_duration": "時限未知或不夠。"
+    },
+    "trialTaskType": "任務類型",
+    "taskType": {
+      "code": "程式碼",
+      "document": "文件",
+      "qa": "問答"
+    },
+    "scoreFromTier": "· 取自 {{tier}} 檔"
   }
 }

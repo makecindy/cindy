@@ -6004,10 +6004,10 @@
     "composer": {
       "title": "书讯",
       "sendShortcut": {
-        "label": "遣讯捷键",
+        "label": "以 {{shortcut}} 遣之",
         "hint": "Enter 则遣，Shift+Enter 则换行。",
         "hintSmart": "单行 Enter 则遣；多行 {{shortcut}} 则遣，Enter 则换行。",
-        "ariaLabel": "遣讯捷键",
+        "ariaLabel": "以 {{shortcut}} 遣讯",
         "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。",
         "options": {
           "enter": "Enter",
@@ -19762,7 +19762,7 @@
             "body": "当亲为者皆已理毕，出户行行，沐日之光。"
           },
           "moon": {
-            "title": "且享片时清静",
+            "title": "可安寝矣",
             "body": "暂无待君之务，新果既至，复见于此。"
           },
           "sprout": {
@@ -26319,5 +26319,73 @@
     "allow": "许远程终端",
     "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
     "saveError": "未能更远程终端之设，请重试。"
+  },
+  "modelArena": {
+    "title": "模型榜",
+    "description": "Arena Agent 之数与每务之费；但以择路，不发一请。",
+    "boardLabel": "分榜",
+    "board": {
+      "code": "程式",
+      "work": "公務",
+      "chat": "問答"
+    },
+    "onlyAvailable": "但觀本機可用者",
+    "available": "可用 {{count}} 道",
+    "notConnected": "未連",
+    "loading": "方閱本機模型之錄…",
+    "unavailable": "錄不可得，少頃再試。",
+    "empty": "本機無可用之模。",
+    "footer": "Arena {{asOf}} · 共 {{total}} 模，本機可用 {{available}}",
+    "chartTitle": "Pareto 前緣 · 同質而最廉",
+    "frontierLegend": "前緣",
+    "availableLegend": "本機可用",
+    "chartAria": "模型指數與每務費用之分布",
+    "chartHint": "橫為每務中位之費（對數），縱為 Arena 指數；緣上諸點，皆其價位中最高者。",
+    "chartEmpty": "此榜費數不足，難以圖之。",
+    "offFrontierLegend": "可用而緣外",
+    "perTask": "每務",
+    "routesHere": "本機可用 {{count}} 道",
+    "trialRequest": "試算一務",
+    "trialPlaceholder": "如：修 Python 函數之空表崩",
+    "trialBudget": "預算（美分）",
+    "trialRun": "試算其路",
+    "trialAcceptance": "經驗收",
+    "trialInvalid": "請察其務與預算：{{detail}}",
+    "trialEconomics": "自為 {{self}} 分 · 派 {{routed}} 分 · 限 {{margin}}%",
+    "costBasisArena": "費之準：Arena 每務中位",
+    "action": {
+      "self": "自為",
+      "delegate": "派之",
+      "escalate": "易道而承",
+      "blocked": "不可行"
+    },
+    "reason": {
+      "front_desk_on_frontier": "前台已居費質前緣，自為最宜。",
+      "quality_required": "前台不及下限，必付強者。",
+      "cost_margin_met": "同質而派更廉，且過其限。",
+      "dispatch_margin_not_met": "所省不足，不值一接一驗。",
+      "previous_route_failed": "前道已敗，易道承之。",
+      "user_selected_route": "人已明指其道，先於限。",
+      "front_desk_infeasible": "前台之道於錄中不可用（模或檔不合），唯派而已。",
+      "no_feasible_route": "沒有路線能在限制條件下跑完這個任務。",
+      "preferred_route_ineligible": "你選的路線這條任務用不了。",
+      "preferred_route_missing": "你選的路線不在本機目錄裡。",
+      "missing_failure_evidence": "失敗資訊不完整，無法據此換路線。",
+      "route_not_in_cindy_catalog": "這條路線不在本機目錄裡。",
+      "effort_not_in_cindy_catalog": "本機不提供這個推理檔位。",
+      "route_unavailable": "這條路線目前不可用。",
+      "missing_capability": "這條路線缺少任務需要的能力。",
+      "no_comparable_task_score": "這個任務類型與檔位沒有可比成績。",
+      "outside_budget_or_unknown_cost": "成本未知或超出預算。",
+      "outside_allowance_budget_or_unknown_usage": "額度剩餘未知或不夠。",
+      "outside_deadline_or_unknown_duration": "時限未知或不夠。"
+    },
+    "trialTaskType": "务之类",
+    "taskType": {
+      "code": "程式",
+      "document": "文书",
+      "qa": "问答"
+    },
+    "scoreFromTier": "· 取于 {{tier}} 档"
   }
 }

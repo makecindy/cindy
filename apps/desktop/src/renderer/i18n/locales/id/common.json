@@ -6086,10 +6086,10 @@
     "composer": {
       "title": "Input pesan",
       "sendShortcut": {
-        "label": "Pintasan kirim",
+        "label": "Gunakan {{shortcut}} untuk mengirim",
         "hint": "Enter mengirim. Shift+Enter menyisipkan baris baru.",
         "hintSmart": "Enter mengirim satu baris. {{shortcut}} mengirim pesan multibaris; Enter menyisipkan baris baru.",
-        "ariaLabel": "Pintasan kirim pesan",
+        "ariaLabel": "Gunakan {{shortcut}} untuk mengirim pesan",
         "hintModifierEnter": "Kirim dengan {{shortcut}}, Enter untuk baris baru.",
         "options": {
           "enter": "Enter",
@@ -19848,7 +19848,7 @@
             "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
           },
           "moon": {
-            "title": "Nikmati sejenak ketenangan",
+            "title": "Waktunya beristirahat",
             "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
           },
           "sprout": {
@@ -26432,5 +26432,73 @@
     "allow": "Izinkan terminal jarak jauh",
     "allowHint": "Izinkan perangkat dengan akun yang sama untuk membuka shell interaktif di komputer ini dengan izin pengguna lokal Anda. Tidak pernah tersedia untuk tamu tugas bersama. Mematikannya segera menutup semua terminal jarak jauh yang aktif.",
     "saveError": "Tidak dapat memperbarui pengaturan terminal jarak jauh. Coba lagi."
+  },
+  "modelArena": {
+    "title": "Peringkat model",
+    "description": "Skor agen Arena dan biaya per tugas. Hanya untuk memilih rute; tidak mengirim permintaan.",
+    "boardLabel": "Papan",
+    "board": {
+      "code": "Kode",
+      "work": "Kerja",
+      "chat": "Obrolan"
+    },
+    "onlyAvailable": "Hanya model yang bisa dijalankan komputer ini",
+    "available": "{{count}} rute",
+    "notConnected": "Belum terhubung",
+    "loading": "Membaca katalog model lokal…",
+    "unavailable": "Katalog model lokal tidak terbaca. Coba lagi sebentar.",
+    "empty": "Tidak ada model yang tersedia di komputer ini.",
+    "footer": "Arena {{asOf}} · {{total}} model, {{available}} tersedia di sini",
+    "chartTitle": "Batas Pareto · skor terbaik untuk biayanya",
+    "frontierLegend": "Batas",
+    "availableLegend": "Tersedia di sini",
+    "chartAria": "Sebaran indeks model terhadap biaya per tugas",
+    "chartHint": "Sumbu X adalah biaya median per tugas (skala log), sumbu Y indeks Arena. Setiap titik batas adalah skor terbaik pada harganya.",
+    "chartEmpty": "Data biaya di papan ini belum cukup untuk digambar.",
+    "offFrontierLegend": "Tersedia, di luar batas",
+    "perTask": "per tugas",
+    "routesHere": "{{count}} rute di komputer ini",
+    "trialRequest": "Coba satu tugas",
+    "trialPlaceholder": "mis. memperbaiki crash daftar kosong di fungsi Python",
+    "trialBudget": "Anggaran (sen)",
+    "trialRun": "Hitung rute",
+    "trialAcceptance": "Lolos peninjauan",
+    "trialInvalid": "Periksa tugas dan anggaran: {{detail}}",
+    "trialEconomics": "Mandiri {{self}}c · Delegasi {{routed}}c · ambang {{margin}}%",
+    "costBasisArena": "dasar biaya: median Arena per tugas",
+    "action": {
+      "self": "Kerjakan di sini",
+      "delegate": "Delegasikan",
+      "escalate": "Ganti rute",
+      "blocked": "Terblokir"
+    },
+    "reason": {
+      "front_desk_on_frontier": "Meja depan sudah berada di batas biaya/kualitas.",
+      "quality_required": "Meja depan tidak mencapai batas kualitas, perlu rute yang lebih kuat.",
+      "cost_margin_met": "Delegasi lebih murah pada kualitas sama dan melewati ambang.",
+      "dispatch_margin_not_met": "Delegasi terlalu sedikit menghemat untuk biaya serah terima dan verifikasi.",
+      "previous_route_failed": "Rute sebelumnya gagal; ganti ke rute lain.",
+      "user_selected_route": "Rute dipilih secara eksplisit, sehingga mengalahkan ambang.",
+      "front_desk_infeasible": "Rute meja depan tidak bisa dipakai di sini (model atau tingkat tidak cocok), jadi hanya bisa delegasi.",
+      "no_feasible_route": "Tidak ada rute yang bisa menjalankan tugas ini dalam batas.",
+      "preferred_route_ineligible": "Rute yang dipilih tidak bisa dipakai untuk tugas ini.",
+      "preferred_route_missing": "Rute yang dipilih tidak ada di katalog lokal.",
+      "missing_failure_evidence": "Informasi kegagalan tidak lengkap, rute tidak bisa diganti.",
+      "route_not_in_cindy_catalog": "Rute ini tidak ada di katalog lokal.",
+      "effort_not_in_cindy_catalog": "Tingkat ini tidak tersedia secara lokal.",
+      "route_unavailable": "Rute ini sedang tidak tersedia.",
+      "missing_capability": "Rute ini tidak punya kemampuan yang dibutuhkan tugas.",
+      "no_comparable_task_score": "Tidak ada skor sebanding untuk jenis tugas dan tingkat ini.",
+      "outside_budget_or_unknown_cost": "Biaya tidak diketahui atau melebihi anggaran.",
+      "outside_allowance_budget_or_unknown_usage": "Sisa kuota tidak diketahui atau kurang.",
+      "outside_deadline_or_unknown_duration": "Batas waktu tidak diketahui atau terlalu pendek."
+    },
+    "trialTaskType": "Jenis tugas",
+    "taskType": {
+      "code": "Kode",
+      "document": "Dokumen",
+      "qa": "Pertanyaan"
+    },
+    "scoreFromTier": "· dari tingkat {{tier}}"
   }
 }

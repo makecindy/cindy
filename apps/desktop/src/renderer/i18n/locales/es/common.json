@@ -6179,10 +6179,10 @@
     "composer": {
       "title": "Entrada de mensaje",
       "sendShortcut": {
-        "label": "Atajo para enviar",
+        "label": "Usar {{shortcut}} para enviar",
         "hint": "Enter envía. Shift+Enter inserta un salto de línea.",
         "hintSmart": "Enter envía mensajes de una línea. {{shortcut}} envía mensajes de varias líneas; Enter inserta un salto de línea.",
-        "ariaLabel": "Atajo para enviar mensajes",
+        "ariaLabel": "Usar {{shortcut}} para enviar mensajes",
         "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea.",
         "options": {
           "enter": "Enter",
@@ -20078,7 +20078,7 @@
             "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
           },
           "moon": {
-            "title": "Disfruta un momento de calma",
+            "title": "Hora de descansar",
             "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
           },
           "sprout": {
@@ -26782,5 +26782,73 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permite que tus dispositivos con la misma cuenta abran un shell interactivo en esta computadora con tus permisos de usuario locales. Nunca está disponible para invitados de tareas compartidas. Al desactivarlo se cierran de inmediato los terminales remotos activos.",
     "saveError": "No se pudo actualizar la configuración del terminal remoto. Inténtalo de nuevo."
+  },
+  "modelArena": {
+    "title": "Clasificación de modelos",
+    "description": "Puntuaciones de los agentes de Arena y coste por tarea. Solo se usa para elegir ruta; no envía peticiones.",
+    "boardLabel": "Tabla",
+    "board": {
+      "code": "Código",
+      "work": "Trabajo",
+      "chat": "Chat"
+    },
+    "onlyAvailable": "Solo modelos que este equipo puede ejecutar",
+    "available": "{{count}} ruta(s)",
+    "notConnected": "Sin conectar",
+    "loading": "Leyendo el catálogo local…",
+    "unavailable": "No se pudo leer el catálogo local. Inténtalo de nuevo en un momento.",
+    "empty": "No hay ningún modelo disponible en este equipo.",
+    "footer": "Arena {{asOf}} · {{total}} modelos, {{available}} disponibles aquí",
+    "chartTitle": "Frontera de Pareto · mejor puntuación por coste",
+    "frontierLegend": "Frontera",
+    "availableLegend": "Disponible aquí",
+    "chartAria": "Distribución del índice del modelo frente al coste por tarea",
+    "chartHint": "El eje X es el coste mediano por tarea (escala log), el eje Y el índice de Arena. Cada punto de la frontera es la mejor puntuación a su precio.",
+    "chartEmpty": "No hay suficientes datos de coste para dibujar esta tabla.",
+    "offFrontierLegend": "Disponible, fuera de la frontera",
+    "perTask": "por tarea",
+    "routesHere": "{{count}} ruta(s) en este equipo",
+    "trialRequest": "Probar una tarea",
+    "trialPlaceholder": "p. ej. arreglar un fallo de lista vacía en una función de Python",
+    "trialBudget": "Presupuesto (centavos)",
+    "trialRun": "Calcular ruta",
+    "trialAcceptance": "Pasa la revisión",
+    "trialInvalid": "Revisa la tarea y el presupuesto: {{detail}}",
+    "trialEconomics": "Propio {{self}}c · Delegado {{routed}}c · umbral {{margin}} %",
+    "costBasisArena": "base de coste: mediana de Arena por tarea",
+    "action": {
+      "self": "Hacerlo aquí",
+      "delegate": "Delegar",
+      "escalate": "Cambiar de ruta",
+      "blocked": "Bloqueado"
+    },
+    "reason": {
+      "front_desk_on_frontier": "La recepción ya está en la frontera de coste/calidad.",
+      "quality_required": "La recepción no llega al mínimo de calidad; hace falta una ruta más fuerte.",
+      "cost_margin_met": "Delegar es más barato con la misma calidad y supera el umbral.",
+      "dispatch_margin_not_met": "Delegar ahorra demasiado poco para pagar el traspaso y la verificación.",
+      "previous_route_failed": "La ruta anterior falló; se cambia a otra.",
+      "user_selected_route": "Se eligió una ruta explícitamente, lo que prevalece sobre el umbral.",
+      "front_desk_infeasible": "La ruta de recepción no sirve aquí (modelo o nivel incompatible); solo queda delegar.",
+      "no_feasible_route": "Ninguna ruta puede ejecutar esta tarea dentro de los límites.",
+      "preferred_route_ineligible": "La ruta elegida no sirve para esta tarea.",
+      "preferred_route_missing": "La ruta elegida no está en el catálogo local.",
+      "missing_failure_evidence": "Los datos del fallo están incompletos; no se puede cambiar de ruta.",
+      "route_not_in_cindy_catalog": "Esta ruta no está en el catálogo local.",
+      "effort_not_in_cindy_catalog": "Este nivel no se ofrece localmente.",
+      "route_unavailable": "Esta ruta no está disponible ahora.",
+      "missing_capability": "A esta ruta le falta una capacidad que la tarea necesita.",
+      "no_comparable_task_score": "No hay puntuación comparable para este tipo de tarea y nivel.",
+      "outside_budget_or_unknown_cost": "Coste desconocido o por encima del presupuesto.",
+      "outside_allowance_budget_or_unknown_usage": "Cuota restante desconocida o insuficiente.",
+      "outside_deadline_or_unknown_duration": "Plazo desconocido o demasiado corto."
+    },
+    "trialTaskType": "Tipo de tarea",
+    "taskType": {
+      "code": "Código",
+      "document": "Documento",
+      "qa": "Pregunta"
+    },
+    "scoreFromTier": "· nivel {{tier}}"
   }
 }
