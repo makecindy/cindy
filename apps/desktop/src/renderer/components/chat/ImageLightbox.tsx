@@ -616,6 +616,7 @@ function useGalleryImageSrc(item: GalleryImage): { src: string; revision: number
 type ImageLightboxContentProps = Omit<ImageLightboxProps, 'onSourceChangeCancelled'> & {
   onLeaveSettled?: () => void;
   pendingSourceRef?: { current: ImageSourceSnapshot | null };
+  cancelPendingSource?: () => void;
   /** The parent attachment already owns committed strokes through onDraftChange. */
   draftOwnedByParent?: boolean;
 };
@@ -694,6 +695,14 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const [sourceToken, setSourceToken] = useState(0);
   const onSourceChangeCancelledRef = useRef(props.onSourceChangeCancelled);
   onSourceChangeCancelledRef.current = props.onSourceChangeCancelled;
+  const cancelPendingSource = useCallback(() => {
+    const requestedKey = imageSourceKey(requestedSourceRef.current);
+    pendingSourceRef.current = null;
+    if (requestedKey !== imageSourceKey(activeSourceRef.current)) {
+      cancelledSourceKeyRef.current = requestedKey;
+    }
+    onSourceChangeCancelledRef.current?.(activeSourceRef.current);
+  }, [pendingSourceRef]);
   useEffect(
     () => () => {
       if (sourceSettlementTimerRef.current) clearTimeout(sourceSettlementTimerRef.current);
@@ -795,6 +804,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
     onClose: props.onClose,
     onLeaveSettled: requestSettleAfterLeave,
     pendingSourceRef,
+    cancelPendingSource,
     leaveGuardRef: contentLeaveGuardRef,
     draftOwnedByParent:
       draftOwnedByParentRef.current || Boolean(acceptedAnnotationEdit?.onDraftChange),
@@ -869,6 +879,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       trackPresence: contentProps.trackPresence,
       onLeaveSettled: requestSettleAfterLeave,
       pendingSourceRef,
+      cancelPendingSource,
       // The accepted source owns committed draft ownership; a transient composer
       // lock may remove the live writer, but the parent still owns the strokes.
       draftOwnedByParent: Boolean(
@@ -925,6 +936,7 @@ function ImageLightboxContent({
   leaveGuardRef,
   onLeaveSettled,
   pendingSourceRef,
+  cancelPendingSource,
   draftOwnedByParent = false,
   trackPresence = true,
 }: ImageLightboxContentProps) {
@@ -1097,6 +1109,8 @@ function ImageLightboxContent({
   const confirmPendingRef = useRef(false);
   const onLeaveSettledRef = useRef(onLeaveSettled);
   onLeaveSettledRef.current = onLeaveSettled;
+  const cancelPendingSourceRef = useRef(cancelPendingSource);
+  cancelPendingSourceRef.current = cancelPendingSource;
   // A host leave that arrives while an independent annotation operation is
   // running is replayed once when that operation releases the editor lock.
   const leaveRequestedDuringOperationRef = useRef(false);
@@ -1115,6 +1129,9 @@ function ImageLightboxContent({
     leaveRequestedDuringOperationRef.current = false;
     if (intent === 'close') {
       busyLeaveSettledRef.current = true;
+      // A close intent supersedes a pending retarget; clear it so the
+      // replayed guard can close instead of being blocked by stale state.
+      cancelPendingSourceRef.current?.();
       // Success has a clean baseline; failure/resettle still has unsaved
       // strokes. Re-run the single leave guard in both cases.
       void requestCloseRef.current();

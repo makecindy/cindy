@@ -2763,6 +2763,96 @@ it('keeps unsaved annotation after a failed send with a pending close', async ()
 });
 
 // 测试价值
+// - 生产入口与可观察结果：HTTP 图 A 发送在途时宿主请求 B，随后按 Close；最新关闭意图
+//   必须取消旧换图请求，发送成功后关闭 A，不留 pendingSourceRef 卡住浮窗。
+// - Bug／规则依据：#11952 follow-up review PRRT_kwDOTgdRUs7AK-T-。
+// - 现有覆盖缺口：busy close 回归只覆盖无换图请求，未覆盖 close 覆盖 navigation intent。
+// - 最小失败输入：A 发送挂起缓存 -> 请求 B -> 点 Close -> 缓存完成；修复前 onClose 不触发。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('closes after a busy send when close supersedes a host retarget', async () => {
+  const HTTP_A = 'https://example.test/retarget-close-a.png';
+  const HTTP_B = 'https://example.test/retarget-close-b.png';
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  const onClose = vi.fn();
+  const onSourceChangeCancelled = vi.fn();
+  function Host() {
+    const [src, setSrc] = useState(HTTP_A);
+    return (
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <button type="button" onClick={() => setSrc(HTTP_B)}>open B</button>
+          <ImageLightbox
+            src={src}
+            filename="retarget-close.png"
+            onClose={onClose}
+            onSourceChangeCancelled={(displayed) => {
+              onSourceChangeCancelled(displayed);
+              setSrc(displayed.src);
+            }}
+          />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>
+    );
+  }
+  try {
+    render(<Host />);
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open B' }));
+    });
+    expect(lightboxImage().getAttribute('src')).toBe(HTTP_A);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    await act(async () => {
+      resolveCache?.({
+        name: 'retarget-close-a.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: HTTP_A,
+      });
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    expect(onSourceChangeCancelled).toHaveBeenCalledWith(
+      expect.objectContaining({ src: HTTP_A }),
+    );
+    expect(lightboxImage().getAttribute('src')).toBe(HTTP_A);
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
 // - 生产入口与可观察结果：直接内容分支的父草稿被另一编辑器清空后，本编辑器继续落笔只发布
 //   新笔迹，不把冻结的旧基线重新写回父草稿。
 // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kw。
