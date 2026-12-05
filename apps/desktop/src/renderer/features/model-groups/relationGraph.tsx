@@ -664,7 +664,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       model?: PluginQuotaModelRef | null,
     ): QuotaPoolMemberInput => ({
       id,
-      dedupeKey: verifiedQuotaMember(account, model?.id, now) ?? account.accountKey ?? null,
+      dedupeKey: verifiedQuotaMember(account, model, now) ?? account.accountKey ?? null,
       name: label,
       family: accountFamilyOf(providerId, account),
       plan: capacityPlanLabel(accountFamilyOf(providerId, account), account),
@@ -695,7 +695,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const left = accountLeftPercent(account, t, now, scopedModel);
-      const key = verifiedQuotaMember(account, scopedModel?.id, now);
+      const key = verifiedQuotaMember(account, scopedModel, now);
       const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       return {
         name: label,
@@ -1224,7 +1224,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? { id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }
           : null;
       node.left = accountLeftPercent(only, t, now, model);
-      const quotaKey = verifiedQuotaMember(only, model?.id, now);
+      const quotaKey = verifiedQuotaMember(only, model, now);
       if (quotaKey && node.left != null && !only.paused) node.quotaParts = new Map([[quotaKey, node.left]]);
       node.poolMembers = [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model)];
       node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale });
@@ -1307,7 +1307,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           continue;
         }
         if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? row.key, row.left!]));
+          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? row.key, row.left!]));
         }
         const scopedMembers = rows.map((row) =>
           poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, row.quotaModel),
@@ -1346,7 +1346,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
       if (rows.length === 0 && !picked) continue;
       if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
+        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       }
       const scopedLocalMembers = rows.map((row) =>
         poolMemberForAccount(

@@ -154,11 +154,7 @@ export function SessionUsageSummary({
           remaining: formatCapacityTokens(mixedPool.totalUsableTokens),
           total: formatCapacityTokens(mixedPool.totalFullTokens),
         })
-      : mixedPool?.totalRemainingTokens != null
-        ? t("models.unified.mixed.tokensRemainingPartial", {
-            remaining: formatCapacityTokens(mixedPool.totalRemainingTokens),
-          })
-        : null;
+      : null;
   const nowMs = Date.now();
   const recovery = mixedPool?.recovery ?? null;
   const showRecoveryBlock = shouldShowRecoveryPreview(mixedPool, nowMs);

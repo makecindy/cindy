@@ -225,11 +225,7 @@ export function PoolQuotaSummaryBanner({
           remaining: formatCapacityTokens(pool.totalUsableTokens),
           total: formatCapacityTokens(pool.totalFullTokens),
         })
-      : pool.totalRemainingTokens != null
-        ? t('modelGroups.balance.tokensRemainingPartial', {
-            remaining: formatCapacityTokens(pool.totalRemainingTokens),
-          })
-        : null;
+      : null;
   const hasRecovery = shouldShowRecoveryPreview(pool, nowMs);
 
   return (

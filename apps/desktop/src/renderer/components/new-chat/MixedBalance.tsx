@@ -101,11 +101,7 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
           remaining: formatCapacityTokens(pool.totalUsableTokens),
           total: formatCapacityTokens(pool.totalFullTokens),
         })
-      : pool?.totalRemainingTokens != null
-        ? t('modelGroups.balance.tokensRemainingPartial', {
-            remaining: formatCapacityTokens(pool.totalRemainingTokens),
-          })
-        : null;
+      : null;
   const nowMs = Date.now();
   return (
     <div className="min-w-[200px] space-y-2" data-mixed-balance>

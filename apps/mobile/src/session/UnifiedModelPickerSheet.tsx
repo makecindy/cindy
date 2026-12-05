@@ -2310,11 +2310,7 @@ export function UnifiedModelPickerSheet(
             remaining: formatCapacityTokens(pool.totalUsableTokens),
             total: formatCapacityTokens(pool.totalFullTokens),
           })
-        : pool?.totalRemainingTokens != null
-          ? t("models.unified.mixed.tokensRemainingPartial", {
-              remaining: formatCapacityTokens(pool.totalRemainingTokens),
-            })
-          : null;
+        : null;
     const poolMemberByKey = new Map((pool?.members ?? []).map((member) => [member.id, member]));
     const poolMemberByName = new Map((pool?.members ?? []).map((member) => [member.name, member]));
     const nextWave = pool?.recovery.nextWave ?? null;
@@ -2487,11 +2483,7 @@ export function UnifiedModelPickerSheet(
             remaining: formatCapacityTokens(weightedPool.totalUsableTokens),
             total: formatCapacityTokens(weightedPool.totalFullTokens),
           })
-        : weightedPool.totalRemainingTokens != null
-          ? t("models.unified.mixed.tokensRemainingPartial", {
-              remaining: formatCapacityTokens(weightedPool.totalRemainingTokens),
-            })
-          : null;
+        : null;
     const headerSummary = [
       summary,
       weightedPool.shortThrottled && weightedPool.cycleRemainingPercent != null && average != null && weightedPool.cycleRemainingPercent > average + 1

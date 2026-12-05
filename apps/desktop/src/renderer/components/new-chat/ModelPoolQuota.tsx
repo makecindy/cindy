@@ -171,11 +171,7 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
           remaining: formatCapacityTokens(wp.totalUsableTokens),
           total: formatCapacityTokens(wp.totalFullTokens),
         })
-      : wp?.totalRemainingTokens != null
-        ? t('modelGroups.balance.tokensRemainingPartial', {
-            remaining: formatCapacityTokens(wp.totalRemainingTokens),
-          })
-        : null;
+      : null;
   return (
     <div className="space-y-2">
       <div>

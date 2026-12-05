@@ -50,6 +50,7 @@ vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) =
 import type { TFunction } from 'i18next';
 import { accountRemainingPercent } from '@cindy/maker-shared/mixed-balance';
 import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
 
 import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
@@ -148,6 +149,40 @@ it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s 
     namesOf: () => ({ provider: undefined, modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true }), t, locale: 'en',
   });
   expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(5);
+});
+
+it.each([false, true])('counts each independent quota group of a verified plugin login once (reversed: %s)', (reversed) => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const windows = [
+    { label: 'Claude · weekly', models: ['claude-opus-5-5', 'claude-sonnet-5'], remainingPercent: 100 },
+    { label: 'Gemini · weekly', models: ['gemini-4-neon'], remainingPercent: 0 },
+  ];
+  const candidates = windows.flatMap((window) => window.models.map((model) => ({ agentKind: 'acp' as const, providerId, model })));
+  const subscription = account('agy', 0, 48 * HOUR, {
+    accountKey: 'verified-plugin',
+    usage: { plugin: { updatedAt: now, windows: windows.map((window) => ({
+      ...window, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000,
+    })) } },
+    capacity: ([['Claude', 100], ['Gemini', 900]] as const).map(([group, usd]) => ({
+      poolKey: capacityGroupPoolKey(group), windowMinutes: 10_080, status: 'ready',
+      fullUsd: usd, fullTokens: null, remainingUsd: null, remainingTokens: null,
+      remainingPercent: null, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: now,
+    })),
+  });
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: reversed ? candidates.reverse() : candidates }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [subscription] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Antigravity',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Antigravity', sourceLabel: 'Antigravity', known: true, connected: true }), t, locale: 'en',
+  });
+  const route = graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'));
+  expect(route?.left).toBe(10);
+  expect(route?.poolSummary?.measuredMemberCount).toBe(2);
 });
 
 it('flags only quota that is about to reset unused: long windows within a day, never the 5-hour window', () => {

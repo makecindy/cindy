@@ -124,11 +124,7 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
           remaining: formatCapacityTokens(pool.totalUsableTokens),
           total: formatCapacityTokens(pool.totalFullTokens),
         })
-      : pool?.totalRemainingTokens != null
-        ? t('modelGroups.balance.tokensRemainingPartial', {
-            remaining: formatCapacityTokens(pool.totalRemainingTokens),
-          })
-        : null;
+      : null;
   const recovery = pool?.recovery ?? null;
   const hasRecovery = shouldShowRecoveryPreview(pool, nowMs);
   const headerRecoveryTarget = poolRecoveryTargetPercent(pool, nowMs) ?? (hasLockedCycle ? cycleLeft : null);

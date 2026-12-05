@@ -3,6 +3,7 @@
 import { fireEvent, isInaccessible, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { CAPACITY_WEEKLY_POOL_KEY } from '@cindy/maker-shared/subscription-capacity';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
 
@@ -1136,6 +1137,27 @@ it('renders dual-layer pool summary, member shares, pool-total expiring %, and r
   expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
   expect(screen.getByTestId('quota-expiring').textContent).toContain('modelGroups.balance.expiringTotal');
   expect(screen.getByTestId('quota-expiring').textContent).not.toContain('modelGroups.balance.expiringHint');
+});
+
+it.each([90, 100])('distinguishes an unknown immediate token balance from known zero (short utilization %s)', (utilization) => {
+  const pool = computeWeightedQuotaPool([{
+    id: 'claude', name: 'Claude', family: 'claude',
+    usage: { claude: {
+      fiveHour: { utilization, resetsAt: NOW_MS / 1000 + 3600 },
+      sevenDay: { utilization: 20, resetsAt: NOW_MS / 1000 + 86_400 },
+    } },
+    capacity: [{
+      poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: 10_080, status: 'ready',
+      fullUsd: 500, fullTokens: 1_000_000_000, remainingUsd: 400, remainingTokens: 800_000_000,
+      remainingPercent: 80, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: NOW_MS,
+    }],
+  }], NOW_MS);
+  render(<UsageCard account={{ title: 'Claude', windows: [
+    { key: 'short', title: '5 小时', showRemaining: true, window: { utilization } },
+  ] }} pool={pool} nowMs={NOW_MS} />);
+  expect(screen.queryByText('modelGroups.balance.tokensRemainingPartial')).toBeNull();
+  expect(screen.queryAllByText('modelGroups.balance.tokensRemaining')).toHaveLength(utilization === 100 ? 1 : 0);
 });
 
 it('hides the recovery block for a healthy pool whose resets are more than 5 hours away', () => {

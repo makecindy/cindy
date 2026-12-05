@@ -544,11 +544,7 @@ export function QuotaHoverCard({
             remaining: formatCapacityTokens(pool.totalUsableTokens),
             total: formatCapacityTokens(pool.totalFullTokens),
           })
-        : pool.totalRemainingTokens != null
-          ? t('modelGroups.balance.tokensRemainingPartial', {
-              remaining: formatCapacityTokens(pool.totalRemainingTokens),
-            })
-          : null
+        : null
       : null;
   const poolHasLockedCycle = Boolean(
     showOwnPoolMeta
