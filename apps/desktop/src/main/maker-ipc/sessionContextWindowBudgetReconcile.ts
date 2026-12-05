@@ -21,14 +21,32 @@ import type { createSessionContextBudget } from '../maker-host/sessionContextBud
 import type { Logger } from '../logger.js';
 import { applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
-import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
+import {
+  appliedContextWindowBudgets,
+  clearPendingSessionContextWindowBudget,
+  pendingSessionContextWindowBudgetIntents,
+  pendingSessionContextWindowBudgetReconciles,
+  registerPendingSessionContextWindowBudget,
+} from './sessionContextWindowBudgetState.js';
 
 type SessionContextBudget = ReturnType<typeof createSessionContextBudget>;
+/** 哪一层报了这次预算变化：任务级档位（session）还是伙伴默认（bot）。 */
+export type SessionContextWindowBudgetChangeSource = 'session' | 'bot';
+export interface SessionContextWindowBudgetChange {
+  previous: number | null;
+  next: number | null;
+  source?: SessionContextWindowBudgetChangeSource;
+}
 type PendingCredentialSwitchTarget = { model: string; providerId: string | null; forceSessionRebuild?: boolean; selectionSource?: 'agent' };
 
 export interface SessionContextWindowBudgetReconcilePorts {
   getMakerIfReady: () => Pick<Maker, 'getSession'> | null;
   readStoredSessionContextWindowBudget: SessionContextBudget['readStoredSessionContextWindowBudget'];
+  /**
+   * 伙伴级默认值；`previous` 为空时它就是活实例当前的窗口（任务级没设过）。
+   * 宿主可省略：省略即不把伙伴级算进「有效窗口是否变化」的比较。
+   */
+  readBotContextWindowBudget?: (sessionId: string) => number | null | Promise<number | null>;
   contextWindowBudgetChangesEffectiveWindow: SessionContextBudget['contextWindowBudgetChangesEffectiveWindow'];
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
   registerPendingCredentialSwitchForSession: (sessionId: string, target: PendingCredentialSwitchTarget) => Promise<void>;
@@ -39,11 +57,12 @@ export interface SessionContextWindowBudgetReconcilePorts {
 /** register.ts's budget reconcile, applier and replay, as register.ts defined them. */
 export function createSessionContextWindowBudgetReconcile(ports: SessionContextWindowBudgetReconcilePorts) {
   const {
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, readStoredSessionContextWindowBudget, readBotContextWindowBudget,
+    contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   } = ports;
   let sessionContextWindowBudgetApplier:
-    | ((sessionId: string, change: { previous: number | null; next: number | null }) => Promise<void>)
+    | ((sessionId: string, change: SessionContextWindowBudgetChange) => Promise<void>)
     | null = null;
 
   /**
@@ -58,12 +77,13 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
   const reconcileSessionContextWindowBudgetUnderLock = async (
     sessionId: string,
     previous: number | null,
+    source: SessionContextWindowBudgetChangeSource = 'session',
   ): Promise<void> => {
     const live = getMakerIfReady()?.getSession(sessionId);
     if (!live) {
       // 实例已关：下次启动会按偏好文件注入预算，没有需要重放的意图了。
       appliedContextWindowBudgets.delete(sessionId);
-      pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+      clearPendingSessionContextWindowBudget(sessionId);
       return;
     }
     // 已应用（偏好文件里的当前值 == 记账值）→ 立即返回：发送边界每次都会调这里，
@@ -71,7 +91,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     const latestBudget = await readStoredSessionContextWindowBudget(sessionId);
     if (appliedContextWindowBudgets.has(sessionId)
       && appliedContextWindowBudgets.get(sessionId) === latestBudget) {
-      pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+      clearPendingSessionContextWindowBudget(sessionId);
       log.debug('session context window budget already applied', {
         sessionId, budget: latestBudget,
       });
@@ -95,9 +115,18 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     // 并发改档位（双窗口、连点）时两条通知会乱序到达：`latestBudget` 取的是**当下偏好文件
     // 里的值**（上面已读），让 live 与落库终值对齐（否则后执行的旧通知会把活实例重建回旧窗口）。
     // 有效窗口（预算与模型级上限取更紧者）没变就不重建：避免每次改档位都关活实例。
+    // `previous` 只代表任务级保存值：没设过桩时为 null，但活实例承的是伙伴级默认。
+    // 拿 null 去比较会把「伙伴 50K → 任务 200K」判成没变（模型默认也是 200K），保存后不生效。
+    // 两种通知的 `previous` 含义不同：伙伴通知里它就是**旧伙伴值**（null = 之前没设过），
+    // 任务通知里它只是旧任务级保存值（null = 任务没设过，活实例承的是当下伙伴默认）。
+    // 伙伴通知若也做这个替换，首次设置就会被替换成刚落的库的新值而判成「没变」：
+    // 不重建、不登记意图，delegation 任务固定在旧资料版本上继续用旧窗口（Greptile P1）。
+    const previousWindow = source === 'bot'
+      ? previous
+      : previous ?? (readBotContextWindowBudget ? await readBotContextWindowBudget(sessionId) : null);
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
-      previous, next: latestBudget,
+      previous: previousWindow, next: latestBudget,
     })) {
       // **不能**在这里清重放意图：`previous` 只是「上一个保存值」，不是活实例当前的窗口。
       // 例：实例 300K、模型级上限 500K，回合中先存 500K 再存 600K —— 第二次比较的两个保存
@@ -124,7 +153,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
       });
       // 意图必须一起登记：那条 pending 随时可能被「重选当前模型」清掉（SET_MODEL 成功
       // 路径 agentSwitchPending.clear），清掉之后没人再应用预算（Greptile P1，2026-10-24）。
-      pendingSessionContextWindowBudgetReconciles.add(sessionId);
+      registerPendingSessionContextWindowBudget(sessionId, { previous, source });
       log.info('session context window budget merged into the pending route switch', {
         sessionId, previous,
         next: latestBudget, targetModel: pendingTarget.model,
@@ -150,14 +179,15 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     // 不记的话发送边界的对账会一直重试，直到新实例确实采用预算。
     if (result.status === 'applied') {
       appliedContextWindowBudgets.set(sessionId, latestBudget);
-      pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+      clearPendingSessionContextWindowBudget(sessionId);
       log.info('session context window budget applied via runtime rebuild', {
         sessionId, previous, next: latestBudget,
       });
       return;
     }
     // 只登记意图、不记 dedup：发送边界会重试，直到新实例确实采用预算。
-    pendingSessionContextWindowBudgetReconciles.add(sessionId);
+    // 旧值与来源一起留着：重放时不能拿当下伙伴值当 `previous`（Greptile P1）。
+    registerPendingSessionContextWindowBudget(sessionId, { previous, source });
     log.info('session context window budget rebuild deferred to the send boundary', {
       sessionId, previous, next: latestBudget,
     });
@@ -166,7 +196,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     const activeMaker = getMakerIfReady();
     if (!activeMaker || !activeMaker.getSession(sessionId)) return;
     await withSendToSessionLock(sessionId, () => (
-      reconcileSessionContextWindowBudgetUnderLock(sessionId, change.previous)
+      reconcileSessionContextWindowBudgetUnderLock(sessionId, change.previous, change.source)
     ));
   };
   /**
@@ -182,9 +212,12 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     before?: () => void,
   ): Promise<void> => {
     if (!pendingSessionContextWindowBudgetReconciles.has(sessionId)) return;
+    // 条目只在集合里、登记信息缺失时（Host 侧按集合语义直接登记的桩）按「任务级未设过」重放。
+    const pending = pendingSessionContextWindowBudgetIntents.get(sessionId)
+      ?? { previous: null, source: 'session' as const };
     before?.();
     await reconcileSessionContextWindowBudgetUnderLock(
-      sessionId, appliedContextWindowBudgets.get(sessionId) ?? null,
+      sessionId, pending.previous, pending.source,
     );
   };
 

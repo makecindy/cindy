@@ -4,6 +4,7 @@ import { createModelContextProviderResolver } from './modelContextProvider.js';
 import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
+import { readBotContextWindowBudget } from './bot-context-budget.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
 import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
@@ -26,12 +27,22 @@ const desktopContextBudget = createSessionContextBudget({
   resolveContextProviderId: (catalog, agent, providerId, modelId) =>
     resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
   readSessionContextWindowBudget: (sessionId) => readSessionContextWindowBudget(sessionId),
+  // 伙伴级默认预算：只在任务没有显式/已保存档位时才被查询，见 sessionContextBudgetCore.ts。
+  readBotContextWindowBudget: (sessionId) => readBotContextWindowBudget(sessionId),
   logger: { warn: (message, fields) => desktopMakerLogger.warn(message, fields) },
 });
 
 /** 该任务已保存的**原始**预算值（tokens）；null = 未自定义。口径见 sessionContextBudgetCore.ts。 */
 export async function readStoredSessionContextWindowBudget(sessionId: string): Promise<number | null> {
   return desktopContextBudget.readStoredSessionContextWindowBudget(sessionId);
+}
+
+/**
+ * 运行时对账用的「当下生效的已保存预算」：任务级值优先，为空时才回落到伙伴级默认。
+ * 口径与短路规则见 sessionContextBudgetCore.ts（任务级有值时不查伙伴库）。
+ */
+export async function readEffectiveStoredContextWindowBudget(sessionId: string): Promise<number | null> {
+  return desktopContextBudget.readEffectiveStoredContextWindowBudget(sessionId);
 }
 
 /** 把本任务的工作上下文预算写进会话创建参数；每条启动入口都必须经过这里。口径见 sessionContextBudgetCore.ts。 */
@@ -73,8 +84,11 @@ export async function resolveDesktopHandoffWindow(
   const { agentKind, model, providerId, agentDeviceId, remoteHostId, workingBudget } = route;
   if (!model || remoteHostId || agentKind === 'acp') return null;
   if (!agentDeviceId) {
+    // 有效预算与启动口径一致（任务级 > 伙伴级）：交接内容不能按任务级上限生成，
+    // 却交给一个实际按伙伴上限工作的新会话。
     return desktopContextBudget.resolveConfiguredContextWindow(
-      getActiveCatalog(), agentKind, providerId, model, workingBudget ?? readSessionContextWindowBudget(sessionId), 'required',
+      getActiveCatalog(), agentKind, providerId, model,
+      workingBudget ?? await readEffectiveStoredContextWindowBudget(sessionId), 'required',
     );
   }
   try {

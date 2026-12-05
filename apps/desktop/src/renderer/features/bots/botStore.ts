@@ -42,6 +42,12 @@ export interface BotCapabilities {
   effort: string;
   fastMode: boolean | 'ultrafast';
   harness: BotHarness;
+  /**
+   * 这个伙伴的默认上下文窗口（tokens）；缺席 / null = 跟随模型默认。
+   * 伙伴的所有会话默认继承它（主任务 / 频道 / 私聊话题 / delegation），单个任务的档位可以覆盖；
+   * 生效时仍会被目录物理上限与模型级上限夹紧（口径见 main 的 sessionContextBudgetCore.ts）。
+   */
+  contextWindowBudget?: number | null;
   /** Ordered, complete runtime routes. The first route is the normal choice. */
   modelChain: BotModelRoute[];
   /** null follows the global Bot default; an array is this Bot's explicit chain. */

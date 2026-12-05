@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  botContextWindowBudgetChanged,
   botProfileContentChanged,
   botProfileModelSelectionChanged,
   mergeBotProfileCapabilities,
@@ -176,5 +177,29 @@ describe('shared tools migration', () => {
     });
     expect(mergeBotProfileCapabilities({ previous: next, hasSkills: false }))
       .toMatchObject({ toolsetMode: 'allowlist', toolsets: ['docs'], mcpMode: 'inherit' });
+  });
+});
+
+// 生产入口：伙伴资料保存（botProfileWriterCore.updateBotProfile）决定要不要通知该伙伴的
+// 活任务换窗口。传错 previous/next 会让对账按错的旧窗口比较有效窗口（漏重建或白重建），
+// 在无关能力编辑时通知则会平白关掉活实例。
+describe('buddy context window budget change', () => {
+  it.each([
+    [{ contextWindowBudget: 300_000 }, { contextWindowBudget: 500_000 }, { previous: 300_000, next: 500_000 }],
+    [{ contextWindowBudget: 300_000 }, { memory: true }, { previous: 300_000, next: null }],
+    [{ memory: true }, { contextWindowBudget: 500_000 }, { previous: null, next: 500_000 }],
+  ] as const)('reports the old and new budget: %j -> %j', (previousCapabilities, nextCapabilities, expected) => {
+    expect(botContextWindowBudgetChanged({ previousCapabilities, nextCapabilities })).toEqual(expected);
+  });
+
+  it.each([
+    [{ contextWindowBudget: 300_000, memory: true }, { contextWindowBudget: 300_000, memory: false }],
+    [{ memory: true }, { memory: false }],
+    // 写回同一个档位（含取整归一后的等值）不算变化。
+    [{ contextWindowBudget: 300_000.4 }, { contextWindowBudget: 300_000 }],
+    // 非法值按落库口径 = 未设置：两边都丢弃时也没变。
+    [{ contextWindowBudget: -1 }, {}],
+  ] as const)('stays silent when the budget itself did not change: %j -> %j', (previousCapabilities, nextCapabilities) => {
+    expect(botContextWindowBudgetChanged({ previousCapabilities, nextCapabilities })).toBeNull();
   });
 });

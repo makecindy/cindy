@@ -7,11 +7,13 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
   createBuddyModelSaveQueue,
+  displayedModelChain,
 } from '@/features/bots/botModelChainPatch';
 import {
   isBotGlobalModelChainCustomized,
@@ -26,6 +28,17 @@ import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionC
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { toast } from '@/lib/toast';
+import {
+  BotContextWindowBudgetSetting,
+  botContextWindowBudgetRowVisible,
+  botContextWindowDefaultWindow,
+} from '@/features/bots/BotContextWindowBudgetSetting';
+import { splitBuddyContextWindowBudgets } from '@/features/bots/buddyContextWindowBudgetGroups';
+import {
+  setBuddyContextWindowDefault,
+  useBuddyContextWindowDefault,
+} from '@/features/bots/buddyContextWindowDefaultStore';
+import { useProviders } from '@/hooks/useProviders';
 import { BuddyModelPanel } from './BuddyModelPanel';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
@@ -53,7 +66,43 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   // 还没读到(null)时也给恢复入口，读失败不能把它藏起来。
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
+  const { providers } = useProviders();
+  const budgetDefault = useBuddyContextWindowDefault();
+  // 只把「单独设置过」的伙伴逐行列出：其余伙伴由下面那一行「默认上下文上限」统一管
+  // （2026-12-01 用户裁决，与「默认模型」同一结构）。
+  const budgetGroups = useMemo(
+    () =>
+      splitBuddyContextWindowBudgets(
+        { providers },
+        roster.map((bot) => ({
+          id: bot.id,
+          name: bot.name,
+          value: bot.capabilities.contextWindowBudget,
+          route: displayedModelChain(bot.capabilities, defaultChain)[0] ?? null,
+        })),
+      ),
+    [roster, defaultChain, providers],
+  );
+  const { own: budgetRows, following: budgetCandidates } = budgetGroups;
+  const defaultBudgetRoute = defaultChain[0] ?? null;
+  // 默认行在「设置过默认值」或「默认模型解得出窗口」时出现；两者都不成立时整块不出。
+  const defaultBudgetVisible = botContextWindowBudgetRowVisible(
+    { providers },
+    defaultBudgetRoute,
+    budgetDefault,
+  );
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
+  // 刚被选中「单独设置」的伙伴先落一个显式值（选「跟随模型默认」时不会走到这里）：
+  // 与「默认模型」那儿把默认链写成自己的链同构——先让这一行出现，再在行里改。
+  const seedBuddyBudget = (id: string) => {
+    const row = budgetCandidates.find((item) => item.id === id);
+    if (!row) return;
+    const seed = budgetDefault ?? botContextWindowDefaultWindow({ providers }, row.route);
+    if (seed === null) return;
+    void localBotSettingsTarget.profile
+      .update(row.id, { capabilities: { contextWindowBudget: seed } })
+      .catch(failed);
+  };
   const latestRef = useRef({ roster, defaultChain, failed });
   latestRef.current = { roster, defaultChain, failed };
   const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
@@ -88,6 +137,68 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />
+        {budgetRows.length > 0 || defaultBudgetVisible ? (
+          <div className="mt-3 flex min-w-0 flex-col gap-2">
+            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.title')}</div>
+            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.description')}</div>
+            {defaultBudgetVisible ? (
+              <SettingsCard>
+                <BotContextWindowBudgetSetting
+                  title={t('modelGroups.buddies.contextWindow.defaultLabel')}
+                  hint={t('modelGroups.buddies.contextWindow.defaultHint')}
+                  route={defaultBudgetRoute}
+                  value={budgetDefault}
+                  searchAction="Sets the default context window for every buddy without its own; indexed by the buddy models section entry"
+                  onChange={(next) => {
+                    void setBuddyContextWindowDefault(next).catch(failed);
+                  }}
+                />
+              </SettingsCard>
+            ) : null}
+            {budgetRows.length > 0 || budgetCandidates.length > 0 ? (
+              <div className="mt-1 flex min-w-0 flex-col gap-2">
+                <div className={GROUP_LABEL}>
+                  {budgetRows.length > 0 && budgetCandidates.length > 0
+                    ? t('modelGroups.buddies.contextWindow.ownTitleWithRest', { count: budgetCandidates.length })
+                    : t('modelGroups.buddies.contextWindow.ownTitle')}
+                </div>
+                <SettingsCard>
+                  {budgetRows.map(({ id, name, value, route }) => (
+                    <BotContextWindowBudgetSetting
+                      key={id}
+                      title={name}
+                      route={route}
+                      value={value}
+                      followedWindow={budgetDefault}
+                      onChange={(next) => {
+                        void localBotSettingsTarget.profile
+                          // 只发这一个字段：主进程按最新资料合并，整份快照会把别处刚改的模型/工具回写成旧值。
+                          .update(id, { capabilities: { contextWindowBudget: next } })
+                          .catch(failed);
+                      }}
+                    />
+                  ))}
+                  {budgetCandidates.length > 0 ? (
+                    <SettingsRow
+                      title={t('modelGroups.buddies.contextWindow.addOwn')}
+                      hint={budgetRows.length === 0 ? t('modelGroups.buddies.contextWindow.allFollow') : undefined}
+                      trailing={
+                        <Select
+                          data-settings-search-action="Gives a buddy its own context window; indexed by the buddy models section entry"
+                          label={t('modelGroups.buddies.contextWindow.addOwn')}
+                          value=""
+                          options={budgetCandidates.map(({ id, name }) => ({ value: id, label: name }))}
+                          width="sm"
+                          onValueChange={(id) => seedBuddyBudget(id)}
+                        />
+                      }
+                    />
+                  ) : null}
+                </SettingsCard>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {devices.length > 0 ? (
           <div className="mt-3 flex min-w-0 flex-col gap-2">
             <div className={GROUP_LABEL}>{t('modelGroups.buddies.otherComputers')}</div>
