@@ -150,7 +150,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
               <Text numberOfLines={1} ellipsizeMode="tail" style={s.name}>{source.name}</Text>
             </View>
             {!!when && <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.75}
-              style={[s.when, level === 'crit' && s.quotaResetCrit, level === 'warn' && s.quotaResetWarn]}>{when}</Text>}
+              style={[s.when, level !== 'normal' && s.quotaResetSpare]}>{when}</Text>}
           </View>;
         })}
         {Array.from({ length: columns - row.length }, (_, spacer) => (
@@ -175,8 +175,8 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   identity: { alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs, width: '100%' },
   compactIdentity: { marginTop: spacing.xs, gap: 0 },
   markSlot: { height: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
-  quotaResetCrit: { color: c.quotaBarCrit },
-  quotaResetWarn: { color: c.quotaBarWarn },
+  // 到重置时用不完：「放手用」的邀请色(2026-12-05 用户裁决)，不随离重置的远近变黄变红。
+  quotaResetSpare: { color: c.quotaBarSpare },
   name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', width: '100%' },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },
 });

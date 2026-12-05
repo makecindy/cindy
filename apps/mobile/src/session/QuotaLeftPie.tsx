@@ -5,9 +5,10 @@ import { useTheme } from "@/theme";
 export const QUOTA_PIE_SIZE = 8;
 
 /**
- * 「快过期」的小饼图(2026-11-30 用户裁决，Desktop 的 components/status/MixedBalanceCard.tsx 同一种画法)：整个圆是一份配额，
- * 黄色的那一块是还没用完的部分——剩得多，黄的就多。目的是提醒把配额用足，不是报警，所以只用黄色。
- * 不带文字，读屏内容由旁边的字给出。底色的圆上盖一块黄色的扇形，都画到最外沿，不描边。
+ * 「放手用」的小饼图(2026-11-30 用户裁决，Desktop 的 components/status/MixedBalanceCard.tsx 同一种画法)：整个圆是一份配额，
+ * 青绿的那一块是还没用完的部分——剩得多，青绿的就多。2026-12-05 用户裁决：这是请用户放手用的邀请，不是损失警告，
+ * 所以由黄色改成青绿(quotaBarSpare)，也不随离重置的远近变色。
+ * 不带文字，读屏内容由旁边的字给出。底色的圆上盖一块青绿的扇形，都画到最外沿，不描边。
  */
 export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { percent: number; size?: number; testID?: string }) {
   const { colors } = useTheme();
@@ -25,7 +26,7 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { perce
         cy={5}
         r={outer / 2}
         fill="none"
-        stroke={colors.quotaBarWarn}
+        stroke={colors.quotaBarSpare}
         strokeWidth={outer}
         strokeDasharray={[(visual / 100) * circumference, circumference]}
         transform="rotate(-90 5 5)"

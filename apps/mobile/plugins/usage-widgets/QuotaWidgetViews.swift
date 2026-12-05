@@ -138,8 +138,8 @@ struct SourceValue: View {
   }
 }
 
-/// Reset time under a tube. It colors only when quota will go unused at the reset
-/// (`WidgetFormat.resetLevel`); tinted screens lose the color, so a dot marks it there.
+/// Reset time under a tube. It turns the "use freely" teal only when quota will still be left
+/// at the reset (`WidgetFormat.resetLevel`); tinted screens lose the color, so a dot marks it there.
 struct SourceWhen: View {
   let text: String
   let level: String
@@ -158,7 +158,7 @@ struct SourceWhen: View {
         .lineLimit(1)
         .truncationMode(.tail)
     }
-    .foregroundStyle((accented ? nil : WidgetPalette.level(level)) ?? WidgetPalette.ink2)
+    .foregroundStyle((accented ? nil : WidgetPalette.when(level)) ?? WidgetPalette.ink2)
   }
 }
 

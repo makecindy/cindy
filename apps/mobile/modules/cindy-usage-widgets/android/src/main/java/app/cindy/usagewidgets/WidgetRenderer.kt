@@ -225,9 +225,9 @@ object WidgetRenderer {
       if (unit != null) p.textAt(unit, left + p.textWidth(value, numStyle) + 1f, baseline, unitStyle)
     }
 
-    /** Reset time under a tube; it colors only when quota will go unused at the reset. */
+    /** Reset time under a tube; it turns the "use freely" teal only when quota will still be left at the reset. */
     fun sourceWhen(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      val style = sys(size, pal.level(level) ?: pal.ink2, Weight.Medium)
+      val style = sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium)
       p.fitText(text, x, y, style, width, Align.Center)
     }
 
@@ -347,7 +347,7 @@ object WidgetRenderer {
         y += p.lineHeight(valueStyle) + extra
         p.fitText(s.name, tx, y, nameStyle, textWidth)
         y += p.lineHeight(nameStyle)
-        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
+        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
         p.canvas.restore()
       }
     }
@@ -507,7 +507,7 @@ object WidgetRenderer {
           detailHeader(s, d, 14f, 16f, w - 28f - updatedWidth - 8f)
           p.fitText(updated, w - 14f - updatedWidth, 16f, update, updatedWidth, Align.End)
           val card = monthCardHeight()
-          val whenStyle = sys(11f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
+          val whenStyle = sys(11f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
           val bottomBlock = card + 8f
           val legendHeight = if (d.legend.isNotEmpty()) 10f + p.lineHeight(sys(11f, pal.ink2)) else 0f
           val whenHeight = 4f + p.lineHeight(whenStyle)
@@ -542,7 +542,7 @@ object WidgetRenderer {
     }
 
     private fun sourceWhenStart(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      p.fitText(text, x, y, sys(size, pal.level(level) ?: pal.ink2, Weight.Medium), width)
+      p.fitText(text, x, y, sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium), width)
     }
 
     // ---------------------------------------------------------------- daily usage widget

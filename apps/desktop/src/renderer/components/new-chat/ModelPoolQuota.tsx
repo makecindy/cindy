@@ -17,6 +17,7 @@ import { useModelPickerAccount } from './ModelPickerAccount';
 import { useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { pickerAccountWeeklyQuota, type ProviderUsageSnapshots } from './useProviderWeeklyQuota';
+import { QUOTA_SPARE_TEXT_CLASS } from '../status/QuotaBar';
 import { formatQuotaResetCountdown, formatQuotaResetDuration } from '../status/usageCardModel';
 
 export function useModelPoolQuota(providerId: string, deviceId?: string | null, fallback?: ProviderUsageSnapshots) {
@@ -192,7 +193,7 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
           {member.fiveHourLabel && <div className={member.status.limited ? 'opacity-70' : member.status.low ? 'text-[var(--quota-bar-warn)]' : undefined}>{member.fiveHourLabel}</div>}
           {member.recovery && <div className="opacity-70">{member.recovery}</div>}
           {member.reset && (
-            <div className={member.resetLevel === 'crit' ? 'text-[var(--quota-bar-crit)]' : member.resetLevel === 'warn' ? 'text-[var(--quota-bar-warn)]' : undefined}>
+            <div className={member.resetLevel === 'crit' || member.resetLevel === 'warn' ? QUOTA_SPARE_TEXT_CLASS : undefined}>
               {member.resetSoon && <>{t('subscriptionAccounts.quotaResetSoon')} · </>}
               {member.reset}
             </div>
@@ -247,7 +248,7 @@ export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: 
             <span aria-hidden>·</span>
             <span>{pool.reset.remaining}%</span>
             {pool.resetParts[0] && <span>{pool.resetParts[0]}</span>}
-            <span data-pool-reset-time className={pool.reset.level === 'crit' ? 'text-[var(--quota-bar-crit)]' : pool.reset.level === 'warn' ? 'text-[var(--quota-bar-warn)]' : undefined}>{pool.reset.time}</span>
+            <span data-pool-reset-time className={pool.reset.level === 'crit' || pool.reset.level === 'warn' ? QUOTA_SPARE_TEXT_CLASS : undefined}>{pool.reset.time}</span>
             {pool.resetParts[1] && <span>{pool.resetParts[1]}</span>}
           </span>
         )}

@@ -335,9 +335,10 @@ struct WidgetFormat {
     return s("durationShort.minutes", ["m": "\(m)"])
   }
 
-  /// Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-  /// will go unused, a day or less to go is yellow, six hours or less red. Counted from now, so a
-  /// widget that has not been refreshed still turns red on time.
+  /// Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
+  /// for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
+  /// six hours). Both draw as the one "use freely" teal (`WidgetPalette.when`). Counted from now,
+  /// so a widget that has not been refreshed still marks it on time.
   func resetLevel(_ source: WidgetSource) -> String {
     guard source.unusedAtReset == true, let resetsAtMs = source.resetsAtMs else { return "normal" }
     let leftHours = (resetsAtMs - now.timeIntervalSince1970 * 1000) / 3_600_000

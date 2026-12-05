@@ -615,7 +615,7 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额可以放手用(快重置、还用不完)：一个与提示点一样大的小饼图
   // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
   const mixedExpiringLeft = mixed ? (summarizePoolExpiring(mixed.resetSoon, mixed.pool)?.poolPercent ?? null) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
@@ -683,7 +683,11 @@ function RailButtonView({
             aria-hidden
             data-pool-reset-soon={resetSoonCount ? '' : undefined}
             data-quota-warning={warning?.kind === 'low' ? warning.kind : undefined}
-            className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--warning-fg)]"
+            className={cn(
+              'pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
+              // 余量偏低才是提醒(黄)；只是到重置时用不完，是「放手用」的邀请(青绿)。
+              warning?.kind === 'low' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--quota-bar-spare)]',
+            )}
           />
         )}
         {quota && (

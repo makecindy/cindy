@@ -21,7 +21,7 @@ export function ModelQuotaBar({
   cycleRemaining?: number | null;
   label: string;
   /**
-   * 混合余额里有额度快过期、还没用完：这几份平均还剩多少(%)。给了就在条的右边画一个小饼图，条让出位置，
+   * 混合余额里有额度可以放手用(快重置、还用不完)：这几份平均还剩多少(%)。给了就在条的右边画一个小饼图，条让出位置，
    * 整体仍是原来的宽度(来源页里各行的图标与标题才对得齐)。
    */
   expiringLeft?: number;

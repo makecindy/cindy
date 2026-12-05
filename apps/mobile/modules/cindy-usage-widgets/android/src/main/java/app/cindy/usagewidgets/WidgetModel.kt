@@ -399,8 +399,9 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
   }
 
   /**
-   * Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-   * will go unused, a day or less to go is yellow, six hours or less red.
+   * Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
+   * for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
+   * six hours). Both draw as the one "use freely" teal (`WidgetPalette.resetTint`).
    */
   fun resetLevel(source: WidgetSource): String {
     val resetsAtMs = source.resetsAtMs

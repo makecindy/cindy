@@ -1,12 +1,13 @@
 /**
  * 混合余额怎么写(2026-11-30 用户裁决，同日定稿的版式)：选的是一条路由，或一个有几个账号的供应商时——
  *   - 只放得下一个数的地方(任务右下角、模型选择器的分组标题)写「剩余 N%」：不写「平均」，不写重置时间；
- *   - 悬停卡片从上到下：这条路由一共剩多少 → 快过期还没用完的额度(有才出现；它是外面那个沙漏的解释，也是唯一要用户
+ *   - 悬停卡片从上到下：这条路由一共剩多少 → 可以放手用的额度(有才出现；它是外面那个小饼图的解释，也是唯一请用户
  *     自己动手的事，所以紧跟在总数后面) → 正在用的那个账号和它各窗口的余额(由调用方给) → 全部来源各剩多少；
- *   - 快过期的额度不逐条标红：收成一块，一句话说有几份，下面只列最急的几个，其余折成「另有 N 份」。
- *   - 「快过期」用一个小饼图表示(同日用户裁决，取代沙漏)：黄色的那一块 = 这份配额还没用完的部分，一眼看出剩得多不多；
- *     目的是让用户把配额用足，不是报警，所以外面(指示器、左栏的点、分组标题)只用黄色，不用红色。多久后重置写成字，
- *     只在悬停的内容里按紧急程度着色(一天内黄、六小时内红)。
+ *   - 可以放手用的额度收成一块，一句话说有几份，下面只列最先回满的几个，其余折成「另有 N 份」。
+ *   - 用一个小饼图表示(同日用户裁决，取代沙漏)：有颜色的那一块 = 这份配额还没用完的部分，一眼看出剩得多不多。
+ *   - 「放手用」(2026-12-05 用户裁决，取代「快过期」)：周限快重置、照现在的速度用不完，是好消息——这部分用了也会回满，
+ *     请用户放开去做想做的事，不是损失警告。所以叫「放手用」，饼图和「多久后回满」的时间各处都用同一种青绿
+ *     (--quota-bar-spare)，不用黄色，离重置再近也不变红。
  * 这里只管写：余额由 features/model-groups/relationGraph.tsx 算好交进来。任务右下角的指示器、模型选择器的悬停提示、
  * 设置里关系图的悬停卡片共用这几块，三处看到的是同一种写法。
  */
@@ -28,7 +29,7 @@ import {
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { cn } from '@/lib/utils';
 
-import { QUOTA_FILL_COLOR_CLASSES, QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from './QuotaBar';
+import { QUOTA_FILL_COLOR_CLASSES, QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from './QuotaBar';
 import { formatQuotaResetDuration, type UsageCardExpiring } from './usageCardModel';
 
 // 排序、折叠条数与外面那个饼图画多少，在各端共用的模块里(Mobile 的选择器与任务菜单同一种写法)。
@@ -41,9 +42,9 @@ export { EXPIRING_ROWS, expiringLeft, sortExpiring };
 export const QUOTA_PIE_SIZE = { inline: 8, corner: 6 } as const;
 
 /**
- * 小饼图：整个圆是一份配额，黄色的那一块是还没用完的部分——剩得多，黄的就多。只用黄色(这是提醒用足，不是报警)。
+ * 小饼图：整个圆是一份配额，青绿的那一块是还没用完的部分——剩得多，青绿的就多。只用这一种青绿(这是请用户放手用，不是报警)。
  * 不带文字，读屏内容由旁边的字给出。
- * 画法：底色的圆上盖一块黄色的扇形，都画到最外沿；不描边(2026-11-30 用户裁决：先是放大后看得到扇形与边之间的空隙，
+ * 画法：底色的圆上盖一块青绿的扇形，都画到最外沿；不描边(2026-11-30 用户裁决：先是放大后看得到扇形与边之间的空隙，
  * 随后定为外圈完全不要)。用掉的那部分只是底色。
  */
 export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className }: { percent: number; size?: number; className?: string }) {
@@ -57,12 +58,12 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
     <svg data-quota-left-pie={Math.round(left)} aria-hidden width={size} height={size} viewBox="0 0 10 10" className={cn('shrink-0', className)}>
       <circle cx="5" cy="5" r={outer} className="fill-[var(--quota-bar-track)]" />
       <circle cx="5" cy="5" r={outer / 2} fill="none" strokeWidth={outer} transform="rotate(-90 5 5)"
-        className="stroke-[var(--quota-bar-warn)]" strokeDasharray={`${(visual / 100) * circumference} ${circumference}`} />
+        className="stroke-[var(--quota-bar-spare)]" strokeDasharray={`${(visual / 100) * circumference} ${circumference}`} />
     </svg>
   );
 }
 
-/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；有快过期未用完配额时跟一个小饼图和「快过期」。 */
+/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；有可以放手用的配额时跟一个小饼图和「放手用」。 */
 export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const left = balance.left ?? 0;
   const level = remainingQuotaLevel(left);
@@ -108,7 +109,7 @@ export function QuotaCardDivider() {
 
 /**
  * 卡片最上面：路由(或供应商)的名字，右边是它一共剩多少；受 5h 限流或已校准容量时附双层进度条与约略 token 总量；
- * 有额度快过期还没用完或即将恢复波次时紧跟着写出来。
+ * 有额度可以放手用或即将恢复波次时紧跟着写出来。
  * `nowMs`：算「多久后重置」用的此刻。
  */
 export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance: RouteBalance; t: TFunction; nowMs?: number }) {
@@ -293,7 +294,7 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
 }
 
 /**
- * 快过期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，超出时折成「另有 N 份」。
+ * 可以放手用的额度：一句话说有几份，下面列最先回满的几个(谁、饼图和还剩多少、多久后回满)，超出时折成「另有 N 份」。
  * `plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
  */
 export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null }: {
@@ -341,7 +342,7 @@ export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null
               <QuotaLeftPie percent={item.remaining} size={QUOTA_PIE_SIZE.inline} />
               {item.remaining}%
             </span>
-            <span data-expiring-time className={cn('text-right tabular-nums', QUOTA_TEXT_COLOR_CLASSES[item.level])}>
+            <span data-expiring-time className={cn('text-right tabular-nums', QUOTA_SPARE_TEXT_CLASS)}>
               {formatQuotaResetDuration(item.resetsAt, nowMs, t) ?? t('quotaCard.resetPending')}
             </span>
           </React.Fragment>

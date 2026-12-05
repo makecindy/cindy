@@ -569,7 +569,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             {group.quota.reset && <HStack spacing={4}>
               <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>· {group.quota.reset.remaining}%</Text>
               {!!group.quota.resetParts?.[0] && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>{group.quota.resetParts[0]}</Text>}
-              <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(group.quota.reset.level === 'crit' ? colors.quotaBarCrit : group.quota.reset.level === 'warn' ? colors.quotaBarWarn : colors.textSecondary)]}>{group.quota.reset.time}</Text>
+              <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(group.quota.reset.level !== 'normal' ? colors.quotaBarSpare : colors.textSecondary)]}>{group.quota.reset.time}</Text>
               {!!group.quota.resetParts?.[1] && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>{group.quota.resetParts[1]}</Text>}
             </HStack>}
           </HStack>
@@ -820,11 +820,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                         modifiers={[
                           font({ textStyle: "caption" }),
                           foregroundStyle(
-                            group.quota.reset.level === "crit"
-                              ? colors.quotaBarCrit
-                              : group.quota.reset.level === "warn"
-                                ? colors.quotaBarWarn
-                                : colors.textSecondary,
+                            group.quota.reset.level !== "normal" ? colors.quotaBarSpare : colors.textSecondary,
                           ),
                         ]}
                       >

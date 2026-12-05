@@ -315,7 +315,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
-    // "Expiring" is the shared reminder: a long window resets within a day with quota still unused
+    // "Use freely" is the shared invitation: a long window resets within a day with quota still unused
     // at the current pace. Received shares belong to someone else and never trigger it.
     const isShared = source.kind === 'subscription' && Boolean(source.shared);
     const cellShowsExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
@@ -510,7 +510,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           ...(levelOf(value) !== 'normal' && !backed ? { low: true } : {}),
           active: children.some((child) => child.node.cell.active === true),
           // Show the 5h unlock countdown in neutral ink when the whole pool is 5h-throttled;
-          // else show earliest expiring countdown in yellow with the pool-total pie, or next reset.
+          // else show the earliest "use freely" countdown in teal with the pool-total pie, or next reset.
+          // `whenLevel` stays 'warn' on the wire (older widgets and helpers read it); renderers paint it teal.
           when,
           whenLevel: showExpiringOnCell ? 'warn' : 'normal',
           resetsAtMs,

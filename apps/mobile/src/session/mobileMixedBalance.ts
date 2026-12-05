@@ -44,7 +44,7 @@ export interface BalancePoolAccount {
   status?: string;
   running?: number;
   identity?: string;
-  /** 被控电脑核实过的账号指纹：同一个登录在几处出现时只算一次「快过期」和加权汇总。 */
+  /** 被控电脑核实过的账号指纹：同一个登录在几处出现时只算一次「放手用」和加权汇总。 */
   accountKey?: string;
   /** 套餐档位（如 Pro / Max 5x / Plus），供容量加权 fallback。 */
   plan?: string | null;
@@ -91,7 +91,7 @@ export interface MixedBalanceInput {
   /** 被控电脑选路时读到的这个来源的余额(%)；`accountId` 给了只看那个账号。读不到为 null。 */
   routeLeftOf(deviceId: string | null, providerId: string, accountId?: string, modelId?: string): number | null;
   expandedRouteId?: string;
-  /** 一个来源是不是别人分享来的(账号读不到，也不算「快过期」：不是用户自己的)。 */
+  /** 一个来源是不是别人分享来的(账号读不到，也不算「放手用」：不是用户自己的)。 */
   isShare(deviceId: string): boolean;
   /** 成员怎么称呼：供应商的名字，不在被控电脑上时带上它在哪。 */
   memberName(deviceId: string | null, providerId: string): string;

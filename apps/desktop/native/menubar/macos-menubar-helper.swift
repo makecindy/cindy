@@ -358,7 +358,7 @@ struct MBView: Decodable, Equatable {
   let headlineAlert: Bool?
   /// Section label for the unified compact flat header ("Providers" / "供应商").
   let providersLabel: String?
-  /// Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期").
+  /// Short breadcrumb title for the expiring focus layer ("Use freely" / "放手用").
   let expiringLabel: String?
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
@@ -496,6 +496,10 @@ enum Palette {
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
   /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
   static var warn: Color { shared("warn", Color(nsColor: hex(0xF3A115))) }
+  /// "Use freely" teal (owner decision 2026-12-05): quota that will not be used up before it
+  /// refills is good news, not a warning. The pie, the pill and the time until the refill wear
+  /// this one tone on every surface; it never steps up to yellow or red as the reset nears.
+  static var spare: Color { shared("spare", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
   /// Shared by the menu-bar dot and its explanation inside the panel.
   private static let remoteControlValue: UInt32 = 0xFF9F0A
   static let remoteControlHex = String(format: "#%06X", remoteControlValue)
@@ -518,6 +522,7 @@ enum Palette {
     case "fill2": return fill2
     case "fill3": return fill3
     case "warn": return warn
+    case "spare": return spare
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
@@ -536,6 +541,12 @@ enum Palette {
     case "error": return error
     default: return nil
     }
+  }
+
+  /// Color of the time under a tube. `whenLevel` is "warn" or "error" exactly when that quota
+  /// will still be left when it refills, so both read as the same "use freely" teal.
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
   }
 
   static func harness(_ harness: String) -> Color {
@@ -2948,8 +2959,8 @@ enum WordmarkAsset {
   }
 }
 
-/// Small pie showing how much of an expiring-unused quota is left (same mark as the model picker):
-/// soft track disc with a clockwise yellow wedge from 12 o'clock and no outer stroke.
+/// Small pie showing how much of a quota is free to use before it refills (same mark as the model
+/// picker): soft track disc with a clockwise teal wedge from 12 o'clock and no outer stroke.
 struct QuotaLeftPieView: View {
   let percent: Double
   var size: CGFloat = 8.5
@@ -2961,9 +2972,9 @@ struct QuotaLeftPieView: View {
     ZStack {
       Circle().fill(Palette.ink4)
       if fraction >= 0.999 {
-        Circle().fill(Palette.warn)
+        Circle().fill(Palette.spare)
       } else if fraction > 0 {
-        QuotaPieWedge(fraction: fraction).fill(Palette.warn)
+        QuotaPieWedge(fraction: fraction).fill(Palette.spare)
       }
     }
     .frame(width: size, height: size)
@@ -3181,7 +3192,7 @@ struct CellView: View {
               QuotaLeftPieView(percent: expiringPercent, size: 8.5)
             }
             NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-              .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
+              .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink2)
               .lineLimit(1)
               .minimumScaleFactor(0.75)
           }
@@ -3536,8 +3547,8 @@ struct RouteCellContext {
   }
 }
 
-/// Compact amber pill shared by both the routing header and the unified flat header whenever
-/// unused quota is resetting soon; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
+/// Compact teal "use freely" pill shared by both the routing header and the unified flat header
+/// whenever quota will still be left when it refills; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
 /// the focused expiring layer so the user can jump straight to any expiring account/model.
 struct ExpiringPill: View {
   let percent: Double
@@ -3571,12 +3582,12 @@ struct ExpiringPill: View {
       QuotaLeftPieView(percent: percent, size: 9)
       Text(badge)
         .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(Palette.warn)
+        .foregroundStyle(Palette.spare)
         .lineLimit(1)
       if interactive {
         Image(systemName: "chevron.right")
           .font(.system(size: 7.5, weight: .bold))
-          .foregroundStyle(Palette.warn.opacity(hovering ? 1 : 0.72))
+          .foregroundStyle(Palette.spare.opacity(hovering ? 1 : 0.72))
           .offset(x: hovering ? 1.5 : 0)
           .accessibilityHidden(true)
       }
@@ -3584,7 +3595,7 @@ struct ExpiringPill: View {
     .padding(.leading, 6)
     .padding(.trailing, interactive ? 6.5 : 8)
     .frame(height: 22)
-    .pillBacking(Palette.warn, strong: hovering && interactive, interactive: interactive)
+    .pillBacking(Palette.spare, strong: hovering && interactive, interactive: interactive)
     .contentShape(Capsule())
     .fixedSize()
   }
@@ -3680,7 +3691,7 @@ struct HeaderRow<Leading: View>: View {
   }
 }
 
-/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Expiring`).
+/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Use freely`).
 struct ExpiringBreadcrumb: View {
   let backLabel: String
   let crumbs: [String]
@@ -3711,14 +3722,14 @@ struct ExpiringBreadcrumb: View {
       }
       HStack(spacing: 5) {
         QuotaLeftPieView(percent: expiringPercent, size: 9)
-        Text(expiringLabel.isEmpty ? "Expiring" : expiringLabel)
+        Text(expiringLabel.isEmpty ? "Use freely" : expiringLabel)
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
         if count > 1 {
           Text("\(count)")
             .font(NumFont.font(13, .semibold))
-            .foregroundStyle(Palette.warn)
+            .foregroundStyle(Palette.spare)
             .lineLimit(1)
             .fixedSize()
         }
@@ -3818,7 +3829,7 @@ struct ExpiringItemRow: View {
             Text(item.cell.when)
               .font(.system(size: 11, weight: .medium))
               .monospacedDigit()
-              .foregroundStyle(Palette.level(item.cell.whenLevel) ?? Palette.warn)
+              .foregroundStyle(Palette.spare)
               .lineLimit(1)
           }
           .frame(minWidth: 58, alignment: .trailing)

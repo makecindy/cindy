@@ -79,7 +79,7 @@ export function SessionUsageSummary({
   modelLabel?: string | null;
   /**
    * 任务选的是一条路由或一个有几个账号的供应商时它的混合余额(useSessionMixedBalance)：外面只写它一共剩多少，
-   * 不再写任务此刻落在的那一个账号；详情里再列出正在用的账号、快过期的额度和全部来源。
+   * 不再写任务此刻落在的那一个账号；详情里再列出正在用的账号、可以放手用的额度和全部来源。
    */
   mixed?: MobileMixedBalance | null;
 }) {
@@ -267,7 +267,7 @@ export function SessionUsageSummary({
               <View style={styles.inline}>
                 <QuotaLeftPie percent={item.remaining} />
                 <Text style={styles.value}>{item.remaining}%</Text>
-                <Text style={[styles.value, item.level === "crit" ? styles.quotaCrit : styles.quotaWarn]}>
+                <Text style={[styles.value, styles.quotaSpare]}>
                   {t("models.unified.quotaResetIn", { duration: formatQuotaResetCountdown(item.resetsAt, nowMs, t) ?? t("models.unified.quotaResetSoon") })}
                 </Text>
               </View>
@@ -515,6 +515,8 @@ const makeStyles = (colors: ThemeColors) =>
     metric: { flexGrow: 1, flexBasis: 0, minWidth: 100, gap: spacing.xs },
     quotaWarn: { color: colors.quotaBarWarn },
     quotaCrit: { color: colors.quotaBarCrit },
+    // 「多久后回满」：放手用的邀请色，不按离重置的远近变黄变红。
+    quotaSpare: { color: colors.quotaBarSpare },
     detailBar: { width: "100%", height: 5 },
     memberBar: { width: 40, height: 4 },
     pressed: { opacity: 0.72 },

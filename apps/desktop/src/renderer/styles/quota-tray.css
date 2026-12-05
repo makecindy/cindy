@@ -83,8 +83,7 @@ button:disabled { opacity: .3; cursor: default; }
 .tube svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--liquid); }
 .tube[data-level=error] svg { fill: var(--error); }
 .tube[data-level=warn] svg { fill: var(--warn); }
-.source > small[data-level=error] { color: var(--error); }
-.source > small[data-level=warn] { color: var(--warn); }
+.source > small[data-level=error], .source > small[data-level=warn] { color: var(--spare); }
 .logo { display: inline-block; width: 14px; height: 14px; background: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat; flex: none; }
 .source > .logo { margin: 0 auto 4px; color: var(--ink); }
 .source > span:not(.logo) { color: var(--ink2); font-size: 12px; }

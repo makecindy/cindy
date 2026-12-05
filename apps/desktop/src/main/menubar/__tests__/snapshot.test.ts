@@ -1002,7 +1002,7 @@ describe('plugin engine menubar and widget projection', () => {
 // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
 // 测试价值
 // - 生产入口与可观察结果：buildMenubarView 的 `routing`，即面板逐层画出的管子、数字、标题与可点开的详情。
-// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「快过期」是外层提醒、
+// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「放手用」是外层提示、
 //   只读到一个账号时不画合并管、只借同名模型的引擎保留自己的管子。
 // - 现有覆盖缺口：此前视图没有 `routing`，相邻用例只覆盖平铺的 `sources`。
 // - 最小失败输入：见各用例的两三个来源加一条路由。
@@ -1257,15 +1257,15 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
-      headlineSecondary: '1 quota expiring unused.',
+      headlineSecondary: '1 quota refills soon, so use it freely.',
       headlineAlert: true,
       headlineExpiringPercent: 7,
-      headlineExpiringBadge: '1 expiring',
+      headlineExpiringBadge: '1 to use freely',
     });
-    expect(provider.headlineExpiringBadge).toBe('1 expiring');
+    expect(provider.headlineExpiringBadge).toBe('1 to use freely');
   });
 
-  it('shows the earliest expiring time in yellow with the model-picker pie, and the next reset time otherwise', () => {
+  it('shows the earliest use-freely time with the model-picker pie, and the next reset time otherwise', () => {
     const openai = [
       pooled('openai', 'openai', 1, { windows: [{ kind: 'week', usedPercent: 1, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 }] }),
       pooled('openai:account:b', 'openai', 14, { windows: [{ kind: 'week', usedPercent: 14, resetsAtMs: NOW + 20 * HOUR, windowMinutes: 10_080 }] }),
@@ -1274,10 +1274,10 @@ describe('buildMenubarView routing tree', () => {
     // Equal-weight 2-account pool: 99% + 86% → 93% total; account b's 86% expiring = 43% of full pool capacity.
     expect(routing.nodes['m:auto:openai']).toMatchObject({
       cell: { value: '93', level: 'normal', when: '20h', whenLevel: 'warn', resetsAtMs: NOW + 20 * HOUR, unusedAtReset: true, expiringPercent: 43 },
-      headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 43,
+      headlineSecondary: '1 quota refills soon, so use it freely.', headlineAlert: true, headlineExpiringPercent: 43,
     });
     expect(routing.nodes['m:auto:openai'].childIds.map((id) => routing.nodes[id].cell.expiringPercent)).toEqual([undefined, 86]);
-    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 43 });
+    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota refills soon, so use it freely.', headlineAlert: true, headlineExpiringPercent: 43 });
 
     // Without expiring-unused quota, a depleted account's earliest replenish time surfaces on the group in neutral ink.
     const refilling = [
@@ -1325,11 +1325,11 @@ describe('buildMenubarView routing tree', () => {
     const view = buildMenubarView(input([own, shared, calm, drained]));
     expect(view.routing).toBeUndefined();
     expect(view.providersLabel).toBe('Providers');
-    expect(view.expiringLabel).toBe('Expiring');
+    expect(view.expiringLabel).toBe('Use freely');
     // 3 equal-tier own accounts (shared excluded): own's 80% expiring = 27% of total own capacity.
     expect(view.headlineExpiringPercent).toBe(27);
-    expect(view.headlineExpiringBadge).toBe('1 expiring');
-    expect(view.headlineExpiringDetail).toBe('1 quota expiring unused.');
+    expect(view.headlineExpiringBadge).toBe('1 to use freely');
+    expect(view.headlineExpiringDetail).toBe('1 quota refills soon, so use it freely.');
     expect(view.expiringItems).toHaveLength(1);
     expect(view.expiringItems?.[0]).toMatchObject({
       id: 'own',

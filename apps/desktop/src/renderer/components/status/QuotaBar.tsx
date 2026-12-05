@@ -43,6 +43,12 @@ export const QUOTA_TEXT_COLOR_CLASSES: Record<QuotaSeverity, string | undefined>
   crit: 'text-[var(--quota-bar-crit)]',
 };
 
+/**
+ * 「放手用」邀请色(2026-12-05 用户裁决)：配额到重置时用不完，是可以放开用的好消息，不是警告。
+ * 小饼图与「多久后回满」的时间各处都用这一种青绿，不再随剩余时间升级成黄、红。
+ */
+export const QUOTA_SPARE_TEXT_CLASS = 'text-[var(--quota-bar-spare)]';
+
 export const QUOTA_FILL_COLOR_CLASSES: Record<QuotaSeverity, string> = {
   normal: 'bg-[var(--quota-bar-fill)]',
   warn: 'bg-[var(--quota-bar-warn)]',

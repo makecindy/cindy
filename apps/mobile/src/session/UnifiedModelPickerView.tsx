@@ -1428,7 +1428,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
         {group.quota.reset && <View style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:4}}>
           <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
           {!!group.quota.resetParts?.[0] && <Text style={styles.quotaText}>{group.quota.resetParts[0]}</Text>}
-          <Text style={[styles.quotaText,group.quota.reset.level === 'crit' ? styles.quotaResetCrit : group.quota.reset.level === 'warn' ? styles.quotaResetWarn : null]}>{group.quota.reset.time}</Text>
+          <Text style={[styles.quotaText,group.quota.reset.level !== 'normal' ? styles.quotaResetSpare : null]}>{group.quota.reset.time}</Text>
           {!!group.quota.resetParts?.[1] && <Text style={styles.quotaText}>{group.quota.resetParts[1]}</Text>}
         </View>}
       </Pressable>}
@@ -1507,11 +1507,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <Text
                 style={[
                   styles.quotaText,
-                  group.quota.reset.level === "crit"
-                    ? styles.quotaResetCrit
-                    : group.quota.reset.level === "warn"
-                      ? styles.quotaResetWarn
-                      : null,
+                  group.quota.reset.level !== "normal" ? styles.quotaResetSpare : null,
                 ]}
               >
                 {group.quota.reset.time}
@@ -1920,6 +1916,8 @@ function makeStyles(colors: ThemeColors) {
     },
     quotaResetWarn: { color: colors.quotaBarWarn },
     quotaResetCrit: { color: colors.quotaBarCrit },
+    // 到重置时用不完：「放手用」的邀请色，不随离重置的远近变色。
+    quotaResetSpare: { color: colors.quotaBarSpare },
     quotaText: {
       color: colors.textTertiary,
       fontSize: typeScale.caption,

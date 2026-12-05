@@ -52,7 +52,7 @@ import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
 import { useProviderShareFavoriteKeysByDevice } from '@/state/providerShareFavorites';
 import { useRemoteModelFavorites } from '@/state/useRemoteModelFavorites';
-import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
+import { QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   formatPluginUsageCardWindowTitle,
@@ -523,11 +523,9 @@ function PluginEngineGroupQuota({
                 <span
                   data-pool-reset-time
                   className={
-                    subOverview.reset.level === 'crit'
-                      ? 'text-[var(--quota-bar-crit)]'
-                      : subOverview.reset.level === 'warn'
-                        ? 'text-[var(--quota-bar-warn)]'
-                        : undefined
+                    subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                      ? QUOTA_SPARE_TEXT_CLASS
+                      : undefined
                   }
                 >
                   {subOverview.reset.time}
@@ -679,11 +677,9 @@ function PluginEngineFocusedPoolQuota({
                   <span
                     data-pool-reset-time
                     className={
-                      subOverview.reset.level === 'crit'
-                        ? 'text-[var(--quota-bar-crit)]'
-                        : subOverview.reset.level === 'warn'
-                          ? 'text-[var(--quota-bar-warn)]'
-                          : undefined
+                      subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                        ? QUOTA_SPARE_TEXT_CLASS
+                        : undefined
                     }
                   >
                     {subOverview.reset.time}

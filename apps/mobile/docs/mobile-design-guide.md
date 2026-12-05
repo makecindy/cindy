@@ -65,6 +65,7 @@
 | `statusAccent` | `#EA6B17` | `#EA6B17` | 运行 / thinking(Heart Orange,**语义不变**) |
 | `quotaBarWarn` | `#F3A115` | `#F3A115` | 账号额度条偏低（黄）的填充，判定见[颜色例外登记](../../../docs/design-rules/exceptions/color.md#narrowly-scoped-exceptions)「Quota colors」，其他用途不复用 |
 | `quotaBarCrit` | `#EF4444` | `#EF4444` | 账号额度条告急（红）的填充，判定同上，其他用途不复用 |
+| `quotaBarSpare` | `#14B8A6` | `#2DD4BF` | 「放手用」青绿：配额到重置时用不完的小饼图与「多久后回满」的时间（2026-12-05 用户裁决，不随离重置远近变黄变红），判定同上，其他用途不复用 |
 | `betaChannelBadgeBackground` | `#DF0C27` | `#DF0C27` | Beta 渠道开关已打开时,当前版本旁的状态徽标底色 |
 | `betaChannelBadgeForeground` | `#FFFFFF` | `#FFFFFF` | Beta 渠道状态徽标文字,与底色对比度 4.98:1 |
 | `permAutoAccent` | `#417CDD` | `#417CDD` | 历史 token；权限模式改用中性色 |
