@@ -387,6 +387,28 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(finalize).toHaveBeenCalledWith('run-exit');
   });
 
+  it('releases in-flight capability grants when the executor completes mid-event', async () => {
+    const finalize = vi.fn();
+    const { supervisor, fakes } = harness({
+      fake: { ready: true, sendEvent: () => new Promise(() => {}) },
+      supervisor: { finalizeCapabilityCalls: finalize },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const pending = supervisor.deliver(input, {
+      runId: 'run-complete',
+      firedAt: Date.now(),
+      timed: true,
+      signal: signal(),
+    });
+    const assertion = expect(pending).rejects.toThrow(/事件完成前结束/);
+    await vi.advanceTimersByTimeAsync(0);
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    options.onComplete({ type: 'complete', protocol: 'cindy-script/1', resultText: '任务完成' });
+    await assertion;
+    expect(finalize).toHaveBeenCalledWith('run-complete');
+  });
+
   it('keeps capability grants when an event completes normally', async () => {
     const finalize = vi.fn();
     const { supervisor } = harness({ supervisor: { finalizeCapabilityCalls: finalize } });
