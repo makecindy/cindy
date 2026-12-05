@@ -3867,6 +3867,23 @@ interface ElectronAPI {
     maxSize?: number;
   }) => Promise<{ bytes: Uint8Array; size: number }>;
 
+  /** Read-only `.xlsx` worksheet preview parsed in main worker with ZIP/size bounds. */
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }) => Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }>;
+
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**
    * Read at most `bytes` (default 8192, hard-cap 64KB) from the head of a

@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+/**
+ * SpreadsheetPreview.test.tsx
+ *
+ * - 被测生产入口：
+ *     - lib/csvParser.ts (`parseDelimitedPreview`)
+ *     - lib/spreadsheetExt.ts (`isXlsxPath`, `isCsvPath`, `delimiterForSpreadsheetPath`)
+ *     - FileBodyView.tsx (CSV 默认表格预览 + 原文切换，XLSX 工作表预览与切换、失败回退占位)
+ * - 覆盖缺口：此前右栏文件预览中 CSV 只能看纯文本、XLSX 恒落不支持占位卡，无表格与切表测试
+ * - 最小失败输入：含引号逗号和换行的 CSV（`"上海,浦东",2`）、双工作表 XLSX（`一月`/`二月`）、损坏回退
+ * - tier：unit（jsdom + 注入 `window.electronAPI.readSpreadsheetPreview` stub）
+ */
+
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+
+import { parseDelimitedPreview } from '../lib/csvParser';
+import { delimiterForSpreadsheetPath, isCsvPath, isXlsxPath } from '../lib/spreadsheetExt';
+import { FileBodyView } from '../FileBodyView';
+
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string, params?: Record<string, unknown>) => {
+        if (key === 'ccAgent.workdirBrowse.fileBody.spreadsheet.tableView') return '表格';
+        if (key === 'ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView') return '原文';
+        if (key === 'ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria') return '表格视图模式';
+        if (key === 'ccAgent.workdirBrowse.fileBody.spreadsheet.sheetListAria') return '工作表列表';
+        if (key === 'ccAgent.workdirBrowse.fileBody.spreadsheet.dimensions') {
+          return `${params?.rows ?? 0} 行 · ${params?.cols ?? 0} 列`;
+        }
+        if (key === 'ccAgent.workdirBrowse.unrenderable.notSupported') {
+          return '此文件类型不支持在应用内预览';
+        }
+        return key;
+      },
+    }),
+  };
+});
+
+vi.mock('@/components/markdown/PlaintextEditor', async () => {
+  const React = await import('react');
+  return {
+    PlaintextEditor: React.forwardRef(function MockPlaintextEditor(
+      props: { initialValue: string; readOnly?: boolean },
+      ref: React.ForwardedRef<unknown>,
+    ) {
+      React.useImperativeHandle(ref, () => ({
+        getValue: () => props.initialValue,
+        setValue: () => undefined,
+        getSelectionText: () => null,
+        getSelectionLineRange: () => null,
+        insertMarkdownTableAt: () => undefined,
+        search: {
+          findAll: () => 0,
+          setActive: () => undefined,
+          clear: () => undefined,
+          indexOfLine: () => 0,
+        },
+      }));
+      return <pre data-testid="mock-plaintext-editor">{props.initialValue}</pre>;
+    }),
+  };
+});
+
+describe('spreadsheetExt & csvParser', () => {
+  it('classifies spreadsheet extensions case-insensitively', () => {
+    expect(isXlsxPath('/a/report.XLSX')).toBe(true);
+    expect(isXlsxPath('/a/legacy.xls')).toBe(false);
+    expect(isCsvPath('/a/data.csv')).toBe(true);
+    expect(isCsvPath('/a/data.TSV')).toBe(true);
+    expect(isCsvPath('/a/readme.txt')).toBe(false);
+    expect(delimiterForSpreadsheetPath('a.tsv')).toBe('\t');
+    expect(delimiterForSpreadsheetPath('a.csv')).toBe(',');
+  });
+
+  it('parses RFC 4180 CSV with BOM, quoted commas, escaped quotes, and embedded newlines', () => {
+    const csv = '\uFEFF地点,数量,备注\r\n"上海,浦东",2,"含""引号""\n第二行"\r\n北京,5,正常\r\n';
+    const parsed = parseDelimitedPreview(csv);
+    expect(parsed.totalRows).toBe(3);
+    expect(parsed.totalColumns).toBe(3);
+    expect(parsed.truncatedRows).toBe(false);
+    expect(parsed.truncatedColumns).toBe(false);
+    expect(parsed.rows).toEqual([
+      ['地点', '数量', '备注'],
+      ['上海,浦东', '2', '含"引号"\n第二行'],
+      ['北京', '5', '正常'],
+    ]);
+  });
+
+  it('enforces row and column bounds while reporting full dimensions', () => {
+    const csv = 'a,b,c\n1,2,3\n4,5,6\n7,8,9\n';
+    const parsed = parseDelimitedPreview(csv, { maxRows: 2, maxColumns: 2 });
+    expect(parsed.rows).toEqual([
+      ['a', 'b'],
+      ['1', '2'],
+    ]);
+    expect(parsed.totalRows).toBe(4);
+    expect(parsed.totalColumns).toBe(3);
+    expect(parsed.truncatedRows).toBe(true);
+    expect(parsed.truncatedColumns).toBe(true);
+  });
+});
+
+describe('FileBodyView spreadsheet integration', () => {
+  const origElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+  const writeFileMock = vi.fn();
+  const readSpreadsheetPreviewMock = vi.fn();
+
+  beforeEach(() => {
+    writeFileMock.mockReset();
+    readSpreadsheetPreviewMock.mockReset();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'darwin',
+      readSpreadsheetPreview: readSpreadsheetPreviewMock,
+      fileBrowser: {
+        writeFile: writeFileMock,
+      },
+      appShortcuts: {
+        getState: () => ({ platform: 'darwin', overrides: {}, globalFailures: [] }),
+        onChanged: () => () => undefined,
+      },
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
+  });
+
+  it('renders CSV as a table by default and toggles to source without mutating disk', () => {
+    const csvText = '地点,数量\n"上海,浦东",2\n';
+    render(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="sales.csv"
+        content={{
+          kind: 'text',
+          relPath: 'sales.csv',
+          content: csvText,
+          size: csvText.length,
+          mtimeMs: 1000,
+          truncated: false,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(screen.getByText('地点')).toBeTruthy();
+    expect(screen.getByText('上海,浦东')).toBeTruthy();
+    expect(screen.getByText('2 行 · 2 列')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: '原文' }));
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByTestId('mock-plaintext-editor').textContent).toContain('"上海,浦东",2');
+
+    fireEvent.click(screen.getByRole('radio', { name: '表格' }));
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
+  it('renders XLSX preview, switches worksheets with cache reuse, and falls back on error', async () => {
+    readSpreadsheetPreviewMock.mockImplementation(async ({ sheetIndex = 0 }: { sheetIndex?: number }) => {
+      if (sheetIndex === 0) {
+        return {
+          sheetNames: ['一月', '二月'],
+          sheetIndex: 0,
+          sheetName: '一月',
+          rows: [
+            ['一月', '金额'],
+            ['华东', '48000'],
+          ],
+          totalRows: 2,
+          totalColumns: 2,
+          truncatedRows: false,
+          truncatedColumns: false,
+        };
+      }
+      return {
+        sheetNames: ['一月', '二月'],
+        sheetIndex: 1,
+        sheetName: '二月',
+        rows: [
+          ['二月', '库存'],
+          ['键盘', '45'],
+        ],
+        totalRows: 2,
+        totalColumns: 2,
+        truncatedRows: false,
+        truncatedColumns: false,
+      };
+    });
+
+    const { rerender } = render(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="sample.xlsx"
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'sample.xlsx', type: 'file', size: 7200, mtimeMs: 1000 },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
+    });
+    expect(screen.getByRole('tab', { name: '一月' }).getAttribute('aria-selected')).toBe('true');
+
+    // Switch to sheet 2 ("二月")
+    fireEvent.click(screen.getByRole('tab', { name: '二月' }));
+    await waitFor(() => {
+      expect(screen.getByRole('cell', { name: '键盘' })).toBeTruthy();
+    });
+    expect(screen.getByRole('tab', { name: '二月' }).getAttribute('aria-selected')).toBe('true');
+    expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(2);
+
+    // Switch back to sheet 1 ("一月"): served from sheet cache without a 3rd IPC
+    fireEvent.click(screen.getByRole('tab', { name: '一月' }));
+    await waitFor(() => {
+      expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
+    });
+    expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(2);
+
+    // Corrupt workbook falls back cleanly to UnrenderablePlaceholder
+    readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid archive'));
+    rerender(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="broken.xlsx"
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'broken.xlsx', type: 'file', size: 120, mtimeMs: 2000 },
+        }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText('此文件类型不支持在应用内预览')).toBeTruthy();
+    });
+  });
+});

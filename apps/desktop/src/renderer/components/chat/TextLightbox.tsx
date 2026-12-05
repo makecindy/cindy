@@ -56,6 +56,10 @@ import {
 } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { PlaintextEditor, type PlaintextEditorHandle } from '@/components/markdown/PlaintextEditor';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SpreadsheetTable } from '@/features/cc-agent/workdir-browse/SpreadsheetTable';
+import { parseDelimitedPreview } from '@/features/cc-agent/workdir-browse/lib/csvParser';
+import { delimiterForSpreadsheetPath, isCsvPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
@@ -184,6 +188,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
+  const isCsv = useMemo(() => isCsvPath(filePath), [filePath]);
   // text-lightbox-trigger-extension F1: links in the previewed markdown
   // resolve relative to the previewed file's own directory, not the chat
   // session cwd. Pure-string parent-dir derivation so we don't need IPC.
@@ -202,6 +207,15 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   onRefreshedRef.current = onRefreshed;
 
   const [showSource, setShowSource] = useState(false);
+  useEffect(() => {
+    setShowSource(false);
+  }, [filePath]);
+  const csvTable = useMemo(() => {
+    if (!isCsv || loadState.phase !== 'ready') return null;
+    return parseDelimitedPreview(loadState.content, {
+      delimiter: delimiterForSpreadsheetPath(filePath),
+    });
+  }, [filePath, isCsv, loadState]);
   const [wordWrap, setWordWrap] = useState(true);
   const [lineNumbers, setLineNumbers] = useState(true);
   const [search, setSearch] = useState(false);
@@ -646,11 +660,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                   {t('attachmentPreview.rendered')}
                 </DropdownMenuItem>
               ) : null}
-              {renderable.kind === 'markdown' ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}
-                  >
-                    {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
-                  </DropdownMenuItem>
+              {renderable.kind === 'markdown' || isCsv ? (
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(
+                    isCsv
+                      ? showSource
+                        ? 'ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'
+                        : 'ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'
+                      : showSource
+                        ? 'attachmentPreview.rendered'
+                        : 'attachmentPreview.source',
+                  )}
+                </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onClick={() => setWordWrap((value) => !value)}>
                 <WrapText className="mr-2 h-4 w-4" />
@@ -764,9 +785,55 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           </div>
         )}
 
+        {contentReady && loadState.phase === 'ready' && isCsv && (
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface)] px-4 py-1.5">
+            <SegmentedControl
+              density="sm"
+              value={showSource ? 'source' : 'table'}
+              onValueChange={(next) => setShowSource(next === 'source')}
+              aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
+              options={[
+                {
+                  value: 'table',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'),
+                },
+                {
+                  value: 'source',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'),
+                },
+              ]}
+            />
+            {csvTable && (csvTable.totalRows > 0 || csvTable.totalColumns > 0) ? (
+              <span className="shrink-0 select-none text-11 tabular-nums text-[var(--text-tertiary)]">
+                {t('ccAgent.workdirBrowse.fileBody.spreadsheet.dimensions', {
+                  rows: csvTable.totalRows.toLocaleString(),
+                  cols: csvTable.totalColumns.toLocaleString(),
+                })}
+              </span>
+            ) : null}
+          </div>
+        )}
+
         {contentReady &&
           loadState.phase === 'ready' &&
-          (renderable.kind === 'text' || renderable.kind === 'code' || showSource) && (
+          isCsv &&
+          !showSource &&
+          csvTable && (
+            <div className="min-h-0 flex-1">
+              <SpreadsheetTable
+                rows={csvTable.rows}
+                totalRows={csvTable.totalRows}
+                totalColumns={csvTable.totalColumns}
+                truncatedRows={csvTable.truncatedRows}
+                truncatedColumns={csvTable.truncatedColumns}
+                headerMode="first-row"
+              />
+            </div>
+          )}
+
+        {contentReady &&
+          loadState.phase === 'ready' &&
+          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}

@@ -20166,7 +20166,20 @@
         "fetchingRemote": "正在下载 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "与远程设备的连接已断开，此文件还没有本地缓存。恢复连接后再试",
         "readErrorRemoteFsUnavailable": "远端环境尚未初始化，请先在任务中发送一条消息",
-        "fetchingRemoteUpload": "远端准备中（上传至中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "远端准备中（上传至中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表格视图模式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "正在加载表格预览…",
+          "emptySheet": "当前工作表为空",
+          "emptyFile": "文件内容为空",
+          "sheetListAria": "工作表列表",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "仅展示前 {{shownRows}} 行、前 {{shownCols}} 列（共 {{totalRows}} 行、{{totalCols}} 列）",
+          "truncatedRowsNotice": "仅展示前 {{shownRows}} 行（共 {{totalRows}} 行）",
+          "truncatedColsNotice": "仅展示前 {{shownCols}} 列（共 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新建任务",

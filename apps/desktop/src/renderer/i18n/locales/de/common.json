@@ -20295,7 +20295,20 @@
         "fetchingRemote": "Download läuft: {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Die Verbindung zum Remote-Gerät wurde getrennt und diese Datei ist noch nicht lokal zwischengespeichert. Versuche es nach dem erneuten Verbinden noch einmal",
         "readErrorRemoteFsUnavailable": "Die Remote-Umgebung ist noch nicht initialisiert — sende zuerst eine Nachricht in dieser Sitzung",
-        "fetchingRemoteUpload": "Vorbereitung auf dem Remote-Gerät (Upload: {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Vorbereitung auf dem Remote-Gerät (Upload: {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Tabellenansichtsmodus",
+          "tableView": "Tabelle",
+          "sourceView": "Quelle",
+          "loading": "Tabellenvorschau wird geladen…",
+          "emptySheet": "Dieses Blatt ist leer",
+          "emptyFile": "Diese Datei ist leer",
+          "sheetListAria": "Arbeitsblätter",
+          "dimensions": "{{rows}} Zeilen · {{cols}} Spalten",
+          "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
+          "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
+          "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        }
       },
       "sessionTabs": {
         "newSession": "Neue Sitzung",

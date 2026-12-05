@@ -20535,7 +20535,20 @@
         "fetchingRemote": "Descargando {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Se perdió la conexión con el dispositivo remoto y este archivo aún no tiene una copia en caché local. Inténtalo de nuevo después de reconectarte",
         "readErrorRemoteFsUnavailable": "El entorno remoto aún no se ha inicializado; primero envía un mensaje en esta sesión",
-        "fetchingRemoteUpload": "Preparando en el equipo remoto (subiendo {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Preparando en el equipo remoto (subiendo {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Modo de vista de tabla",
+          "tableView": "Tabla",
+          "sourceView": "Origen",
+          "loading": "Cargando vista previa de la hoja de cálculo…",
+          "emptySheet": "Esta hoja está vacía",
+          "emptyFile": "Este archivo está vacío",
+          "sheetListAria": "Hojas de cálculo",
+          "dimensions": "{{rows}} filas · {{cols}} col.",
+          "truncatedNotice": "Mostrando las primeras {{shownRows}} filas y {{shownCols}} columnas de {{totalRows}} filas y {{totalCols}} columnas",
+          "truncatedRowsNotice": "Mostrando las primeras {{shownRows}} de {{totalRows}} filas",
+          "truncatedColsNotice": "Mostrando las primeras {{shownCols}} de {{totalCols}} columnas"
+        }
       },
       "sessionTabs": {
         "newSession": "Nueva sesión",

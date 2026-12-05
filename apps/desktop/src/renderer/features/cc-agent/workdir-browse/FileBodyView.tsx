@@ -47,6 +47,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -58,6 +59,7 @@ import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import {
@@ -93,6 +95,14 @@ import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
 import { isPdfPath } from './lib/pdfExt';
+import {
+  delimiterForSpreadsheetPath,
+  isCsvPath,
+  isXlsxPath,
+} from './lib/spreadsheetExt';
+import { parseDelimitedPreview } from './lib/csvParser';
+import { SpreadsheetTable } from './SpreadsheetTable';
+import { XlsxPreview } from './XlsxPreview';
 import { shouldConsumeStaleSearchJump } from './lib/fileSelectionParams';
 import {
   createMarkdownAutosave,
@@ -232,6 +242,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [editMode, setEditMode] = useState(false);
   const [svgSource, setSvgSource] = useState(false);
   const [svgDraft, setSvgDraft] = useState<string | null>(null);
+  const [csvSource, setCsvSource] = useState(false);
+  const [csvDraft, setCsvDraft] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -335,6 +347,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setEditMode(false);
     setSvgSource(false);
     setSvgDraft(null);
+    setCsvSource(false);
+    setCsvDraft(null);
     setDirty(false);
     setSaving(false);
     setSaveError(null);
@@ -357,6 +371,20 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   const isSvg = !!relPath && /\.svg$/i.test(relPath) && !isDrawioPath(relPath);
   const showSvgPreview = isSvg && !svgSource;
+  const isCsv = !!relPath && isCsvPath(relPath);
+  const showCsvPreview = isCsv && !csvSource;
+  const csvSourceText =
+    isCsv && content.kind === 'text'
+      ? dirty && csvDraft !== null
+        ? csvDraft
+        : content.content
+      : null;
+  const csvTable = useMemo(() => {
+    if (!isCsv || !relPath || csvSourceText === null) return null;
+    return parseDelimitedPreview(csvSourceText, {
+      delimiter: delimiterForSpreadsheetPath(relPath),
+    });
+  }, [csvSourceText, isCsv, relPath]);
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
   // 可编辑条件:文本 + 未截断 + 有 relPath。Truncated 文件保存会把后半段截掉,
@@ -594,6 +622,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     () => {
       if (mermaidModalOpen() || getTextPreviewHost()) return false;
       setSvgSource(true);
+      setCsvSource(true);
       setBarVisible(true);
       queueMicrotask(() => {
         searchInputRef.current?.focus();
@@ -750,6 +779,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     const jumpKey = `${relPath}|${jumpQuery}|${jumpLine ?? ''}`;
     if (lastJumpKeyRef.current === jumpKey) return;
     setSvgSource(true);
+    setCsvSource(true);
 
     // 阶段 1: 把 query 灌进去, 等 runner 跑完。setSearchQuery 同值是 no-op
     // (React 优化), 只在真不同时才 setState。
@@ -909,6 +939,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       );
     }
 
+    if (isXlsxPath(content.stat.relPath)) {
+      return (
+        <XlsxPreview
+          workdir={workdir}
+          relPath={content.stat.relPath}
+          size={content.stat.size}
+          mtimeMs={content.stat.mtimeMs}
+        />
+      );
+    }
+
     // .drawio 在 binary 分支不处理 —— 它本质是 XML 文本, useFileContent 永远
     // 走 text 分支(没 NULL 字节);理论上加密 drawio 才会进 binary, 极罕见,
     // 退回 UnrenderablePlaceholder 即可。
@@ -1013,7 +1054,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           - alwaysEdit (code/text):没有按钮,只在 dirty 时挂 amber "未保存" chip。
             保存通过 Ctrl+S 或右键菜单,UI 更干净。
           z-10 确保浮在内容上。 */}
-      <div className="absolute right-[18px] top-[14px] z-raised flex items-center gap-2">
+      <div
+        className={cn(
+          'absolute right-[18px] z-raised flex items-center gap-2',
+          isCsv ? 'top-[52px]' : 'top-[14px]',
+        )}
+      >
         {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
           <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
         )}
@@ -1049,11 +1095,45 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           </Button>
         </div>
       )}
+      {isCsv && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface)] px-4 py-1.5">
+          <SegmentedControl
+            density="sm"
+            value={csvSource ? 'source' : 'table'}
+            onValueChange={(next) => {
+              closeSearch();
+              setCsvSource(next === 'source');
+            }}
+            aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
+            options={[
+              {
+                value: 'table',
+                label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'),
+              },
+              {
+                value: 'source',
+                label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'),
+              },
+            ]}
+          />
+          {csvTable && (csvTable.totalRows > 0 || csvTable.totalColumns > 0) ? (
+            <span className="shrink-0 select-none text-11 tabular-nums text-[var(--text-tertiary)]">
+              {t('ccAgent.workdirBrowse.fileBody.spreadsheet.dimensions', {
+                rows: csvTable.totalRows.toLocaleString(),
+                cols: csvTable.totalColumns.toLocaleString(),
+              })}
+            </span>
+          ) : null}
+        </div>
+      )}
       {/* 保存错误 toast —— 出现在按钮组下方,主动重试或切文件后清掉。 */}
       {saveError && (
         <ErrorNotice
           role="alert"
-          className="absolute right-[18px] top-[54px] z-raised max-w-[360px]"
+          className={cn(
+            'absolute right-[18px] z-raised max-w-[360px]',
+            isCsv ? 'top-[92px]' : 'top-[54px]',
+          )}
           message={t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: saveError })}
         />
       )}
@@ -1074,6 +1154,25 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
             />
           </div>
         )}
+        {showCsvPreview && csvTable && (
+          <div className="col-start-1 row-start-1 flex min-h-0 flex-col">
+            {content.truncated && (
+              <div className="shrink-0 border-b border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-1.5 text-12 text-[var(--text-secondary)]">
+                {t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}
+              </div>
+            )}
+            <div className="min-h-0 flex-1">
+              <SpreadsheetTable
+                rows={csvTable.rows}
+                totalRows={csvTable.totalRows}
+                totalColumns={csvTable.totalColumns}
+                truncatedRows={csvTable.truncatedRows}
+                truncatedColumns={csvTable.truncatedColumns}
+                headerMode="first-row"
+              />
+            </div>
+          </div>
+        )}
 
         {
           // PlaintextEditor 路径:
@@ -1089,7 +1188,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           // 注意:不 remount 时 initialValue 只在首次 mount 生效 —— 这正是想要
           // 的:用户编辑期间外部 onSaved 回调触发 content 刷新不会把编辑器内容
           // 冲掉。文件切换(relPath 变)时 key 变化仍会 remount,无影响。
-          <div className={cn('col-start-1 row-start-1 flex min-h-0 flex-col', showSvgPreview && !content.truncated && 'invisible')}>
+          <div
+            className={cn(
+              'col-start-1 row-start-1 flex min-h-0 flex-col',
+              ((showSvgPreview && !content.truncated) || showCsvPreview) && 'invisible',
+            )}
+          >
             {content.truncated && (
               // editContainerCls 现在不带 px(为了让 cm-scroller 拉满到右边沿),
               // 这里 banner 自己补 px-[30px] 让左右内边距和 .cm-content 对齐。
@@ -1149,6 +1253,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                         const hasChange = val !== initialContentNormalizedRef.current;
                         setDirty(hasChange);
                         if (isSvg) setSvgDraft(val);
+                        if (isCsv) setCsvDraft(val);
                         if (isMarkdown) {
                           if (hasChange) autosave.schedule();
                           else autosave.cancel();
@@ -1436,17 +1541,18 @@ function CachedFileBody({
   const [probed, setProbed] = useState(false);
   const isImg = isImagePath(stat.relPath);
   const isPdf = isPdfPath(stat.relPath);
+  const isXlsx = isXlsxPath(stat.relPath);
   // Chromium 可原生播放的视频容器;其余视频格式落占位卡走系统播放器。
   const isVideo = isVideoPath(stat.relPath);
   // 载入缓存副本(读盘 + IPC + 首次渲染)对 30MB 级文本是秒级的,同样走
   // 延迟门控 loading:小文件保持空白零跳变,大文件超阈值后浮现 spinner。
-  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf);
+  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx);
 
   useEffect(() => {
     setText(null);
     setTextTruncated(false);
     setProbed(false);
-    if (isImg || isPdf || isVideo) return;
+    if (isImg || isPdf || isVideo || isXlsx) return;
     let cancelled = false;
     void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
       if (cancelled) return;
@@ -1459,13 +1565,25 @@ function CachedFileBody({
     return () => {
       cancelled = true;
     };
-  }, [cachePath, isImg, isPdf, isVideo]);
+  }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
 
   if (isImg) {
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
   if (isPdf) {
     return <PdfPreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+  }
+  if (isXlsx) {
+    return (
+      <XlsxPreview
+        workdir={cacheDir}
+        relPath={cacheBase}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+        remote
+        localCopyPath={cachePath}
+      />
+    );
   }
   if (isVideo) {
     return (
@@ -1483,6 +1601,19 @@ function CachedFileBody({
         allowEdit={false}
         content={{
           kind: 'text', relPath: cacheBase, content: text,
+          size: stat.size, mtimeMs: stat.mtimeMs, truncated: textTruncated,
+        }}
+      />
+    );
+  }
+  if (text !== null && isCsvPath(stat.relPath)) {
+    return (
+      <FileBodyView
+        workdir={cacheDir}
+        relPath={stat.relPath}
+        allowEdit={false}
+        content={{
+          kind: 'text', relPath: stat.relPath, content: text,
           size: stat.size, mtimeMs: stat.mtimeMs, truncated: textTruncated,
         }}
       />

@@ -20293,7 +20293,20 @@
         "fetchingRemote": "Downloading {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Disconnected from the remote device and this file has no local cache yet. Try again after reconnecting",
         "readErrorRemoteFsUnavailable": "The remote environment is not initialized yet — send a message in this session first",
-        "fetchingRemoteUpload": "Preparing on remote (uploading {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Preparing on remote (uploading {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Spreadsheet view mode",
+          "tableView": "Table",
+          "sourceView": "Source",
+          "loading": "Loading spreadsheet preview…",
+          "emptySheet": "This sheet is empty",
+          "emptyFile": "This file is empty",
+          "sheetListAria": "Worksheets",
+          "dimensions": "{{rows}} rows · {{cols}} cols",
+          "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
+          "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
+          "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        }
       },
       "sessionTabs": {
         "newSession": "New session",

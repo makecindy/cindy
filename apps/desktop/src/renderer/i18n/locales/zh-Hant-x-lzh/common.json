@@ -20166,7 +20166,20 @@
         "fetchingRemote": "方取下 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "與遠端裝置之連線已斷，此卷尚無此機快取。復連後再試",
         "readErrorRemoteFsUnavailable": "遠端環境尚未初始化，請先於差事中遣一訊",
-        "fetchingRemoteUpload": "遠端方備（上呈中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "遠端方備（上呈中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表覽之式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "方載表格預覽…",
+          "emptySheet": "此表為空",
+          "emptyFile": "此卷為空",
+          "sheetListAria": "工作表錄",
+          "dimensions": "{{rows}} 列 · {{cols}} 欄",
+          "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
+          "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
+          "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        }
       },
       "sessionTabs": {
         "newSession": "新開差事",

@@ -20259,7 +20259,20 @@
         "fetchingRemote": "Mengunduh {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Koneksi ke perangkat jarak jauh terputus dan berkas ini belum punya cache lokal. Coba lagi setelah koneksi pulih",
         "readErrorRemoteFsUnavailable": "Lingkungan jarak jauh belum disiapkan — kirim dulu satu pesan di sesi ini",
-        "fetchingRemoteUpload": "Menyiapkan di sisi jarak jauh (mengunggah ke relay {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Menyiapkan di sisi jarak jauh (mengunggah ke relay {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Mode tampilan tabel",
+          "tableView": "Tabel",
+          "sourceView": "Sumber",
+          "loading": "Memuat pratinjau lembar kerja…",
+          "emptySheet": "Lembar kerja ini kosong",
+          "emptyFile": "File ini kosong",
+          "sheetListAria": "Lembar kerja",
+          "dimensions": "{{rows}} baris · {{cols}} kolom",
+          "truncatedNotice": "Menampilkan {{shownRows}} baris pertama dan {{shownCols}} kolom pertama dari {{totalRows}} baris dan {{totalCols}} kolom",
+          "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
+          "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
+        }
       },
       "sessionTabs": {
         "newSession": "Sesi baru",
