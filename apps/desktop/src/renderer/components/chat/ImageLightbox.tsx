@@ -781,8 +781,14 @@ export function ImageLightbox(props: ImageLightboxProps) {
   if (acceptedAnnotationEdit?.onDraftChange || latestAnnotationEdit?.onDraftChange) {
     draftOwnedByParentRef.current = true;
   }
+  // A present parent-owned draft with no strokes means it was cleared to [].
+  // The direct-content path must not restore the frozen nonempty opening baseline.
+  const hasLiveParentDraft = Boolean(
+    latestAnnotationEdit?.onDraftChange || acceptedAnnotationEdit?.onDraftChange,
+  );
   const latestInitialStrokes =
-    requestedSourceRef.current.initialStrokes ?? latestAnnotationEdit?.initialStrokes;
+    requestedSourceRef.current.initialStrokes ??
+    (hasLiveParentDraft ? latestAnnotationEdit?.initialStrokes ?? EMPTY_STROKES : undefined);
   const contentProps: ImageLightboxContentProps = {
     ...activeSource,
     trackPresence: props.trackPresence,
@@ -794,7 +800,10 @@ export function ImageLightbox(props: ImageLightboxProps) {
       draftOwnedByParentRef.current || Boolean(acceptedAnnotationEdit?.onDraftChange),
     annotationDisabled,
     initialStrokes:
-      latestInitialStrokes ?? activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes,
+      latestInitialStrokes ??
+      (hasLiveParentDraft
+        ? EMPTY_STROKES
+        : activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes),
     annotationEdit:
       !annotationDisabled && acceptedAnnotationEdit
         ? {
@@ -802,9 +811,11 @@ export function ImageLightbox(props: ImageLightboxProps) {
             initialStrokes:
               latestAnnotationEdit?.initialStrokes ??
               latestInitialStrokes ??
-              activeSource.annotationEdit?.initialStrokes ??
-              activeSource.initialStrokes ??
-              acceptedAnnotationEdit.initialStrokes,
+              (hasLiveParentDraft
+                ? EMPTY_STROKES
+                : activeSource.annotationEdit?.initialStrokes ??
+                  activeSource.initialStrokes ??
+                  acceptedAnnotationEdit.initialStrokes),
             onDraftChange:
               latestAnnotationEdit?.onDraftChange ??
               acceptedAnnotationEdit.onDraftChange,

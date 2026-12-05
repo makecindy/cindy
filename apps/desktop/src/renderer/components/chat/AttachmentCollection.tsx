@@ -91,8 +91,18 @@ export function AttachmentCollectionPreview({
     if (closing.current && trigger && document.contains(trigger)) trigger.focus({ preventScroll: true });
   };
   const select = (next: number) => {
-    if (next < 0 || next >= items.length || next === index) return;
+    if (next < 0 || next >= items.length) return;
+    // Reselecting the displayed item is the user's newest intent: cancel a
+    // queued page change before treating the selection as a no-op.
+    if (next === index) {
+      pendingIndexRef.current = null;
+      return;
+    }
+    // Record the intent before the async guard settles so a reselect-current
+    // or newer request cannot be overwritten by an older leave outcome.
+    pendingIndexRef.current = next;
     const leave = () => {
+      if (pendingIndexRef.current !== next) return;
       beforeLeave.current = null;
       pendingIndexRef.current = null;
       setIndex(next);
@@ -102,11 +112,9 @@ export function AttachmentCollectionPreview({
       return;
     }
     void beforeLeave.current(leave).then((outcome) => {
-      if (outcome === 'applied') return;
-      if (outcome === 'busy') {
-        pendingIndexRef.current = next;
-        return;
-      }
+      // A newer selection owns the pending intent; stale outcomes are inert.
+      if (pendingIndexRef.current !== next) return;
+      if (outcome === 'applied' || outcome === 'busy') return;
       pendingIndexRef.current = null;
     });
   };

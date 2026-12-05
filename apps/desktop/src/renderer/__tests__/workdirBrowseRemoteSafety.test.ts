@@ -65,6 +65,11 @@ const composerAttachmentsSource = readFileSync(
   'utf8',
 );
 
+const userMessageSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'UserMessage.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -345,6 +350,27 @@ describe('workdir browse remote safety', () => {
     expect(generatedFilesCardSource).toContain(
       'filesForList.slice(MAX_VISIBLE_FILES).map(chipHostId)',
     );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：伙伴私聊进入/退出编辑会把附件从气泡内布局切到兄弟布局；
+  //   两个布局共用宿主 ID，所有 setEditing 入口先守住未保存标注预览。
+  // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kv。
+  // - 现有覆盖缺口：上一轮只保护工作区文件/生成文件宿主，UserMessage 编辑态仍直接卸载 ChatImageView。
+  // - 最小失败输入：历史图打开并标注 -> 点编辑；修复前 setEditing(true) 立即卸载预览宿主。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('guards companion edit transitions that move image attachment hosts', () => {
+    expect(userMessageSource).toContain('const userMessageHostId = useId();');
+    expect(userMessageSource).toContain(
+      '<PreviewHostScope.Provider value={userMessageHostId}>',
+    );
+    expect(userMessageSource).toContain(
+      'focusAnnotationPreviewForHost(userMessageHostId)',
+    );
+    expect(userMessageSource).toContain('setEditingWithPreviewGuard(true)');
+    expect(
+      userMessageSource.match(/setEditingWithPreviewGuard\(false\)/g)?.length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it('keeps empty workdir from reading local files', () => {

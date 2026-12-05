@@ -27,13 +27,14 @@
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollection';
 import {
+  ActivePreviewCollection,
   AttachmentCollectionContext,
   type AttachmentCollectionItem,
   type PreviewLeaveGuard,
@@ -2449,6 +2450,146 @@ it('replays collection navigation after a busy leave guard', async () => {
       });
     });
     await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(HTTP_B));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：直接内容分支的父草稿被另一编辑器清空后，本编辑器继续落笔只发布
+//   新笔迹，不把冻结的旧基线重新写回父草稿。
+// - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kw。
+// - 现有覆盖缺口：清空草稿测试只覆盖附件集合路径；直接内容仍回退到 opening strokes。
+// - 最小失败输入：直接预览带一笔基线 -> 父草稿变 undefined -> 画新一笔；修复前写回两笔。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('treats a cleared live direct draft as empty strokes', async () => {
+  const baseline: Stroke[] = [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.4, y: 0.4 }] }];
+  const onDraftChange = vi.fn();
+  function Host() {
+    const [strokes, setStrokes] = useState<Stroke[] | undefined>(baseline);
+    return (
+      <ConfirmDialogProvider>
+        <button type="button" onClick={() => setStrokes(undefined)}>
+          clear draft
+        </button>
+        <ImageLightbox
+          src={SRC}
+          onClose={vi.fn()}
+          initialStrokes={strokes}
+          annotationEdit={{
+            initialStrokes: strokes,
+            onDraftChange,
+            onSave: vi.fn(),
+          }}
+        />
+      </ConfirmDialogProvider>
+    );
+  }
+  render(<Host />);
+  loadImage(lightboxImage());
+  openAnnotate();
+  expect(committedPaths('stroke')).toHaveLength(1);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'clear draft' }));
+  });
+  drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+  await waitFor(() => expect(onDraftChange).toHaveBeenCalled());
+  expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(1);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：集合图片 A 的发送在途时排队 B 后又重新选择 A，操作完成后 A 保持显示；
+//   最新选择覆盖旧的排队意图，重复的 leave settle 不重放 B。
+// - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9ky。
+// - 现有覆盖缺口：busy 重放用例验证 B 会被重放，但没有覆盖重选当前项取消排队。
+// - 最小失败输入：A 发送挂起 -> 排队 B -> 重选 A -> 发送完成；修复前仍跳到 B。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('cancels queued collection navigation when the current item is reselected', async () => {
+  const HTTP_A = 'https://example.test/reselect-a.png';
+  const HTTP_B = 'https://example.test/reselect-b.png';
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  const onClose = vi.fn();
+  const items: AttachmentCollectionItem[] = [
+    { id: 'a', name: 'a.png', source: HTTP_A, kind: 'image', media: true, image: {} },
+    { id: 'b', name: 'b.png', source: HTTP_B, kind: 'image', media: true, image: {} },
+  ];
+  function SelectProbe() {
+    const collection = useContext(ActivePreviewCollection);
+    return (
+      <>
+        <button type="button" onClick={() => collection?.select(1)}>
+          queue B
+        </button>
+        <button type="button" onClick={() => collection?.select(0)}>
+          reselect A
+        </button>
+      </>
+    );
+  }
+  try {
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <AttachmentCollectionPreview
+            items={items}
+            source={HTTP_A}
+            onClose={onClose}
+            initial={(imageProps) => (
+              <>
+                <ImageLightbox src={HTTP_A} {...imageProps} onClose={onClose} />
+                <SelectProbe />
+              </>
+            )}
+          />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'queue B' }));
+      fireEvent.click(screen.getByRole('button', { name: 'reselect A' }));
+    });
+    expect(lightboxImage().getAttribute('src')).toBe(HTTP_A);
+    await act(async () => {
+      resolveCache?.({
+        name: 'a.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: HTTP_A,
+      });
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(HTTP_A));
     expect(onClose).not.toHaveBeenCalled();
     expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
   } finally {
