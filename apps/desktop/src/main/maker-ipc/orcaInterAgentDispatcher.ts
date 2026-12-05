@@ -73,6 +73,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   queueNoticeIfCurrent?: () => boolean;
   /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
   autoBridge?: true;
+  /** Host continuation after the app exited: sent and stored as the hidden instruction, not as the sender's words. */
+  hostContinuation?: true;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
   delivery?: 'queue' | 'steer';
   /** True = 静默轮次投递（不发通知、不亮未读绿点、不顶置列表、不放进待处理）。 */
@@ -379,9 +381,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let workerRolePromise: Promise<string | undefined> | undefined;
     const resolveRole = (): Promise<string | undefined> =>
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
-    const buildAgentMessageText = async (): Promise<string> =>
-      formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
-    const persistedContent = formatOrcaCommunicationMessage(params.source, params.rawContent);
+    const buildAgentMessageText = async (): Promise<string> => params.hostContinuation
+      ? params.rawContent
+      : formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
+    const persistedContent = params.hostContinuation
+      ? params.rawContent
+      : formatOrcaCommunicationMessage(params.source, params.rawContent);
     // 图片附件: 入口处一次校验(存在性 + 图片扩展名 + 本机限定);三条投递路径共用。
     let imageFiles: AgentInputSerializedFile[] = [];
     if (params.imagePaths?.length) {

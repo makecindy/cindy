@@ -764,7 +764,8 @@ describe('OrcaTeamService', () => {
     },
   );
 
-  it('dispatches worker task through shared primitive after accepted updates running, broadcast, and pending', async () => {
+  // A startup continuation is still the Lead's dispatch: running, broadcast and the report back stay.
+  it.each([undefined, true] as const)('dispatches worker task through shared primitive after accepted updates running, broadcast, and pending (host continuation: %s)', async (hostContinuation) => {
     const leadMessages: string[] = [];
     const { calls, deps, service } = createDeps({
       sendAutoBridgeToLead: vi.fn(async (_leadSessionId, message) => {
@@ -777,6 +778,7 @@ describe('OrcaTeamService', () => {
       service.dispatchWorkerTask({
         targetSessionId: 'worker-session-1',
         message: '实现需求',
+        ...(hostContinuation ? { hostContinuation } : {}),
         dispatchMeta: { source: 'test-source', context: 'test-context' },
       }),
     ).resolves.toMatchObject({
@@ -792,6 +794,7 @@ describe('OrcaTeamService', () => {
     expect(deps.dispatchWorkerMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         workerId: 'worker-1',
+        ...(hostContinuation ? { hostContinuation } : {}),
         dispatchMeta: { source: 'test-source', context: 'test-context' },
       }),
     );

@@ -652,6 +652,21 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }
 
+type StartupInterruptedEntry = Record<'online' | 'offline', (id: string) => Promise<boolean>>;
+
+/** Runs register.ts's startup continuation (online) and network-wait park (offline) with test bindings. */
+function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('function buildStartupContinueQueuedItem(');
+  const end = source.indexOf('export function cancelStartupInterruptedAutoResume(', start);
+  if (start < 0 || end < 0) throw new Error('Startup interrupted recovery wiring not found');
+  const program = transpileModule(
+    source.slice(start, end) + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;
+}
+
 function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
@@ -713,16 +728,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       },
       schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
     };
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-    const start = source.indexOf('function buildStartupContinueQueuedItem(');
-    const end = source.indexOf('export function cancelStartupInterruptedAutoResume(', start);
-    if (start < 0 || end < 0) throw new Error('Startup interrupted recovery wiring not found');
-    const program = transpileModule(
-      source.slice(start, end) + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
-      { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText;
-    const entry = new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as
-      Record<typeof connectivity, (id: string) => Promise<boolean>>;
+    const entry = loadStartupInterruptedEntry(bindings);
     expect(await entry[connectivity](sessionId)).toBe(pause === 'restore');
     if (connectivity === 'online' && pause === 'restore') {
       expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
@@ -748,6 +754,65 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(dispatched).not.toHaveBeenCalled();
       expect(saved.size).toBe(0);
       expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: tail.clientId }] });
+    }
+  });
+
+  // Before this, every interrupted Worker stayed red after a restart (and lit its Lead's row) until
+  // someone continued it by hand. Workers continue only through their Lead's dispatch lifecycle.
+  it.each(['local', 'other computer', 'ended team', 'queued input'] as const)('continues a %s Worker after restart only through its Lead', async (placement) => {
+    const sessionId = 'interrupted-worker';
+    const dispatched = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      loadQueueSnapshot: async () => (placement === 'queued input' ? [makeQueuedItem('tail', 'follow-up input')] : []),
+      sendToAgent: async (_id, wire) => {
+        dispatched(wire);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    let owner = 'owner';
+    const row = {
+      id: sessionId, source: 'desktop', status: 'active', workingDir: '/tmp/project', model: 'gpt-5',
+      activeTurnStartedAt: 5_000, orcaRole: 'worker',
+    };
+    const worker = { sessionId, executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null, session: { agentDeviceId: null } };
+    const noteDispatchStarting = vi.fn();
+    let assertWorkerCurrent: (() => Promise<void>) | undefined;
+    const continueWorker = vi.fn(async (_id: string, assertCurrent: () => Promise<void>) => {
+      assertWorkerCurrent = assertCurrent;
+      await assertCurrent();
+      return true;
+    });
+    const saved = new Map<string, SavedNetworkRecoveryWait>();
+    const entry = loadStartupInterruptedEntry({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, networkRecoverySuspended: false,
+      sessionTurnActivityTracker: { isSessionInTurn: () => false },
+      hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
+      getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
+      readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
+      isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
+      getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
+      listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
+      startupOrcaWorkerContinuationHolder: continueWorker,
+      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
+      NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
+      networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait) => { saved.set(sessionId, record); return true; } },
+      restoreSavedNetworkRecoveryWait: async () => {},
+      schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
+    });
+
+    // The network wait would replay a plain continuation without the Worker's identity.
+    expect(await entry.offline(sessionId)).toBe(false);
+    expect(saved.size).toBe(0);
+    expect(await entry.online(sessionId)).toBe(placement === 'local');
+    expect(dispatched).not.toHaveBeenCalled();
+    if (placement === 'local') {
+      expect(continueWorker).toHaveBeenCalledExactlyOnceWith(sessionId, expect.any(Function));
+      expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
+      owner = 'other-account';
+      await expect(assertWorkerCurrent!()).rejects.toThrow('superseded');
+    } else {
+      expect(continueWorker).not.toHaveBeenCalled();
+      expect(noteDispatchStarting).not.toHaveBeenCalled();
     }
   });
 

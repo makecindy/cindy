@@ -125,6 +125,8 @@ export interface DispatchWorkerTaskParams {
   message: string;
   /** 可选, 随首条任务发给 worker 的本机图片绝对路径; 仅本机 worker。 */
   imagePaths?: string[];
+  /** The host's own continuation after the app exited: delivered as the hidden instruction, not a Lead message. */
+  hostContinuation?: true;
   dispatchMeta: {
     source: string;
     context: string;
@@ -512,6 +514,7 @@ export interface OrcaTeamServiceDeps {
     delivery?: 'queue' | 'steer';
     initialTask?: boolean;
     imagePaths?: string[];
+    hostContinuation?: true;
     dispatchMeta: {
       source: string;
       context: string;
@@ -1271,6 +1274,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       message: params.message,
       mode: 'normal',
       ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
+      ...(params.hostContinuation ? { hostContinuation: true as const } : {}),
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
       initialTask: true,
@@ -1337,6 +1341,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     initialTask?: boolean;
     delivery?: 'queue' | 'steer';
     imagePaths?: string[];
+    hostContinuation?: true;
     dispatchMeta: DispatchWorkerTaskParams['dispatchMeta'];
     assertCurrent?: () => Promise<void>;
     /** Rechecked when the target accepts, possibly after the caller's turn is over. */
@@ -1494,6 +1499,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             ...(params.initialTask ? { initialTask: true } : {}),
             ...(params.delivery ? { delivery: params.delivery } : {}),
             ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
+            ...(params.hostContinuation ? { hostContinuation: true as const } : {}),
             dispatchMeta: params.dispatchMeta,
             onAccepted,
             onAcceptedRollback: rollbackAccepted,

@@ -18,6 +18,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
@@ -764,6 +765,35 @@ describe('Orca lead/worker dispatcher', () => {
       },
       expect.objectContaining({ throwOnStartFailure: true, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }),
     );
+  });
+
+  // Without the flag the Worker's chat shows the English instruction as a Lead message.
+  it.each(['live', 'queued'] as const)('delivers a host continuation to a %s Worker as the hidden instruction', async (route) => {
+    const h = createHarness(route === 'queued' ? { shouldQueueNewTurn: vi.fn(() => true) } : {});
+
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      source: 'lead',
+      senderLabel: 'Lead',
+      workerId: 'worker-1',
+      hostContinuation: true,
+      meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
+    })).resolves.toMatchObject({ ok: true, mode: route === 'queued' ? 'queued' : 'dispatched' });
+
+    if (route === 'queued') {
+      expect(firstQueuedItem(h.queuedItems)).toMatchObject({
+        text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+      });
+      expect(h.liveSession.send).not.toHaveBeenCalled();
+    } else {
+      expect(h.deps.createDbMessage).toHaveBeenCalledWith('target-session',
+        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }));
+      expect(h.liveSession.send).toHaveBeenCalledWith(
+        { type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT }, expect.anything());
+    }
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {
