@@ -153,9 +153,12 @@ export class GhostRuntime {
       }
       return { ok: false, reason: '入口加载失败' };
     }
-    // load 期间可能已被 stop/crash 改道;只有仍处 starting 才转 running。
-    // (经 stateOf 重读:setState 走方法赋值,TS 的字面量收窄跟不上。)
-    if (entry.handle === handle && this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
+    // load 期间可能已被 stop/crash 改道或被后续 spawn 替换;只结算本次拉起的句柄,
+    // 不借用后来同键的新运行态。
+    if (entry.handle !== handle) {
+      return { ok: false, reason: '沙箱启动已取消或被替代' };
+    }
+    if (this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
     return { ok: true, state: this.stateOf(id) };
   }
 

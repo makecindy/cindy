@@ -1364,7 +1364,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       if (inputQueue.isHeldForDesktop() || plugins?.pluginPauseFailure()) return;
-      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts } });
+      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+        ownerStamp: getActiveDataOwnerPushStamp() });
       void plugins?.reconcile().then(() => pluginGateway?.refresh())
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
@@ -1584,11 +1585,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     appContext: () => ({ ok: true, context: { region: resolveHostRegion(),
       locale: ghostAppContextLocale(Intl.DateTimeFormat().resolvedOptions().locale) } }),
-    publish: (channel, payload) => {
+    publish: (channel, payload, ownerStamp) => {
       if (channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED) {
         eventHub.publish({ ...(payload as Record<string, unknown>),
           type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
-      } else eventHub.publish({ type: 'plugin_push', channel, payload });
+      } else eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
     },
   });
   const held = inputQueue.profileHoldReason();
@@ -1653,7 +1654,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
-      if (plugins?.taskPlugins === taskPlugins && toolOwnerCurrent()) eventHub.publish(event);
+      if (plugins?.taskPlugins !== taskPlugins || !toolOwnerCurrent()) return;
+      // Ghost message notices reach the window like every other plugin push: stamped, so the
+      // delegated window can drop one that belongs to another owner generation.
+      eventHub.publish(event.type === 'plugin_push' ? { ...event, ownerStamp: getActiveDataOwnerPushStamp() } : event);
     },
   });
 

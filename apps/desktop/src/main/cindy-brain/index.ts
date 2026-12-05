@@ -18,7 +18,7 @@ import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
-import { ghostPermissionItems, declaredGhostControlPoints } from '../../shared/ghost.js';
+import { ghostPermissionItems } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
@@ -505,7 +505,6 @@ import {
   reconcilePluginHarnesses,
 } from './pluginHarnesses.js';
 import { pluginEngineAccountRoot } from '../plugin-engine-accounts/paths.js';
-import { ghostPublishedModelText, parseGhostPublishedModels } from '@cindy/plugin-protocol';
 import {
   handleGhostSetupStatusRequest,
   parseOauthConnectSecretKey,
@@ -595,10 +594,7 @@ import {
   type LegacyMigrationRead,
 } from './legacyMigrationRead.js';
 import {
-  GHOST_CONTROL_POINT_IDS,
-  GHOST_CONTROL_POINTS,
   GHOST_SCHEME,
-  ghostControlPointActive,
   ghostExternalLinkUrls,
   isGhostControlPointId,
   type GhostControlPointCandidate,
@@ -672,7 +668,15 @@ import {
   relocateGhostUnread,
   type GhostUnreadEntry,
 } from './ghostUnreadStore.js';
-import { isGhostUnreadProjectable, selectRevokedGhostUnreadIds } from './ghostUnreadProjection.js';
+import { projectVisibleGhostUnread, selectRevokedGhostUnreadIds } from './ghostUnreadProjection.js';
+import {
+  getGhostControlPointInfo,
+  listGhostControlPointCandidates,
+  listGhostEventSourceCandidates,
+  listGhostPickerModels,
+  listGhostUiPrompts,
+  publishedRouteModelsForGhost,
+} from './ghostRuntimeQueriesCore.js';
 import { GhostConfirmSlot } from './confirmSlot.js';
 import {
   getGhostConfirmDialogBridge,
@@ -3911,35 +3915,18 @@ const publishedHarnessesStore = () => createGhostKvStore({
 
 /** 插件当前可用的已发布模型。读落盘内容时重新校验，坏数据只让这个插件的模型不显示。 */
 function publishedRouteModels(ghost: InstalledGhost) {
-  const needs = ghost.manifest.models;
-  if (!needs || !ghostControlPointActive(ghost, 'will-start-task')) return [];
-  const parsed = parseGhostPublishedModels(publishedModelsStore().read(installedGhostStoragePart(ghost)), needs.types);
-  return parsed.ok ? parsed.models.filter((model) => model.target.type === 'route') : [];
+  return publishedRouteModelsForGhost(ghost, (instanceId) => publishedModelsStore().read(instanceId));
 }
 
 /** 新任务模型选择器里的插件模型：只读落盘的列表，不调用插件。 */
 export function ghostPickerModels(): GhostPickerModel[] {
   const { uiLocale } = currentGhostAppContext().context;
-  return availableGhosts().flatMap((ghost) => publishedRouteModels(ghost).map((model) => ({
-    pluginId: installedGhostStoragePart(ghost),
-    pluginName: ghost.manifest.name,
-    ...(ghost.iconDataUrl ? { pluginIcon: ghost.iconDataUrl } : {}),
-    id: model.id,
-    ...ghostPublishedModelText(model, uiLocale),
-  })));
+  return listGhostPickerModels(availableGhosts(), (instanceId) => publishedModelsStore().read(instanceId), uiLocale);
 }
 
 /** 某插件看到的控制节点目录(只读；不含其它插件信息)。 */
 export function ghostControlPointInfo(ghostId: string): GhostControlPointInfo[] {
-  const ghost = findInstalledGhostByInstanceId(availableGhosts(), ghostId);
-  const declared = new Set(ghost ? declaredGhostControlPoints(ghost.manifest) : []);
-  return GHOST_CONTROL_POINT_IDS.map((point) => ({
-    id: point,
-    actions: GHOST_CONTROL_POINTS[point].actions,
-    timeoutMs: GHOST_CONTROL_POINTS[point].timeoutMs,
-    declared: declared.has(point),
-    active: ghost ? ghostControlPointActive(ghost, point) : false,
-  }));
+  return getGhostControlPointInfo(availableGhosts(), ghostId);
 }
 
 /**
@@ -4002,24 +3989,12 @@ export async function routeGhostNewTask(pluginId: string, data: GhostStartTaskPo
 
 /** 自动化事件触发可选的插件：本机已启用、声明了事件的插件，附监听状态。 */
 export function ghostEventSourceCandidates(): GhostEventSourceCandidate[] {
-  return availableGhosts()
-    .filter((ghost) => ghost.enabled && ghost.manifest.routineEvents)
-    .map((ghost) => {
-      const plugin = installedGhostStoragePart(ghost);
-      return {
-        plugin,
-        name: ghost.manifest.name,
-        state: pluginEventSourceStatus(plugin).state,
-        events: ghost.manifest.routineEvents!.events.map((event) => ({ ...event, fields: [...event.fields] })),
-      };
-    });
+  return listGhostEventSourceCandidates(availableGhosts(), (plugin) => pluginEventSourceStatus(plugin).state);
 }
 
 /** 任务「前置检查」里可选的插件:已启用、声明了该节点且用户已批准。 */
 export function ghostControlPointCandidates(point: GhostControlPointId): GhostControlPointCandidate[] {
-  return availableGhosts()
-    .filter((ghost) => ghostControlPointActive(ghost, point))
-    .map((ghost) => ({ pluginId: installedGhostStoragePart(ghost), name: ghost.manifest.name }));
+  return listGhostControlPointCandidates(availableGhosts(), point);
 }
 
 /** 被拦通知广播(register.ts 的 onUserMessageBlocked 依赖真身)。
@@ -4900,32 +4875,8 @@ function visibleGhostUnread(): GhostUnreadEntry[] {
   try {
     const entries = loadGhostUnread();
     if (entries.length === 0) return [];
-    // **一次快照建索引**,不要逐条 findAvailableGhost():那个函数每次都调
-    // GhostManager.list(),而 list() 会同步重扫插件目录、重读每份 manifest /
-    // locale / 图标 / 信任文件。账本允许 200 条,逐条查就是 O(未读 × 已装) 次
-    // 磁盘扫描,而本函数服务的是**同步** ghosts:unread(首屏渲染路径),
-    // 足以卡住启动(codex review)。
-    const ghosts = availableGhosts();
-    const availableByInstanceId = new Map(
-      ghosts.map((ghost) => [installedGhostStoragePart(ghost), ghost]),
-    );
-    const uniqueByGhostId = new Map<string, InstalledGhost>();
-    const ambiguousGhostIds = new Set<string>();
-    for (const ghost of ghosts) {
-      const ghostId = ghost.manifest.id;
-      if (ambiguousGhostIds.has(ghostId)) continue;
-      if (uniqueByGhostId.has(ghostId)) {
-        uniqueByGhostId.delete(ghostId);
-        ambiguousGhostIds.add(ghostId);
-        continue;
-      }
-      uniqueByGhostId.set(ghostId, ghost);
-    }
-    return entries.filter((entry) =>
-      isGhostUnreadProjectable(
-        availableByInstanceId.get(entry.ghostId) ?? uniqueByGhostId.get(entry.ghostId) ?? null,
-      ),
-    );
+    // 一次快照建索引，供同步 ghosts:unread 首屏渲染路径复用，避免 O(未读 × 已装) 次磁盘扫描。
+    return projectVisibleGhostUnread(entries, availableGhosts());
   } catch (error) {
     log.warn('ghost unread 读取失败', {
       error: error instanceof Error ? error.message : String(error),
@@ -12077,7 +12028,9 @@ export function registerGhostIpc(): void {
               expired: accounts.filter((a) => a.status === 'expired').length,
             };
           },
-          connectionCount: (key) => connectionManager.list(ghostId, key).length,
+          // Count manifest rows only; list() reads token tails (and lazily writes
+          // a missing tail back), which a held profile must never do.
+          connectionCount: (key) => connectionManager.count(ghostId, key),
           kvValue: (key) => {
             if (kvSnapshot === null) kvSnapshot = ghostKv.readStrict(ghostId);
             return kvSnapshot[key];
@@ -12745,10 +12698,7 @@ export function registerGhostIpc(): void {
   });
   ipcMain.handle('ghosts:ui-prompts', event => {
     assertTrustedAppRendererEvent(event);
-    return getGhostManager().list().filter(ghost => ghost.enabled && pluginHasToolUi(ghost.manifest) &&
-      ghost.approval.state === 'approved' && ghost.uiCapabilityApproved !== true &&
-      !pluginUiPromptSuppressed(installedGhostStoragePart(ghost), ghost.manifest.version))
-      .map(ghost => ({ id: installedGhostStoragePart(ghost), name: ghost.manifest.name, version: ghost.manifest.version }));
+    return listGhostUiPrompts(getGhostManager().list(), pluginUiPromptSuppressed);
   });
   ipcMain.handle('ghosts:defer-ui-prompt', (event, id: unknown, version: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -316,3 +316,20 @@ export function isHostIpcOwnerStamp(value: unknown): value is HostIpcOwnerStamp 
   return (owner.dataOwnerId === null || typeof owner.dataOwnerId === 'string')
     && Number.isSafeInteger(owner.ownerGeneration) && (owner.ownerGeneration as number) >= 0;
 }
+
+/** Native-only push counterparts of the synchronous Ghost mirrors. */
+const HOST_GHOST_MIRROR_PUSH = new Set([
+  'ghosts:recommendations-changed', 'ghosts:recent-usage-changed',
+  'ghosts:unread-snapshot', 'ghosts:badge',
+  'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+]);
+
+export function isHostGhostMirrorPush(channel: unknown): boolean {
+  return typeof channel === 'string' && HOST_GHOST_MIRROR_PUSH.has(channel);
+}
+
+/** 事件流受众/代次：只把推送发给仍与当前活动 owner 代次一致的客户端。 */
+export function matchesHostIpcOwnerStamp(stamp: unknown, active: HostIpcOwnerStamp): boolean {
+  return isHostIpcOwnerStamp(stamp) && stamp.dataOwnerId === active.dataOwnerId
+    && stamp.ownerGeneration === active.ownerGeneration;
+}

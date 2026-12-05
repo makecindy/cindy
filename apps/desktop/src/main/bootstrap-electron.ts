@@ -535,6 +535,7 @@ import {
   type HostDelegationConfig,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { deliverHostPluginPush } from './hostPluginPushDelivery.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
@@ -1800,11 +1801,13 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!isTrustedAppRendererWindow(win)) continue;
-          if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
-          else win.webContents.send(channel, payload);
-        }
+        deliverHostPluginPush({
+          channel, payload, ownerStamp,
+          windows: BrowserWindow.getAllWindows(),
+          isTrusted: isTrustedAppRendererWindow,
+          activeOwner: projectWindowOwnerStamp(),
+          boundaryPending: isAppSessionBoundaryPending(),
+        });
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;
