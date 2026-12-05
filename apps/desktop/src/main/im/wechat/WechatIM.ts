@@ -116,6 +116,12 @@ interface ActiveTask {
   task: WechatTask;
   routeSessionId?: string;
   terminalCommitted: boolean;
+  /**
+   * Set once this task's own Agent turn passed its accept gate. Until then the
+   * session may be running someone else's turn (for example a desktop turn on a
+   * wired companion), so stopping the connection must not stop it.
+   */
+  ownsTurn?: boolean;
 }
 
 function activePeerIdForSession<T extends { routeSessionId?: string; task: { sessionId: string } }>(
@@ -1043,10 +1049,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       pending.resolve(defaultWechatInteractionDecision(pending.request, 'wechat_binding_stopped'));
       this.#pendingInteractions.delete(peerId);
     }
+    // Only turns a WeChat task actually started are ours to stop. An undispatched
+    // task withdraws itself: the aborted epoch fails its accept gate.
     await stopActiveWechatTurns(
       this.#turnRuntime?.runner ?? null,
       epoch.credentials.ilinkBotId,
-      this.#activeTasks.keys(),
+      [...this.#activeTasks].filter(([, active]) => active.ownsTurn).map(([peerId]) => peerId),
     );
   }
 
@@ -1408,6 +1416,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           const accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);
           if (!accepted) throw new Error('WECHAT_ACCEPT_CAS_REJECTED');
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
+          active.ownsTurn = true;
         },
         onRouteResolved: (sessionId) => {
           if (this.#activeTasks.get(task.peerId) === active) {

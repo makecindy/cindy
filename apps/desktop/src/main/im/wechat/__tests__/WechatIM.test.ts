@@ -184,6 +184,58 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
+  // PR #3299 review r4811037699, tier: unit; real inbox pump through init. A
+  // wired companion session may still be running a desktop turn when the WeChat
+  // task is already in #activeTasks; credential invalidation used to stop that
+  // desktop turn. Minimal failing input: a dispatched task whose turn never
+  // passed its accept gate, then AUTH_REPLACED from a direct send.
+  it.each([false, true])('stops only a turn the WeChat task started when its credentials fail (started=%s)', async (started) => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    let leased = false;
+    vi.mocked(db.tx).mockImplementation((async (name: string) => {
+      if (name === 'wechatMarkAccepted') return true;
+      if (name !== 'wechatLeaseNextTask' || leased) return null;
+      leased = true;
+      return {
+        id: 'task', bindingEpoch: 'epoch', peerId: 'owner', sessionId: 'companion-session',
+        conversationEpoch: 1,
+        payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'task'),
+        attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60_000,
+      };
+    }) as DbClient['tx']);
+    transport.getTypingTicket = vi.fn(async () => 'ticket');
+    transport.setTyping = vi.fn(async () => undefined);
+    transport.sendMessage = vi.fn(async () => { throw new WechatIlinkError('AUTH_REPLACED', 'synthetic', false); });
+    let settle!: (value: unknown) => void;
+    const settled = new Promise((resolve) => { settle = resolve; });
+    let gatePassed = false;
+    const dispatchAgentTurn = vi.fn(async (input: { beforeProviderStart: () => Promise<void> }) => {
+      // Not started: queued behind the desktop turn on the wired session.
+      if (!started) return settled;
+      await input.beforeProviderStart();
+      gatePassed = true;
+      return { kind: 'accepted', terminal: settled };
+    });
+    const stopActiveTurn = vi.fn(async () => ({ stopped: true }));
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy', dispatchAgentTurn, stopActiveTurn } } as never);
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
+      if (started) await vi.waitFor(() => expect(gatePassed).toBe(true));
+      await expect(im.sendText('owner', 'outbound')).rejects.toThrow('synthetic');
+      expect(im.getState()).toMatchObject({ phase: 'needs_reauth', errorCode: 'auth_replaced' });
+      if (started) {
+        expect(stopActiveTurn).toHaveBeenCalledWith({ botContextId: 'wechat-bot', userId: 'owner' });
+      } else {
+        expect(stopActiveTurn).not.toHaveBeenCalled();
+      }
+    } finally {
+      settle(started ? { kind: 'done' } : { kind: 'busy' });
+      await im.dispose();
+    }
+  });
+
   // #15756 / unit: a pending turn used to send a fifth identical notice.
   // The real inbox pump uses a fake clock and transport to observe sends and typing.
   it('limits processing notices while a personal WeChat turn stays pending', async () => {
