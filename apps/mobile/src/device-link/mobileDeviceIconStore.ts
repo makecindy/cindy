@@ -147,15 +147,16 @@ export async function setMobileDeviceCustomIcon(
   deviceId: string,
   icon: DeviceCustomIcon | null,
   accountKey = currentMobileDeviceIconAccountKey(),
-): Promise<void> {
-  if (!deviceId) return;
-  if (icon !== null && !isValidDeviceCustomIcon(icon)) return;
+): Promise<boolean> {
+  if (!deviceId || (icon !== null && !isValidDeviceCustomIcon(icon))) return false;
   if (!hydratedAccounts.has(accountKey)) {
     await hydrateMobileDeviceIcons(accountKey);
   }
+  // A failed read leaves hydration incomplete. Only a loaded map can be changed.
+  if (!hydratedAccounts.has(accountKey)) return false;
   const current = iconCache.get(accountKey) ?? EMPTY_ICON_MAP;
   const existing = current[deviceId] ?? null;
-  if (existing === icon) return;
+  if (existing === icon) return true;
   const next: Record<string, DeviceCustomIcon> = { ...current };
   if (icon === null) {
     delete next[deviceId];
@@ -166,9 +167,9 @@ export async function setMobileDeviceCustomIcon(
   const frozen: IconMap =
     boundedEntries.length > 0 ? Object.freeze(Object.fromEntries(boundedEntries)) : EMPTY_ICON_MAP;
   iconCache.set(accountKey, frozen);
-  hydratedAccounts.add(accountKey);
   notify();
   await persistIconMap(accountKey, frozen);
+  return true;
 }
 
 export async function forgetMobileDeviceCustomIcon(

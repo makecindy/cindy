@@ -228,9 +228,12 @@ export function DeviceIconEditorSheet({
   const handleSave = async () => {
     if (busy || !changed) return;
     setBusy(true);
+    setError('');
     try {
-      await setMobileDeviceCustomIcon(target.deviceId, icon, accountKey);
-      if (mounted.current) onClose();
+      const applied = await setMobileDeviceCustomIcon(target.deviceId, icon, accountKey);
+      if (!mounted.current) return;
+      if (applied) onClose();
+      else setError(t('devices.management.iconEditor.saveError'));
     } finally {
       if (mounted.current) setBusy(false);
     }

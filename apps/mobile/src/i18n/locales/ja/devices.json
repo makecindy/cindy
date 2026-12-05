@@ -173,6 +173,7 @@
       "defaultPlatformHint": "デフォルト（OS プラットフォーム）",
       "defaultCloudHint": "デフォルト（Cindy クラウド）",
       "ownImage": "カスタム画像",
+      "saveError": "デバイスのアイコンを保存できませんでした。もう一度お試しください。",
       "imageError": "画像を読み込めませんでした。PNG、JPG、または WebP ファイルをお試しください。",
       "cancel": "キャンセル",
       "save": "保存",

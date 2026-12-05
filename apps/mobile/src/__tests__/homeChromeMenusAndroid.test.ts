@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("lucide-react-native", () => ({ ListChecks: () => null }));
-import type { MobileHomeDeviceFilterItem } from "@/session/mobileHome";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
@@ -18,29 +17,12 @@ import { usesNativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
 import { buildPullDownMenuSections, resolvePullDownSubmenu } from "@/platform/chrome/pullDownMenuModel";
 import {
   buildHomeDisplayPullDownActions,
-  buildHomeScopePullDownActions,
   homeScopeCollections,
   openHomeRemoteCollection,
-  parseHomeScopePullDownAction,
 } from "@/session/homeChromeMenus";
 
 const readSource = (path: string) =>
   readFileSync(resolve(process.cwd(), path), "utf8").replace(/\r\n/g, "\n");
-
-function filter(
-  overrides: Partial<MobileHomeDeviceFilterItem>,
-): MobileHomeDeviceFilterItem {
-  return {
-    available: true,
-    deviceId: "mac",
-    id: "device:mac",
-    label: "My Mac",
-    selected: false,
-    sessionCount: 1,
-    state: "ready",
-    ...overrides,
-  } as MobileHomeDeviceFilterItem;
-}
 
 const displayInput = {
   dialogueCount: 2,
@@ -63,32 +45,6 @@ const displayInput = {
 describe("Android home chrome menus follow the iOS pull-down", () => {
   it("always opens the anchored pull-down on Android", () => {
     expect(usesNativePullDownMenu()).toBe(true);
-  });
-
-  it("keeps the scope items, order and checks without device status", () => {
-    const actions = buildHomeScopePullDownActions(
-      [
-        filter({ deviceId: null, id: "all", label: "All", selected: false }),
-        filter({ selected: true }),
-        filter({ available: false, deviceId: "win", id: "device:win", label: "Win", state: "offline" }),
-      ],
-      "All tasks",
-      [{ id: "teammates", title: "Buddies" }],
-    );
-    const sections = buildPullDownMenuSections(actions);
-    expect(sections).toHaveLength(1);
-    const android = sections[0].rows;
-    expect(android).toEqual(actions);
-    expect(android.map((action) => [action.id, action.title, action.state])).toEqual([
-      ["all", "All tasks", "off"],
-      ["scope.collection:teammates", "Buddies", undefined],
-      ["device:mac", "My Mac", "on"],
-      ["device:win", "Win", "off"],
-    ]);
-    for (const action of android) {
-      expect(action).not.toHaveProperty("subtitle");
-      expect(action).not.toHaveProperty("image");
-    }
   });
 
   it("renders the display menu as the same native setting rows and submenus as iOS", () => {
@@ -146,12 +102,9 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
       { id: "tools", title: "Tools", resourceKind: "tool", targets: [{ deviceId: "mac", deviceName: "Mac" }] },
     ];
     const offered = homeScopeCollections(collections, "teammates");
-    const actions = buildHomeScopePullDownActions([], "All", offered);
-    expect(actions.map(action => action.id)).not.toContain("scope.collection:teammates");
-    const parsed = parseHomeScopePullDownAction("scope.collection:tools");
-    const collection = parsed.kind === "collection" ? offered.find(item => item.id === parsed.collectionId) : undefined;
+    expect(offered).toEqual([collections[1]]);
     const push = vi.fn();
-    openHomeRemoteCollection(collection!, push);
+    openHomeRemoteCollection(offered[0], push);
     expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: "/resources/[collectionId]",
       params: expect.objectContaining({ collectionId: "tools", targets: JSON.stringify(collections[1].targets) }) }));
   });

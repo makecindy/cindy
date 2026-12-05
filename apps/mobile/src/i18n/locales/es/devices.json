@@ -173,6 +173,7 @@
       "defaultPlatformHint": "Predeterminado (sistema)",
       "defaultCloudHint": "Predeterminado (Cindy Cloud)",
       "ownImage": "Imagen personalizada",
+      "saveError": "No se pudo guardar el icono del dispositivo. Inténtalo de nuevo.",
       "imageError": "No se pudo leer la imagen. Prueba con un archivo PNG, JPG o WebP.",
       "cancel": "Cancelar",
       "save": "Guardar",

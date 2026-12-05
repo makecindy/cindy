@@ -1,13 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("lucide-react-native", () => ({ ListChecks: () => null }));
-import type { LucideIcon } from "lucide-react-native";
 import type { NativePullDownAction } from "@/platform/chrome";
 import {
   buildHomeDisplayPullDownActions,
   buildHomeScopeMenuItems,
-  buildHomeScopePullDownActions,
-  parseHomeScopePullDownAction,
   homeDisplayActionPatch,
   type HomeDisplayMenuState,
 } from "@/session/homeChromeMenus";
@@ -34,77 +31,7 @@ describe("home chrome menus", () => {
     const filters = ["offline", "unknown", "access_revoked", "remote_disabled"].map((state) =>
       filter({ id: state, label: state, deviceId: state, available: false, state, sessionCount: 2 }));
     expect(buildHomeScopeMenuItems(filters, "All").map((item) => item.key)).toEqual(["offline", "unknown"]);
-    expect(buildHomeScopePullDownActions(filters, "All").map((item) => item.id)).toEqual(["offline", "unknown"]);
   });
-  it("selects native device scopes directly without a management submenu", () => {
-    const actions = buildHomeScopePullDownActions([
-      filter({ id: "all", label: "全部任务" }),
-      filter({ id: "mac", label: "MacBook", deviceId: "d1", selected: true }),
-      filter({ id: "offline", label: "旧电脑", deviceId: "d2", available: false }),
-    ], "全部任务");
-
-    expect(actions).toEqual([
-      { id: "all", title: "全部任务", state: "off", checkInIconSlot: true },
-      { id: "mac", title: "MacBook", state: "on", checkInIconSlot: true },
-    ]);
-    expect(actions.every((item) => !item.subactions)).toBe(true);
-  });
-
-  it("places host-advertised collections beside All Sessions", () => {
-    const actions = buildHomeScopePullDownActions(
-      [
-        filter({ id: "all", label: "全部任务", selected: true }),
-        filter({ id: "mac", label: "MacBook", deviceId: "d1" }),
-      ],
-      "所有任务",
-      [{ id: "teammates", title: "所有伙伴" }],
-    );
-
-    expect(actions.map((item) => item.id)).toEqual([
-      "all",
-      "scope.collection:teammates",
-      "mac",
-    ]);
-    expect(parseHomeScopePullDownAction("scope.collection:teammates")).toEqual({
-      kind: "collection",
-      collectionId: "teammates",
-    });
-    expect(actions[2]).toEqual({ id: "mac", title: "MacBook", state: "off", checkInIconSlot: true });
-    expect(parseHomeScopePullDownAction("mac")).toEqual({ kind: "select", filterId: "mac" });
-  });
-
-  it("attaches device icons, offline subtitles, and a bottom Manage Devices action when scope options are provided", () => {
-    const ManageIcon = (() => null) as unknown as LucideIcon;
-    const MacIcon = (() => null) as unknown as LucideIcon;
-    const actions = buildHomeScopePullDownActions(
-      [
-        filter({ id: "all", label: "全部任务" }),
-        filter({ id: "mac", label: "Mac Studio", deviceId: "d1", selected: true }),
-        filter({ id: "linux", label: "Linux Box", deviceId: "d2", available: false, state: "offline", sessionCount: 2 }),
-      ],
-      "全部任务",
-      [],
-      {
-        manageDevicesLabel: "管理设备",
-        manageDevicesIcon: ManageIcon,
-        resolveDeviceMeta: (deviceId, item) => ({
-          image: deviceId === "d1" ? "macstudio" : "terminal",
-          icon: MacIcon,
-          subtitle: item.available ? undefined : "离线",
-        }),
-      },
-    );
-
-    expect(actions[1]).toMatchObject({ id: "mac", title: "Mac Studio", state: "on", image: "macstudio", icon: MacIcon });
-    expect(actions[2]).toMatchObject({ id: "linux", title: "Linux Box", state: "off", image: "terminal", subtitle: "离线" });
-    expect(actions[3]).toMatchObject({
-      id: "scope.manage",
-      displayInline: true,
-      subactions: [{ id: "scope.manageDevices", title: "管理设备", image: "gearshape", icon: ManageIcon }],
-    });
-    expect(parseHomeScopePullDownAction("scope.manageDevices")).toEqual({ kind: "manageDevices" });
-  });
-
   it("lists all-conversations and available devices, marking the selected one", () => {
     const items = buildHomeScopeMenuItems(
       [

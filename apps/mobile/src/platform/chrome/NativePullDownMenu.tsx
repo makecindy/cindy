@@ -1,4 +1,3 @@
-import { useScreenReaderEnabled } from "@/hooks/useScreenReaderEnabled";
 import { MenuView, type MenuAction } from "@react-native-menu/menu";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react-native";
@@ -14,7 +13,6 @@ import { useTheme, type ThemeColors } from "@/theme";
 import { useNativeMenuReminderImage } from './useNativeMenuReminderImage';
 
 export type NativePullDownAction = {
-  checkInIconSlot?: boolean;
   disabled?: boolean;
   destructive?: boolean;
   displayInline?: boolean;
@@ -51,15 +49,9 @@ function toMenuAction(
   action: NativePullDownAction,
   colors: ThemeColors,
   reminderImage: string | undefined,
-  screenReader: boolean,
 ): MenuAction {
   const showReminder = action.filterReminder && reminderImage !== undefined;
-  // UIKit reserves a separate column for an active state. VoiceOver uses
-  // that native state to announce the selection.
-  const selectedInSlot = action.checkInIconSlot && action.state === "on";
-  const image = selectedInSlot
-    ? (screenReader ? undefined : "checkmark")
-    : showReminder ? reminderImage : action.image;
+  const image = showReminder ? reminderImage : action.image;
   return {
     id: action.id,
     title: action.title,
@@ -76,7 +68,7 @@ function toMenuAction(
         }
       : {}),
     ...(action.subtitle ? { subtitle: action.subtitle } : {}),
-    ...(action.state && (!action.checkInIconSlot || screenReader) ? { state: action.state } : {}),
+    ...(action.state ? { state: action.state } : {}),
     ...(action.displayInline ? { displayInline: true } : {}),
     ...(action.preferredElementSize
       ? { preferredElementSize: action.preferredElementSize }
@@ -93,7 +85,7 @@ function toMenuAction(
     ...(action.subactions?.length
       ? {
           subactions: action.subactions.map((item) =>
-            toMenuAction(item, colors, reminderImage, screenReader),
+            toMenuAction(item, colors, reminderImage),
           ),
         }
       : {}),
@@ -164,7 +156,6 @@ export function NativePullDownMenu({
   testID?: string;
 }) {
   const { colors } = useTheme();
-  const screenReader = useScreenReaderEnabled();
   const reminderImage = useNativeMenuReminderImage(usesFilterReminder(actions));
   if (disabled || childDisabled(children) || !usesNativePullDownMenu())
     return children;
@@ -191,7 +182,7 @@ export function NativePullDownMenu({
   }
   return (
     <MenuView
-      actions={actions.map((action) => toMenuAction(action, colors, reminderImage, screenReader))}
+      actions={actions.map((action) => toMenuAction(action, colors, reminderImage))}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event) onAction(nativeEvent.event);
       }}

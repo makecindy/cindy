@@ -173,6 +173,7 @@
       "defaultPlatformHint": "默认（系统平台）",
       "defaultCloudHint": "默认（官方云主机）",
       "ownImage": "自定义图片",
+      "saveError": "未能保存设备图标，请重试。",
       "imageError": "无法读取该图片，请换一张 PNG、JPG 或 WebP 图片。",
       "cancel": "取消",
       "save": "保存",

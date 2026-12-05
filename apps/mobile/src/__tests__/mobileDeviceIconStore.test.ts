@@ -80,6 +80,23 @@ describe('mobileDeviceIconStore', () => {
     expect(JSON.parse(storage.get(key)!)).toEqual({ previous: 'nas', new: 'rocket' });
   });
 
+  // A failed initial read cannot authorize a write. A later save can retry the read.
+  it('keeps the stored map intact after a read failure and saves after recovery', async () => {
+    const account = 'failed-read';
+    const key = `cindy.mobile.deviceIcons.v1:${account}`;
+    const stored = JSON.stringify({ previous: 'nas' });
+    storage.set(key, stored);
+    vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('storage unavailable'));
+
+    const applied = await setMobileDeviceCustomIcon('new', 'rocket', account);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    expect(storage.get(key)).toBe(stored);
+    expect(applied).toBe(false);
+
+    expect(await setMobileDeviceCustomIcon('new', 'rocket', account)).toBe(true);
+    expect(JSON.parse(storage.get(key)!)).toEqual({ previous: 'nas', new: 'rocket' });
+  });
+
   it('rejects invalid icon values and removes entries on reset or forget', async () => {
     await setMobileDeviceCustomIcon('dev-1', 'rocket');
     // Invalid preset / SVG XSS data URL must be ignored rather than corrupting stored icons.

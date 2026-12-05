@@ -173,6 +173,7 @@
       "defaultPlatformHint": "預設（系統平台）",
       "defaultCloudHint": "預設（官方雲端主機）",
       "ownImage": "自訂圖片",
+      "saveError": "無法儲存裝置圖示，請再試一次。",
       "imageError": "無法讀取該圖片，請改用 PNG、JPG 或 WebP 圖片。",
       "cancel": "取消",
       "save": "儲存",

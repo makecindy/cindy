@@ -78,18 +78,6 @@ function checkable(
   };
 }
 
-export const HOME_SCOPE_COLLECTION_PREFIX = "scope.collection:";
-export const HOME_SCOPE_MANAGE_DEVICES_ID = "scope.manageDevices";
-
-export interface HomeScopePullDownOptions {
-  manageDevicesLabel?: string;
-  manageDevicesIcon?: NativePullDownAction["icon"];
-  resolveDeviceMeta?: (
-    deviceId: string,
-    item: MobileHomeDeviceFilterItem,
-  ) => { image?: string; icon?: NativePullDownAction["icon"]; subtitle?: string } | undefined;
-}
-
 /**
  * Collections the home scope menus offer. Teammates are the section at the top of the home, as on
  * desktop, so their collection is never a scope to switch to.
@@ -110,64 +98,6 @@ export function openHomeRemoteCollection(
       targets: serializeRemoteResourceTargets(collection.targets),
     },
   });
-}
-
-export function parseHomeScopePullDownAction(
-  id: string,
-):
-  | { kind: "select"; filterId: string }
-  | { kind: "collection"; collectionId: string }
-  | { kind: "manageDevices" } {
-  if (id === HOME_SCOPE_MANAGE_DEVICES_ID) {
-    return { kind: "manageDevices" };
-  }
-  if (id.startsWith(HOME_SCOPE_COLLECTION_PREFIX)) {
-    return { kind: "collection", collectionId: id.slice(HOME_SCOPE_COLLECTION_PREFIX.length) };
-  }
-  return { kind: "select", filterId: id };
-}
-
-export function buildHomeScopePullDownActions(
-  filters: readonly MobileHomeDeviceFilterItem[],
-  allConversationsLabel: string,
-  collections: readonly { id: string; title: string }[] = [],
-  options?: HomeScopePullDownOptions,
-): NativePullDownAction[] {
-  const allFilter = filters.find((item) => item.deviceId === null) ?? null;
-  const deviceFilters = filters.filter(
-    (item) => item.deviceId !== null && canBrowseMobileHomeDevice(item),
-  );
-  const items: NativePullDownAction[] = [];
-  if (allFilter) {
-    items.push(
-      { ...checkable(allFilter.id, allConversationsLabel, allFilter.selected), checkInIconSlot: true },
-    );
-  }
-  for (const collection of collections) {
-    items.push({
-      id: `${HOME_SCOPE_COLLECTION_PREFIX}${collection.id}`,
-      title: collection.title,
-    });
-  }
-  for (const item of deviceFilters) {
-    if (!item.deviceId) continue;
-    const meta = options?.resolveDeviceMeta?.(item.deviceId, item);
-    items.push({
-      ...checkable(item.id, item.label, item.selected, false, meta?.subtitle),
-      checkInIconSlot: true,
-      ...(meta?.image ? { image: meta.image } : {}),
-      ...(meta?.icon ? { icon: meta.icon } : {}),
-    });
-  }
-  if (options?.manageDevicesLabel) {
-    items.push(section("scope.manage", [{
-      id: HOME_SCOPE_MANAGE_DEVICES_ID,
-      title: options.manageDevicesLabel,
-      image: "gearshape",
-      ...(options.manageDevicesIcon ? { icon: options.manageDevicesIcon } : {}),
-    }]));
-  }
-  return items;
 }
 
 /* ============================== 显示菜单 ============================== */

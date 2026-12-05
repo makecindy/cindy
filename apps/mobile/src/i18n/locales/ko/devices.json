@@ -173,6 +173,7 @@
       "defaultPlatformHint": "기본값(OS 플랫폼)",
       "defaultCloudHint": "기본값(Cindy 클라우드)",
       "ownImage": "사용자 지정 이미지",
+      "saveError": "기기 아이콘을 저장하지 못했습니다. 다시 시도하세요.",
       "imageError": "이미지를 읽을 수 없습니다. PNG, JPG 또는 WebP 파일을 선택하세요.",
       "cancel": "취소",
       "save": "저장",

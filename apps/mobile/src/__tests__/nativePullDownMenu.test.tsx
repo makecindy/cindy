@@ -56,20 +56,6 @@ describe("native menu symbol colors", () => {
     });
   });
 
-  it("uses one symbol column for device scope selection", () => {
-    renderToStaticMarkup(createElement(NativePullDownMenu, {
-      actions: [
-        { id: "mac", title: "Mac", image: "macstudio", state: "on", checkInIconSlot: true },
-        { id: "server", title: "Server", image: "server.rack", state: "off", checkInIconSlot: true },
-      ],
-      children: null,
-      onAction: vi.fn(),
-    }));
-    expect(native.actions.map(({ image, state }) => [image, state])).toEqual([
-      ["checkmark", undefined], ["server.rack", undefined],
-    ]);
-  });
-
   it.each(["light", "dark"] as const)(
     "supplies visible colors to Fabric in %s mode",
     (mode) => {

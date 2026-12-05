@@ -173,6 +173,7 @@
       "defaultPlatformHint": "Bawaan (platform OS)",
       "defaultCloudHint": "Bawaan (Cindy Cloud)",
       "ownImage": "Gambar kustom",
+      "saveError": "Ikon perangkat tidak dapat disimpan. Coba lagi.",
       "imageError": "Gagal membaca gambar tersebut. Coba file PNG, JPG, atau WebP.",
       "cancel": "Batal",
       "save": "Simpan",

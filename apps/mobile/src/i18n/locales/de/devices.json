@@ -173,6 +173,7 @@
       "defaultPlatformHint": "Standard (Betriebssystem)",
       "defaultCloudHint": "Standard (Cindy Cloud)",
       "ownImage": "Eigenes Bild",
+      "saveError": "Das Gerätesymbol konnte nicht gespeichert werden. Versuche es erneut.",
       "imageError": "Das Bild konnte nicht gelesen werden. Verwende eine PNG-, JPG- oder WebP-Datei.",
       "cancel": "Abbrechen",
       "save": "Speichern",

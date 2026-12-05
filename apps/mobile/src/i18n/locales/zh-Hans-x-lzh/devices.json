@@ -173,6 +173,7 @@
       "defaultPlatformHint": "旧制（随本机系统）",
       "defaultCloudHint": "旧制（官署云机）",
       "ownImage": "自备图样",
+      "saveError": "器标未能存，请再试。",
       "imageError": "此图不辨，请易 PNG、JPG 或 WebP。",
       "cancel": "罢",
       "save": "存",
