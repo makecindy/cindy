@@ -231,6 +231,7 @@ import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, 
 import {
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
+  setPluginEngineBackgroundWorkListener,
 } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
 import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
@@ -1398,6 +1399,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
     approval: orcaWorkerApproval,
+    readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
@@ -2698,6 +2700,14 @@ setClaudeBackgroundActivityBroadcaster((payload) => {
 });
 setClaudeBackgroundCommandWorkBroadcaster((payload) => {
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, payload });
+});
+setPluginEngineBackgroundWorkListener((sessionId, active, options) => {
+  eventHub.publish({
+    type: 'session_background_work',
+    sessionId,
+    active,
+    turnStarting: options.turnStarting,
+  });
 });
 
 // The working-directory move's ports (session-move.ts): the desktop's worktree registry (worktrees.json

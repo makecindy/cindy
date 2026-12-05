@@ -12,7 +12,16 @@ import { toast } from '@/lib/toast';
 import { getDefaultVoiceInputSettings, type VoiceInputSettings } from '../../../shared/voiceInputData';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts && (opts.model !== undefined || opts.price !== undefined)) {
+        const parts = [opts.model, opts.price].filter((v) => v !== undefined).map(String);
+        return `${key}: ${parts.join(' | ')}`;
+      }
+      return key;
+    },
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/i18n', () => ({ SUPPORTED_LOCALES: ['en'] }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'remote' }) }));
@@ -202,6 +211,207 @@ describe('VoiceInputSection credential recovery', () => {
     expect(screen.getByText('settings.voiceInput.serviceSource.credentialError.gatewayMissing')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.manageProviders' })).toBeTruthy();
   });
+});
 
+describe('VoiceInputSection transparent default and grouped custom ASR picker', () => {
+  const sampleProfiles = [
+    {
+      id: 'litellm-gpt-realtime-whisper',
+      model: 'gpt-realtime-whisper',
+      displayName: 'GPT Realtime Whisper',
+      source: 'cindy',
+      mode: 'realtime-websocket',
+      auth: 'api-key',
+      pricing: { unit: 'audio-minute', usd: 0.017 },
+    },
+    {
+      id: 'litellm-qwen3-asr-flash-realtime',
+      model: 'qwen3-asr-flash-realtime',
+      displayName: 'Qwen3 ASR Flash',
+      source: 'cindy',
+      mode: 'realtime-websocket',
+      auth: 'api-key',
+      pricing: { unit: 'audio-second', usd: 0.00009 },
+    },
+    {
+      id: 'litellm-volcengine-sauc-asr',
+      model: 'volcengine-sauc-asr',
+      displayName: 'Doubao SeedASR',
+      source: 'cindy',
+      mode: 'provider-native-websocket',
+      auth: 'api-key',
+    },
+    {
+      id: 'openai-realtime-whisper',
+      model: 'gpt-realtime-whisper',
+      displayName: 'GPT Realtime Whisper (Codex)',
+      source: 'byok',
+      mode: 'realtime-websocket',
+      auth: 'codex',
+    },
+    {
+      id: 'elevenlabs-scribe-realtime',
+      model: 'scribe_v2_realtime',
+      displayName: 'ElevenLabs Scribe v2',
+      source: 'byok',
+      mode: 'elevenlabs-realtime',
+      auth: 'api-key',
+    },
+    {
+      id: 'custom-realtime-asr',
+      model: 'Custom realtime ASR',
+      displayName: 'Custom realtime ASR',
+      source: 'byok',
+      mode: 'realtime-websocket',
+      auth: 'api-key',
+    },
+  ];
 
+  it('shows the active default ASR model transparently under Cindy Default without exposing custom picker', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      selection: {
+        serviceMode: 'cindy',
+        serviceModeConfigured: false,
+        asrProvider: 'litellm-volcengine-sauc-asr',
+      },
+      readiness: { ok: true, provider: 'litellm-volcengine-sauc-asr', auth: 'api-key' },
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    expect(
+      screen.getByText('settings.voiceInput.serviceSource.activeDefaultHint: Doubao SeedASR'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'settings.voiceInput.serviceSource.asr.ariaLabel' })).toBeNull();
+
+    const trigger = screen.getByRole('combobox', { name: 'settings.voiceInput.serviceSource.ariaLabel' });
+    fireEvent.click(trigger);
+    const listbox = await screen.findByRole('listbox');
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel: Doubao SeedASR'),
+    ).toBeTruthy();
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.optionDescriptions.byok'),
+    ).toBeTruthy();
+  });
+
+  it('groups Cindy AI and BYOK models under Custom, shows prices, and hides dead Codex duplicate unless saved', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    const setAsrProvider = vi.fn();
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      selection: {
+        serviceMode: 'byok',
+        serviceModeConfigured: true,
+        asrProvider: 'litellm-volcengine-sauc-asr',
+      },
+      readiness: { ok: true, provider: 'litellm-volcengine-sauc-asr', auth: 'api-key' },
+      setServiceMode: vi.fn(),
+      setAsrProvider,
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const asrTrigger = await screen.findByRole('combobox', {
+      name: 'settings.voiceInput.serviceSource.asr.ariaLabel',
+    });
+    fireEvent.click(asrTrigger);
+    const listbox = await screen.findByRole('listbox');
+
+    expect(within(listbox).getByText('settings.providers.xd.title')).toBeTruthy();
+    expect(within(listbox).getByText('settings.voiceInput.serviceSource.asr.byokGroup')).toBeTruthy();
+    expect(within(listbox).getByText('Doubao SeedASR')).toBeTruthy();
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.asr.cindyModelWithPrice: qwen3-asr-flash-realtime | $0.005'),
+    ).toBeTruthy();
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.asr.cindyModelWithPrice: gpt-realtime-whisper | $0.017'),
+    ).toBeTruthy();
+    // Cindy AI models follow the product fallback priority, not registry order.
+    const cindyGroupText = listbox.textContent ?? '';
+    expect(cindyGroupText.indexOf('Doubao SeedASR')).toBeLessThan(cindyGroupText.indexOf('Qwen3 ASR Flash'));
+    expect(cindyGroupText.indexOf('Qwen3 ASR Flash')).toBeLessThan(cindyGroupText.indexOf('GPT Realtime Whisper'));
+    expect(within(listbox).getByText('settings.voiceInput.serviceSource.customAsr.optionLabel')).toBeTruthy();
+    expect(within(listbox).getByText('ElevenLabs Scribe v2')).toBeTruthy();
+    // Permanently-disabled Codex OAuth realtime must not clutter the dropdown unless saved
+    expect(within(listbox).queryByText('GPT Realtime Whisper (Codex)')).toBeNull();
+
+    fireEvent.click(within(listbox).getByText('Qwen3 ASR Flash'));
+    expect(setAsrProvider).toHaveBeenCalledWith('litellm-qwen3-asr-flash-realtime');
+  });
+
+  it('does not label the Cindy option as current while Custom is selected', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      selection: {
+        serviceMode: 'byok',
+        serviceModeConfigured: true,
+        asrProvider: 'litellm-qwen3-asr-flash-realtime',
+      },
+      readiness: { ok: true, provider: 'litellm-qwen3-asr-flash-realtime', auth: 'api-key' },
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const trigger = screen.getByRole('combobox', { name: 'settings.voiceInput.serviceSource.ariaLabel' });
+    fireEvent.click(trigger);
+    const listbox = await screen.findByRole('listbox');
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.optionDescriptions.cindy'),
+    ).toBeTruthy();
+    expect(within(listbox).queryByText(/optionDescriptions\.cindyWithModel/)).toBeNull();
+    expect(screen.queryByText(/activeDefaultHint/)).toBeNull();
+  });
+
+  it('retains the legacy Codex option only when it is already persisted on disk', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      selection: {
+        serviceMode: 'byok',
+        serviceModeConfigured: true,
+        asrProvider: 'openai-realtime-whisper',
+      },
+      readiness: {
+        ok: false,
+        provider: 'openai-realtime-whisper',
+        auth: 'codex',
+        failureReason: 'codex-realtime-unsupported',
+      },
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const asrTrigger = await screen.findByRole('combobox', {
+      name: 'settings.voiceInput.serviceSource.asr.ariaLabel',
+    });
+    fireEvent.click(asrTrigger);
+    const listbox = await screen.findByRole('listbox');
+    expect(within(listbox).getByText('GPT Realtime Whisper (Codex)')).toBeTruthy();
+  });
 });

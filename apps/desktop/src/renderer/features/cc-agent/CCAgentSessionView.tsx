@@ -682,6 +682,7 @@ interface CCAgentSessionViewProps {
   disableAutofocus?: boolean;
   /** 打开就是为了输入的紧凑视图（伙伴私聊话题面板）：照常把焦点放进输入框。 */
   focusComposerOnOpen?: boolean;
+  shortcutFocusKey?: string;
   /** 历史回查只读视图：保留消息流与上下文，但不允许发送或修改 Session。 */
   readOnly?: boolean;
   /** Bot 路由提供的其它持久 Bot，交给标准输入框作为结构化委派目标。 */
@@ -1107,6 +1108,7 @@ function CCAgentSessionContent({
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
+  shortcutFocusKey,
   readOnly = false,
   botMentions,
   botIdentity,
@@ -7835,6 +7837,7 @@ function CCAgentSessionContent({
                       getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
+                  shortcutFocusKey={viewVisible && paneFocused ? shortcutFocusKey : undefined}
                   focusRequest={pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
@@ -7893,6 +7896,7 @@ function CCAgentSessionContent({
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
+                  queuePaused={queuePaused}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

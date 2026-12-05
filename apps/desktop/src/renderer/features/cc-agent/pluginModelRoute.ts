@@ -13,22 +13,31 @@ const log = createLogger('plugin-model-route');
 
 const NO_PLUGIN_MODELS: GhostPickerModel[] = [];
 
-/** 选择器里的插件模型。取不到就是没有，选择器和没装插件时一样。 */
-export function usePluginModels(enabled: boolean): GhostPickerModel[] {
+/** 选择器里的插件模型及加载态。取不到就是没有，选择器和没装插件时一样。 */
+export function usePluginModelsState(enabled: boolean): { models: GhostPickerModel[]; loaded: boolean } {
   const { i18n } = useTranslation();
   const [models, setModels] = useState<GhostPickerModel[]>(NO_PLUGIN_MODELS);
+  const [loaded, setLoaded] = useState(!enabled);
   useEffect(() => {
     if (!enabled) {
       setModels(NO_PLUGIN_MODELS);
+      setLoaded(true);
       return;
     }
     let alive = true;
+    setLoaded(false);
     const refresh = () => {
       window.electronAPI.ghosts.listPickerModels()
-        .then((list) => { if (alive) setModels(list); })
+        .then((list) => {
+          if (!alive) return;
+          setModels(list);
+          setLoaded(true);
+        })
         .catch((err: unknown) => {
           log.warn('plugin models unavailable', err);
-          if (alive) setModels(NO_PLUGIN_MODELS);
+          if (!alive) return;
+          setModels(NO_PLUGIN_MODELS);
+          setLoaded(true);
         });
     };
     refresh();
@@ -39,7 +48,12 @@ export function usePluginModels(enabled: boolean): GhostPickerModel[] {
       off();
     };
   }, [enabled, i18n.language]);
-  return models;
+  return { models: enabled ? models : NO_PLUGIN_MODELS, loaded: enabled ? loaded : true };
+}
+
+/** 选择器里的插件模型。取不到就是没有，选择器和没装插件时一样。 */
+export function usePluginModels(enabled: boolean): GhostPickerModel[] {
+  return usePluginModelsState(enabled).models;
 }
 
 export async function askPluginModelRoute(
