@@ -88,6 +88,11 @@ import {
   type MakerTaskProjectionsDeps,
 } from './maker-task-projections.js';
 import {
+  PLUGIN_MARKET_RESULT_FIELDS,
+  pluginMarketIpcBindings,
+  type PluginMarketIpcDeps,
+} from './plugin-market.js';
+import {
   MAKER_USAGE_RESULT_FIELDS,
   makerUsageIpcBindings,
   type MakerUsageDeps,
@@ -132,6 +137,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
 };
 
@@ -151,6 +157,7 @@ export type HostIpcBindingsDeps =
   & MakerSessionBackgroundTasksDeps
   & MakerTaskProjectionsDeps
   & MakerUsageDeps
+  & PluginMarketIpcDeps
   & SkillhubIpcDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
@@ -173,6 +180,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-side-chat': makerSideChatIpcBindings(),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'plugin-market': pluginMarketIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }

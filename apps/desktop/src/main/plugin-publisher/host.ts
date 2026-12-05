@@ -16,7 +16,7 @@ import {
 import { isReservedConnectionPluginSlug } from '../cindy-brain/connectionAudienceResolver.js';
 import { createLogger } from '../logger.js';
 import { onQuit } from '../lifecycle.js';
-import { PluginMarketApi } from '../plugin-market/api.js';
+import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
 import { createPluginAuthorApi } from '../plugin-author/host.js';
 import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import { PluginPublisherApi } from './api.js';
@@ -104,7 +104,7 @@ async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | nul
   if (!refreshed || refreshed.membershipId !== identity.membershipId) return null;
   if (refreshed.orgSlug !== null) return refreshed;
   try {
-    const { currentOrganization } = await new PluginMarketApi(undefined, () => app.getVersion()).catalog({ scope: 'public', limit: 1, counts: false });
+    const { currentOrganization } = await createDesktopPluginMarketApi().catalog({ scope: 'public', limit: 1, counts: false });
     if (publisherIdentityContextKey() !== contextKey) return null;
     const current = currentPublisherIdentity();
     if (!current || current.membershipId !== identity.membershipId) return null;
