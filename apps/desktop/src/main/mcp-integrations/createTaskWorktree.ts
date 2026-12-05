@@ -4,6 +4,7 @@ import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { withLocalProjectContext } from './createProject.js';
 
 type CreateTaskWorktree = NonNullable<XdtHelperMcpDeps['createTaskWorktree']>;
@@ -78,6 +79,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           sourceBranch: result.meta.sourceBranch,
           created: result.created,
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
+          ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
         };
       },
     ).finally(() => inFlight.delete(callerSessionId));

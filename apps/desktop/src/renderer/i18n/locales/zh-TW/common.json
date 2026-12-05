@@ -2460,6 +2460,24 @@
         "aria": "切換任務列表顯示方式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "桌布輪播清單",
+          "import": "加入本機檔案",
+          "add": "加入內建桌布",
+          "current": "目前桌布",
+          "remove": "移除",
+          "next": "下一張",
+          "stop": "停止輪播",
+          "order": "播放順序",
+          "sequence": "依序",
+          "random": "隨機",
+          "trigger": "切換時機",
+          "manual": "手動切換",
+          "interval": "定時切換",
+          "startup": "啟動時切換",
+          "minutes": "間隔（分鐘）",
+          "error": "無法更新桌布輪播清單。"
+        },
         "title": "桌布",
         "description": "為整個應用程式選擇 Cindy 場景、自己的圖片或影片，主題保持獨立。",
         "reset": "恢復預設",
@@ -3273,17 +3291,21 @@
         "localHint": "未登入狀態不使用 Cindy 帳號服務；請連線支援即時 ASR 的服務並配置獨立語音憑證。",
         "ariaLabel": "語音服務來源選擇",
         "options": {
-          "cindy": "Cindy 官方服務",
-          "byok": "自訂語音服務"
+          "cindy": "Cindy 預設",
+          "byok": "自訂"
         },
         "optionDescriptions": {
           "cindy": "使用 Cindy 帳號登入態，無需配置任何金鑰",
-          "byok": "使用具備 ASR 能力的服務及其獨立語音憑證"
+          "byok": "自選 Cindy AI 模型或自配即時 ASR 服務",
+          "cindyWithModel": "目前使用 {{model}} · 無需設定金鑰"
         },
         "asr": {
           "label": "識別模型",
           "hint": "語音轉文字使用的 ASR 模型。",
-          "ariaLabel": "語音識別模型選擇"
+          "ariaLabel": "語音識別模型選擇",
+          "byokGroup": "自配服務（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 閘道",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分鐘"
         },
         "connectionTest": {
           "action": "測試連線",
@@ -3358,7 +3380,8 @@
           "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
         },
         "manageProviders": "前往模型供應商",
-        "reset": "恢復預設"
+        "reset": "恢復預設",
+        "activeDefaultHint": "目前使用 {{model}} · Cindy 會自動為你更新推薦辨識模型，無需設定金鑰。"
       },
       "historyToggle": {
         "show": "展開近期歷史",
@@ -3693,7 +3716,19 @@
         },
         "realtimeModel": {
           "label": "即時語音模型",
-          "hint": "用於全雙工即時語音對話。"
+          "hint": "用於全雙工即時語音對話。",
+          "tiers": {
+            "standard": "預設（標準檔）",
+            "pro": "高品質（Pro 檔）",
+            "custom": "自訂",
+            "customHint": "選擇 Cindy AI 或自行設定的相容即時語音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 約 {{price}} / 分鐘",
+          "tierActiveHint": "目前使用 {{model}}",
+          "tierActiveHintWithPrice": "目前使用 {{model}} · 約 {{price}} / 分鐘，按實際用量計費",
+          "customModelLabel": "自訂模型",
+          "customModelHint": "可選 Cindy AI 明文提供的相容即時語音模型，或自行設定的供應商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "語音合成模型",
@@ -6601,6 +6636,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "下載完成，正在安裝…",
+          "autoUpdated": "已自動更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "自動操作電腦需要重新授權",
+            "body": "cua-driver 已自動更新至 v{{version}}，macOS 要求重新授權後才能繼續操作電腦。點此開啟設定。"
+          },
           "toast": {
             "success": "cua-driver 已更新到最新版本",
             "failed": "cua-driver 更新失敗，請稍後重試"
@@ -9272,6 +9312,10 @@
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
       },
+      "openCompanion": {
+        "label": "開啟夥伴對話",
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
+      },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",
         "description": "按住修飾鍵顯示側邊欄序號，展開後可逐項自訂或清除",
@@ -9283,6 +9327,10 @@
         "terminalPreferCtrl": {
           "label": "內建終端機優先接收 Ctrl 快速鍵",
           "description": "焦點在內建終端機內時，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按鍵，僅保留 Ctrl+` 跳出。"
+        },
+        "vimMode": {
+          "label": "Vim 模式",
+          "description": "在非輸入狀態或輸入框 Normal 模式下按 f 顯示可點擊元素的快速導覽標籤；在訊息輸入框按 Esc 進入 Normal 模式，支援 w/b/e/$/^/d/y/c 等操作。"
         },
         "voiceInput": {
           "label": "語音輸入快速鍵",
@@ -11054,6 +11102,7 @@
         "identity": "目錄身分需要檢查",
         "conflict": "存在未解決的合併衝突",
         "submodule": "包含已初始化的 Git 子模組",
+        "missing": "Git 資訊已遺失",
         "failed": "回收未能完成",
         "pending": "已排入佇列"
       },
@@ -14708,6 +14757,7 @@
         "add": "新增即時語音模型",
         "off": "使用語音合成",
         "proTitle": "即時語音 Pro",
+        "estimatedPerMinute": "約 {{price}}／分鐘，按實際用量計費",
         "standardCostHint": "標準方案回應快、費用較低，通常約 {{price}} / 分鐘（依實際 token 用量計費，隨對話密度與時長浮動）。",
         "proCostHint": "進階方案（Pro）口語理解與指令遵循更強，通常約 {{price}} / 分鐘（依實際 token 用量計費，單價高於標準方案，隨對話密度與時長浮動）。",
         "standardOptionHint": "通常約 {{price}} / 分鐘 · 標準方案，回應快、依實際用量計費",
@@ -14813,6 +14863,7 @@
         "quota": "配額或餘額不足，請檢查供應商帳戶或切換其他模型。",
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
+        "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
         "speechTimeout": "語音回應逾時"
       },
       "voiceIdHint": "填寫該供應商帳號可用的音色 ID。",
@@ -15930,6 +15981,7 @@
           "companionDmNew": "這裡與夥伴共用同一個長期任務，記錄和記憶會保留。需要整理上下文時，請在 Cindy 中重新啟動夥伴。",
           "newConversation": "已開始一段新對話。",
           "unknownCommand": "未知指令。傳送 /help 查看可用指令。",
+          "queueExpired": "[{{receivedAt}}] 這則微信訊息排隊 30 分鐘後仍未處理。請重新傳送訊息和附件。",
           "overloaded": "目前微信任務較多，請稍後再試。"
         },
         "preDispatch": {
@@ -17253,6 +17305,9 @@
       "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "directNothingRemoved": "所選 worktree 目前不可自動清理",
       "directFailed": "清理 worktree 失敗"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19168,6 +19223,7 @@
       "createSessionFailed": "建立任務失敗，請重試",
       "piRemoteUnsupported": "Pi 僅在本地執行，無法使用 SSH 遠端主機。請切換到 Claude 或 Codex 來使用該主機。",
       "localWorktreeCleanupPending": "上一次本地 worktree 任務仍待回收，請等待清理完成後再試。",
+      "worktreeTemporaryLocation": "儲存庫位於系統暫存資料夾，系統會定期清理其中的舊檔案，worktree 裡的改動可能遺失。長期工作建議放到其他資料夾",
       "remoteWorktreeCleanupPending": "上一次遠端 worktree 仍待回收，請重新連線裝置後再試。",
       "remoteWorktreeCleanupOpenSettings": "前往回收設定",
       "remoteWorktreeCleanup": {
@@ -19819,6 +19875,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暫停",
           "worktreeRecycleConflictDesc": "存在未解決的 Git 合併衝突，已暫停自動回收。請解決衝突或選擇保留目錄。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模組，已暫停自動回收。請手動清理或選擇保留目錄。",
+          "worktreeRecycleMissingDesc": "目錄裡的 Git 資訊已遺失，可能被系統清理或被移動過，已暫停自動回收。不再需要時請手動刪除，或選擇保留目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需要確認，已暫停自動回收。",
           "worktreeRecycleStorageDesc": "磁碟空間或權限不足，已暫停自動回收。",
           "worktreeRecycleIntegrityDesc": "備份驗證失敗，已保留原目錄等待處理。",
@@ -22613,7 +22670,7 @@
       "upstreamResponseIdleTimeout": "模型長時間沒有任何響應，本輪已自動中斷以免無限等待。已完成的工具呼叫都保留，可以直接發下一條訊息繼續。",
       "codexHistoryOversized": "圖片歷史太大，沒能自動恢復。請傳送「繼續」，Cindy 會接著完成目前任務。",
       "codexHistoryOversizedRemote": "這段歷史裡有過大的圖片，遠端壓縮送不出去。請在執行 Codex 的那台電腦上打開任務後再傳送，Cindy 會自動略去這些圖片並繼續。",
-      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止，避免一直循環。占空間的是固定說明和工具定義，壓縮去不掉。請新開一個任務繼續。",
+      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但回報的占用未能明顯降低，這一輪已自動停止，避免一直循環。原因尚未確定。",
       "codexCompactionNotConvergingModelSwitch": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止。這個任務中途切換過模型，Codex 仍按切換前的上下文上限判斷。請切回原模型，或新開一個任務後再繼續。",
       "turnNoEventTimeout": "本輪長時間沒有任何進展（模型、工具與背景處理程序都沒有動靜），已自動中斷以免無限等待。可以直接發下一條訊息繼續。",
       "toolUseLoopDetected": "模型重複呼叫工具次數過多，Cindy 已停止這一輪以避免無限迴圈。可以傳送新訊息繼續。",
@@ -25628,6 +25685,7 @@
     "failed": "無法讀取或更新帳號。請檢查 CLI 登入和網路連線後重試。",
     "unreachable": "暫時連不上帳號服務，無法確認登入狀態。請檢查網路後重試。",
     "openDirectory": "開啟帳號目錄",
+    "claudeSettingsDirectoryHint": "使用者鉤子從此目錄的 settings.json 讀取。Cindy 不會在帳號目錄之間自動同步鉤子，包括 ~/.claude。",
     "openDirectoryFailed": "無法開啟帳號目錄，它可能已被移動或刪除。",
     "loginAgain": "重新登入",
     "login": "登入",
@@ -25791,8 +25849,8 @@
       "autoBalance": "其他來源配額偏緊或已有任務，優先用它分擔",
       "autoBalanceQuota": "綜合餘量與負載優先選它（還剩 {{left}}% 配額）",
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
-      "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
-      "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
+      "paygFallback": "主力和備用都無法使用，改用按量付費的兜底來源",
+      "paygReserve": "按量付費的兜底來源，主力和備用都無法使用時啟用",
       "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
       "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
       "secondaryReserve": "備用層級，主力來源可用時暫不使用",
@@ -25892,8 +25950,7 @@
       "tier": "優先順序",
       "tierAria": "「{{name}}」的優先順序",
       "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
-      "tierDefault": "預設",
-      "tierFollowSource": "跟隨來源",
+      "sourceTierHint": "每個來源預設都是主力，可以個別設為備用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",
@@ -26323,5 +26380,37 @@
     "allow": "允許遠端終端",
     "allowHint": "允許已登入的同帳號裝置以目前系統使用者權限在此電腦開啟互動式終端。絕不對共享任務訪客開放；關閉後將立即中斷所有活躍遠端終端。",
     "saveError": "無法更新遠端終端設定，請重試。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "快速導覽標籤",
+    "help": {
+      "title": "Vim 模式快速鍵",
+      "footerHint": "按 ? 或 Esc 關閉；Normal 模式下按 Enter 仍可傳送訊息。",
+      "groups": {
+        "navigation": "快速導覽與捲動",
+        "motions": "輸入框模式與移動",
+        "editing": "輸入框編輯操作"
+      },
+      "items": {
+        "hints": "顯示可點擊元素導覽標籤（Esc 取消）",
+        "scrollMain": "向下 / 向上捲動主顯示區",
+        "scrollHalfPage": "半頁向下 / 向上捲動主顯示區",
+        "scrollSidebar": "向下 / 向上捲動左側導覽列",
+        "toggleHelp": "顯示或關閉目前快速鍵速查",
+        "enterNormal": "進入 Normal 模式（再按一次停止執行中任務）",
+        "enterInsert": "進入 Insert 編輯模式",
+        "moveCharLine": "向左 / 下 / 上 / 右移動",
+        "moveWord": "下一詞首 / 上一詞首 / 詞尾（W/B/E 按空白分詞）",
+        "moveLineEdge": "行首 / 首個非空字元 / 行尾",
+        "moveDocEdge": "跳至文件開頭 / 結尾",
+        "delete": "依範圍刪除 / 刪除整行 / 刪至行尾",
+        "yank": "依範圍複製 / 複製整行",
+        "change": "修改範圍 / 整行 / 至行尾並進入 Insert",
+        "deleteChar": "刪除游標處 / 前一字元 / 取代字元",
+        "paste": "在游標後 / 前貼上",
+        "undoRedo": "復原 / 重做",
+        "countPrefix": "數字前綴重複執行次數"
+      }
+    }
   }
 }

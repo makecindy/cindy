@@ -42,6 +42,10 @@ interface GatewayOptions {
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'allowPendingPage'>;
+  /** Coexistence plan A: true while Desktop owns this profile (prevents legacy header write-back during reads). */
+  isProfileHeld?(): boolean;
+  /** Re-checked before persisting custom MCP CRUD writes. */
+  assertWritable?(): void;
 }
 
 /** The same discovery, approval, tool-call and card services as Desktop. The
@@ -58,6 +62,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
       return database.client;
     },
     credentials: { ...options.credentials, assertAvailable: runtime.assertCurrent },
+    canUpgradeLegacyHeaders: () => options.isProfileHeld?.() !== true,
+    assertWritable: options.assertWritable,
   });
   const readCustomMcpToken = (id: string) => {
     runtime.assertCurrent();
@@ -164,12 +170,19 @@ export function createHostPluginGateway(options: GatewayOptions) {
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     /** Built-in and approved plugin Skills, the desktop's listCindyManagedSkills (maker-host/managed-skills.ts). */
     managedSkills: () => runtime.listManagedSkills(),
-    /** This owner's custom MCP registry reads and token reader, as the desktop's MCP duplicate
-     * preferences read them (mcp-duplicate-preferences.ts). Read-only. */
+    /** This owner's custom MCP registry, CRUD store and token reader, shared with Desktop. */
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
+      listCustomMcpServers: () => customStore.listCustomMcpServers(),
+      customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
+      createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) =>
+        customStore.createCustomMcpServer(config),
+      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) =>
+        customStore.updateCustomMcpServer(id, config),
+      deleteCustomMcpServer: (id: string) => customStore.deleteCustomMcpServer(id),
+      refreshCustomMcpProviders: () => custom.refreshCustomMcpProviders(),
       readCustomMcpToken,
     },
     async prepareMcpProviders(providers: McpProvider[]) {

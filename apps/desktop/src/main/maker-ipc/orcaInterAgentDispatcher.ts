@@ -1,4 +1,5 @@
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
@@ -69,6 +70,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   workerId?: string;
   /** Persisted by the remote report owner before handoff; never taken from tool arguments. */
   reportClientId?: string;
+  /** Optional explicit anchor message clientId in the sender session (UI navigation hint only). */
+  senderMessageClientId?: string;
   /** Nonterminal host notice. Retain it under its stable ID while the assignment is current. */
   queueNoticeIfCurrent?: () => boolean;
   /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
@@ -279,6 +282,11 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   resolveWorkerSessionLink?: (
     workerId: string,
   ) => Promise<{ leadSessionId: string; workerSessionId: string } | null>;
+  /** Resolve the visible anchor message clientId in the sender session (UI navigation hint only). */
+  resolveSenderMessageClientId?: (
+    senderSessionId: string,
+    explicitClientId?: string,
+  ) => Promise<string | undefined>;
   isSessionRunningError: (err: unknown) => boolean;
   log?: OrcaInterAgentDispatcherLogger;
 }
@@ -511,11 +519,15 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         resolveSenderLabel(),
         resolveOrcaSenderSessionId(deps, params),
       ]);
+      const senderMessageClientId = senderSessionId
+        ? await resolveOrcaSenderMessageClientId(deps, senderSessionId, params.senderMessageClientId)
+        : undefined;
       return {
         kind: 'orca',
         senderLabel,
         displayText: params.rawContent,
         ...(senderSessionId ? { senderSessionId } : {}),
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
         ...(params.autoBridge ? { autoBridge: true } : {}),
       };
     };
@@ -879,6 +891,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     const workerRole = await resolveOrcaWorkerRole(deps, params);
     const senderLabel = workerRole ?? params.senderLabel;
     const senderSessionId = await resolveOrcaSenderSessionId(deps, params);
+    const senderMessageClientId = senderSessionId
+      ? await resolveOrcaSenderMessageClientId(deps, senderSessionId, params.senderMessageClientId)
+      : undefined;
     const queued = buildQueuedOrcaInterAgentMessage({
       clientId,
       agentMessageText: formatAgentMessage(params.source, params.rawContent, params.workerId, workerRole),
@@ -888,6 +903,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         senderLabel,
         displayText: params.rawContent,
         ...(senderSessionId ? { senderSessionId } : {}),
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
       },
       createOpts,
     });
@@ -1016,6 +1032,22 @@ async function resolveOrcaSenderSessionId<TSessionMeta>(
     return params.source === 'lead' ? link.leadSessionId : link.workerSessionId;
   } catch {
     return undefined;
+  }
+}
+
+async function resolveOrcaSenderMessageClientId<TSessionMeta>(
+  deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
+  senderSessionId: string,
+  explicitClientId?: string,
+): Promise<string | undefined> {
+  const sanitized = sanitizeSourceMessageClientId(explicitClientId);
+  if (!deps.resolveSenderMessageClientId) return sanitized;
+  try {
+    return sanitizeSourceMessageClientId(
+      await deps.resolveSenderMessageClientId(senderSessionId, sanitized),
+    );
+  } catch {
+    return sanitized;
   }
 }
 

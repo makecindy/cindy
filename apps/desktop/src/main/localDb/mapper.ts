@@ -150,6 +150,7 @@ export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
   imChannel?: string | null;
+  lastUserTurnFromAutomation?: boolean;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -336,6 +337,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     agentKind: row.agentKind as AgentKind,
     source,
     ...(imChannel ? { imChannel } : {}),
+    ...(row.lastUserTurnFromAutomation !== undefined
+      ? { lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation) }
+      : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,

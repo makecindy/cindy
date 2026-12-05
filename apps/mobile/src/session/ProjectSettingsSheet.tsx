@@ -15,7 +15,7 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
@@ -43,6 +43,7 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -765,7 +766,12 @@ export function ProjectSettingsSheet({
               )}
               <View style={styles.location}>
                 <View style={styles.computer}>
-                  <Monitor size={iconSize.md} color={colors.textSecondary} />
+                  <LinkedMobileDeviceIcon
+                    deviceId={deviceId}
+                    name={deviceName}
+                    size={iconSize.md}
+                    color={colors.textSecondary}
+                  />
                   <Text style={[styles.note, noteColor]}>
                     {deviceName || label("thisComputer")}
                   </Text>
