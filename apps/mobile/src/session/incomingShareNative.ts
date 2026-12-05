@@ -254,6 +254,25 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     }
   } catch (error) {
     if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
+    // A throw can land after the slot already moved on (or was cleared); the only
+    // way to tell "still captured" from "released" is to read the raw slot again.
+    let current: string | null | undefined;
+    let released = false;
+    try {
+      if (native) {
+        current = native.readSnapshot();
+        released = current !== snapshot;
+      }
+    } catch { /* The slot cannot be proven released: report the failure. */ }
+    if (released) {
+      // The extension may have marked this exact batch cancelled while the clear
+      // failed; a cancelled readback is not a release and must not reach upload.
+      if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+        bestEffortClearRawSnapshot(current!);
+        throw new Error('INCOMING_SHARE_CANCELLED');
+      }
+      return;
+    }
     mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
   // Never hand off an unacknowledged batch or mutate individual copies: a partial

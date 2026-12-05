@@ -197,6 +197,18 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
+// 入口/结果：clearSharedPayloads；依据：清理抛错可能发生在槽位已被清空或被下一批分享替换之后，
+// 只看异常会把已释放的批次误报为收件失败。缺口：既有抛错用例在清理抛错时槽位仍保留同一批字节。
+// 最小反例：clearSnapshot 抛错，但再次读取已不再返回捕获的字节。tier：unit。
+it('treats a thrown acknowledgement as released once the slot no longer returns the captured bytes', () => {
+  const bytes = '[{"type":"text","value":"already cleared"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValueOnce(null);
+  const payloads = getSharedPayloads();
+  native.clearSnapshot.mockImplementation(() => { throw new Error('native storage failed'); });
+  expect(() => clearSharedPayloads(payloads)).not.toThrow();
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
 // A shared string that looks like a managed path is still content, not a file capability.
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
@@ -604,3 +616,60 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
     }
   },
 );
+
+// 入口/结果：consumeIncomingShareBatch + 原生适配器取消标记；依据：#14988 第 13 轮评审 P1：
+// 扩展把已入队分享标成同一 ID 的 cancelled:true，clearSnapshot 因锁竞争抛错，
+// 异常回读拿到取消标记时，旧实现会把它当作「已释放」直接放行，用户已取消的内容仍进入上传。
+// 缺口：原有取消用例只覆盖清槽返回 false 的正常回读，未覆盖「清槽抛错 + 回读为取消标记」。
+// 最小反例：清槽抛 EWOULDBLOCK、回读为同一 id 的 cancelled:true → 必须按取消作废、不得领取。tier: unit。
+it('treats a cancelled readback after a failed clear as cancellation, not release', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const dir = new fs.Directory(`${root}/cindy-share-abcdef01-2345-6789-abcd-ef0123456789`);
+  const fileUri = `${dir.uri}/photo.jpg`;
+  fs.listings.set(root, [dir]);
+  fs.listings.set(dir.uri, [{ uri: fileUri, name: 'photo.jpg' }]);
+  const original = JSON.stringify({
+    version: 1,
+    id: 'share-cancel',
+    createdAt: Date.now(),
+    payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+  });
+  const cancelled = JSON.stringify({
+    version: 1,
+    id: 'share-cancel',
+    createdAt: Date.now(),
+    cancelled: true,
+    payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+  });
+  let slot: string | null = original;
+  native.readSnapshot.mockImplementation(() => slot);
+  native.readSnapshotAsync.mockImplementation(async () => slot);
+  native.clearSnapshot.mockImplementation((expected: string) => {
+    // Lock contention while the extension holds the App Group.
+    if (expected === original) throw Object.assign(new Error('locked'), { code: 'EWOULDBLOCK' });
+    if (slot !== expected) return false;
+    slot = null;
+    return true;
+  });
+
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  try {
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()?.id).toBe('share-cancel');
+
+    // The extension cancelled the queued share; the slot now carries the marker.
+    slot = cancelled;
+
+    expect(selectIncomingShareDestination('share-cancel', 'task-a')).toBe(true);
+    expect(consumeIncomingShareBatch('share-cancel')).toBe(false);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+    await vi.waitFor(() => expect(deletedUris).toContain(dir.uri));
+  } finally {
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});
