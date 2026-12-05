@@ -20,6 +20,7 @@ import type { DbClient } from './client/DbClient.js';
 import { extractMessagePreview } from './mapper.js';
 import { messages, sessions } from './schema.js';
 import { EMPTY_ASSISTANT_CONTENT_SQL } from './sessionListProjection.sql.js';
+import { LAST_USER_TURN_FROM_AUTOMATION_SQL } from './sessionQueries.js';
 import {
   isTitleTurnBoundaryUser,
   isVisibleTitleUser,
@@ -63,6 +64,7 @@ const messageRowid = sql<number>`rowid`;
 const joinedMessageRowid = sql<number>`"messages"."rowid"`;
 
 export interface LatestVisiblePreviewRow {
+  lastUserTurnFromAutomation?: number;
   clientId: string;
   content: string;
   role: string;
@@ -76,6 +78,7 @@ export interface LatestVisiblePreviewRow {
 export async function latestVisiblePreviewRow(
   sessionId: string,
   client: DbClient = getDbClient(),
+  includeAutomationOrigin = false,
 ): Promise<LatestVisiblePreviewRow | null> {
   const [row] = await client
     .drizzle.select({
@@ -83,6 +86,9 @@ export async function latestVisiblePreviewRow(
       content: messages.content,
       role: messages.role,
       createdAt: messages.createdAt,
+      ...(includeAutomationOrigin ? {
+        lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL,
+      } : {}),
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
