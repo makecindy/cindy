@@ -226,9 +226,14 @@ export function createTelegramDeliveryBridge(deps: {
         if (result) row.result = result;
         if (row.state === 'unknown') row.code = 'DELIVERY_OUTCOME_UNKNOWN';
       } catch { row.state = 'unknown'; row.code = 'DELIVERY_OUTCOME_UNKNOWN'; }
-      // A late receipt may already have reconciled the durable row.
+      // A late receipt may already have reconciled the durable row. onResult swallows its own
+      // errors, so its post-publication directory sync may have failed: sync again before
+      // reporting success, and let a failure surface like any other unsynced receipt.
       const reconciled = read(input.idempotencyKey);
-      if (reconciled?.state === 'sent') return reconciled;
+      if (reconciled?.state === 'sent') {
+        syncJournalDirectories(deps.directory);
+        return reconciled;
+      }
       saveFile(fileFor(input.idempotencyKey), row);
       return read(input.idempotencyKey) ?? row;
     },

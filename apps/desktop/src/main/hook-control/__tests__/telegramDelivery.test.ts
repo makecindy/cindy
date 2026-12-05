@@ -322,6 +322,39 @@ it.skipIf(process.platform === 'win32')('retains the claim when the published re
   expect(h.send).toHaveBeenCalledOnce();
 });
 
+it.skipIf(process.platform === 'win32').each(['recovers', 'keeps failing'] as const)(
+  'syncs a receipt reconciled during send before reporting it (directory sync %s)', async mode => {
+    const h = harness();
+    const realSync = fs.fsyncSync.bind(fs);
+    let inReceipt = false;
+    const syncsAfterPublication: boolean[] = [];
+    const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      const directory = fs.statSync(h.directory, { bigint: true });
+      const isJournalDirectory = stat.isDirectory() && stat.dev === directory.dev && stat.ino === directory.ino;
+      if (isJournalDirectory && fs.readdirSync(h.directory).some(file => file.endsWith('.sent'))) {
+        const fail = inReceipt || mode === 'keeps failing';
+        syncsAfterPublication.push(!fail);
+        if (fail) throw new Error('fixture receipt directory sync failed');
+      }
+      realSync(fd);
+    });
+    const bridge = createTelegramDeliveryBridge({ ...h, send: async payload => {
+      inReceipt = true;
+      try { h.bridge.onResult(sent(payload.opId)); } finally { inReceipt = false; }
+      return null;
+    } });
+    try {
+      if (mode === 'recovers') {
+        expect(await bridge.send(input)).toMatchObject({ state: 'sent' });
+        expect(syncsAfterPublication).toEqual([false, true]);
+      } else {
+        await expect(bridge.send(input)).rejects.toThrow('fixture receipt directory sync failed');
+      }
+    } finally { sync.mockRestore(); }
+  },
+);
+
 it.each(['plain', 'html'] as const)('rejects oversized %s before claiming and accepts a corrected same-key message', async (tier) => {
   const h = harness();
   for (const text of ['a'.repeat(4097), '📮'.repeat(2048) + 'a', 'a'.repeat(16000)]) {
