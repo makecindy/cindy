@@ -5,12 +5,11 @@
  * device directory / remote invoke ports lazily at runtime to avoid startup cycles.
  */
 import { app } from 'electron';
-import { WOL_WAKE_CHANNEL, type WolRequest } from '@cindy/device-link';
+import { WOL_WAKE_CHANNEL, type WolPeerLinkIdentity, type WolRequest } from '@cindy/device-link';
 import * as authManager from '../authManager.js';
 import { isControllerAccessAllowed } from './remoteControlAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import {
-  attachWolPeerLinkResetObservers,
   buildWolRelayDirectoryScope,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
@@ -26,6 +25,7 @@ interface DesktopWolTransportPorts {
   getSelfDeviceId: () => string | null;
   listAccountDevices: () => Promise<WolAccountDevicesResult>;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
+  readPeerLinkIdentity: (deviceId: string) => WolPeerLinkIdentity | null;
 }
 
 let transportPorts: DesktopWolTransportPorts | null = null;
@@ -68,10 +68,10 @@ export const desktopWolService = createWolService({
     }
     return transportPorts.invokePeerWol(deviceId, request);
   },
+  readPeerLinkIdentity: (deviceId) => transportPorts?.readPeerLinkIdentity(deviceId) ?? null,
 });
 
 export {
-  attachWolPeerLinkResetObservers,
   buildWolRelayDirectoryScope,
   WOL_OFFICIAL_DIRECTORY_SCOPE,
   WOL_WAKE_CHANNEL,

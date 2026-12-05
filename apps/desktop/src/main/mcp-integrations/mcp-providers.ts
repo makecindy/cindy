@@ -1965,9 +1965,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             getWolStatus: (devices, totalBudgetMs) =>
               desktopWolService
                 .getControllerStatusSnapshot(
-                  // `listDevices()` strips `stale`/`partial` metadata; fresh directory reads already
-                  // fed `wolServiceCore` via `onDevicesListed`, so mark this view non-pruning.
-                  { devices, authoritative: false, pruneAuthoritative: false },
+                  devices,
                   typeof totalBudgetMs === 'number'
                     ? { probeTimeoutMs: Math.min(3_000, totalBudgetMs), totalTimeoutMs: totalBudgetMs }
                     : undefined,

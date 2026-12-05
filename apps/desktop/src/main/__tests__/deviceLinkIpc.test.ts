@@ -2430,6 +2430,7 @@ describe('device-link settings normalize', () => {
       import('node:os'),
     ]);
     const targetWol = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => osMod.tmpdir(),
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'self-mac',
@@ -2472,6 +2473,7 @@ describe('device-link settings normalize', () => {
     const supersededSnapshot = readWolDirectorySnapshotForListResult(supersededResult);
     expect(supersededSnapshot.authoritative).toBe(false);
     const targetWolSuperseded = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => osMod.tmpdir(),
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'self-mac',
@@ -2500,6 +2502,7 @@ describe('device-link settings normalize', () => {
     try {
       let releaseFirstInFlight!: (value: unknown) => void;
       const bgWol = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -2753,6 +2756,7 @@ describe('device-link settings normalize', () => {
 
       let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -2883,6 +2887,7 @@ describe('device-link settings normalize', () => {
       let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
       const sentPackets: Array<{ broadcast: string; port: number; bytes: number }> = [];
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -3038,6 +3043,7 @@ describe('device-link settings normalize', () => {
       };
 
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',

@@ -16,9 +16,11 @@ import {
   collectWolInterfacesFromNetworkMap,
   extractWolErrorCode,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
   parseWolRequest,
+  readWolPeerLinkIdentity,
   REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs,
   WOL_MAGIC_PACKET_BYTES,
@@ -192,5 +194,33 @@ describe('LAN proxy WOL protocol helpers', () => {
         extractWolErrorCode({ code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', message: policyMessage }),
       ).toBe('WOL_UNAVAILABLE');
     }
+  });
+
+  // Regression (fingerprints 274c40d37fb1bb0f / c18882f9c428b471, #15747): the "peer lacks the WOL channel" verdict
+  // must end with the link it was observed on — another connection object (e.g. a share connection), another
+  // connection epoch (re-login) or another peer link generation (re-accept in either direction) — or a new version.
+  it('keeps a WOL unsupported-peer verdict only for the same link identity and app version', () => {
+    const state = { epoch: 3, generation: 5 };
+    const primary = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    const share = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    let carrier: typeof primary = primary;
+    const source = { connectionFor: () => carrier };
+    const verdict = { link: readWolPeerLinkIdentity(source, 'mac-mini')!, appVersion: '0.1.157' };
+
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), null)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.161')).toBe(false);
+    expect(isWolPeerVerdictCurrent({ link: verdict.link }, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(false);
+    expect(isWolPeerVerdictCurrent(verdict, null, '0.1.157')).toBe(false);
+    expect(readWolPeerLinkIdentity(null, 'mac-mini')).toBeNull();
+
+    state.generation += 1;
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(false);
+    state.generation -= 1;
+    state.epoch += 1;
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(false);
+    state.epoch -= 1;
+    carrier = share;
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(false);
   });
 });

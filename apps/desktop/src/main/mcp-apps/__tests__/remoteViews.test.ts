@@ -46,7 +46,7 @@ function linkFixture(): { closeEpoch: (device: string) => number; close: (device
     openLinkCloseEpochs: new Map<string, number>(), openLinkInFlight: new Map(),
     orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
-    invalidatePluginOauth: vi.fn(), desktopWolService: { handlePeerLinkReset: vi.fn() }, transportTimeoutReopen: { cancel: vi.fn() },
+    invalidatePluginOauth: vi.fn(), transportTimeoutReopen: { cancel: vi.fn() },
     invalidateProviderMetadataContinuity: vi.fn(),
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,

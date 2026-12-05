@@ -14,8 +14,9 @@ import {
   buildWolMagicPacket,
   collectWolInterfacesFromNetworkMap,
   extractWolErrorCode,
-  isScopedPeer,
+  isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
+  normalizeWolPeerAppVersion,
   parseWolProbeReply,
   parseWolProfileReply,
   parseWolRequest,
@@ -29,6 +30,7 @@ import {
   type WolInterfaceTarget,
   type WolPort,
   type WolPowerAction,
+  type WolPeerLinkIdentity,
   type WolPowerReply,
   type WolProbeReply,
   type WolProfileReply,
@@ -53,7 +55,7 @@ const log = createLogger('device-link:wol');
 
 const MAX_CONCURRENT_PEER_OPS = 4;
 const PEER_PROFILE_SYNC_COOLDOWN_MS = 60_000;
-const MAX_TRACKED_CAPABILITY_PEERS = 256;
+const MAX_UNSUPPORTED_PEER_VERDICTS = 256;
 const REMOTE_POWER_EXECUTION_DELAY_MS = 250;
 const DEFAULT_PEER_PROBE_TIMEOUT_MS = 3_000;
 const DEFAULT_SNAPSHOT_TOTAL_TIMEOUT_MS = 4_000;
@@ -68,7 +70,7 @@ export interface WolAccountDevice {
   deviceId: string;
   online: boolean;
   platform: string | null;
-  /** Optional observed peer Cindy app version (used to invalidate cached WOL channel misses on upgrade). */
+  /** Peer Cindy version from a fresh directory row; a change re-probes a peer remembered as lacking the WOL channel. */
   appVersion?: string | null;
   remoteControlEnabled: boolean;
   /**
@@ -168,6 +170,12 @@ export interface WolServicePorts {
    */
   isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
+  /**
+   * The link currently carrying `deviceId` (see `readWolPeerLinkIdentity`), or null when unknown. A peer that rejected
+   * the WOL channel is skipped only while this identity is unchanged, so reconnects, re-login and link re-accepts in
+   * either direction re-probe it once without any reset callbacks.
+   */
+  readPeerLinkIdentity: (deviceId: string) => WolPeerLinkIdentity | null;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
   sendUdpPacket?: (
     packet: Uint8Array,
@@ -449,26 +457,9 @@ export function createWolService(ports: WolServicePorts) {
     confirmedPersistScope?: string;
   }
 
-  interface PeerWolCapabilityState {
-    /** True when the peer explicitly rejected WOL_WAKE_CHANNEL as unsupported in this link/version epoch. */
-    unsupported: boolean;
-    /** Number of WOL RPCs currently in flight within this capability epoch. */
-    inFlightCount: number;
-    /** Normalized appVersion known when this capability epoch was created (if any). */
-    version?: string;
-  }
-
-  interface PeerKnownVersion {
-    version: string;
-    fromPresence: boolean;
-  }
-
   const peerSyncedAtByScope = new Map<string, number>();
-  // Bounded per-peer negative capability cache (scoped to link lifecycle + observed appVersion + account).
-  // Object identity of each PeerWolCapabilityState prevents late in-flight rejections from an older
-  // link epoch or appVersion from poisoning a freshly reset/upgraded peer.
-  const peerCapabilities = new Map<string, PeerWolCapabilityState>();
-  const knownPeerVersions = new Map<string, PeerKnownVersion>();
+  // Peers that answered the WOL channel as unknown (older Cindy), bound to the link and app version seen then.
+  const unsupportedPeers = new Map<string, { link: WolPeerLinkIdentity; appVersion?: string }>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const anyScopePruneGeneration = new Map<string, number>();
@@ -497,151 +488,47 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
-  function normalizePeerAppVersion(raw: string | null | undefined): string | undefined {
-    if (typeof raw !== 'string') return undefined;
-    const trimmed = raw.trim();
-    return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+  /** True while `peerId` is remembered as lacking the WOL channel on its current link (checked at read time). */
+  function isPeerWolUnsupported(peerId: string, appVersion?: string | null): boolean {
+    const verdict = unsupportedPeers.get(peerId);
+    if (!verdict) return false;
+    if (isWolPeerVerdictCurrent(verdict, ports.readPeerLinkIdentity(peerId), appVersion)) return true;
+    unsupportedPeers.delete(peerId);
+    return false;
   }
 
-  function setBoundedCapabilityEntry<V>(
-    map: Map<string, V>,
-    key: string,
-    value: V,
-    onEvict?: (evictedKey: string) => void,
-  ): void {
-    if (map.has(key)) {
-      map.delete(key);
-    } else if (map.size >= MAX_TRACKED_CAPABILITY_PEERS) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) {
-        map.delete(oldest);
-        onEvict?.(oldest);
-      }
-    }
-    map.set(key, value);
-  }
-
-  function getOrCreatePeerCapabilityState(peerId: string): PeerWolCapabilityState {
-    const existing = peerCapabilities.get(peerId);
-    if (existing) {
-      peerCapabilities.delete(peerId);
-      peerCapabilities.set(peerId, existing);
-      return existing;
-    }
-    const created: PeerWolCapabilityState = {
-      unsupported: false,
-      inFlightCount: 0,
-      version: knownPeerVersions.get(peerId)?.version,
-    };
-    setBoundedCapabilityEntry(peerCapabilities, peerId, created, (evicted) => {
-      knownPeerVersions.delete(evicted);
-    });
-    return created;
-  }
-
-  function isPeerWolUnsupported(peerId: string): boolean {
-    return peerCapabilities.get(peerId)?.unsupported === true;
-  }
-
-  function invalidatePeerCapability(
-    peerId: string,
-    options: { keepKnownVersion?: boolean; versionChanged?: boolean } = {},
-  ): void {
-    const normalized = peerId.trim();
-    if (!normalized || isScopedPeer(normalized)) return;
-    const previous = peerCapabilities.get(normalized);
-    peerCapabilities.delete(normalized);
-    if (!options.keepKnownVersion) {
-      knownPeerVersions.delete(normalized);
-    }
-    if (previous && (previous.unsupported || previous.inFlightCount > 0 || options.versionChanged)) {
-      clearPeerSyncTimestampsForDevice(normalized);
-    }
-  }
-
-  function clearAllPeerCapabilities(): void {
-    for (const [deviceId, state] of peerCapabilities.entries()) {
-      if (state.unsupported || state.inFlightCount > 0) {
-        clearPeerSyncTimestampsForDevice(deviceId);
-      }
-    }
-    peerCapabilities.clear();
-    knownPeerVersions.clear();
-  }
-
-  function observePeerVersion(
-    peerId: string,
-    rawVersion: string | null | undefined,
-    options: { fromPresence: boolean },
-  ): void {
-    const normalizedId = peerId.trim();
-    const version = normalizePeerAppVersion(rawVersion);
-    if (!normalizedId || !version) return;
-    const prevKnown = knownPeerVersions.get(normalizedId);
-    // Live presence from the peer takes precedence over directory snapshots within the same
-    // link epoch so lagging REST directory rows cannot roll back the observed version and flap.
-    if (!options.fromPresence && prevKnown?.fromPresence) {
-      return;
-    }
-    setBoundedCapabilityEntry(knownPeerVersions, normalizedId, {
-      version,
-      fromPresence: options.fromPresence || prevKnown?.fromPresence === true,
-    });
-    const existing = peerCapabilities.get(normalizedId);
-    if (!existing) return;
-    if (existing.version !== version) {
-      invalidatePeerCapability(normalizedId, { keepKnownVersion: true, versionChanged: true });
-    }
-  }
-
-  function observeDirectoryPeerCapabilities(
-    selfDeviceId: string,
-    devices: readonly WolAccountDevice[],
-    freshDirectory: boolean,
-  ): void {
-    if (!freshDirectory) return;
-    for (const d of devices) {
-      if (d.isSelf || d.deviceId === selfDeviceId || isScopedPeer(d.deviceId) || isMobilePlatform(d.platform)) continue;
-      if (!d.online) {
-        invalidatePeerCapability(d.deviceId);
-      } else {
-        observePeerVersion(d.deviceId, d.appVersion, { fromPresence: false });
-      }
-    }
-  }
-
-  async function invokePeerWolChecked(
-    accountScope: string,
-    capturedAccountGen: number,
+  async function invokePeerWolTracked(
     peerId: string,
     request: WolRequest,
+    appVersion?: string | null,
   ): Promise<unknown> {
-    const capState = getOrCreatePeerCapabilityState(peerId);
-    capState.inFlightCount += 1;
+    const accountScope = observeAccountScope();
+    const capturedAccountGen = accountGeneration;
     try {
       const raw = await ports.invokePeerWol(peerId, request);
-      if (
-        !disposed
-        && observeAccountScope() === accountScope
-        && accountGeneration === capturedAccountGen
-        && peerCapabilities.get(peerId) === capState
-      ) {
-        capState.unsupported = false;
-      }
+      unsupportedPeers.delete(peerId);
       return raw;
     } catch (error) {
       if (
         extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED'
         && !disposed
+        && accountScope
         && observeAccountScope() === accountScope
         && accountGeneration === capturedAccountGen
-        && peerCapabilities.get(peerId) === capState
       ) {
-        capState.unsupported = true;
+        // Bound to the link that carried this answer; any later link change invalidates it on read.
+        const link = ports.readPeerLinkIdentity(peerId);
+        if (link) {
+          unsupportedPeers.delete(peerId);
+          if (unsupportedPeers.size >= MAX_UNSUPPORTED_PEER_VERDICTS) {
+            const oldest = unsupportedPeers.keys().next().value;
+            if (oldest !== undefined) unsupportedPeers.delete(oldest);
+          }
+          const version = normalizeWolPeerAppVersion(appVersion);
+          unsupportedPeers.set(peerId, version ? { link, appVersion: version } : { link });
+        }
       }
       throw error;
-    } finally {
-      capState.inFlightCount = Math.max(0, capState.inFlightCount - 1);
     }
   }
 
@@ -716,8 +603,7 @@ export function createWolService(ports: WolServicePorts) {
       accountGeneration += 1;
       directoryEpoch += 1;
       peerSyncedAtByScope.clear();
-      peerCapabilities.clear();
-      knownPeerVersions.clear();
+      unsupportedPeers.clear();
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
@@ -793,7 +679,7 @@ export function createWolService(ports: WolServicePorts) {
     for (const removedId of pruned.removedIds) {
       lastAcceptedProfileSeqByPeer.delete(removedId);
       lastAcceptedRegistrationByPeer.delete(removedId);
-      invalidatePeerCapability(removedId);
+      unsupportedPeers.delete(removedId);
     }
     // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
     // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
@@ -1298,8 +1184,6 @@ export function createWolService(ports: WolServicePorts) {
     }
     if (devices.length === 0) return;
 
-    observeDirectoryPeerCapabilities(selfDeviceId, devices, canPruneScope);
-
     // Bind in-flight invalidation to the device rows' known originating directory (`effectiveScope`)
     // even when this snapshot is partial/non-pruning, while keeping dedup & cooldown buckets
     // (`syncBucket`) separate between partial and complete directories so a partial sync never
@@ -1312,7 +1196,7 @@ export function createWolService(ports: WolServicePorts) {
       if (d.isSelf || d.deviceId === selfDeviceId) return false;
       if (!d.online || !d.remoteControlEnabled || !d.controlEnabled) return false;
       if (isMobilePlatform(d.platform)) return false;
-      if (isPeerWolUnsupported(d.deviceId)) return false;
+      if (isPeerWolUnsupported(d.deviceId, d.appVersion)) return false;
       if (!options.force && hasActiveSyncInBucket(d.deviceId, syncBucket)) return false;
       const last = peerSyncedAtByScope.get(scopedPeerKey(syncBucket, d.deviceId)) ?? 0;
       const needsReverification = Boolean(
@@ -1400,7 +1284,7 @@ export function createWolService(ports: WolServicePorts) {
           }
           if (
             !isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)
-            || isPeerWolUnsupported(peer.deviceId)
+            || isPeerWolUnsupported(peer.deviceId, peer.appVersion)
           ) {
             wakeProfileSlotWaiters();
             return;
@@ -1410,7 +1294,7 @@ export function createWolService(ports: WolServicePorts) {
             peerSyncedAtByScope.set(scopedPeerKey(syncBucket, peer.deviceId), now());
             try {
               const rpcSeq = ++nextProfileSyncSeq;
-              const raw = await invokePeerWolChecked(accountScope, capturedAccountGen, peer.deviceId, { op: 'profile' });
+              const raw = await invokePeerWolTracked(peer.deviceId, { op: 'profile' }, peer.appVersion);
               if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
                 return;
               }
@@ -1479,7 +1363,7 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   async function getControllerStatusSnapshot(
-    providedDevices?: WolAccountDevicesResult,
+    providedDevices?: readonly WolAccountDevice[],
     options: { probeTimeoutMs?: number; totalTimeoutMs?: number } = {},
   ): Promise<WolControllerStatusSnapshot> {
     if (disposed) {
@@ -1494,18 +1378,12 @@ export function createWolService(ports: WolServicePorts) {
     const probeTimeoutMs = options.probeTimeoutMs ?? defaultProbeTimeoutMs;
     const totalTimeoutMs = options.totalTimeoutMs ?? Math.max(probeTimeoutMs, defaultSnapshotTotalTimeoutMs);
 
-    const directorySnapshot = providedDevices
+    const { devices } = providedDevices
       ? normalizeDirectorySnapshot(providedDevices)
       : await readDirectorySnapshot();
-    const { devices } = directorySnapshot;
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
       return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
     }
-    observeDirectoryPeerCapabilities(
-      selfDeviceId,
-      devices,
-      directorySnapshot.pruneAuthoritative !== false,
-    );
     const offlineComputers = devices.filter(
       (d) => !d.isSelf && !d.online && !isMobilePlatform(d.platform),
     );
@@ -1539,18 +1417,16 @@ export function createWolService(ports: WolServicePorts) {
 
     // 2. Probe online controllable same-account desktop peers under a single overall round
     //    deadline so multi-batch slow/unresponsive peers never exceed caller timeouts or drop
-    //    local + already-completed proxy results. Peers already known to lack WOL_WAKE_CHANNEL
-    //    in this link/version epoch skip the wire RPC while preserving `outdatedProxies`.
-    const peersToProbe: WolAccountDevice[] = [];
-    for (const peer of onlineDesktopPeers) {
-      if (isPeerWolUnsupported(peer.deviceId)) {
-        if (!outdatedProxies.includes(peer.deviceId)) {
-          outdatedProxies.push(peer.deviceId);
-        }
-      } else {
-        peersToProbe.push(peer);
-      }
-    }
+    //    local + already-completed proxy results. A peer that already rejected the WOL channel on
+    //    its current link stays outdated without another request.
+    const markOutdated = (deviceId: string) => {
+      if (!outdatedProxies.includes(deviceId)) outdatedProxies.push(deviceId);
+    };
+    const peersToProbe = onlineDesktopPeers.filter((peer) => {
+      if (!isPeerWolUnsupported(peer.deviceId, peer.appVersion)) return true;
+      markOutdated(peer.deviceId);
+      return false;
+    });
     if (peersToProbe.length > 0) {
       const deadlineAt = now() + Math.max(1, totalTimeoutMs);
       let deadlineReached = false;
@@ -1565,15 +1441,13 @@ export function createWolService(ports: WolServicePorts) {
       const probeAll = mapBounded(peersToProbe, MAX_CONCURRENT_PEER_OPS, async (peer) => {
         const remainingMs = deadlineAt - now();
         if (deadlineReached || remainingMs <= 0) return;
-        if (isPeerWolUnsupported(peer.deviceId)) {
-          if (!outdatedProxies.includes(peer.deviceId)) {
-            outdatedProxies.push(peer.deviceId);
-          }
+        if (isPeerWolUnsupported(peer.deviceId, peer.appVersion)) {
+          markOutdated(peer.deviceId);
           return;
         }
         try {
           const raw = await withProbeTimeout(
-            invokePeerWolChecked(accountScope, capturedAccountGen, peer.deviceId, { op: 'probe' }),
+            invokePeerWolTracked(peer.deviceId, { op: 'probe' }, peer.appVersion),
             Math.min(probeTimeoutMs, remainingMs),
           );
           if (
@@ -1603,11 +1477,8 @@ export function createWolService(ports: WolServicePorts) {
           ) {
             return;
           }
-          if (
-            extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED'
-            && !outdatedProxies.includes(peer.deviceId)
-          ) {
-            outdatedProxies.push(peer.deviceId);
+          if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
+            markOutdated(peer.deviceId);
           }
         }
       });
@@ -1649,20 +1520,21 @@ export function createWolService(ports: WolServicePorts) {
     if (!normalizedTarget || normalizedTarget.length > 256) {
       return { ok: false, errorCode: 'WOL_INVALID_TARGET', message: 'A valid target device ID is required' };
     }
-    const accountScope = observeAccountScope();
+    const accountScope = ports.getAccountScope()?.trim();
     const selfDeviceId = ports.getSelfDeviceId()?.trim();
     if (!accountScope || !selfDeviceId) {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Device Link is not ready' };
     }
-    const capturedAccountGen = accountGeneration;
 
-    let directorySnapshot: WolAccountDirectorySnapshot;
+    let devices: readonly WolAccountDevice[];
+    let authoritative = true;
     try {
-      directorySnapshot = await readDirectorySnapshot();
+      const snapshot = await readDirectorySnapshot();
+      devices = snapshot.devices;
+      authoritative = snapshot.authoritative;
     } catch {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Unable to read account devices' };
     }
-    const { devices, authoritative } = directorySnapshot;
     const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
     if (!targetDevice) {
       if (!authoritative) {
@@ -1689,7 +1561,7 @@ export function createWolService(ports: WolServicePorts) {
       };
     }
 
-    const status = await getControllerStatusSnapshot(directorySnapshot);
+    const status = await getControllerStatusSnapshot(devices);
     const availability = status.offlineTargets[normalizedTarget];
     const candidateProxies: string[] = [];
     if (preferredProxyDeviceId?.trim()) {
@@ -1736,16 +1608,18 @@ export function createWolService(ports: WolServicePorts) {
           continue;
         }
       }
-      if (isPeerWolUnsupported(proxyId)) {
+      const proxyVersion = devices.find((d) => d.deviceId === proxyId)?.appVersion;
+      if (isPeerWolUnsupported(proxyId, proxyVersion)) {
         lastErrorCode = 'WOL_PROXY_UPDATE_REQUIRED';
         lastMessage = 'Online computers on your account need a newer Cindy version to act as a LAN Wake-on-LAN proxy';
         continue;
       }
       try {
-        const raw = await invokePeerWolChecked(accountScope, capturedAccountGen, proxyId, {
-          op: 'wake',
-          targetDeviceId: normalizedTarget,
-        });
+        const raw = await invokePeerWolTracked(
+          proxyId,
+          { op: 'wake', targetDeviceId: normalizedTarget },
+          proxyVersion,
+        );
         const reply = parseWolWakeReply(raw);
         if (reply) return { ok: true, reply };
         lastErrorCode = 'WOL_UNAVAILABLE';
@@ -1774,8 +1648,6 @@ export function createWolService(ports: WolServicePorts) {
     if (selfDeviceId && normalizedTarget === selfDeviceId) {
       return { ok: false, errorCode: 'WOL_INVALID_TARGET', message: 'Cannot invoke remote power action on self' };
     }
-    const accountScope = observeAccountScope();
-    const capturedAccountGen = accountGeneration;
     if (isPeerWolUnsupported(normalizedTarget)) {
       return {
         ok: false,
@@ -1784,9 +1656,7 @@ export function createWolService(ports: WolServicePorts) {
       };
     }
     try {
-      const raw = accountScope
-        ? await invokePeerWolChecked(accountScope, capturedAccountGen, normalizedTarget, { op: 'power', action })
-        : await ports.invokePeerWol(normalizedTarget, { op: 'power', action });
+      const raw = await invokePeerWolTracked(normalizedTarget, { op: 'power', action });
       const reply = parseWolPowerReply(raw);
       if (!reply) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Target returned an invalid power reply' };
@@ -1802,7 +1672,7 @@ export function createWolService(ports: WolServicePorts) {
   function forgetDevice(deviceId: string): void {
     const normalized = deviceId.trim();
     if (!normalized) return;
-    invalidatePeerCapability(normalized);
+    unsupportedPeers.delete(normalized);
     const accountScope = observeAccountScope();
     if (accountScope) {
       invalidateTargetProfile(accountScope, normalized);
@@ -1814,65 +1684,20 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   /**
-   * Invalidates cached WOL channel capability misses when a peer's link resets or reconnects
-   * (or for peers matching a predicate / all peers when called without arguments on full teardown).
-   * Never removes persisted MAC/subnet profiles so offline Wake-on-LAN remains available.
-   * Strictly non-throwing so best-effort WOL cache resets can never disrupt link recovery or teardown.
-   */
-  function handlePeerLinkReset(target?: string | ((deviceId: string) => boolean)): void {
-    if (disposed) return;
-    try {
-      if (target === undefined) {
-        clearAllPeerCapabilities();
-        return;
-      }
-      if (typeof target === 'function') {
-        const tracked = new Set<string>([...peerCapabilities.keys(), ...knownPeerVersions.keys()]);
-        for (const deviceId of tracked) {
-          if (isScopedPeer(deviceId)) continue;
-          let matched = false;
-          try {
-            matched = Boolean(target(deviceId));
-          } catch {
-            matched = false;
-          }
-          if (matched) {
-            invalidatePeerCapability(deviceId);
-          }
-        }
-        return;
-      }
-      if (typeof target === 'string') {
-        invalidatePeerCapability(target);
-      }
-    } catch {
-      // Best-effort sidecar invalidation; never propagate errors into transport lifecycle callers.
-    }
-  }
-
-  /**
    * Handles an authenticated peer presence event (shared by Desktop & Node Host `onPresenceChanged`).
    * Only an explicit online-disabled presence (`online === true && remoteControlEnabled === false`)
    * invalidates the cached WOL profile and in-flight work; normal offline (`online === false`)
-   * preserves the cached MAC/subnet profile so Wake-on-LAN remains available while still clearing
-   * transient negative capability caches so an upgraded peer is re-probed once on reconnect.
+   * preserves the cached profile so Wake-on-LAN remains available.
    */
   function handlePeerPresenceChange(presence: {
     deviceId: string;
     online: boolean;
     remoteControlEnabled?: boolean;
-    appVersion?: string | null;
   }): { invalidated: boolean } {
     if (disposed) return { invalidated: false };
     const id = presence.deviceId.trim();
-    if (!id || isScopedPeer(id)) return { invalidated: false };
-    observeAccountScope();
-    if (!presence.online) {
-      invalidatePeerCapability(id);
-      return { invalidated: false };
-    }
-    observePeerVersion(id, presence.appVersion, { fromPresence: true });
-    if (presence.remoteControlEnabled === false) {
+    if (!id) return { invalidated: false };
+    if (presence.online === true && presence.remoteControlEnabled === false) {
       forgetDevice(id);
       return { invalidated: true };
     }
@@ -1883,8 +1708,7 @@ export function createWolService(ports: WolServicePorts) {
     accountGeneration += 1;
     directoryEpoch += 1;
     peerSyncedAtByScope.clear();
-    peerCapabilities.clear();
-    knownPeerVersions.clear();
+    unsupportedPeers.clear();
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();
@@ -1911,7 +1735,6 @@ export function createWolService(ports: WolServicePorts) {
     wakeTargetFromController,
     requestRemotePowerFromController,
     forgetDevice,
-    handlePeerLinkReset,
     handlePeerPresenceChange,
     cancelPendingPowerActions,
     resetRuntimeState,
@@ -1921,84 +1744,3 @@ export function createWolService(ports: WolServicePorts) {
 }
 
 export type WolService = ReturnType<typeof createWolService>;
-
-export interface WolPeerLinkResetEventSource {
-  connectionFor(deviceId: string): {
-    getConnectionEpoch(): number;
-    getPeerLinkGeneration(deviceId: string): number;
-  };
-  onPeerRouteStateChanged(
-    cb: (change: {
-      state: string;
-      deviceId: string;
-      connectionEpoch: number;
-      linkGeneration: number;
-    }) => void,
-  ): () => void;
-  onPeerTransportReset(cb: (event: { deviceId: string }) => void): () => void;
-  onStatusChange(cb: (status: string) => void): () => void;
-}
-
-/**
- * Attaches isolated, best-effort WOL negative-capability invalidation observers to a
- * Device Link client. Registered after primary recovery listeners (mirroring
- * `peerLinksPush.attach(client)`) so WOL invalidation never interferes with primary
- * route-offline, transport-reset, or disconnect recovery callbacks.
- */
-export function attachWolPeerLinkResetObservers(
-  client: WolPeerLinkResetEventSource,
-  wolService: Pick<WolService, 'handlePeerLinkReset'>,
-  options: {
-    shouldResetOnDisconnect?: (deviceId: string) => boolean;
-  } = {},
-): () => void {
-  const safeReset = (target?: string | ((deviceId: string) => boolean)): void => {
-    try {
-      wolService.handlePeerLinkReset(target);
-    } catch {
-      // Best-effort sidecar invalidation; never disrupt client event emitters.
-    }
-  };
-  const offs: Array<() => void> = [
-    client.onPeerRouteStateChanged((change) => {
-      if (change.state !== 'offline') return;
-      let connection: ReturnType<WolPeerLinkResetEventSource['connectionFor']> | undefined;
-      try {
-        connection = client.connectionFor(change.deviceId);
-      } catch {
-        return;
-      }
-      if (
-        !connection
-        || change.connectionEpoch !== connection.getConnectionEpoch()
-        || change.linkGeneration < connection.getPeerLinkGeneration(change.deviceId)
-      ) {
-        return;
-      }
-      safeReset(change.deviceId);
-    }),
-    client.onPeerTransportReset(({ deviceId }) => {
-      safeReset(deviceId);
-    }),
-    client.onStatusChange((status) => {
-      if (status === 'online') return;
-      if (options.shouldResetOnDisconnect) {
-        safeReset(options.shouldResetOnDisconnect);
-      } else {
-        safeReset();
-      }
-    }),
-  ];
-  let detached = false;
-  return () => {
-    if (detached) return;
-    detached = true;
-    for (const off of offs) {
-      try {
-        off();
-      } catch {
-        // Ignore unsubscribe errors during teardown.
-      }
-    }
-  };
-}

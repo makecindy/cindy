@@ -23,8 +23,8 @@ import {
   deriveMobileWolTargets,
   mobileWolStore,
   syncMobileWolOnlineDevices,
-  syncMobileWolPeers,
   wakeMobileOfflineDevice,
+  type MobileWolPeerReader,
   type MobileWolWakeResult,
 } from './wolStore';
 
@@ -78,13 +78,7 @@ export function useMultiDeviceLiveMonitoring(
     () => (hasOfflineDesktop ? statusTargets : []),
     [hasOfflineDesktop, statusTargets],
   );
-  const wolProxyTargetKey = useMemo(() => {
-    if (!hasOfflineDesktop) return '';
-    return rows
-      .filter((row) => row.canOpen && isDesktopDevicePlatform(row.device.platform))
-      .map((row) => `${row.device.deviceId}:${row.device.appVersion ?? ''}`)
-      .join('\u0000');
-  }, [hasOfflineDesktop, rows]);
+  const wolProxyTargetKey = wolProxyTargets.join('\u0000');
 
   const updateTargets = useMemo(
     () => rows
@@ -102,25 +96,25 @@ export function useMultiDeviceLiveMonitoring(
   updateTargetsRef.current = updateTargets;
   const wolProxyTargetsRef = useRef(wolProxyTargets);
   wolProxyTargetsRef.current = wolProxyTargets;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const getPeerLinkIdentity = link.getPeerLinkIdentity;
+  const wolPeerReader = useCallback(
+    (source: () => readonly DeviceListItem<DeviceView>[]): MobileWolPeerReader => (deviceId) => ({
+      link: getPeerLinkIdentity?.(deviceId) ?? null,
+      appVersion: source().find((row) => row.device.deviceId === deviceId)?.device.appVersion,
+    }),
+    [getPeerLinkIdentity],
+  );
 
   useEffect(() => {
     const onlineIds: string[] = [];
-    const wolPeers: Array<{ deviceId: string; online: boolean; appVersion?: string | null; connectionEpoch: number }> = [];
     for (const row of rows) {
       syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
       if (row.device.online) onlineIds.push(row.device.deviceId);
-      if (isDesktopDevicePlatform(row.device.platform)) {
-        wolPeers.push({
-          deviceId: row.device.deviceId,
-          online: row.device.online,
-          appVersion: row.device.appVersion,
-          connectionEpoch: link.getConnectionEpoch?.(row.device.deviceId) ?? link.connectionEpoch,
-        });
-      }
     }
     syncMobileWolOnlineDevices(onlineIds);
-    syncMobileWolPeers(wolPeers);
-  }, [link.connectionEpoch, link.getConnectionEpoch, rows]);
+  }, [rows]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
   // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
@@ -135,11 +129,12 @@ export function useMultiDeviceLiveMonitoring(
     void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
       shouldContinue: () => active,
       wolProxyTargets: wolProxyTargetsRef.current,
+      readWolPeer: wolPeerReader(() => rowsRef.current),
     });
     return () => {
       active = false;
     };
-  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey]);
+  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey, wolPeerReader]);
 
   const refreshLive = useCallback(async (overrideRows?: readonly DeviceListItem<DeviceView>[]) => {
     if (!canProbeNowRef.current) return;
@@ -159,28 +154,19 @@ export function useMultiDeviceLiveMonitoring(
     const nextWolProxyTargets = nextHasOfflineDesktop ? nextStatusTargets : [];
     if (overrideRows) {
       const onlineIds: string[] = [];
-      const wolPeers: Array<{ deviceId: string; online: boolean; appVersion?: string | null; connectionEpoch: number }> = [];
       for (const row of overrideRows) {
         syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
         if (row.device.online) onlineIds.push(row.device.deviceId);
-        if (isDesktopDevicePlatform(row.device.platform)) {
-          wolPeers.push({
-            deviceId: row.device.deviceId,
-            online: row.device.online,
-            appVersion: row.device.appVersion,
-            connectionEpoch: link.getConnectionEpoch?.(row.device.deviceId) ?? link.connectionEpoch,
-          });
-        }
       }
       syncMobileWolOnlineDevices(onlineIds);
-      syncMobileWolPeers(wolPeers);
     }
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
       wolProxyTargets: nextWolProxyTargets,
+      readWolPeer: wolPeerReader(() => overrideRows ?? rowsRef.current),
     });
-  }, [link.connectionEpoch, link.getConnectionEpoch, link.invoke]);
+  }, [link.invoke, wolPeerReader]);
 
   const startUpdate = useCallback(
     (

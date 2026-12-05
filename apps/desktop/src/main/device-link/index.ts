@@ -91,6 +91,8 @@ import {
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
   SSH_ACCESS_ANNOUNCE_CHANNEL,
+  readWolPeerLinkIdentity,
+  type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import {
@@ -184,7 +186,6 @@ import {
   setWolRemoteHandler,
 } from './dispatch.desktop';
 import {
-  attachWolPeerLinkResetObservers,
   buildWolRelayDirectoryScope,
   desktopWolService,
   getDesktopWolAccountScope,
@@ -581,8 +582,7 @@ async function runControllerDisplayNamesFromDirectory(
             deviceId,
             online,
             platform: device.platform ?? null,
-            // Do not overwrite fresher live-presence appVersion with an older REST directory row.
-            ...(presenceFresh ? {} : { appVersion: device.appVersion ?? null }),
+            appVersion: device.appVersion ?? null,
             remoteControlEnabled,
             remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
               authoritative: true,
@@ -738,14 +738,8 @@ let sharedHostSourceEpoch = 0;
  */
 const transportTimeoutReopen = createTransportTimeoutReopenLoop({
   // Local Main→Renderer projection only; the relay and neighboring peers remain online.
-  onReset: (deviceId) => {
-    broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId });
-    try { desktopWolService.handlePeerLinkReset(deviceId); } catch { /* best-effort */ }
-  },
-  onReopened: (deviceId) => {
-    broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
-    try { desktopWolService.handlePeerLinkReset(deviceId); } catch { /* best-effort */ }
-  },
+  onReset: (deviceId) => broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId }),
+  onReopened: (deviceId) => broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId }),
   reopen: async (deviceId) => {
     await openRemoteLink(deviceId);
     // link 重建成功后定向补一次订阅重放:transport-timeout 场景被控端保留了
@@ -1343,7 +1337,6 @@ function bindDaemonInboundBridge(): void {
 export function handleDaemonInboundLinkAccepted(link: DaemonInboundLinkSnapshot): void {
   if (!isDelegatedToLiveDaemon()) return;
   noteDaemonInboundLinkAccepted(link);
-  try { desktopWolService.handlePeerLinkReset(link.srcDeviceId); } catch { /* best-effort */ }
 }
 
 export function handleDaemonInboundLinkClosed(event: {
@@ -1354,7 +1347,6 @@ export function handleDaemonInboundLinkClosed(event: {
 }): void {
   if (!isDelegatedToLiveDaemon()) return;
   noteDaemonInboundLinkClosed(event.srcDeviceId, event.connectionEpoch, event.linkGeneration);
-  try { desktopWolService.handlePeerLinkReset(event.srcDeviceId); } catch { /* best-effort */ }
 }
 
 export function handleDaemonPeerPresence(snapshot: PresenceSnapshot): void {
@@ -1571,7 +1563,6 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
     daemonOutboundLinks.clear();
     settleDaemonEdgeOnlineWaiters(false, 'Device Link delegation ended');
     daemonEdgeState = null;
-    try { desktopWolService.handlePeerLinkReset(); } catch { /* best-effort */ }
     if (client && arbiter && authManager.getAuthState().isAuthenticated) {
       syncWithAuthState(true);
     }
@@ -1582,27 +1573,21 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
   const wasConnected = daemonEdgeState?.connected === true;
   daemonEdgeState = edge;
   if (!delegatedToDaemon) return;
-  let daemonDisconnected = false;
   if (edge === null) {
     attachDaemonInboundBridge(null);
     daemonOutboundLinks.clear();
     settleDaemonEdgeOnlineWaiters(false, 'Remote daemon upstream detached');
-    daemonDisconnected = true;
   } else if (wasConnected && !edge.connected) {
     noteDaemonEdgeOffline();
     daemonOutboundLinks.clear();
     presenceOnlineByDevice.clear();
     presenceAvailableByDevice.clear();
     presenceRemoteDesktopByDevice.clear();
-    daemonDisconnected = true;
   }
   broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
     status: getDeviceLinkStatus(),
     directDataDeviceIds: getDirectDataDeviceIds(),
   });
-  if (daemonDisconnected) {
-    try { desktopWolService.handlePeerLinkReset(); } catch { /* best-effort */ }
-  }
   if (edge?.connected && !wasConnected) {
     settleDaemonEdgeOnlineWaiters(true);
     onOnlineCallback?.();
@@ -2232,13 +2217,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       emitConnectivitySignal({ kind: 'relay-online' });
     }
   });
-  // WOL 负能力缓存失效:独立旁路挂载在主恢复监听之后(同 peerLinksPush.attach),
-  // 绝不打断主恢复链路,也不向被测试 AST 提取的回调引入额外外部依赖。
-  const observedWolClient = client;
-  detachWolPeerLinkResetObservers();
-  detachWolPeerLinkResetObservers = attachWolPeerLinkResetObservers(observedWolClient, desktopWolService, {
-    shouldResetOnDisconnect: (id) => observedWolClient.connectionFor(id) === observedWolClient && !hasOfflineDirectPath(id),
-  });
   // 独立的跨账号连接只影响它承载的 peer,不改主线路状态,也不打扰设置页的连接提示。
   routedClient.onScopedConnectionStatus((connection, status) => {
     // 主连接的状态也从这里报（connection 是原客户端本身）；client 是包在外面的分路层，两个都要认，否则每次主连接重连都多跑一遍下面的补发。
@@ -2410,7 +2388,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
     // 同账号互控共用双向链路；对端先开链也可能恢复本端传输，但不会触发出站 accept。
     replayActiveSubscriptions(`inbound-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
-    try { desktopWolService.handlePeerLinkReset(deviceId); } catch { /* best-effort */ }
   });
   wireInboundDispatch(client);
   // outbox flush 的 presence 显式离线门禁(运行期接线,模块顶层会撞 import 环 TDZ)
@@ -2478,7 +2455,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         notifyRemotePushChannel(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
         broadcast(DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId: env.src });
       }
-      try { desktopWolService.handlePeerLinkReset(env.src); } catch { /* best-effort */ }
       return;
     }
     if (env.kind !== 'push') return;
@@ -2959,8 +2935,6 @@ function teardownActiveLink(): void {
   linkedShareUpgrade?.reset();
   // 拓扑页立刻清空;下一段链路从头比较结构。
   peerLinksPush.dispose();
-  detachWolPeerLinkResetObservers();
-  detachWolPeerLinkResetObservers = () => {};
   broadcast(DEVICE_LINK_PUSH.PEER_LINKS_CHANGED, { links: [], relayRttMs: null });
   invalidateProviderMetadataContinuity();
   controllerDisplayNameRefreshGeneration += 1;
@@ -2994,7 +2968,6 @@ function teardownActiveLink(): void {
   resetSubscriptionRefs();
   resetBusyDedupe(); // 重置 busy dedupe,避免重连后首个真实 busy 状态被旧值压掉
   client.stop();
-  try { desktopWolService.handlePeerLinkReset(); } catch { /* best-effort */ }
 }
 
 let notifyRemoteInputPeerReady: ((deviceId: string) => void) | undefined;
@@ -3076,7 +3049,6 @@ const peerLinksPush = createPeerLinksPushScheduler({
   snapshot: () => getDeviceLinkPeerLinks(true),
   broadcast: (snapshot) => broadcast(DEVICE_LINK_PUSH.PEER_LINKS_CHANGED, snapshot),
 });
-let detachWolPeerLinkResetObservers: () => void = () => {};
 // Agent-Net 的路径变化（直连 ↔ 中转、连上、断开）与中转连接的变化不经过 Device Link 的事件：同样触发拓扑页刷新（原来只有 5 秒轮询）。
 onAgentNetPathChange(() => peerLinksPush.schedule());
 let lastAgentNetRelayConnected = agentNetRelayConnected();
@@ -3871,6 +3843,15 @@ export async function openRemoteLink(
   }
 }
 
+/**
+ * WOL 记住「对端不认识 WOL 通道」时绑定的链路身份：承载这台对端的连接、它的连接代次和对端链路代次（会话层接管时是会话上的代次）。
+ * 交给独立 daemon 时本进程看不到出站链路代次，返回 null，WOL 不记这条结论（每轮照常探测）。
+ */
+export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIdentity | null {
+  if (isDelegatedToLiveDaemon()) return null;
+  return readWolPeerLinkIdentity(client, deviceId);
+}
+
 /** 控制端:解除控制链路 */
 export function closeRemoteLink(deviceId: string): void {
   orcaCatalogAuthority.noteChanged(deviceId);
@@ -3905,7 +3886,6 @@ export function closeRemoteLink(deviceId: string): void {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
   }
   client?.closeLink(deviceId, 'user');
-  try { desktopWolService.handlePeerLinkReset(deviceId); } catch { /* best-effort */ }
 }
 
 /** 重开期间本地撤权时，撤销已成功建立的临时控制链路，保持 fail-closed。 */

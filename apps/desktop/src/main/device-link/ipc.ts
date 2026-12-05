@@ -135,6 +135,7 @@ import {
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
   captureRemoteControlTargetAccess,
+  readDesktopWolPeerLinkIdentity,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -735,13 +736,14 @@ export function readWolDirectorySnapshotForListResult(
 function mapDeviceViewToWolAccountDevice(
   projectedDevice: DeviceLinkDeviceView,
   explicitlyDisabledOnline: boolean,
-  omitStaleDirectoryVersion = false,
+  staleRow: boolean,
 ): WolAccountDevice {
   return {
     deviceId: projectedDevice.deviceId,
     online: projectedDevice.online,
     platform: projectedDevice.platform,
-    ...(omitStaleDirectoryVersion ? {} : { appVersion: projectedDevice.appVersion ?? null }),
+    // A cached (stale) row may carry an older version; only fresh rows may re-probe an old WOL peer.
+    ...(staleRow ? {} : { appVersion: projectedDevice.appVersion ?? null }),
     remoteControlEnabled: projectedDevice.remoteControlEnabled,
     remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
     controlEnabled: projectedDevice.controlEnabled,
@@ -1020,7 +1022,7 @@ export function handleListDevices(
           } else {
             projectedDevice = stale ? { ...device, online: false } : device;
           }
-          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline, presenceFresh || stale));
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline, stale === true));
           return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
@@ -3030,6 +3032,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         code: result.error.code,
       });
     },
+    readPeerLinkIdentity: (deviceId) => readDesktopWolPeerLinkIdentity(deviceId),
   });
 
   ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {

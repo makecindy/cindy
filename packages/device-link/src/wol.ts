@@ -624,6 +624,65 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   return null;
 }
 
+/**
+ * The link currently carrying one peer: the connection object, its connection epoch, and the peer's accepted link
+ * generation (Agent-Net session links included when a session routing layer owns them). Any reconnect, link
+ * re-accept in either direction, or carrier switch produces a different identity.
+ */
+export interface WolPeerLinkIdentity {
+  readonly carrier: object;
+  readonly connectionEpoch: number;
+  readonly linkGeneration: number;
+}
+
+export interface WolPeerLinkSource {
+  connectionFor(deviceId: string): {
+    getConnectionEpoch(): number;
+    getPeerLinkGeneration(deviceId: string): number;
+  };
+}
+
+export function readWolPeerLinkIdentity(
+  source: WolPeerLinkSource | null | undefined,
+  deviceId: string,
+): WolPeerLinkIdentity | null {
+  const carrier = source?.connectionFor(deviceId);
+  if (!carrier) return null;
+  return {
+    carrier,
+    connectionEpoch: carrier.getConnectionEpoch(),
+    linkGeneration: carrier.getPeerLinkGeneration(deviceId),
+  };
+}
+
+/**
+ * A remembered "this peer lacks the WOL channel" verdict is only valid for the link it was observed on and the
+ * peer app version seen then. A caller that knows no version keeps the verdict; a known version must match the one
+ * recorded (a verdict recorded without a version is re-checked once a version is known).
+ */
+export function isWolPeerVerdictCurrent(
+  verdict: { link: WolPeerLinkIdentity; appVersion?: string },
+  current: WolPeerLinkIdentity | null,
+  appVersion?: string | null,
+): boolean {
+  if (
+    !current
+    || current.carrier !== verdict.link.carrier
+    || current.connectionEpoch !== verdict.link.connectionEpoch
+    || current.linkGeneration !== verdict.link.linkGeneration
+  ) {
+    return false;
+  }
+  const observed = normalizeWolPeerAppVersion(appVersion);
+  return !observed || observed === verdict.appVersion;
+}
+
+export function normalizeWolPeerAppVersion(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+}
+
 export interface WolRateLimitCheckResult {
   allowed: boolean;
   retryAfterMs: number;
