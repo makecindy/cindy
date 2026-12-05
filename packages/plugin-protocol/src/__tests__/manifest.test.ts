@@ -2501,6 +2501,26 @@ describe('interactive page declarations', () => {
     expect(pluginUiPermissionsExpand(manifest('ui', []), manifest('ui'))).toBe(true);
     expect(getPluginToolUi(base)?.resources[0]).toEqual(page);
   });
+  // Unit: local computation keeps the existing approval. Exercise the parser and
+  // approval diff together so a combined update still detects a new domain or tool.
+  it('accepts per-page browser features without granting network or tool access', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const bundled = (features: unknown) => ({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, browserFeatures: features }] } } });
+    for (const features of [[], ['worker'], ['wasm'], ['worker', 'wasm']]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(true);
+      expect(pluginUiPermissionsExpand(base, bundled(features))).toBe(false);
+    }
+    for (const features of ['worker', ['all'], ['worker', 'worker'], null]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(false);
+      expect(getPluginToolUi(bundled(features))?.resources[0]).toEqual(page);
+    }
+    const updated = bundled(['worker']);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, csp: {} }] } } }, updated)).toBe(true);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, tools: {} } } }, updated)).toBe(true);
+  });
+  // Unit: the manifest validator must accept an explicitly declared origin without
+  // granting another protocol, host or port. Existing domain-only tests did not
+  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },

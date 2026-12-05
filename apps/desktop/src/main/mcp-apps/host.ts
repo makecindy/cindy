@@ -620,13 +620,14 @@ export class McpAppsHost {
       )
         throw new Error('MCP_APP_VIEW_LIMIT');
       const viewId = randomUUID();
+      const features = caller.startsWith('renderer:') ? config.plugin?.browserFeatures(resourceUri) : undefined;
       const document: McpAppDocument = {
         sdk: { source: hostAppSdkAsset.source, addons: remote ? {
           'cindy/view-state': hostAppSdkAsset.addons['cindy/view-state'],
         } : hostAppSdkAsset.addons },
         viewId,
         html: resource.html,
-        csp: policy.header,
+        csp: features?.length ? appCsp(resource.meta, features).header : policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
         ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
@@ -842,6 +843,9 @@ export class McpAppsHost {
               const experimental = {
                 ...(capabilities.experimental as Record<string, unknown> | undefined),
                 ...(view.assets ? { 'cindy/package-assets': { version: 1 } } : {}),
+                ...(features?.length ? { 'cindy/browser-features': {
+                  version: 1, ...Object.fromEntries(features.map(feature => [feature, true])),
+                } } : {}),
                 ...(composerAttachment
                   ? { [MCP_APP_COMPOSER_ATTACHMENT_KEY]: { version: 1, maxBytes: MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES, ...(view.composerDrag ? { drag: { version: 1 } } : {}) } }
                   : {}),
