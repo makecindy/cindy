@@ -3,7 +3,8 @@
 
 一次性脚本的公共 API(``call`` / ``emit_complete`` / ``context``)行为不变;
 持续运行脚本改用 ``run_events`` 事件循环:后台读线程分帧、挂起表路由应答、
-可选中断事件、自动心跳,读到输入结束(stop 帧或 EOF)立即返回。
+单个事件工作线程顺序派发、可选中断事件、自动心跳;收到 stop 帧后收尾在途
+事件、发 ``complete`` 并退出,读到输入结束(EOF)同样收尾后退出。
 """
 
 from __future__ import annotations
@@ -20,10 +21,13 @@ PROTOCOL = "cindy-script/1"
 LEGACY_PROTOCOL = "xdt-maker-script/1"
 SUPPORTED_PROTOCOLS = {PROTOCOL, LEGACY_PROTOCOL}
 
-# start 帧建议的心跳缺省值;ready 帧回显脚本实际采用的间隔。下限 1s,
-# 上限不设(宿主侧有自己的判活窗口)。
+# start 帧建议的心跳缺省值;ready 帧回显脚本实际采用的间隔。低于下限自动
+# 取下限,上限不设(宿主侧有自己的判活窗口)。
 DEFAULT_HEARTBEAT_INTERVAL_MS = 30000
 MIN_HEARTBEAT_INTERVAL_MS = 1000
+
+# stop/EOF 收尾时等待在途事件的最长时间;超时后残留工作线程随进程退出终止。
+EVENT_DRAIN_TIMEOUT_S = 5.0
 
 
 class RpcError(Exception):
@@ -44,7 +48,8 @@ def _warn(message: str) -> None:
 class _Transport:
     """线程安全的 JSONL 读写。写出加锁;读取在首次取帧时起后台线程,
     逐行解析后按类型路由:call_result 进按 id 的挂起表,event/cancel/stop
-    进事件队列,EOF 放入 None 哨兵。"""
+    进事件队列,EOF 先清挂起表再放 None 哨兵(挂起的 call 立刻失败,
+    不会永久阻塞)。"""
 
     def __init__(self, reader: IO[str], writer: IO[str]):
         self._reader = reader
@@ -66,6 +71,7 @@ class _Transport:
                 except (OSError, ValueError):
                     line = ""
                 if line == "":
+                    self._fail_pending("TRANSPORT_CLOSED", "host closed the script channel")
                     self._frames.put(None)
                     return
                 if not line.strip():
@@ -103,6 +109,14 @@ class _Transport:
         with self._pending_lock:
             return self._pending.pop(frame_id, None)
 
+    def _fail_pending(self, code: str, message: str) -> None:
+        """清空挂起表并逐个填错误应答:EOF 后挂起的 call 立即失败。"""
+        with self._pending_lock:
+            pending = list(self._pending.values())
+            self._pending.clear()
+        for waiter in pending:
+            waiter.put({"ok": False, "error": {"code": code, "message": message}})
+
     def write_frame(self, frame: dict[str, Any]) -> None:
         data = json.dumps(frame, ensure_ascii=False)
         with self._write_lock:
@@ -137,7 +151,11 @@ class DuplexClient:
         self._cancelled_seqs: set[int] = set()
         self._cancel_lock = threading.Lock()
         self._heartbeat_thread: threading.Thread | None = None
-        self._stop_writes = False
+        self._stop_requested = False
+        # 常驻事件派发:单工作线程按到达顺序处理(事件之间不并发,
+        # 与宿主"来一件事处理一件"的语义一致),stop/EOF 时有界收尾。
+        self._event_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        self._event_worker: threading.Thread | None = None
         if writer is not None:
             # 测试 / 显式注入模式：不碰全局 fd。
             self._writer = writer
@@ -224,8 +242,8 @@ class DuplexClient:
             "method": method,
             "params": params,
         })
-        # 中断式等待:应答由读线程按挂起表投递;event/cancel/stop 留在事件
-        # 队列,事件循环(run_events)在位时会并发处理它们。
+        # 中断式等待:应答由读线程按挂起表投递;宿主关闭输入时挂起表被
+        # 清空并立即失败(TRANSPORT_CLOSED),不会永久阻塞。
         response = waiter.get()
         if response.get("ok") is True:
             return response.get("result")
@@ -249,58 +267,105 @@ class DuplexClient:
         handler: Callable[[dict[str, Any]], Any],
         heartbeat_interval_ms: int | None = None,
     ) -> None:
-        """持续运行事件循环:发 ready、逐事件调 handler 并回 event_result、
-        按间隔自动心跳;收到 stop 帧或读到输入结束立即返回。
+        """持续运行事件循环:发 ready、单个事件工作线程顺序处理并回
+        event_result、按间隔自动心跳;收到 stop 帧后收尾在途事件、发
+        ``complete`` 并退出,读到输入结束(EOF)收尾后退出。
 
         handler(event) 返回 None(安静成功)/ str(摘要)/ dict(可含
         summary / quiet);抛异常按 ok=false 回 {code:'HANDLER_ERROR'}。
         host 的 cancel 使命令作废:完成后回 CANCELLED 而不是结果。
+        仅当宿主以常驻方式(lifecycle=resident)启动时可用。
         """
         self._ensure_started()
+        if self.lifecycle != "resident":
+            raise RpcError(
+                "BAD_FRAME",
+                "host did not start this script in resident mode; run_events is unavailable",
+            )
         interval = self.heartbeat_interval_ms
         if isinstance(heartbeat_interval_ms, int) and heartbeat_interval_ms >= MIN_HEARTBEAT_INTERVAL_MS:
             interval = heartbeat_interval_ms
         if interval is None:
             interval = DEFAULT_HEARTBEAT_INTERVAL_MS
         self.heartbeat_interval_ms = interval
-        # ready:声明常驻 + 心跳节奏;宿主此后改发 event 驱动。
+        # ready:声明常驻 + 心跳节奏;每帧 protocol 字段已是版本锁定,
+        # 不再单独回显版本号(协议加法扩展,无版本号提升)。
         self._write_frame({
             "type": "ready",
-            "protocolVersion": PROTOCOL,
             "lifecycle": "resident",
             "heartbeatIntervalMs": interval,
         })
         self._start_heartbeat(interval)
-        while True:
-            frame = self._transport.next_frame(timeout=0.05)
-            if frame is None:
-                # None 既是超时也是 EOF 哨兵;EOF 时队列里不会再有帧,
-                # 用轻量探测区分:reader 线程已结束且队列为空 => 输入结束。
-                if self._reader_finished():
+        self._start_event_worker(handler)
+        try:
+            while True:
+                frame = self._transport.next_frame(timeout=0.05)
+                if frame is None:
+                    # None 既是超时也是 EOF 哨兵;EOF 时队列里不会再有帧,
+                    # 用轻量探测区分:reader 线程已结束且队列为空 => 输入结束。
+                    if self._reader_finished():
+                        self._shutdown_event_loop()
+                        return
+                    continue
+                frame_type = frame.get("type")
+                if frame_type == "stop":
+                    reason = frame.get("reason")
+                    self._shutdown_event_loop()
+                    # 协议契约:收到 stop 后必须发 complete 并退出;在途事件
+                    # 已在 _shutdown_event_loop 有界收尾。
+                    self.emit_complete(
+                        f"stopped ({reason})" if isinstance(reason, str) and reason else "stopped"
+                    )
                     return
-                continue
-            frame_type = frame.get("type")
-            if frame_type == "stop":
-                return
-            if frame_type == "cancel":
-                seq = frame.get("seq")
-                if isinstance(seq, int):
-                    with self._cancel_lock:
-                        self._cancelled_seqs.add(seq)
-                continue
-            if frame_type == "event":
-                self._dispatch_event(handler, frame)
-                continue
-            if frame_type in ("call_result",):
-                continue  # 挂起表之外的迟到应答:丢弃并记日志。
-            if frame_type == "start":
-                _warn("unexpected duplicate start frame; ignored")
-                continue
-            _warn(f"unexpected frame type {frame_type!r}; ignored")
+                if frame_type == "cancel":
+                    seq = frame.get("seq")
+                    if isinstance(seq, int):
+                        with self._cancel_lock:
+                            self._cancelled_seqs.add(seq)
+                    continue
+                if frame_type == "event":
+                    self._event_queue.put(frame)
+                    continue
+                if frame_type in ("call_result",):
+                    continue  # 挂起表之外的迟到应答:丢弃并记日志。
+                if frame_type == "start":
+                    _warn("unexpected duplicate start frame; ignored")
+                    continue
+                _warn(f"unexpected frame type {frame_type!r}; ignored")
+        except BaseException:
+            # 心跳线程必须有人停:异常退出同样收尾,不让残留线程写帧。
+            self._shutdown_event_loop()
+            raise
 
     def _reader_finished(self) -> bool:
         thread = self._transport._reader_thread
         return thread is not None and not thread.is_alive() and self._transport._frames.empty()
+
+    def _start_event_worker(self, handler: Callable[[dict[str, Any]], Any]) -> None:
+        if self._event_worker is not None:
+            return
+        self._event_queue = queue.Queue()
+
+        def loop() -> None:
+            while True:
+                frame = self._event_queue.get()
+                if frame is None:
+                    return
+                self._handle_event(handler, frame)
+
+        self._event_worker = threading.Thread(target=loop, daemon=True)
+        self._event_worker.start()
+
+    def _shutdown_event_loop(self) -> None:
+        """停事件工作线程与心跳线程:在途事件最多再等 EVENT_DRAIN_TIMEOUT_S。"""
+        if self._event_worker is not None:
+            self._event_queue.put(None)
+            self._event_worker.join(timeout=EVENT_DRAIN_TIMEOUT_S)
+            self._event_worker = None
+        self._stop_requested = True
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join(timeout=2.0)
+            self._heartbeat_thread = None
 
     def _start_heartbeat(self, interval_ms: int) -> None:
         if self._heartbeat_thread is not None:
@@ -308,9 +373,9 @@ class DuplexClient:
         interval_s = max(interval_ms, MIN_HEARTBEAT_INTERVAL_MS) / 1000.0
 
         def beat() -> None:
-            while not self._stop_writes:
+            while not self._stop_requested:
                 threading.Event().wait(interval_s)
-                if self._stop_writes:
+                if self._stop_requested:
                     return
                 try:
                     self._write_frame({"type": "heartbeat"})
@@ -320,42 +385,56 @@ class DuplexClient:
         self._heartbeat_thread = threading.Thread(target=beat, daemon=True)
         self._heartbeat_thread.start()
 
-    def _dispatch_event(self, handler: Callable[[dict[str, Any]], Any], frame: dict[str, Any]) -> None:
+    def _cancelled(self, seq: int) -> bool:
+        with self._cancel_lock:
+            return seq in self._cancelled_seqs
+
+    def _release_cancel(self, seq: int) -> None:
+        with self._cancel_lock:
+            self._cancelled_seqs.discard(seq)
+
+    def _handle_event(self, handler: Callable[[dict[str, Any]], Any], frame: dict[str, Any]) -> None:
         seq = frame.get("seq")
         if not isinstance(seq, int):
             _warn("event frame without integer seq; dropped")
             return
+        # 已在开始前被取消:不调 handler,直接回执。
+        if self._cancelled(seq):
+            self._reply_event(seq, ok=False, error={"code": "CANCELLED", "message": "host cancelled this event"})
+            self._release_cancel(seq)
+            return
         run_id = frame.get("runId")
         trigger = frame.get("trigger")
-
-        def worker() -> None:
-            try:
-                outcome = handler({
-                    "seq": seq,
-                    "runId": run_id,
-                    "trigger": trigger,
-                    "firedAt": frame.get("firedAt"),
-                    "metadata": frame.get("metadata"),
-                })
-            except Exception as error:  # noqa: BLE001 - 事件处理失败必须回帧
-                _warn(f"event handler raised: {error}")
-                self._reply_event(seq, ok=False, error={"code": "HANDLER_ERROR", "message": str(error)})
-                return
-            with self._cancel_lock:
-                cancelled = seq in self._cancelled_seqs
-            if cancelled:
-                self._reply_event(seq, ok=False, error={"code": "CANCELLED", "message": "host cancelled this event"})
-                return
-            if isinstance(outcome, dict):
-                self._reply_event(seq, ok=True, **{
-                    k: v for k, v in outcome.items() if k in ("summary", "quiet")
-                })
-            elif isinstance(outcome, str):
-                self._reply_event(seq, ok=True, summary=outcome)
-            else:
-                self._reply_event(seq, ok=True)
-
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            outcome = handler({
+                "seq": seq,
+                "runId": run_id,
+                "trigger": trigger,
+                "firedAt": frame.get("firedAt"),
+                "metadata": frame.get("metadata"),
+            })
+        except Exception as error:  # noqa: BLE001 - 事件处理失败必须回帧
+            _warn(f"event handler raised: {error}")
+            self._reply_event(seq, ok=False, error={"code": "HANDLER_ERROR", "message": str(error)})
+            self._release_cancel(seq)
+            return
+        # 协作式取消:handler 副作用完成后作废,回 CANCELLED。
+        if self._cancelled(seq):
+            self._reply_event(seq, ok=False, error={"code": "CANCELLED", "message": "host cancelled this event"})
+            self._release_cancel(seq)
+            return
+        if isinstance(outcome, dict):
+            extra: dict[str, Any] = {}
+            if outcome.get("summary") is not None:
+                extra["summary"] = str(outcome["summary"])
+            if outcome.get("quiet") is not None:
+                extra["quiet"] = bool(outcome["quiet"])
+            self._reply_event(seq, ok=True, **extra)
+        elif isinstance(outcome, str):
+            self._reply_event(seq, ok=True, summary=outcome)
+        else:
+            self._reply_event(seq, ok=True)
+        self._release_cancel(seq)
 
     def _reply_event(self, seq: int, ok: bool, **extra: Any) -> None:
         frame: dict[str, Any] = {"type": "event_result", "seq": seq, "ok": ok}

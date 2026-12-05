@@ -12,7 +12,7 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `protocol.py` | 协议层(JSONL 双工；含 stdout fd 接管与 UTF-8 兜底)，**不用改** |
 | `maker_client.py` | 能力封装(`jira_*` / `feishu_*` / `sessions_dispatch` / 通用 `call_rpc`)，**不用改** |
 | `demo.py` | 最小可执行接入脚本（一次性模式），拷走后修改业务逻辑 |
-| `demo_resident.py` | 常驻模式模板（`run_events` + 状态读写），拷走后修改业务逻辑 |
+| `demo_resident.py` | 常驻模式模板（`run_events` + 状态读写），拷走后修改业务逻辑（在仓库源码 `python-client/` 目录内，不随安装包分发） |
 
 > 下游项目(如 proj-workflow 的 auto-jira-dispatch)按拷贝分发这两个客户端文件；
 > 协议或能力面变更时以本目录为准同步。
@@ -35,7 +35,7 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `jira.comment` | `jira_issue_add_comment(key, body_text=…, body_adf=…)` | 写 Jira 评论(同上);`body_text` 纯文本与 `body_adf`(ADF 文档对象,支持真实 @mention)恰好二选一 |
 | `feishu.read` | `feishu_recent_chats(count≤50)` / `feishu_recent_messages(chat_id, count≤50, start_time?)` | 按活跃倒序列最近会话;拉指定会话最近消息(新→旧,含 sender_name,`start_time` 做增量游标)。走应用内飞书登录态,token 不下发脚本 |
 | `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息；新会话配置继承任务本身（agent/model/目录），脚本无法伪造；`silent=True` 时本轮静默（正常完成不通知、不进收件箱「待处理」） |
-| `state.get` | `state_read(key)` | 读本自动化自己状态文件里的一个键：存在返回 `{"found": true, "value": …}`；文件缺失或键不存在返回 `None`。与其他自动化完全隔离 |
+| `state.get` | `state_read(key)` | 读本自动化自己状态文件里的一个键：返回 `{"found": bool, "value": …}`，键不存在或文件未创建时 `found=false`、`value=null`。与其他自动化完全隔离 |
 | `state.set` | `state_write(key, value)` | 合并写入本自动化状态文件的一个键并原子落盘；整个文件上限 256 KB，超限整体拒绝（`STATE_TOO_LARGE`）且原状态不变 |
 
 ## 必须遵守的约定
@@ -67,7 +67,8 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 import maker_client
 
 def handle(event):
-    # event = {"seq": 3, "trigger": "interval", "firedAt": …, "runId": "…"}
+    # event 由宿主派发，形如 {"seq", "runId", "trigger", "firedAt", "metadata"}
+    # （trigger 取值与 metadata 字段由宿主事件派发面定稿，示例仅为示意）
     prev = maker_client.state_read("cursor")   # 本自动化私有状态
     maker_client.state_write("cursor", {"last_seq": event["seq"]})
     return "处理了事件 %s" % event["seq"]       # 作为 event_result 的 summary
@@ -75,10 +76,11 @@ def handle(event):
 maker_client.run_events(handle)
 ```
 
-- `run_events(handle)` 接管进程主循环：自动回 `ready` 帧、按宿主提示节奏
-  （`heartbeatIntervalMs`，缺省 30 秒、下限 1 秒）自动发 `heartbeat`、把每个
-  `event` 交给 handler，并以 `event_result` 应答；收到 `stop` 帧或输入结束
-  即干净退出。handler 返回字符串作 summary（≤8KB），返回 `None` 同样成功，
+- `run_events(handle)` 接管进程主循环：自动回 `ready` 帧、按宿主建议节奏
+  （`heartbeatIntervalMs`，建议值低于 1 秒不采纳、回退缺省 30 秒）自动发
+  `heartbeat`、把每个 `event` 交给 handler，并以 `event_result` 应答；收到 `stop` 帧或输入结束
+  即收尾回 `complete` 并退出。事件逐个顺序派发（单工作线程）：handler 未返回前不会派发下一个事件。
+  handler 返回字符串作 summary（≤8KB），返回 `None` 同样成功，返回 `dict` 可含 `summary`/`quiet` 字段，
   抛异常按 `ok=false` 结构化上报；宿主对某事件发 `cancel` 时该事件的结果
   作废并回 `CANCELLED`。
 - handler 里可以照常 `call_rpc` / `jira_*` / `state_*`（在飞 call 上限 16、
@@ -144,5 +146,5 @@ stdin/stdout 各一路 JSONL,每行一帧。新脚本的出站帧使用
 `complete` 只能发一次;stdout 出现任何非协议内容整轮判协议违规。编码恒为 UTF-8
 (两端均是;`protocol.py` 已处理 Windows 下的 locale 默认编码问题)。常驻模式
 下 ready 前的任何非 call/complete 帧、ready 后的非法字段（如 `event_result`
-缺 `seq`/`ok`、心跳间隔 <1000ms、`heartbeat.memoryBytes` 非数）都会被 host
+缺 `seq`/`ok`、`heartbeat.memoryBytes` 非数）都会被 host
 拒绝:会话级违规丢弃该帧并记日志,致命违规杀进程。

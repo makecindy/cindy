@@ -1,7 +1,6 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 /**
  * 常驻（脚本型）自动化的运行状态存储。
@@ -37,7 +36,10 @@ export class ResidentStateStore {
   read(scheduleId: string): Record<string, unknown> {
     const file = this.fileFor(scheduleId);
     try {
-      const raw = fs.readFileSync(file, 'utf8');
+      // 读与写都必须走备份自愈入口（atomicWriteFile 约定）：只修读侧会漏掉
+      // "主文件缺失但 .bak 在场"的恢复，写侧随后会用空状态覆盖真数据。
+      const raw = readAtomicFileSync(file);
+      if (raw === null) return {};
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         storeFail('STATE_CORRUPT', `state file is not a JSON object: ${file}`);
@@ -57,6 +59,9 @@ export class ResidentStateStore {
   /** 合并写入一个键；先算序列化大小，超限整体拒绝且不落盘。 */
   set(scheduleId: string, key: string, value: unknown): void {
     if (typeof key !== 'string' || !key) storeFail('INVALID_ARGS', 'key is required');
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      storeFail('INVALID_ARGS', `key is not allowed: ${key}`);
+    }
     let serializedValue: string;
     try {
       serializedValue = JSON.stringify(value) ?? 'null';

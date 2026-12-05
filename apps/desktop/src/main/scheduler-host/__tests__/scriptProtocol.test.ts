@@ -357,7 +357,7 @@ describe('script frame session (resident sequencing rules)', () => {
     expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
   });
 
-  it('drops event_result frames in resident mode when the script sends malformed seq replies without killing the reader', () => {
+  it('drops event_result frames in resident mode when the seq matches no in-flight event, without killing the reader', () => {
     const session = createScriptFrameSession({ mode: 'resident' });
     session.expectEvent(7);
     const late = serializeScriptFrame(
