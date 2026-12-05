@@ -474,6 +474,35 @@ Claude 会把它当作新一轮执行，而 Cindy 分不出插话是否已被原
 `/ctr` 接管任务仍只转播 scheduler 输出；唤醒后还没产生任何输出就直接失败的轮次（只有一个终止错误）与上一轮迟到的
 错误分不开，不识别为唤醒、不回传，失败留在桌面（与此前行为相同）。
 
+宿主替 Agent 续上的轮次（2026-12-05 补齐）：代输入结束、远程执行器（`cindy_exec`）后台命令退出后，Cindy 用一条
+隐藏指令让 Agent 接着做。这类轮次有发送，但没有自己的提问人，旧版按 Cindy 输入处理、结果只留在桌面——官方
+Telegram 群里请主人登录后「你登完我接着跑」，跑完的结果没有回群（2026-12-05 实测）。现在按下面的判据回传，回传时
+与 Agent 自己唤醒同为 `provider-wake`，个人渠道与官方 hook 都走上文路径（个人 Telegram 同样只拿到该聊天的回复媒体
+租约，不获得提问人的渠道权限）：
+
+- **去向在暂停时记下**（`maker-ipc/channelTurnSignal.ts` 的 `captureHostWakeRoute`）：代输入在 Agent 发起时记，远程
+  后台命令在唤醒时记（与 Agent 自己唤醒一样取最近实际派发的那一轮）。只有那一轮本身会回传（IM 渠道、其它任务来信、
+  回传中的唤醒等）才记下去向；在 Cindy 里发起的代输入，中途来了渠道消息也留在 Cindy。
+- **按任务记，不按运行实例记**：等待期间任务被关闭、续跑时冷启动，官方 hook 照样回传；个人渠道沿用 Agent 自己唤醒
+  的限制，只回传仍接着线的运行实例（冷启动的新实例留在桌面）。只存在内存，Cindy 重启后的续跑留在桌面。
+- **派发时仍有效才回传**：记下之后只要派发过一轮留在 Cindy 的轮次（主人在 Cindy 发的消息等，开始派发后又被退回的
+  也算），或主人从 Cindy 插话（steer）进正在跑的轮次，续跑就跟着留在 Cindy。插话可能被 Claude 当作新一轮执行而没有
+  发送，同上文「接受过插话」的取舍。
+- **只跟随宿主自己构建的那条输入**：直发时由 `runHostWake` 的异步上下文按任务 + 输入 ID 认出；排队时挂在该行的 main
+  专用 symbol 上并绑定正文，经 coordinator 派发参数交给发送事务（同 Telegram 提问回答）。出错后的自动续跑与手动重试
+  沿用同一去向：直发时宿主给 coordinator 留的恢复副本同样带上，排队行由重试边界继承。Renderer、设备或 IM 载荷带同样的
+  输入 ID 也不算；队列里被编辑或合并的行（含两条续跑合批）按 Cindy 输入处理。
+- **同一任务两次发送同时在途时都不回传**：来源按任务登记在发送边界（`noteChannelTurnSource`），Cindy 发送也登记。一次
+  续跑在等宿主轮次租约、另一次 Cindy 发送抢先开始时，分不清哪一轮先开始，两轮都留在 Cindy，其它任务来信同理。
+- 伙伴账号授权卡的续跑（`bot-authorization-resume`）仍按 Cindy 输入处理：授权卡只用于伙伴的主人对话，不在本次范围。
+- 已知边界：与 Agent 自己唤醒相同，静默自动任务里发起的续跑不延续该 run 的静默策略，按上面的判据回传；去向只看
+  轮次是否回传，不记录 run 的静默标记。
+
+回归见 `hook-control/__tests__/dispatcher.test.ts`（真实 Session：冷启动回群、中途 Cindy 输入、同 ID 冒充、在 Cindy
+发起）、`maker-ipc/__tests__/sendToSessionLazyResumePermission.test.ts`（代输入续跑与远程后台命令唤醒的生产片段：
+冷启动直发、直发的恢复副本、排队）、`agent-input-coordinator.test.ts`（排队与直发的重试）、`makerSendTransaction.test.ts`
+（含退回的 Cindy 发送、两次发送同时在途）、`pluginTaskAuthorshipWiring.test.ts`（共用插话事务）与 `input-handoff/__tests__/service.test.ts`。
+
 个人渠道通过 `im/shared/turnRunner.ts` 回传上述轮次的输出，无需先 `/ctr` 接管。自动任务保留任务名，
 其它来源直接显示回复正文，目的地沿用该任务原聊天和话题。正常 IM 入站轮次仍只发送一次；
 子代理和旧轮次的后台事件不转播。纯文本渠道通过适配器使用现有有效聊天上下文发送最终结果。
