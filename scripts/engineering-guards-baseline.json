@@ -58,7 +58,7 @@
       "apps/desktop/src/main/mcp-apps/ipc.ts": 4,
       "apps/desktop/src/main/mcp-integrations/cindyProxyMedia.ts": 1,
       "apps/desktop/src/main/mcp-integrations/computer.desktop.ts": 1,
-      "apps/desktop/src/main/mcp-integrations/mcp-providers.ts": 12,
+      "apps/desktop/src/main/mcp-integrations/mcp-providers.ts": 14,
       "apps/desktop/src/main/projectAutomaticIcon.desktop.ts": 1,
       "apps/desktop/src/main/remote-agent/controller/deviceCatalog.desktop.ts": 3,
       "apps/desktop/src/main/scheduler-host/hook-script-generator.ts": 4,
