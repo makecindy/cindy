@@ -53,6 +53,10 @@ vi.mock('../../../maker-host/session-provider-store', () => ({
   setSessionProvider: vi.fn(),
 }));
 vi.mock('../../defaultSessionSettings', () => ({
+  // openChannelSession 会先问「最终模型接不接受这个渠道默认档位」；这些用例构造的是合法路由，
+  // 放行即可（判定细节在 openChannelSession 自己的用例里）。缺这个导出会让 Vitest 在
+  // openSession 被调用前抛 missing-export，整个分片红。
+  isImEffortAcceptedByModel: vi.fn(() => true),
   getImDefaultEffortFor: vi.fn(() => 'high'),
   resolveImSessionDefaults: vi.fn(async () => ({
     agentKind: 'claude-code',

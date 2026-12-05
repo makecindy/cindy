@@ -72,6 +72,9 @@ vi.mock('../../../maker-host/session-provider-store', () => ({
   setSessionProvider: vi.fn(),
 }));
 vi.mock('../../defaultSessionSettings', () => ({
+  // openChannelSession 现在会先问「最终模型接不接受这个渠道默认档位」；本文件构造的是
+  // 合法路由，因此放行即可（判定细节在 openChannelSession 自己的用例里）。
+  isImEffortAcceptedByModel: vi.fn(() => true),
   getImDefaultEffortFor: vi.fn(() => 'high'),
   resolveImSessionDefaults: vi.fn(async () => ({
     agentKind: 'claude-code',
