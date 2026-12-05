@@ -78,21 +78,25 @@ export async function searchManuals(ghosts: InstalledGhost[], request: CindyGhos
         const lines = body.split('\n');
         let best = -1;
         let score = 0;
-        let position = 0;
+        let matchedExcerpt = '';
         const seen = new Set<string>();
         for (const [line, value] of lines.entries()) {
-          const lower = value.normalize('NFKC').toLowerCase();
+          const normalizedLine = value.normalize('NFKC');
+          const lower = normalizedLine.toLowerCase();
           const matched = terms.filter(term => lower.includes(term));
           for (const term of matched) seen.add(term);
           if (matched.length > score) {
-            score = matched.length; best = line; position = lower.indexOf(matched[0]!);
+            score = matched.length; best = line;
+            const position = lower.indexOf(matched[0]!);
+            const excerptLine = normalizedLine.length === lower.length ? normalizedLine : lower;
+            matchedExcerpt = excerptLine.slice(Math.max(0, position - 180), position + 600);
           }
         }
         if (best < 0) continue;
         totalHits++;
         const before = lines.slice(Math.max(0, best - 3), best).join('\n').slice(-400);
         const after = lines.slice(best + 1, best + 5).join('\n').slice(0, 600);
-        const snippet = [before, lines[best]!.slice(Math.max(0, position - 180), position + 600), after].filter(Boolean).join('\n');
+        const snippet = [before, matchedExcerpt, after].filter(Boolean).join('\n');
         ranked.push({ score: seen.size * 1000 + score, hit: { ghost_id: ghost.manifest.id,
           ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)), path, section: heading.section,
           line: heading.line + best, snippet } });
