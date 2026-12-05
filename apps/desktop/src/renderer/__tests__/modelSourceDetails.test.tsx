@@ -74,6 +74,7 @@ import {
   ModelSourceDetails,
   ModelSourceUsageProvider,
 } from '@/components/new-chat/ModelSourceDetails';
+import { useProviderWeeklyQuota } from '@/components/new-chat/useProviderWeeklyQuota';
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { withSourceRouteProviders } from '@/features/model-groups/sourceRouteProviders';
 
@@ -139,6 +140,70 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  // Unit/jsdom: model details and the rail both use the local official route, never
+  // its remote namesake, and the rail falls back to the next live limit after reset.
+  it('shows Command Code plan and all windows locally and excludes expired windows from the rail', async () => {
+    const commandCode: ProviderView = {
+      ...provider('command-code'), auth: { method: 'apiKey' }, agents: ['pi', 'codex'],
+      routing: {
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://example.test/v1', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+        monthlyCredits: 30, monthlyCreditsGranted: 100,
+        windows: [
+          { id: 'fiveHour', usedPercent: 90, resetsAt: now + 20_000 },
+          { id: 'weekly', usedPercent: 40, resetsAt: null },
+          { id: 'monthly', usedPercent: 70, resetsAt: now + 15 * 86_400_000 },
+        ],
+      },
+    }));
+    const invoke = vi.fn();
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage }, deviceLink: { invoke } });
+    function RailQuota({ deviceId }: { deviceId: string | null }) {
+      const quota = useProviderWeeklyQuota(commandCode, { deviceId });
+      return <output>{quota ? 100 - quota.usedPercent : '—'}</output>;
+    }
+    try {
+      const view = render(<>
+        <ModelSourceUsageProvider providers={[commandCode]} scope={local}>
+          {details(commandCode.id, 'command')}
+        </ModelSourceUsageProvider>
+        <RailQuota deviceId={null} />
+      </>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledWith({ providerId: commandCode.id, agent: 'pi', forceRefresh: false });
+      const source = view.container.querySelector('[data-model-source-details]');
+      expect(source?.textContent).toContain('GOAT');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_5h · 20秒 · 剩余 10%');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_7d · 剩余 60%');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_month_total · 15天 · 剩余 30%');
+      expect(screen.getByRole('status').textContent).toBe('10');
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.getByRole('status').textContent).toBe('30');
+
+      fetchProviderAccountUsage.mockClear();
+      view.rerender(<>
+        <ModelSourceUsageProvider providers={[commandCode]} scope={{ deviceId: 'another-device' }}>
+          {details(commandCode.id, 'command')}
+        </ModelSourceUsageProvider>
+        <RailQuota deviceId="another-device" />
+      </>);
+      await act(async () => {});
+      expect(view.container.textContent).not.toContain('GOAT');
+      expect(screen.getByRole('status').textContent).toBe('—');
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],

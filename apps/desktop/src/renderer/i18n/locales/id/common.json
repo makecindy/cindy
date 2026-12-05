@@ -108,6 +108,9 @@
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
     },
+    "commandCode": {
+      "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
+    },
     "mimo": {
       "usage": "Lihat penggunaan MiMo Token Plan",
       "period": "Siklus saat ini",

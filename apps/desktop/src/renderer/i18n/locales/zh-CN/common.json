@@ -108,6 +108,9 @@
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
     },
+    "commandCode": {
+      "creditsLine": "剩余 {{remaining}} / {{total}} credits"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "当前周期",

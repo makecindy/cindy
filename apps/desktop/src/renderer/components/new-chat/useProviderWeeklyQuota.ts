@@ -1,3 +1,5 @@
+import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
+import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
@@ -38,6 +40,7 @@ import {
 export interface ProviderWeeklyQuota {
   usedPercent: number;
   planAllowance?: boolean;
+  labelKey?: string;
   resetsAt?: number | null;
   /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
   cycleRemaining?: number | null;
@@ -200,11 +203,12 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'command-code' | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  commandCode?: CommandCodeUsageSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -231,11 +235,15 @@ export function useProviderUsageSnapshots(
   const remoteDeviceId = local ? null : scope.deviceId;
   // Synthetic source-route entries (`sroute:*`) never own a plan quota of their own.
   const ownsPlanQuota = local && !isSourceRouteProviderId(provider.id);
-  const source = ownsPlanQuota && isStepFunPlanProvider(provider)
+  const existingSource = ownsPlanQuota && isStepFunPlanProvider(provider)
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
       ? 'mimo-token-plan'
       : providerWeeklyQuotaSource(provider);
+  const commandCodeAgent = !existingSource && ownsPlanQuota
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isCommandCodeProviderView(provider, agent))
+    : undefined;
+  const source = existingSource ?? (commandCodeAgent ? 'command-code' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -251,8 +259,11 @@ export function useProviderUsageSnapshots(
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ? provider : undefined,
-    mimoAgent,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'command-code' ? provider : undefined,
+    mimoAgent ?? (commandCodeAgent && PROVIDER_ACCOUNT_USAGE_AGENTS.some(agent => {
+      const route = provider.routing[agent];
+      return route && !route.disabled && !isCommandCodeProviderView(provider, agent);
+    }) ? commandCodeAgent : undefined),
     remoteDeviceId,
   );
   const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
@@ -287,6 +298,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    commandCode: source === 'command-code' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'command-code-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -303,7 +316,7 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
@@ -337,6 +350,16 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
           planAllowance: true,
         }
       : null;
+  }
+  if (source === 'command-code') {
+    let quota: ProviderWeeklyQuota | null = null;
+    for (const window of commandCode?.windows ?? []) {
+      const candidate = weeklyQuota(window.usedPercent, window.resetsAt === null ? null : window.resetsAt / 1000, nowMs);
+      if (candidate && (!quota || candidate.usedPercent >= quota.usedPercent)) {
+        quota = { ...candidate, labelKey: COMMAND_CODE_WINDOW_LABELS[window.id] };
+      }
+    }
+    return quota;
   }
   if (source === 'opencode-go') {
     const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');

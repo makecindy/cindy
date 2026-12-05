@@ -1,3 +1,5 @@
+import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
+import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
@@ -57,7 +59,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -65,9 +67,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -127,9 +129,10 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo)
+        const commandCode = !source && (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -162,6 +165,7 @@ export function ModelSourceUsageProvider({
 
 interface QuotaWindow {
   labelKey?: string;
+  titleIncludesLabel?: boolean;
   usedPercent: number;
   resetsAt?: number | null;
   windowMinutes?: number | null;
@@ -209,6 +213,16 @@ function modelSourceQuota(
         : [],
     };
   }
+  if (usage.source === 'command-code')
+    return {
+      plan: usage.commandCode?.planId?.toUpperCase() ?? null,
+      windows: usage.commandCode?.windows.map(window => ({
+        labelKey: COMMAND_CODE_WINDOW_LABELS[window.id],
+        titleIncludesLabel: true,
+        usedPercent: window.usedPercent,
+        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+      })) ?? [],
+    };
   if (usage.source === 'opencode-go')
     return {
       plan: null,
@@ -351,9 +365,9 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
-      const countdown =
-        formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
-        (window.labelKey ? t(window.labelKey) : null);
+      const resetCountdown = formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes);
+      const label = window.labelKey ? t(window.labelKey) : null;
+      const countdown = resetCountdown ?? label;
       // Do not present the previous period's percentage as a fresh quota.
       const expired =
         typeof window.resetsAt === 'number' &&
@@ -369,7 +383,7 @@ export function ModelSourceDetails({
           ? pending
             ? t('quotaCard.resetPending')
             : '—'
-          : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
+          : [window.titleIncludesLabel && resetCountdown ? label : null, countdown, t('quotaCard.remainingPercent', { percent: remaining })]
               .filter(Boolean)
               .join(' · '),
         // Expired windows rank below every live one, even a live window at 0% used.

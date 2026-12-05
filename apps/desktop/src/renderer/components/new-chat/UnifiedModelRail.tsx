@@ -597,7 +597,7 @@ function RailButtonView({
       ? null
       : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? (ownQuota?.planAllowance ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel') : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);

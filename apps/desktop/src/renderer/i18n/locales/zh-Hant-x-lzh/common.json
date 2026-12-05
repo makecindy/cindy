@@ -108,6 +108,9 @@
       "throttled": "餘資方纔已重察，請稍後再試。",
       "unknown": "Cindy 不能載供方餘資，請稍後再試。"
     },
+    "commandCode": {
+      "creditsLine": "餘籌 {{remaining}} / {{total}}"
+    },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
       "period": "當期",

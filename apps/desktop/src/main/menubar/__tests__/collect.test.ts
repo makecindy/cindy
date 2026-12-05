@@ -567,7 +567,7 @@ describe('collectMenubarInputs', () => {
       } });
     const readPlanUsage = vi.fn(async (_providerId: string, agent: string): Promise<ProviderAccountUsageResult> => ({
       status: 'ready', stale: false, snapshot: {
-        kind: 'command-code-quota', planId: null, fetchedAt: NOW, windows: [
+        kind: 'command-code-quota', planId: null, monthlyCredits: 20, monthlyCreditsGranted: null, fetchedAt: NOW, windows: [
           { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
           { id: 'weekly', usedPercent: agent === 'pi' ? 23 : 100, resetsAt: NOW + 60000 },
           { id: 'monthly', usedPercent: 52, resetsAt: null },

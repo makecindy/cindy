@@ -108,6 +108,9 @@
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
     },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} Credits übrig"
+    },
     "mimo": {
       "usage": "MiMo Token Plan-Nutzung anzeigen",
       "period": "Aktueller Zyklus",
