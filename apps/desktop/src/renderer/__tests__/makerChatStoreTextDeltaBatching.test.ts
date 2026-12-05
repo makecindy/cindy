@@ -9140,6 +9140,14 @@ describe('makerChatStore text delta batching', () => {
     expect(merge(mcp, late).acp).toBeUndefined();
     expect(merge(mcp, { ...late, mcpToolName: 'mcp:server:stale' }).mcpToolName).toBe(mcp.mcpToolName);
     const excerpt = { ...late, toolInput: { argument: 'x'.repeat(4096) } };
+    const updated = { ...excerpt, acp: { kind: 'edit', path: '/current.js' } };
+    for (const prior of [oldPage, late]) {
+      const accepted = merge(prior, updated);
+      expect(accepted.toolInput).toBe(updated.toolInput);
+      expect(accepted.acp).toEqual(updated.acp);
+      expect(merge(accepted, late).acp).toEqual(updated.acp);
+    }
+    expect(merge(late, { ...excerpt, acp: { kind: 'read', path: null } }).acp?.path).toBeNull();
     const detail = merge({ ...mcp, payloadCompacted: true }, excerpt, { explicitDetail: true });
     expect(detail.mcpToolName).toBe(mcp.mcpToolName);
     expect(detail.toolInput).toBe(excerpt.toolInput);

@@ -36,6 +36,22 @@ export function readAcpToolPresentation(content: unknown): AcpToolPresentation |
   return hints;
 }
 
+interface ToolPresentation {
+  acp?: AcpToolPresentation;
+  mcpToolName?: string;
+}
+
+/** A truncated sibling may supply missing metadata, but never a conflicting target. */
+export function mergeTruncatedToolPresentation(preferred: ToolPresentation, other: ToolPresentation): ToolPresentation {
+  const acp = preferred.acp;
+  if (preferred.mcpToolName) return { mcpToolName: preferred.mcpToolName };
+  if (!acp) return { mcpToolName: other.mcpToolName, acp: other.acp };
+  if (acp.path === undefined && other.acp?.kind === acp.kind && other.acp.path !== undefined) {
+    return { acp: { ...acp, path: other.acp.path } };
+  }
+  return { acp };
+}
+
 /** Use the wire locations field for an exact target or explicit clear within the caller's budget. */
 export function projectAcpLocations(path: AcpToolPresentation['path'], fits: (path: string) => boolean) {
   if (path === null) return { acpLocations: [] };

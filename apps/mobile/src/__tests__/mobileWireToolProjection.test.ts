@@ -103,6 +103,35 @@ describe('Desktop tool projection consumed by Mobile', () => {
     }
   });
 
+  it('fills truncated ACP hints in mobile history while retaining the complete input', () => {
+    const input = { path: '/argument.js', body: 'complete input' };
+    const full = { ...tool, content: { toolName: 'Change file', input } };
+    const page = { ...tool, agentMeta: { remoteContentTruncated: true }, content: {
+      toolName: 'Change file', acpKind: 'edit', acpLocations: [{ path: '/current.js' }], input: {},
+    } };
+    remoteSessionStore.setMessages(tool.sessionId, [full]);
+    const merge = (row: RemoteMessage) => {
+      remoteSessionStore.mergeMessages(tool.sessionId, [row]);
+      return remoteSessionStore.getMessages(tool.sessionId)[0];
+    };
+    const filled = merge(page);
+    expect(filled.content).toMatchObject({ input, acpKind: 'edit', acpLocations: page.content.acpLocations });
+    const phase = summarizeWorkPhase(projectMobileWorkActivities([{
+      type: 'tool_group', key: 'steps', tools: normalizeRemoteMessages([filled, {
+        ...tool, id: 'finished', clientId: 'finished', role: 'tool_result', content: 'ok',
+      }]),
+    }], false).activities);
+    expect(phase).toMatchObject({ counts: { 4: 1 }, editedFiles: [{ path: '/current.js' }] });
+    expect(merge({ ...page, content: { ...page.content, acpLocations: [] } }).content).toEqual(filled.content);
+    merge({ ...full, content: { ...full.content, acpKind: 'edit', acpLocations: [] } });
+    expect(merge(page).content).toMatchObject({ input, acpLocations: [] });
+    merge({ ...full, content: { ...full.content, mcpToolName: 'mcp:server:exact' } });
+    expect(merge(page).content).toEqual({ ...full.content, mcpToolName: 'mcp:server:exact' });
+    remoteSessionStore.setMessages(tool.sessionId, [page]);
+    const richer = { ...page, content: { ...page.content, input, acpKind: 'read', acpLocations: [{ path: '/new.js' }] } };
+    expect(merge(richer).content).toEqual(richer.content);
+  });
+
   it('keeps mounted MCP identity ahead of an ACP kind on live and durable wire previews', () => {
     const data = { toolName: 'Change file', mcpToolName: 'mcp:cindy:ghost_call', acpKind: 'edit',
       input: { TargetFile: 'irrelevant.js', ghost_id: 'art', namespace: null, tool: 'open', padding: 'x'.repeat(5000) } };

@@ -195,9 +195,10 @@ function explorationForDescriptor(
   descriptor: ToolUseDescriptor,
   intentOverride: CommandIntent | undefined,
   allowCommandIntent: boolean,
+  location?: string | null,
 ): ExplorationActivity | undefined {
   if (descriptor.kind === 'file' && descriptor.action === 'read') {
-    const readKey = normalizeReadPath(descriptor.filePath, undefined);
+    const readKey = location ?? normalizeReadPath(descriptor.filePath, undefined);
     return { kind: 'read', ...(readKey ? { readKey } : {}) };
   }
   if (descriptor.kind === 'search') return { kind: 'search' };
@@ -252,7 +253,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     message,
     ...(toolResult !== undefined ? { toolResult } : {}),
     status,
-    exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete),
+    exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete, message.acp?.path),
   }];
 }
 

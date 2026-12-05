@@ -72,6 +72,21 @@ describe('projectHistoryWorkLines', () => {
     expect(legacy[0]).toMatchObject({ descriptor: { kind: 'generic', toolName: title } });
   });
 
+  it('counts literal ACP read targets and keeps the first failure', () => {
+    const read = (id: string, path: string) => row('tool_use', {
+      toolUseId: id, toolName: 'Open', acpKind: 'read', acpLocations: [{ path }], input: {},
+    });
+    const first = read('first', '/repo/report.txt');
+    for (const same of [false, true]) {
+      const next = read('second', same ? '/repo/report.txt' : '/repo/report.txt ');
+      const phase = summarizeWorkPhase(projectHistoryWorkLines([
+        first, result(first, '<tool_use_error>missing</tool_use_error>'), next, result(next, 'ok'),
+      ], false));
+      expect(phase.counts[2]).toBe(same ? 1 : 2);
+      expect(phase.firstFailure?.stepId).toBe(same ? undefined : first.clientId);
+    }
+  });
+
   it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',

@@ -65,7 +65,7 @@ import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
-import { parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -6351,14 +6351,11 @@ function hydratePersistedMessage(
   if (preservedExistingContent) hydrated.content = existing.content;
   if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
     if (persisted.remoteContentTruncated) {
-      hydrated.mcpToolName = existing.mcpToolName ?? persisted.mcpToolName;
-      const cached = existing.acp;
-      const incoming = persisted.acp;
-      hydrated.acp = cached ?? incoming;
-      if (hydrated.mcpToolName) delete hydrated.acp;
-      else if (cached && cached.path === undefined && incoming?.kind === cached.kind && incoming.path) {
-        hydrated.acp = { ...cached, path: incoming.path };
-      }
+      const keepCachedHints = preservedExistingContent || !existing.remoteContentTruncated;
+      const presentation = keepCachedHints ? mergeTruncatedToolPresentation(existing, persisted)
+        : mergeTruncatedToolPresentation(persisted, existing);
+      hydrated.acp = presentation.acp;
+      hydrated.mcpToolName = presentation.mcpToolName;
       if (preservedExistingContent) {
         hydrated.toolInput = existing.toolInput;
         hydrated.toolName = existing.toolName;
