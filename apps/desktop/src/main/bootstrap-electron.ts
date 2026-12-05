@@ -1753,9 +1753,10 @@ function installHostClientMode(): boolean {
     fallback: { ghosts: [] },
     ipcMain,
   });
-  const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown) =>
+  const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown,
+    applyMirrorPush?: HostGhostMirrorsHandle['applyPush']) =>
     deliverHostPluginPush({
-      channel, payload, ownerStamp,
+      channel, payload, ownerStamp, applyMirrorPush,
       windows: BrowserWindow.getAllWindows(),
       isTrusted: isTrustedAppRendererWindow,
       activeOwner: projectWindowOwnerStamp(),
@@ -1779,8 +1780,8 @@ function installHostClientMode(): boolean {
       readOwner: projectWindowOwnerStamp,
       isTrusted: isTrustedAppRendererEvent,
       onBroadcast: ({ unreadEntries, recentIds }, ownerStamp) => {
-        deliverPluginPush('ghosts:unread-snapshot', { entries: unreadEntries }, ownerStamp);
-        deliverPluginPush('ghosts:recent-usage-changed', { ids: recentIds }, ownerStamp);
+        if (unreadEntries) deliverPluginPush('ghosts:unread-snapshot', { entries: unreadEntries }, ownerStamp);
+        if (recentIds) deliverPluginPush('ghosts:recent-usage-changed', { ids: recentIds }, ownerStamp);
       },
       mirrors,
       isBoundaryPending: isAppSessionBoundaryPending,
@@ -1912,10 +1913,6 @@ function installHostClientMode(): boolean {
       if (channel === 'ghosts:changed') {
         void ghostsSync?.refresh().catch(() => undefined);
       }
-      ghostMirrors?.applyPush(channel, payload, ownerStamp);
-      if (channel === 'ghosts:errand-prefs-changed' || channel === 'ghosts:recommendations-changed') {
-        return;
-      }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
@@ -1936,7 +1933,7 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
-        deliverPluginPush(channel, payload, ownerStamp);
+        deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;

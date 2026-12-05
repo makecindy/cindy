@@ -44,11 +44,7 @@ export interface HostGhostMirrorRegistration {
   readonly channel: HostGhostMirrorChannel;
 }
 
-export const HOST_GHOST_MIRROR_WRITERS = [
-  'ghosts:mark-used',
-  'ghosts:clear-unread',
-  'ghosts:workdir-prefs:set',
-  'ghosts:errand-prefs:set',
+const GHOST_ROSTER_WRITERS = [
   'ghosts:install',
   'ghosts:install-github-release',
   'ghosts:update',
@@ -58,9 +54,19 @@ export const HOST_GHOST_MIRROR_WRITERS = [
   'ghosts:set-enabled',
 ] as const;
 
+export const HOST_GHOST_MIRROR_WRITERS = {
+  'ghosts:recommendations': [...GHOST_ROSTER_WRITERS, 'ghosts:mark-used'],
+  'ghosts:recent-usage': ['ghosts:mark-used', 'ghosts:uninstall'],
+  'ghosts:unread': [...GHOST_ROSTER_WRITERS, 'ghosts:clear-unread'],
+  'ghosts:builtin-status': GHOST_ROSTER_WRITERS,
+  'ghosts:workdir-prefs': ['ghosts:workdir-prefs:set'],
+  'ghosts:errand-prefs': ['ghosts:errand-prefs:set'],
+} as const satisfies Record<HostGhostMirrorChannel, readonly string[]>;
+
 export function selectHostGhostMirrors(hostWriteChannels: readonly string[]): HostGhostMirrorRegistration[] {
-  if (!HOST_GHOST_MIRROR_WRITERS.every((writer) => hostWriteChannels.includes(writer))) return [];
-  return HOST_GHOST_MIRROR_CHANNELS.map((channel) => ({ channel }));
+  return HOST_GHOST_MIRROR_CHANNELS
+    .filter((channel) => HOST_GHOST_MIRROR_WRITERS[channel].every((writer) => hostWriteChannels.includes(writer)))
+    .map((channel) => ({ channel }));
 }
 
 export interface HostGhostMirrorsSnapshot {
@@ -87,7 +93,7 @@ export interface HostGhostMirrorsHandle {
   refresh(options?: { broadcast?: boolean }): Promise<void>;
   updateOwner(owner: HostIpcOwnerStamp): boolean;
   /** Apply a Host SSE `plugin_push` update to keep the synchronous mirrors fresh. */
-  applyPush(channel: string, payload: unknown, ownerStamp: unknown): void;
+  applyPush(channel: string, payload: unknown, ownerStamp: unknown): true | void;
   /** Re-fetch once an app-session boundary that blocked the last refresh has ended. */
   resumeAfterBoundary(): void;
 }
@@ -201,7 +207,7 @@ export function registerHostGhostMirrors(input: {
   readonly readOwner: () => HostIpcOwnerStamp;
   readonly isTrusted: (event: IpcMainEvent) => boolean;
   readonly mirrors: readonly HostGhostMirrorRegistration[];
-  readonly onBroadcast?: (state: { unreadEntries: GhostUnreadEntry[]; recentIds: string[] }, owner: HostIpcOwnerStamp) => void;
+  readonly onBroadcast?: (state: { unreadEntries?: GhostUnreadEntry[]; recentIds?: string[] }, owner: HostIpcOwnerStamp) => void;
   /** True while the app session is between owners: the cache must not serve or absorb anything. */
   readonly isBoundaryPending?: () => boolean;
   /**
@@ -216,8 +222,8 @@ export function registerHostGhostMirrors(input: {
   };
 }): HostGhostMirrorsHandle {
   let activeOwner = { ...input.readOwner() };
-  const onErrandPrefsChanged = input.mirrors.some(({ channel }) => channel === 'ghosts:errand-prefs')
-    ? input.onErrandPrefsChanged : undefined;
+  const selected = new Set(input.mirrors.map(({ channel }) => channel));
+  const onErrandPrefsChanged = selected.has('ghosts:errand-prefs') ? input.onErrandPrefsChanged : undefined;
   let epoch = 0;
   let sequence = 0;
   const full = new Map<SliceKey, number>();
@@ -278,9 +284,12 @@ export function registerHostGhostMirrors(input: {
 
   const broadcast = () => {
     if (!cacheIsCurrent()) return;
+    const sendUnread = selected.has('ghosts:unread');
+    const sendRecent = selected.has('ghosts:recent-usage');
+    if (!sendUnread && !sendRecent) return;
     input.onBroadcast?.({
-      unreadEntries: unreadEntries.map((entry) => ({ ...entry })),
-      recentIds: [...recentIds],
+      ...(sendUnread ? { unreadEntries: unreadEntries.map((entry) => ({ ...entry })) } : {}),
+      ...(sendRecent ? { recentIds: [...recentIds] } : {}),
     }, activeOwner);
   };
 
@@ -338,7 +347,7 @@ export function registerHostGhostMirrors(input: {
   // mirror channel; the Host cache is the only producer of these synchronous reads.
   claimProxiedEventChannels(input.ipcMain, input.mirrors.map(({ channel }) => channel), () => undefined);
 
-  const refresh = async (options?: { broadcast?: boolean }): Promise<void> => {
+  const refresh = async (options?: { broadcast?: boolean; notifyErrand?: boolean }): Promise<void> => {
     if (input.isBoundaryPending?.()) {
       deferred = true;
       return;
@@ -412,7 +421,7 @@ export function registerHostGhostMirrors(input: {
           ? snapshot.errandPrefs.auxiliaryModelLabel
           : null;
       }
-      if (writable() && (errandChanged || errandPrefsReady !== errandWasReady)) {
+      if (writable() && (options?.notifyErrand || errandChanged || errandPrefsReady !== errandWasReady)) {
         // The mounted editor re-reads the mirror on every authority or value change,
         // so a reconnect that updates the saved model cannot leave a stale card.
         onErrandPrefsChanged?.(null, owner);
@@ -452,7 +461,7 @@ export function registerHostGhostMirrors(input: {
     recommendations = { ...recommendations, recentIds: recentIds.filter(id => installed.has(id)) };
   };
 
-  const applyPush = (channel: string, payload: unknown, ownerStamp: unknown) => {
+  const applyPush = (channel: string, payload: unknown, ownerStamp: unknown): true | void => {
     if (!cacheIsCurrent()) return;
     if ((isHostGhostMirrorPush(channel) || ownerStamp !== undefined)
       && !matchesHostIpcOwnerStamp(ownerStamp, activeOwner)) return;
@@ -498,12 +507,16 @@ export function registerHostGhostMirrors(input: {
       return;
     }
     if (channel === 'ghosts:errand-prefs-changed') {
+      if (!selected.has('ghosts:errand-prefs')) return;
       const p = payload as {
         ghostId?: unknown;
         config?: unknown;
         auxiliaryModelLabel?: unknown;
       } | null;
-      if (!p || typeof p.ghostId !== 'string') return;
+      if (!p || typeof p.ghostId !== 'string' || !Object.hasOwn(p, 'config')) {
+        void refresh({ notifyErrand: true }).catch(() => undefined);
+        return true;
+      }
       noteKey(errandKeys, p.ghostId);
       errandReadyKeys.set(p.ghostId, ++sequence);
       const next = { ...errandByGhostId };
@@ -518,9 +531,10 @@ export function registerHostGhostMirrors(input: {
         auxiliaryModelLabel = p.auxiliaryModelLabel;
       }
       onErrandPrefsChanged?.(p.ghostId, activeOwner);
-      return;
+      return true;
     }
     if (channel === 'ghosts:recommendations-changed') {
+      if (!selected.has('ghosts:recommendations')) return;
       if (isRecommendationsSnapshot(payload)) {
         recommendations = cloneRecommendations(payload);
         noteFull('recommendations');

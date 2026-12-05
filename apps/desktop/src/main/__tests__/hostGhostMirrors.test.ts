@@ -21,6 +21,7 @@ import type { IpcMainEvent } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { HostClient } from '../host-delegation.js';
+import { deliverHostPluginPush } from '../hostPluginPushDelivery.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
   HOST_GHOST_MIRROR_WRITERS,
@@ -165,7 +166,7 @@ describe('host ghost sync mirrors', () => {
     };
     const ipc = createFakeIpc();
     let owner = ownerA;
-    const broadcasts: Array<{ unreadEntries: unknown[]; recentIds: string[] }> = [];
+    const broadcasts: Array<{ unreadEntries?: unknown[]; recentIds?: string[] }> = [];
     const mirrors = registerHostGhostMirrors({
       client,
       readOwner: () => owner,
@@ -462,13 +463,20 @@ describe('host ghost sync mirrors', () => {
     });
   });
 
-  it('switches all sync mirrors together only when the related Host writers are installed', () => {
+  it('switches each sync mirror only when its own Host writers are installed', () => {
     expect(selectHostGhostMirrors([])).toEqual([]);
-    for (const localWriter of HOST_GHOST_MIRROR_WRITERS) {
-      const hostWriters = HOST_GHOST_MIRROR_WRITERS.filter((writer) => writer !== localWriter);
-      expect(selectHostGhostMirrors(hostWriters), localWriter).toEqual([]);
+    expect(selectHostGhostMirrors(['ghosts:set-enabled'])).toEqual([]);
+    expect(selectHostGhostMirrors(['ghosts:errand-prefs:set'])).toEqual([{ channel: 'ghosts:errand-prefs' }]);
+    expect(selectHostGhostMirrors(['ghosts:workdir-prefs:set'])).toEqual([{ channel: 'ghosts:workdir-prefs' }]);
+    expect(selectHostGhostMirrors(['ghosts:mark-used', 'ghosts:uninstall'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
+    for (const { channel } of ALL_MIRRORS) {
+      const relatedWriters: readonly string[] = HOST_GHOST_MIRROR_WRITERS[channel];
+      for (const localWriter of relatedWriters) {
+        const hostWriters = Object.values(HOST_GHOST_MIRROR_WRITERS).flat().filter((writer) => writer !== localWriter);
+        expect(selectHostGhostMirrors(hostWriters), localWriter).not.toContainEqual({ channel });
+      }
     }
-    expect(selectHostGhostMirrors(HOST_GHOST_MIRROR_WRITERS)).toEqual(ALL_MIRRORS);
+    expect(selectHostGhostMirrors(Object.values(HOST_GHOST_MIRROR_WRITERS).flat())).toEqual(ALL_MIRRORS);
   });
 
   it('does not resurrect a locally cleared badge when a renderer boots after an old Host snapshot', async () => {
@@ -480,17 +488,67 @@ describe('host ghost sync mirrors', () => {
     });
     const snapshot = deferred<HostGhostMirrorsSnapshot>();
     const request = vi.fn(() => snapshot.promise);
-    const selected = selectHostGhostMirrors(HOST_GHOST_MIRROR_WRITERS.filter((writer) => writer !== 'ghosts:clear-unread'));
-    const mirrors = selected.length ? registerHostGhostMirrors({
+    const selected = selectHostGhostMirrors(['ghosts:mark-used', 'ghosts:uninstall']);
+    const onBroadcast = vi.fn();
+    const mirrors = registerHostGhostMirrors({
       client: { request }, readOwner: () => ownerA, isTrusted: () => true,
-      mirrors: selected, ipcMain: ipc.ipcMain,
-    }) : undefined;
+      mirrors: selected, ipcMain: ipc.ipcMain, onBroadcast,
+    });
 
     localEntries = [];
     snapshot.resolve({ ownerStamp: ownerA, unread: { entries: previous } });
-    await mirrors?.ready;
+    await mirrors.ready;
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
-    expect(request).not.toHaveBeenCalled();
+    expect(onBroadcast).toHaveBeenCalledExactlyOnceWith({ recentIds: [] }, ownerA);
+  });
+
+  it('delivers errand invalidations once after the corresponding read is ready', async () => {
+    const ipc = createFakeIpc();
+    const window = { webContents: { send: vi.fn() } };
+    const channel = 'ghosts:errand-prefs-changed';
+    let owner = ownerA;
+    let boundaryPending = false;
+    let snapshot: Promise<HostGhostMirrorsSnapshot> = Promise.resolve({
+      ownerStamp: ownerA, errandPrefs: { byGhostId: {} },
+    });
+    const deliver = (payload: unknown, ownerStamp: unknown, applyMirrorPush?: ReturnType<typeof registerHostGhostMirrors>['applyPush']) =>
+      deliverHostPluginPush({ channel, payload, ownerStamp, applyMirrorPush, windows: [window],
+        isTrusted: () => true, activeOwner: owner, boundaryPending });
+    const mirrors = registerHostGhostMirrors({
+      client: { request: () => snapshot }, readOwner: () => owner, isTrusted: () => true,
+      mirrors: [{ channel: 'ghosts:errand-prefs' }], ipcMain: ipc.ipcMain,
+      isBoundaryPending: () => boundaryPending,
+      onErrandPrefsChanged: (ghostId, stamp) => deliver({ ghostId }, stamp),
+    });
+    await mirrors.ready;
+    window.webContents.send.mockClear();
+
+    deliver({ ghostId: 'demo', config: { model: 'keyed' } }, ownerA, mirrors.applyPush);
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, { ghostId: 'demo' }, ownerA);
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({ config: { model: 'keyed' } });
+    window.webContents.send.mockClear();
+
+    const full = deferred<HostGhostMirrorsSnapshot>();
+    snapshot = full.promise;
+    deliver({}, ownerA, mirrors.applyPush);
+    expect(window.webContents.send).not.toHaveBeenCalled();
+    full.resolve({ ownerStamp: ownerA, errandPrefs: { byGhostId: { demo: { model: 'full' } } } });
+    await full.promise;
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, { ghostId: null }, ownerA);
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({ config: { model: 'full' } });
+    window.webContents.send.mockClear();
+
+    const late = deferred<HostGhostMirrorsSnapshot>();
+    snapshot = late.promise;
+    deliver({}, ownerA, mirrors.applyPush);
+    boundaryPending = true;
+    owner = ownerB;
+    mirrors.updateOwner(ownerB);
+    late.resolve({ ownerStamp: ownerA, errandPrefs: { byGhostId: { demo: { model: 'old' } } } });
+    await late.promise;
+    boundaryPending = false;
+    deliver({}, ownerA, mirrors.applyPush);
+    expect(window.webContents.send).not.toHaveBeenCalled();
   });
 
   it('broadcasts hydrated unread and recent usage with the current owner after a cold renderer read', async () => {
