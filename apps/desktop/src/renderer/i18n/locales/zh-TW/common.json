@@ -1870,7 +1870,7 @@
       "deviceOnline": "線上",
       "deviceBusy": "忙碌",
       "deviceSeen": "最後上線：{{time}}",
-      "devicesRemoteSettings": "遠端控制設定",
+      "devicesManage": "裝置管理",
       "gateTitle": "登入後查看餘量",
       "gateBody": "在 Cindy 裡登入，或選擇跳過登入，這裡就會顯示訂閱餘量和今天的用量。",
       "settings": "管理",

@@ -1870,7 +1870,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程操控之设",
+      "devicesManage": "理设备",
       "gateTitle": "登门后观余量",
       "gateBody": "于 Cindy 中登门，或择「略登门」，此处即显订阅余量与今日耗用。",
       "settings": "掌理",

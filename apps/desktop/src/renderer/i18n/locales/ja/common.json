@@ -1870,7 +1870,7 @@
       "deviceOnline": "オンライン",
       "deviceBusy": "使用中",
       "deviceSeen": "最終オンライン：{{time}}",
-      "devicesRemoteSettings": "リモート操作の設定",
+      "devicesManage": "デバイスを管理",
       "gateTitle": "ログインすると残りを確認できます",
       "gateBody": "Cindy にログインするか、ログインをスキップすると、ここにサブスクリプションの残りと今日の使用量が表示されます。",
       "settings": "管理",

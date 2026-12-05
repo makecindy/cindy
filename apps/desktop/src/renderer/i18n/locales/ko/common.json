@@ -1870,7 +1870,7 @@
       "deviceOnline": "온라인",
       "deviceBusy": "사용 중",
       "deviceSeen": "마지막 접속: {{time}}",
-      "devicesRemoteSettings": "원격 제어 설정",
+      "devicesManage": "기기 관리",
       "gateTitle": "로그인하면 남은 양을 볼 수 있어요",
       "gateBody": "Cindy에 로그인하거나 로그인 건너뛰기를 선택하면 여기에 구독 남은 양과 오늘 사용량이 표시돼요.",
       "settings": "관리",

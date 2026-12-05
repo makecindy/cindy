@@ -1903,7 +1903,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Busy",
       "deviceSeen": "Seen {{time}}",
-      "devicesRemoteSettings": "Remote control settings",
+      "devicesManage": "Manage devices",
       "gateTitle": "Sign in to see what's left",
       "gateBody": "Sign in to Cindy, or choose Skip Sign-In, and this panel shows your subscription quota and today's usage.",
       "settings": "Manage",

@@ -1941,7 +1941,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Visto {{time}}",
-      "devicesRemoteSettings": "Definições de controlo remoto",
+      "devicesManage": "Gerir dispositivos",
       "gateTitle": "Iniciar sessão para ver o que resta",
       "gateBody": "Inicie sessão no Cindy ou escolha Ignorar início de sessão, e este painel apresenta a quota da sua subscrição e a utilização de hoje.",
       "settings": "Gerir",
