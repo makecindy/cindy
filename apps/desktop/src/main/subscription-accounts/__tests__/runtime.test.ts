@@ -5323,6 +5323,38 @@ describe('native account assignment on the executing computer', () => {
     creditsFallback!.release();
   });
 
+  // 2026-12-06 user report, unit: two ChatGPT accounts reset 10 minutes apart. "Use expiring quota first"
+  // ignored the later one's banked reset card and kept filling the card-less account that resets first.
+  // Production entry: acquireSubscriptionAccount with the expiring strategy; observable: which account a
+  // new task gets. Minimal input: equal weekly use, one card. A card that only expires two months later
+  // must not pull new tasks away (it is no more urgent than the ordinary weekly quota).
+  it('spends an expiring Codex reset card before a card-less account that resets a little earlier', async () => {
+    const now = Date.now();
+    const day = 86_400_000;
+    let cardExpiresAt = now + 6 * day;
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+    h.usage.mockImplementation(async (_provider: string, dir: string) => {
+      const second = dir.endsWith('second');
+      return {
+        codexUsage: { appServerBuckets: { codex: {
+          limitId: 'codex', updatedAt: Date.now(),
+          primary: { usedPercent: 40, windowMinutes: 10080, resetsAt: (now + 4 * day + (second ? 600_000 : 0)) / 1000 },
+          secondary: null,
+        } }, webSnapshot: null },
+        codexResetCreditExpiries: second ? [cardExpiresAt] : [],
+      };
+    });
+    const withCard = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:card']);
+    expect(withCard?.accountId).toBe('second');
+    withCard!.release();
+
+    cardExpiresAt = now + 60 * day;
+    await refreshSubscriptionPool('openai', true);
+    const farCard = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:far-card']);
+    expect(farCard?.accountId).toBe('default');
+    farCard!.release();
+  });
+
   // Unit, PR #14279: exercise new-task acquisition and its scheduling preview.
   // The pure subscription cases above cannot expose a full API key counting as
   // plan quota. One full key plus one exhausted, idle subscription must allow Credits.
