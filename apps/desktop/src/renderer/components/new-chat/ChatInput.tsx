@@ -83,6 +83,11 @@ import {
   SlashCommandDecoration,
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
+import {
+  getDirectoryDrilldownReplacement,
+  mentionNeedsTrailingSeparator,
+  resolveAtResourceCompletionRange,
+} from './composerAtCompletionRange';
 
 const NONE_TRIGGER: TriggerState = { kind: 'none' };
 
@@ -1484,7 +1489,7 @@ export function ChatInput({
   // sentinel to keep the transient draft alive across sidebar switches.
   const storageKey = draftKey ?? sessionId;
   const composerActionSessionId = sessionId && storageKey === sessionId && deviceLinkDeviceId === null &&
-    !remoteHostId && !effectiveAgentDeviceId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
+    !remoteHostId && !sharedGuest && !getSessionDeviceId(sessionId) ? sessionId : null;
   const pluginUiCandidates = usePluginUiComposerCandidates(composerActionSessionId !== null);
   const composerRegionVisible = usePluginUiRegions().composer;
   const hasPluginToolbar = pluginUiCandidates.toolbar;
@@ -4982,8 +4987,14 @@ export function ChatInput({
   // Slash 指令与 $意识一致:doc 保持可逐字编辑的普通文本,完整命中当前 roster
   // 时才由 decoration 显示确认胶囊。异步 roster 刷新不进入 keystroke 热路径。
   useEffect(() => {
-    setSlashCommandRoster(editor, composerSlashCommands);
-  }, [editor, composerSlashCommands]);
+    const roster = buddy
+      ? composerSlashCommands.map((command) => {
+          const buddyLabel = buddySkillLabel(command, buddy);
+          return buddyLabel ? { ...command, buddyLabel } : command;
+        })
+      : composerSlashCommands;
+    setSlashCommandRoster(editor, roster);
+  }, [editor, composerSlashCommands, buddy]);
   // 意识指令源($ 触发):复用窗口级已装意识快照,避免输入触发符时同步扫盘。
   // 目录级禁用同判:被禁用的意识不进 $ 菜单(与胶囊 / 发送期展开同源)。
   const isGhostSigil = trigger.kind === 'slash' && trigger.sigil === '$';
@@ -5622,58 +5633,35 @@ export function ChatInput({
     [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey, slashPaletteBuddy],
   );
 
-  const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
+  const resolveEffectiveAtRange = useCallback((names: string[]): { from: number; to: number } | null => {
     if (!editor || !effectiveAt) return null;
     const { from } = effectiveAt;
 
     // synthetic query 没有文档内触发符，替换范围由 transaction mapping 单独跟踪。
-    // 不能像 typed `@` 一样向后扫到空白，否则在已有单词中间激活并输入过滤词时
-    // 会把激活前就存在的单词后缀一起删除。
     if (effectiveAt.activation === 'synthetic') {
       const to = syntheticAtRangeEndRef.current;
       return to !== null && to >= from ? { from, to } : null;
     }
 
-    // Extend replace-range to the end of the complete query run (up to
-    // whitespace / chip boundary / end of paragraph). The caret may sit
-    // inside either a typed `@query` or a synthetic `query`; selecting an
-    // entry must not leave the suffix after the caret behind.
-    let $from;
-    try {
-      $from = editor.state.doc.resolve(from);
-    } catch {
-      return null;
-    }
-    const parent = $from.parent;
-    const parentStart = $from.start();
-    const triggerOffset = 1;
-    let runEnd = from + triggerOffset;
-    const offset = from - parentStart + triggerOffset;
-    let stopped = false;
-    parent.forEach((child, childOffset) => {
-      if (stopped || childOffset + child.nodeSize <= offset) return;
-      if (child.type.name === 'mentionChip' || !child.isText) {
-        stopped = true;
-        return;
-      }
-      const localStart = Math.max(0, offset - childOffset);
-      const text = child.text ?? '';
-      for (let i = localStart; i < text.length; i++) {
-        if (/\s/.test(text[i])) {
-          runEnd = parentStart + childOffset + i;
-          stopped = true;
-          return;
-        }
-      }
-      runEnd = parentStart + childOffset + text.length;
-    });
-    return { from, to: runEnd };
+    return resolveAtResourceCompletionRange(
+      editor.state.doc,
+      editor.state.selection,
+      from,
+      effectiveAt.query,
+      names,
+    );
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(
     (selectedItem: AtResourceItem) => {
       if (!editor || !effectiveAt) return;
-      const range = resolveEffectiveAtRange();
+      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
+      const { name, relPath, type } = selectedItem;
+      const range = resolveEffectiveAtRange([
+        name, name.replace(/\.md$/, ''), relPath,
+        ...(directoryQuery ? [directoryQuery, `${name}/`] : []),
+        ...(type === 'agent' ? [relPath.split('/').pop() ?? ''] : []),
+      ]);
       if (!range) return;
       const { from, to } = range;
       // `file-picker` remains in the shared AtResourceItem protocol for
@@ -5704,7 +5692,6 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
       if (directoryQuery) {
         // 合成「+」形态:查询词在面板搜索框里 —— 钻取改搜索框就行,不往编辑器正文塞
         // 路径文本(那会在选完文件后残留一段没人要的字);也不要把焦点从搜索框抢走,
@@ -5718,11 +5705,11 @@ export function ChatInput({
           .chain()
           .focus()
           .command(({ tr }) => {
-            tr.replaceWith(
-              from,
-              to,
-              editor.schema.text(`@${directoryQuery}`),
-            );
+            const replacement = getDirectoryDrilldownReplacement(tr.doc, to, directoryQuery);
+            tr.replaceWith(from, replacement.to, editor.schema.text(replacement.text));
+            if (replacement.selectionOffset !== null) {
+              tr.setSelection(TextSelection.create(tr.doc, from + replacement.selectionOffset));
+            }
             return true;
           })
           .run();
@@ -5757,8 +5744,16 @@ export function ChatInput({
         .focus()
         .command(({ tr }) => {
           const node = editor.schema.nodes.mentionChip.create(attrs);
-          // Replace `@query` run with chip + a single space after
-          tr.replaceWith(from, to, [node, editor.schema.text(' ')]);
+          // Keep punctuation adjacent to the chip; otherwise leave the usual
+          // separator so the next typed word does not join the resource. A
+          // directory drill-down may already have left that separator in the
+          // preserved draft immediately after the caret.
+          const appendSeparator = mentionNeedsTrailingSeparator(tr.doc, to);
+          tr.replaceWith(
+            from,
+            to,
+            appendSeparator ? [node, editor.schema.text(' ')] : [node],
+          );
           return true;
         })
         .run();
@@ -5781,7 +5776,7 @@ export function ChatInput({
         closeAtPanel();
         return;
       }
-      const range = resolveEffectiveAtRange();
+      const range = resolveEffectiveAtRange([entry.action.label]);
       if (!range) return;
       // 打开面板下一级页面的动作不把焦点还给编辑器：TipTap 的 focus 延后执行，焦点落回
       // 编辑器时「+」弹层按焦点离开收起，刚打开的下一级页面会随之关掉。

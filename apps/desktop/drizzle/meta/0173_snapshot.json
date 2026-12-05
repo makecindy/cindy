@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "08c7fa97-4efb-4461-b05b-9f1fb282b266",
+  "id": "4345059d-3158-434e-a2f7-2319b1ac1b61",
   "prevId": "64a89a09-ace4-4716-8a7c-3f340070b245",
   "tables": {
     "account_usage_snapshots": {
@@ -4106,13 +4106,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "latest_report": {
-          "name": "latest_report",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -5647,6 +5640,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "network_first_failed_at": {
+          "name": "network_first_failed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "network_online_attempts": {
+          "name": "network_online_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "last_reason": {
           "name": "last_reason",
           "type": "text",
@@ -6069,6 +6077,13 @@
           "autoincrement": false,
           "default": "'New Maker'"
         },
+        "title_source": {
+          "name": "title_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "working_dir": {
           "name": "working_dir",
           "type": "text",
@@ -6101,6 +6116,13 @@
         },
         "scheduled_model_baseline": {
           "name": "scheduled_model_baseline",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "pending_model_choice": {
+          "name": "pending_model_choice",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -6344,6 +6366,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'desktop'"
+        },
+        "im_channel": {
+          "name": "im_channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "side_chat_promoted": {
           "name": "side_chat_promoted",
@@ -7366,6 +7395,82 @@
           "tableTo": "sessions",
           "columnsFrom": [
             "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "subagent_transcript_entries": {
+      "name": "subagent_transcript_entries",
+      "columns": {
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entry": {
+          "name": "entry",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "subagent_transcript_event_idx": {
+          "name": "subagent_transcript_event_idx",
+          "columns": [
+            "run_id",
+            "event_id"
+          ],
+          "isUnique": true
+        },
+        "subagent_transcript_page_idx": {
+          "name": "subagent_transcript_page_idx",
+          "columns": [
+            "run_id",
+            "revision"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "subagent_transcript_entries_run_id_subagent_runs_id_fk": {
+          "name": "subagent_transcript_entries_run_id_subagent_runs_id_fk",
+          "tableFrom": "subagent_transcript_entries",
+          "tableTo": "subagent_runs",
+          "columnsFrom": [
+            "run_id"
           ],
           "columnsTo": [
             "id"

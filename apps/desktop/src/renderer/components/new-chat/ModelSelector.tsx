@@ -14,6 +14,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
 import {
+  getModelDisplayNameCacheGeneration,
+  readCachedModelDisplayName,
+  recordModelDisplayName,
+} from '@/state/modelDisplayNameCache';
+import {
   useCallback,
   useState,
   useMemo,
@@ -96,6 +101,7 @@ import {
 import { attachedSourceRouteForPluginEngine, isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { MixedBalanceProvider } from './MixedBalance';
 import {
+  applyDraftRouteTaskEffort,
   applyDraftSourceRouteAttach,
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -5159,10 +5165,26 @@ export function ModelSelector({
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
     : undefined;
-  const catalogName = (agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined)
-    ?? currentModel?.displayName;
+  const providerCatalogName = agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined;
+  const catalogName = providerCatalogName ?? currentModel?.displayName;
+  const nameToCache = currentProviderId == null ? catalogName : providerCatalogName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
+  // 跨重启的展示名缓存:外部注入目录与 SSH 混合目录归属不明,不读不写。
+  const nameCacheKey = useMemo(
+    () => (agentKind && modelId && !providersOverride && !sshCodexCurrent
+      ? { deviceId: deviceId ?? null, providerId: currentProviderId ?? null, agentKind, modelId }
+      : null),
+    [agentKind, modelId, providersOverride, sshCodexCurrent, deviceId, currentProviderId],
+  );
+  const nameCacheGeneration = getModelDisplayNameCacheGeneration();
+  // 只在目录**还没返回**时借用缓存(冷启动 / 刚建的远端任务 / 订阅列表未确认)。
+  // 读取失败不借用:失败态与重试入口必须露出来(Codex review #9369);目录已就绪却
+  // 没有这个模型时也不借用,避免显示一个「看着正常但其实不对」的名字。
+  const catalogPending = remoteModelLoading || localModelLoading || unconfirmedList;
+  const cachedModelName = nameCacheKey && catalogPending && !remoteModelLoadFailed && catalogName === undefined
+    ? readCachedModelDisplayName(nameCacheKey)
+    : undefined;
   // The target entry owns the preview name. The current engine's flattened model list can
   // contain the same ID from a different source.
   const silentSwitchModel = silentSwitchTarget && routeProvider && silentSwitchTarget !== agentKind
@@ -5171,19 +5193,26 @@ export function ModelSelector({
   const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
     ?? catalogName
     ?? localFallbackName
-    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined);
+    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined)
+    ?? cachedModelName;
   useEffect(() => {
     // Retain only this selection's label through catalog refresh/failure. Never
     // borrow the previous model, source, engine or device's name for a new choice.
     // 只有**目录里查到的**名字进缓存:本机目录回退出来的名字不能进 —— 目录后来读失败时
     // 它会消失,而缓存里那份还在,trigger 就继续显示一个「看着可用」的本机型号,失败状态
     // (重试入口)被藏起来(Codex review #9369)。
+    // 跨重启缓存同理:只写目录查到的名字,缓存读出来的名字不回写。
     if (catalogName !== undefined) {
       lastModelName.current = { key: labelKey, name: catalogName };
+      // 代次只取目录名/目标变化那次渲染的值:换账号后的重渲染带着新代次,目录名却仍是
+      // 旧账号读到的,不能因代次变化重新写入。
+      if (nameCacheKey && nameToCache !== undefined) {
+        recordModelDisplayName(nameCacheKey, nameToCache, nameCacheGeneration);
+      }
     } else if (lastModelName.current?.key !== labelKey) {
       lastModelName.current = { key: labelKey, name: undefined };
     }
-  }, [labelKey, catalogName]);
+  }, [labelKey, catalogName, nameCacheKey, nameToCache]);
   const triggerModelName = resolvedTriggerSource?.modelName ?? modelName;
   const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
   // Explicit diagnostic fields can supply unknownModelLabel; ordinary triggers
@@ -5434,13 +5463,26 @@ export function ModelSelector({
   const deferredRouteEffortLabel = deferredRouteEffort
     ? t(`effortLevels.${deferredRouteEffort}`, { defaultValue: deferredRouteEffort })
     : undefined;
+  const managedSelection = modelGroups?.managedMeta?.selection;
+  const managedRouteConfig = managedSelection?.deviceId
+    ? modelGroups?.devices?.find((device) => device.deviceId === managedSelection.deviceId)?.config
+    : modelGroups?.config;
+  const managedRoute = managedSelection && managedRouteConfig?.routes.find((item) => item.id === managedSelection.id);
+  const pendingUniformEffort = managedCustomPendingSwitch && managedRoute
+    ? modelGroupUniformEffort(managedRoute) as Effort | null
+    : null;
+  const pendingSourceEffortLabel = pendingUniformEffort
+    ? t(`effortLevels.${pendingUniformEffort}`, { defaultValue: pendingUniformEffort })
+    : managedCustomPendingSwitch && managedRoute ? t('modelGroups.picker.customEffort') : undefined;
   // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的；
   // 进行中已落地任务则始终写任务此刻真实生效的思考强度，避免与路由静态配置脱节。
-  const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute ? modelGroups?.taskEffort?.value ?? null : null;
+  const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute
+    ? sanitizeModelGroupRouteEffort(modelGroups?.taskEffort?.value)
+    : null;
   const shownModelGroupEffortLabel = managedCustomSettled
     ? (managedCustomPluginEngine ? managedCustomPluginCompactEffort : effortLabel) ?? undefined
     : managedCustomPendingSwitch
-      ? deferredRouteEffortLabel ?? shownModelGroupRow?.effortLabel
+      ? deferredRouteEffortLabel ?? pendingSourceEffortLabel
       : modelGroups?.managedMeta?.pendingSwitch ? deferredRouteEffortLabel : routeTaskEffort
         ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
         : shownModelGroupRow?.effortLabel;
@@ -5834,8 +5876,7 @@ export function ModelSelector({
           disabled: switching || disabled,
         };
       }
-      // 新任务草稿选中自定义智能路由：所有启用来源有效强度一致时直接展示唯一档位（拖回默认档即清除覆写）；
-      // 存在分来源自定义差异时展示「自定义」，点击/拖动任意档位均立即生效并支持一键恢复自定义。
+      // 草稿显示路由设置的默认档。用户手动调档时才写入本次任务覆盖。
       const control = modelGroups?.taskEffort;
       const active = modelGroups?.active;
       if (!control || !active || activeSourceRouteName) return null;
@@ -5843,44 +5884,38 @@ export function ModelSelector({
         ? modelGroups?.devices?.find((device) => device.deviceId === active.deviceId)?.config
         : modelGroups?.config
       )?.routes.find((item) => item.id === active.id);
-      if (!route) return null;
-      const uniform = modelGroupUniformEffort(route) as Effort | null;
-      const taskOverride = sanitizeModelGroupRouteEffort(control.value) as Effort | null;
-      const customEffortLabel = t('modelGroups.picker.customEffort');
-      const activeEffortValue: Effort | null = taskOverride ?? uniform;
+      if (!route || route.parent) return null;
+      const routeDefault = modelGroupRouteEffort(route) as Effort;
+      const hasSourceOverrides = modelGroupUniformEffort(route) !== routeDefault;
+      const activeEffortValue = routeTaskEffort ?? routeDefault;
       return {
-        label: activeEffortValue ? routeLabelOf(activeEffortValue) : customEffortLabel,
+        label: routeLabelOf(activeEffortValue),
         title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
         efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
         effort: activeEffortValue,
-        recommended: uniform,
-        ...(uniform ? { recommendedLabel: routeDefaultLabel } : {}),
-        ...(uniform === null ? { unselectedLabel: customEffortLabel } : {}),
-        ...(uniform === null && taskOverride !== null
+        recommended: routeDefault,
+        recommendedLabel: routeDefaultLabel,
+        canCommitCurrent: hasSourceOverrides && routeTaskEffort === null,
+        ...(hasSourceOverrides && routeTaskEffort !== null
           ? {
               resetAction: {
-                label: t('modelGroups.picker.restoreCustomEffort'),
+                label: t('modelGroups.settings.sourceEffortFollow'),
                 onClick: () => control.onChange(null),
               },
             }
           : {}),
         labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => control.onChange(uniform !== null && value === uniform ? null : value),
+        onEffortChange: (value: Effort) => control.onChange(value === routeDefault && !hasSourceOverrides ? null : value),
         hint: t('modelGroups.picker.draftEffortHint'),
         action: routeSettingsAction(route.id, active.deviceId),
         disabled: switching || disabled,
       };
     }
-    const managedSelection = modelGroups?.managedMeta?.selection;
-    const managedRouteConfig = managedSelection?.deviceId
-      ? modelGroups?.devices?.find((device) => device.deviceId === managedSelection.deviceId)?.config
-      : modelGroups?.config;
-    const managedRoute = managedRouteConfig?.routes.find((item) => item.id === managedSelection?.id);
     const taskHint = t('modelGroups.picker.taskEffortHint');
     const managedRouteAction = routeSettingsAction(managedSelection?.id, managedSelection?.deviceId);
     if (managedCustomPendingSwitch) {
       if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
-      const uniform = managedRoute ? (modelGroupUniformEffort(managedRoute) as Effort | null) : null;
+      const uniform = pendingUniformEffort;
       const taskOverride = sanitizeModelGroupRouteEffort(deferredRouteEffort) as Effort | null;
       const customEffortLabel = t('modelGroups.picker.customEffort');
       const activeEffortValue: Effort | null = taskOverride ?? uniform;
@@ -6028,19 +6063,31 @@ export function ModelSelector({
           if (session) {
             return session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value);
           }
-          const applied = adjust!({
-            providerId: engine.providerId, modelId, effort: value,
-            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          });
-          // 草稿选着合并插件引擎路由时，在胶囊右侧快捷调档必须保持路由附挂，不能退回单成员；
-          // 同时二次校验该路由确含当前插件引擎的 acp 候选，避免把休眠内置模型的路由写回草稿。
-          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups?.onAttach
+          // 二次校验当前路由确含该插件引擎的 acp 候选，避免把休眠内置模型的路由误当成有效合并路由。
+          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups
             ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
                 providerId: engine.providerId,
                 modelId,
                 deviceId: engine.deviceId,
               })
             : null;
+          // 已提供仅改档位的 onSelectEffort 时，由它单次保留既有 modelGroup 与固定标记，仅同步本窗口任务档位；
+          // 不再紧跟着调 onAttach 二次写回 modelGroup / sourcePinned: false，避免取消另一窗口并发固定的执行来源。
+          if (pluginEngines?.onSelectEffort) {
+            const applied = pluginEngines.onSelectEffort({
+              providerId: engine.providerId, modelId, effort: value,
+              ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+            });
+            return applyDraftRouteTaskEffort(
+              applied,
+              verifiedRoute ? value : undefined,
+              modelGroups?.taskEffort?.onChange,
+            );
+          }
+          const applied = adjust!({
+            providerId: engine.providerId, modelId, effort: value,
+            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+          });
           return verifiedRoute && modelGroups?.onAttach
             ? applyDraftSourceRouteAttach(applied, verifiedRoute.id, modelGroups.onAttach, value)
             : applied;
@@ -6060,6 +6107,7 @@ export function ModelSelector({
         recommended: activeRouteEffort.recommended,
         ...(activeRouteEffort.recommendedLabel ? { recommendedLabel: activeRouteEffort.recommendedLabel } : {}),
         ...(activeRouteEffort.unselectedLabel ? { unselectedLabel: activeRouteEffort.unselectedLabel } : {}),
+        canCommitCurrent: activeRouteEffort.canCommitCurrent,
         labelOf: activeRouteEffort.labelOf,
         compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: activeRouteEffort.onEffortChange,

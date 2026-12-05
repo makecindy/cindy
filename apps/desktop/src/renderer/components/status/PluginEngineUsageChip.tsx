@@ -12,6 +12,7 @@ import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/qu
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
+import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import {
   registerStatusBarCard,
@@ -357,6 +358,12 @@ export function PluginEngineUsageChip({
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
+  const capacityEstimates = useSubscriptionCapacity({
+    providerId: `acp-plugin:${engineKey}`,
+    sessionId,
+    enabled: popoverOpen && !deviceId && !hosted && !mixed,
+  });
+
   // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -446,7 +453,7 @@ export function PluginEngineUsageChip({
 
   const title = name || t('quotaCard.usageTitle');
   // 混合余额时卡片最上面是路由一共剩多少，下面仍是正在用的这个引擎账号各窗口的余额。
-  const account = pluginEngineUsageAccount(usage, {
+  const baseAccount = pluginEngineUsageAccount(usage, {
     title: mixed ? t('modelGroups.balance.current') : title,
     now,
     language: i18n.language,
@@ -454,6 +461,9 @@ export function PluginEngineUsageChip({
     model: modelRef,
     ...(mixed ? { identity: title } : {}),
   });
+  const account = !deviceId && !hosted && !mixed
+    ? attachCapacityNotesToCard(baseAccount, capacityEstimates, i18n.language, t)
+    : baseAccount;
 
   const buttonClass = cn(
     'inline-flex h-5 shrink-0 items-center',

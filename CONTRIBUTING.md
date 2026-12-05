@@ -146,6 +146,6 @@ PR 上必过，反之不然——用了 remediation、或范围里含 bot 提交
 
 ## 安全问题
 
-不要在公开 issue、PR 或讨论中披露漏洞、凭证或可利用细节。请按
-[SECURITY.md](SECURITY.md) 的流程私下报告。英文版见
-[SECURITY.en.md](SECURITY.en.md)。
+尚未公开且可被外部或跨用户利用的高风险漏洞、真实凭证或可直接利用的攻击细节，请按
+[SECURITY.md](SECURITY.md) 的流程私下报告（英文版见 [SECURITY.en.md](SECURITY.en.md)）。
+普通缺陷、本机单人竞态、常规安全加固或已在公开渠道讨论的问题可直接提交公开 issue 或 PR。

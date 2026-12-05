@@ -1,5 +1,6 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
+import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { OrcaStructuredWorkerReport } from '@cindy/orca-workflow';
@@ -183,8 +184,11 @@ export type OrcaOkResult =
   | { ok: true; workerId?: string; /** 归档时一并撤下的、Lead 还没读到的异常终止回报条数。 */ withdrawnFailureNotices?: number }
   | { ok: false; errorCode: string; message: string };
 
-/** Worker 异常终止自动回报的固定开头；撤下过期回报时按它识别。 */
-export const ORCA_AUTO_BRIDGE_FAILURE_HEADER = '[Auto-bridged: worker 异常终止]';
+/**
+ * Worker 异常终止自动回报的固定开头；撤下过期回报时按它识别，桌面与手机界面也按同一常量
+ * 把这类回报标成异常终止（maker-shared messageSender）。
+ */
+export const ORCA_AUTO_BRIDGE_FAILURE_HEADER = ORCA_AUTO_BRIDGE_FAILURE_MARKER;
 
 /**
  * 自动回传只有一种开头。自动回传按定义不带状态：Worker 真交了结构化回报，

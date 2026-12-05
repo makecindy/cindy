@@ -96,7 +96,7 @@ function ThreadCodeRefChip({
           void window.electronAPI?.openExternal?.(codeRef.url);
         }}
         className={cn(
-          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
           FOCUS,
         )}
       >

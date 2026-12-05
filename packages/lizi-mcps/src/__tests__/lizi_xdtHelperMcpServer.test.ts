@@ -686,6 +686,27 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
+  // Unit: direct discovery advertises precisely the user-facing purpose, never
+  // a model-selected phone ID. Existing input-handoff coverage uses another tool.
+  it('requests phone diagnostics through the current task callback without waiting for the phone', async () => {
+    const phoneDiagnostics = vi.fn(() => ({ ok: true as const, message: 'Request sent.' }));
+    const server = createXdtHelperMcpServer({ phoneDiagnostics }, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'current-task',
+    });
+    const client = new Client({ name: 'phone-diagnostics-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const definition = (await client.listTools()).tools.find(tool => tool.name === 'request_phone_diagnostic_logs')!;
+      expect(definition.inputSchema.required).toEqual(['purpose']);
+      expect(Object.keys(definition.inputSchema.properties ?? {})).toEqual(['purpose']);
+      expect(definition.description).toContain('reproduce the issue');
+      const result = parsePayload(await client.callTool({ name: definition.name, arguments: { purpose: 'Diagnose audio' } }));
+      expect(result).toMatchObject({ ok: true, message: 'Request sent.' });
+      expect(phoneDiagnostics).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }), 'Diagnose audio');
+    } finally { await client.close(); await server.close(); }
+  });
+
   // The agent never found input handoff behind list_tools(auth) (2026-10-30).
   // Unit: a fresh client sees it in tools/list, with the window/title arguments,
   // before its first call. Removing ask_owner must preserve screenshot QR input,
@@ -768,6 +789,47 @@ describe("cindy_helper MCP server", () => {
         { purpose: 'Sign in', target: { app: 'Cindy' } });
       expect(start).toHaveBeenCalledTimes(3);
       expect(startImage).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  // Unit, real MCP tools/list and list_tools(name/category) through InMemoryTransport.
+  // Regression: Pi's SDK list exposed a host-local handoff in SSH/restricted
+  // tasks, and all harnesses could discover it through auth on SSH. Existing
+  // handoff tests checked admission and the local schema, not remote discovery.
+  // Minimal failure: remoteHostId or a restricted surface with inputHandoff registered.
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
+    { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
+    { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
+    { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
+  ]))('lists input handoff only when available ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const start = vi.fn(async () => ({ ok: true as const, requestId: 'handoff' }));
+    const context: LiziMcpSessionContext = {
+      agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
+    };
+    const server = createXdtHelperMcpServer({
+      inputHandoff: { start }, resolveSurface: async () => surface,
+    }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
+    const client = new Client({ name: 'handoff-surface-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.some(tool => tool.name === 'request_input_handoff')).toBe(available);
+      expect(listing.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+      const byName = parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'request_input_handoff' } }));
+      expect(byName).toMatchObject(available
+        ? { ok: true, tool: { name: 'request_input_handoff' } }
+        : { ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      const byCategory = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'auth' } }));
+      expect((byCategory.tools as Array<{ name: string }> | undefined)?.some(tool => tool.name === 'request_input_handoff') ?? false).toBe(available);
+      if (!available) {
+        const args = { purpose: 'Sign in', target: {} };
+        expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: args })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'request_input_handoff', args } })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(start).not.toHaveBeenCalled();
+      }
     } finally { await client.close(); await server.close(); }
   });
 
@@ -2391,6 +2453,67 @@ it('wires sessionUrl from top-level or history deps into send_to_session', async
   } finally {
     await viaHistory.close();
     await viaTopLevel.close();
+  }
+});
+
+// 2026-12-02 回归：manage_custom_routes 在本机 settings 分类与控制索引中可被自然语言发现并读写自定义路由 note，
+// 远端任务（remoteHostId）中不可用且不暴露给控制索引。
+it('discovers and calls manage_custom_routes locally and hides it from remote tasks', async () => {
+  const manageAppModels = vi.fn(async (req: unknown) => ({ ok: true as const, received: req }));
+  let remoteHostId: string | undefined;
+  const server = createXdtHelperMcpServer(
+    { modelSettings: { call: manageAppModels }, resolveSurface: async () => 'default' },
+    {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'local-task',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'local-task', remoteHostId }),
+    },
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'custom-routes-tool-test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const queryResult = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(queryResult.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'available' }),
+    ]));
+
+    const listed = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(listed).toMatchObject({ ok: true, received: { operation: 'customRoutes', change: { action: 'list' } } });
+
+    const setRes = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } } },
+    }));
+    expect(setRes).toMatchObject({
+      ok: true,
+      received: { operation: 'customRoutes', change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } },
+    });
+
+    const missingId = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', note: '缺 ID' } } },
+    }));
+    expect(missingId).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    remoteHostId = 'ssh-box';
+    const remoteQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(remoteQuery.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'requires_local_task' }),
+    ]));
+    const remoteCall = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(remoteCall).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(manageAppModels).toHaveBeenCalledTimes(2);
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
 

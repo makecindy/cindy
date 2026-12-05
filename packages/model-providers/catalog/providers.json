@@ -461,6 +461,16 @@
       "regionHint": "global",
       "models": [
         {
+          "id": "z-ai/glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engines": [
+            "pi"
+          ]
+        },
+        {
           "id": "z-ai/glm-5.2",
           "name": "GLM-5.2",
           "contextWindow": 1048576,
@@ -1489,7 +1499,8 @@
         {
           "id": "gemini-4-argon",
           "name": "Gemini 4 Argon",
-          "contextWindow": 1048576
+          "contextWindow": 1048576,
+          "defaultEnabled": false
         },
         {
           "id": "gemini-4-hydrogen",

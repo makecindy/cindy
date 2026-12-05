@@ -153,6 +153,12 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-wecom',
     titleKey: 'settings.wecomBot.title',
     sectionKey: 'settings.imBot.groups.personal',
+    keywordKeys: [
+      'settings.wecomBot.qr.description',
+      'settings.wecomBot.lifecycleAnnouncement.label',
+      'settings.wecomBot.lifecycleAnnouncement.cellLabel',
+      'settings.wecomBot.lifecycleAnnouncement.hint',
+    ],
     aliases: ['WeCom', '企业微信', '企业微信机器人'],
   },
   feishu: {

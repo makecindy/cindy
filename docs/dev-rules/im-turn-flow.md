@@ -146,7 +146,7 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
 | 用户消息落库 | 部分渠道提前落库（`persistInboundUserMessageEarly`），`onAccepted` 补 `imSource` | 只在 `onAccepted` 落库，`agentMeta.hookSource` | 共用流程（`onAccepted` 落库；提前落库保留为渠道能力） |
 | 发送 | 发送前应用任务待切换选择，再 `makerSession.send`，`MAIN_OWNED_SEND_CONTEXT.origin.kind='im'` | 复用任务先经 `acquirePendingAgentSwitchForImSend` 跟随默认并应用任务选择，再读 meta、建会话、挂观察器和 `session.send`；发送后释放锁，origin `hook`（Telegram / X / 飞书）或 `im`（Slack） | 待切换选择共用既有直发流程；Pi 管理命令授权来源按渠道各自声明（hook 不得伪装成本机命令） |
 | 观察事件 | `turnPresenter`（buffer-replace）+ 流式 handle | `turnObserver`（finalized-segments）+ 进度发射器 | 共用流程（presenter 已同源；两个正文累积引擎有意不同） |
-| 后台轮次回传（非 IM 入站） | `orchestrator` 的 `onChannelTurn` → `turnRunner` 转播（Agent 自己唤醒的轮次只同步标记已接线的会话） | `backgroundResults` → `turn.end(background: true)` | 已同源判据：`maker-ipc/channelTurnSignal.ts` 的开始信号与 `isRelayedChannelTurnSource`（其它任务来信；后台唤醒继承当前 Session 最近实际派发的来源，Cindy 输入及内部协调不回传；scheduler 按 `turnOrigin`）；仍属原 IM 轮次的不另发 |
+| 后台轮次回传（非 IM 入站） | `orchestrator` 的 `onChannelTurn` → `turnRunner` 转播（Agent 自己唤醒的轮次只同步标记已接线的会话） | `backgroundResults` → `turn.end(background: true)` | 已同源判据：`maker-ipc/channelTurnSignal.ts` 的开始信号与 `isRelayedChannelTurnSource`（其它任务来信；后台唤醒继承当前 Session 最近实际派发的来源；宿主替 Agent 续上的轮次（代输入结束、远程后台命令退出）按暂停时记下、派发时仍有效的任务级去向，`captureHostWakeRoute` / `runHostWake`，Cindy 输入及内部协调不回传；scheduler 按 `turnOrigin`）；仍属原 IM 轮次的不另发 |
 | 表情 | `TurnState` 的 ack 句柄 | `ackReactions`（msg.op react） | 渠道适配（出站载体不同，档位语义同源） |
 | 交互 | `beginInteractionRoute` + `pendingInteractions` + 渠道卡片 | `beginInteractionRoute` + `interactions.ts`（30 分钟超时）+ 卡片发布器 | 共用流程（路由与语义层已同源；超时差异见台账缺口 2g） |
 | 收尾 | `handleTurnDoneAsync` / `handleTurnErrorAsync` → 流式 handle finalize | `execute` 收口 → `turnCarrier.publishFinal` → `turn.end`（持久出箱） | 共用流程的收口骨架 + 渠道出站载体 |
@@ -458,8 +458,9 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
   `messageHandler` 先过门：没勾的群不回答；主人不在群里说话时成员连续问满 10 次（第 10 次仍回答）就暂停并在群里
   说一次，主人在群里 @ 机器人或在设置里点「恢复」清零（暂停写在设置里，重启不丢）。`turnRunner` 的
   `personalGuests`：成员轮次的渠道策略不因完全访问被跳过（最高临时 Auto），没挂策略的成员轮次拒绝，不进主人 `/ctr`
-  接管的桌面任务，每个任务最多排队 5 条成员提问。命令门只认主人；企业微信的文字确认只认主人。渠道说明对群里非主人
-  写「不是主人」。Telegram 的「群成员也能提问」就是传输层的群准入（主人邀请自动批准、别人拉的群在私聊卡里批准；
+  接管的桌面任务，每个任务最多排队 5 条成员提问。命令门只认主人。企业微信的群聊工具权限确认卡投到主人私聊，
+  点击仅限主人，见[工具权限确认](../product-rules/im-permission-confirmation.md#行为)。渠道说明对群里非主人写「不是主人」。
+  Telegram 的「群成员也能提问」就是传输层的群准入（主人邀请自动批准、别人拉的群在私聊卡里批准；
   设置页勾选 = 批准、取消 = 拒绝，`TelegramIM.setGroupApproval`），不另存一份，免得批准后成员仍被挡住（2026-11-24
   用户实测）。钉钉升级前就回答群成员：第一次见到机器人时把它在本机用过的群记为勾选（`seeded`），之后新群默认不勾；
   飞书 / Discord / 企业微信默认不勾。准入记录、批准卡令牌与邀请人都存在各自那份 Cindy 里：两份 Cindy 同时接收
@@ -556,8 +557,9 @@ async 卡跨轮存活、最长 24 小时。重启后旧卡安全失效。
 负责个人 IM 展示与回答归属；权限、计划审阅、代输入沿用各自入口。原提问者只能回答
 自己在原聊天／话题中触发的问题，不能替其他人作答，也不会因此获得工具批准权限。
 
-- Telegram、飞书／Lark、Discord 使用各自原生按钮卡；文字可用问题编号回答。
-- 微信、企业微信、钉钉、iMessage 使用同一模型的文字投影，每题选项完整列出。
+- Telegram、飞书／Lark、Discord、企业微信使用各自原生按钮卡，文字可用问题编号回答。
+  企业微信只能在按钮回调窗口内更新原卡，窗口之外用 Markdown 发送最新正文和作答编号。
+- 微信、钉钉、iMessage 使用同一模型的文字投影，每题选项完整列出。
   使用 `Q… 答案`，多题使用 `Q… 2: 答案`，全部填好后以 `Q… OK` 提交；单题单选直接提交。
   多选可写选项序号，如 `1,2`。不能编辑消息的渠道另发当前状态／最终结果。
 - 支持引用消息 ID 的渠道也可直接引用问题卡回复。普通文字不隐式回答异步问题，

@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -312,6 +315,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",

@@ -2703,6 +2703,16 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
   return entry;
 }
 
+/**
+ * AppKit apps answer some AX actions they performed with an error: Finder's AXOpen on a
+ * folder navigates the window and returns -25205 (bench 2026-12-05). cua-driver 0.73
+ * treats kAXErrorFailure (-25200), AttributeUnsupported (-25205) and ActionUnsupported
+ * (-25206) as "may have acted" (click.rs press_error_may_have_acted); older drivers report
+ * them as a plain failure. Mark them uncertain so the caller observes instead of retrying.
+ * Errors that mean the request never reached the app (-25201/-25202/-25204/-25211) stay failures.
+ */
+const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
+
 async function callCuaMcpTool(
   entry: CuaMcpSessionEntry,
   name: string,
@@ -2763,7 +2773,8 @@ async function callCuaMcpTool(
         : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
-        details?.code === 'type_text_incomplete'
+        details?.code === 'type_text_incomplete' ||
+        AX_ACTION_MAY_HAVE_ACTED_RE.test(message)
       ),
     );
   }
@@ -3260,30 +3271,38 @@ async function getComputerDriverStatus(
   }
 }
 
+let driverInstallInFlightCount = 0;
+let grantPermissionsInFlightCount = 0;
+
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
 ): Promise<ComputerDriverInstallResult> {
-  const res = await runInstallCommand(onSpawn, targetVersion);
-  const status = await getComputerDriverStatus();
-  if (res.exitCode !== 0 || !status.installed) {
-    logger.warn('cua-driver install did not complete cleanly', {
-      exitCode: res.exitCode,
-      signal: res.signal,
-      installed: status.installed,
-      installedVersion: status.version,
-      statusError: status.error,
-    });
-    throw new ComputerDriverError(
-      res.stderr.trim() || res.stdout.trim() || `cua-driver installer exited ${res.exitCode}`,
-    );
+  driverInstallInFlightCount += 1;
+  try {
+    const res = await runInstallCommand(onSpawn, targetVersion);
+    const status = await getComputerDriverStatus();
+    if (res.exitCode !== 0 || !status.installed) {
+      logger.warn('cua-driver install did not complete cleanly', {
+        exitCode: res.exitCode,
+        signal: res.signal,
+        installed: status.installed,
+        installedVersion: status.version,
+        statusError: status.error,
+      });
+      throw new ComputerDriverError(
+        res.stderr.trim() || res.stdout.trim() || `cua-driver installer exited ${res.exitCode}`,
+      );
+    }
+    return {
+      ok: true,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      status,
+    };
+  } finally {
+    driverInstallInFlightCount = Math.max(0, driverInstallInFlightCount - 1);
   }
-  return {
-    ok: true,
-    stdout: res.stdout,
-    stderr: res.stderr,
-    status,
-  };
 }
 
 /**
@@ -3920,54 +3939,69 @@ function cancelComputerDriverPermissionGrant(): void {
 async function grantComputerDriverPermissions(
   knownStatus?: ComputerDriverStatus,
 ): Promise<ComputerDriverPermissionGrantResult> {
-  if (process.platform !== 'darwin') {
-    const status = await getComputerDriverStatus();
+  grantPermissionsInFlightCount += 1;
+  try {
+    if (process.platform !== 'darwin') {
+      const status = await getComputerDriverStatus();
+      return {
+        ok: true,
+        stdout: '',
+        stderr: '',
+        status,
+      };
+    }
+
+    // The phase-one macOS guide owns the drag/enable interaction. While it is
+    // waiting for the real CuaDriver.app row, do not run upstream
+    // `permissions grant`: that command would recreate the row and replace the
+    // designed drag step with its own legacy onboarding.
+    if (computerDriverPermissionProbePaused) {
+      const status = knownStatus
+        ?? await getComputerDriverStatus({ skipPermissionProbe: true });
+      return {
+        ok: false,
+        stdout: '',
+        stderr: '',
+        status,
+      };
+    }
+
+    // Legacy callers without the new guide retain upstream CuaDriver's grant.
+    const grantFlow = startPermissionGrantFlow();
+    await Promise.race([
+      grantFlow.catch(() => null),
+      sleep(PERMISSIONS_GRANT_SETTLE_WAIT_MS),
+    ]);
+    // 授权流程本就伴随系统弹窗,这里必须拿第一手状态(同时刷新弹窗抑制缓存)。
+    const status = await getComputerDriverStatus({
+      forcePermissionProbe: true,
+      bypassPermissionProbeCache: true,
+    });
+    const granted = status.permissionState?.status === 'granted';
+    if (granted && permissionGrantInFlight) {
+      // 只收割本次调用发起/复用的那一代流程;若期间已被 stale 重启换代,新流程归新调用管。
+      stopPermissionGrantFlow('permissions verified', { expectedFlow: grantFlow });
+    }
+    const res = lastPermissionGrantResult;
     return {
-      ok: true,
-      stdout: '',
-      stderr: '',
+      ok: granted,
+      stdout: res?.stdout ?? '',
+      stderr: res?.stderr ?? lastPermissionGrantError ?? '',
       status,
     };
+  } finally {
+    grantPermissionsInFlightCount = Math.max(0, grantPermissionsInFlightCount - 1);
   }
+}
 
-  // The phase-one macOS guide owns the drag/enable interaction. While it is
-  // waiting for the real CuaDriver.app row, do not run upstream
-  // `permissions grant`: that command would recreate the row and replace the
-  // designed drag step with its own legacy onboarding.
-  if (computerDriverPermissionProbePaused) {
-    const status = knownStatus
-      ?? await getComputerDriverStatus({ skipPermissionProbe: true });
-    return {
-      ok: false,
-      stdout: '',
-      stderr: '',
-      status,
-    };
-  }
-
-  // Legacy callers without the new guide retain upstream CuaDriver's grant.
-  const grantFlow = startPermissionGrantFlow();
-  await Promise.race([
-    grantFlow.catch(() => null),
-    sleep(PERMISSIONS_GRANT_SETTLE_WAIT_MS),
-  ]);
-  // 授权流程本就伴随系统弹窗,这里必须拿第一手状态(同时刷新弹窗抑制缓存)。
-  const status = await getComputerDriverStatus({
-    forcePermissionProbe: true,
-    bypassPermissionProbeCache: true,
-  });
-  const granted = status.permissionState?.status === 'granted';
-  if (granted && permissionGrantInFlight) {
-    // 只收割本次调用发起/复用的那一代流程;若期间已被 stale 重启换代,新流程归新调用管。
-    stopPermissionGrantFlow('permissions verified', { expectedFlow: grantFlow });
-  }
-  const res = lastPermissionGrantResult;
-  return {
-    ok: granted,
-    stdout: res?.stdout ?? '',
-    stderr: res?.stderr ?? lastPermissionGrantError ?? '',
-    status,
-  };
+/** Whether any CuaDriver install, update, or permission-grant operation is in flight. */
+function hasActiveComputerDriverOperations(): boolean {
+  return (
+    driverInstallInFlightCount > 0
+    || driverUpdateInstallInFlight !== null
+    || permissionGrantInFlight !== null
+    || grantPermissionsInFlightCount > 0
+  );
 }
 
 // Human input and other tasks invalidate observed targets after ownership ends.
@@ -4558,5 +4592,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

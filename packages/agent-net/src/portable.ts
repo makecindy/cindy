@@ -49,6 +49,7 @@ export {
   encodeRtcPing,
   encodeRtcPong,
   parseAgentNetRtcSignal,
+  stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcOpenInfo,

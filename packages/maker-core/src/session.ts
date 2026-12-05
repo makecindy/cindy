@@ -1,4 +1,8 @@
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  matchSupportedPermissionMode,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -225,6 +229,8 @@ export interface SessionOptions {
   sessionInstanceId?: string;
   agentKind: EngineKind;
   workDir: string;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
   handle: AgentSessionHandle;
   capabilities: Capabilities;
   logger: Logger;
@@ -570,6 +576,8 @@ export class Session {
     return this.agentKind === 'acp' ? undefined : this.agentKind;
   }
   readonly workDir: string;
+  readonly projectDir?: string | null;
+  readonly workspaceKind?: 'project' | 'dialogue';
   private readonly initialCapabilities: Capabilities;
   get capabilities(): Capabilities {
     const base = this.agentKind === 'acp'
@@ -772,6 +780,8 @@ export class Session {
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
+    this.projectDir = opts.projectDir;
+    this.workspaceKind = opts.workspaceKind;
     this.handle = opts.handle;
     this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;
@@ -2347,7 +2357,7 @@ export class Session {
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
-    this.assertPermissionModeSupported(mode);
+    this.resolveSupportedPermissionMode(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
       // The owner's live permission choice applies equally to IM and Desktop
@@ -2365,14 +2375,16 @@ export class Session {
   }
 
   async setPermissionModeTracked(mode: PermissionMode): Promise<PermissionModeState> {
-    this.assertPermissionModeSupported(mode);
+    const resolvedMode = this.resolveSupportedPermissionMode(mode);
     this.permissionModeChangesInFlight += 1;
     const operation = this.permissionModeChangeChain.catch(() => undefined).then(async () => {
       // The request may have queued before close() but reached the transport only after
       // shutdown started. Re-check at the serialized side-effect boundary.
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
-      await this.handle.setPermissionMode!(mode);
+      await this.handle.setPermissionMode!(resolvedMode);
+      // Host consumers compare this snapshot with the persisted, requested mode.
+      // Only the engine call needs its advertised alias.
       this.permissionModeStateValue = {
         mode,
         generation: this.permissionModeStateValue.generation + 1,
@@ -2404,7 +2416,7 @@ export class Session {
     expected: PermissionModeState,
     mode: PermissionMode,
   ): Promise<boolean> {
-    this.assertPermissionModeSupported(mode);
+    const resolvedMode = this.resolveSupportedPermissionMode(mode);
     // An external request is newer user intent, including while its runtime
     // update is still in flight. Never restore over it.
     if (this.externalPermissionModeChangesInFlight > 0) return false;
@@ -2417,7 +2429,7 @@ export class Session {
       if (current.mode !== expected.mode || current.generation !== expected.generation) {
         return false;
       }
-      await this.handle.setPermissionMode!(mode);
+      await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;
     });
@@ -2431,9 +2443,13 @@ export class Session {
     return tracked;
   }
 
-  private assertPermissionModeSupported(mode: PermissionMode): void {
+  private resolveSupportedPermissionMode(mode: PermissionMode): PermissionMode {
     this.ensureActive();
-    if (!this.capabilities.permissionModes.some((m) => m.id === mode)) {
+    const matched = matchSupportedPermissionMode(
+      mode,
+      this.capabilities.permissionModes.map((m) => m.id),
+    );
+    if (matched === null) {
       throw new NotSupportedError(
         `permissionMode='${mode}'`,
         {
@@ -2449,6 +2465,7 @@ export class Session {
     if (!this.handle.setPermissionMode) {
       throw new NotSupportedError('setPermissionMode', { supported: false, reason: 'not-implemented' });
     }
+    return matched;
   }
 
   async setFastMode(enabled: boolean | 'ultrafast'): Promise<void> {

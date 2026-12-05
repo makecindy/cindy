@@ -202,6 +202,8 @@ export interface OrcaBridgeMcpDeps {
     reportClientId?: string;
     /** 仅 send_to_lead 显式选择时传入;缺省(含 auto-bridge 自动补报)等价 'queue'。 */
     delivery?: OrcaMessageDelivery;
+    /** 仅 send_to_lead 显式选择时传入;true = 静默轮次，不发通知/不亮未读绿点/不放进待处理。 */
+    silent?: boolean;
     onAccepted?: () => void | Promise<void>;
     onAcceptedRollback?: () => void | Promise<void>;
     meta: {
@@ -1119,8 +1121,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .optional()
             // 五态语义只在 state 上写一次；这里不复制，避免两份说明各自漂移。
             .describe('Required in practice. The turn\'s conclusion; state carries the five settling states. Omitting it still delivers the message, but the Lead cannot tell a finished turn from one still running.'),
+          silent: z
+            .boolean()
+            .optional()
+            .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
         },
-        async ({ message, worker_id, delivery, report }) => {
+        async ({ message, worker_id, delivery, report, silent }) => {
           // fail-closed 兜底：直连 handler 或旧运行时绕过 schema 时，progress 也绝不
           // 走派发（更不会走到远端结算），必须改走 report_progress。schema 类型已不含
           // progress，这里按运行期输入（不可信）放宽判定。
@@ -1170,6 +1176,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 senderLabel: link.workerId, workerId: link.workerId,
                 ...(options.reportClientId ? { reportClientId: options.reportClientId } : {}),
                 ...(delivery ? { delivery } : {}),
+                ...(silent === true ? { silent: true } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },
                 onAcceptedRollback: () => { markAccepted?.rollback(); },
                 meta: { source: 'mcp-tool', context: makeOrcaSendContext(
@@ -1198,6 +1205,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               return text({ ok: true,
                 ...(result.mode === 'queued' ? { queued: true } : {}),
                 ...(result.mode === 'steered' ? { steered: true } : {}),
+                ...(silent === true ? { silent: true } : {}),
                 ...(result.mode === 'queued' && result.steerFallbackReason
                   ? { steer_fallback_reason: result.steerFallbackReason } : {}),
                 ...(result.mode === 'queued'

@@ -154,6 +154,23 @@ describe('remote history query handler', () => {
       ),
     ).rejects.toThrow('authorized device link');
   });
+  // #15688, unit: both controllers use the same registered IPC handler without an MCP session.
+  it('returns the full validation schema to each history query controller', async () => {
+    registerHistoryQueryIpc();
+    const handler = handlers.get(DL_HISTORY_QUERY_CHANNEL)!;
+    for (const controllerDeviceId of ['synthetic-a', 'synthetic-b']) {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId, channel: DL_HISTORY_QUERY_CHANNEL },
+        () => handler({}, { tool: 'list_sessions', args: { limit: 1001 } }),
+      );
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'INVALID_ARGS', data: {
+          schema: { type: 'object', properties: { limit: { maximum: 1000 }, cursor: expect.anything() } },
+        },
+      });
+    }
+    expect(listSessionsForHistory).not.toHaveBeenCalled();
+  });
   it('forces source-side visibility on both readers without accepting an override from the wire', async () => {
     vi.mocked(listSessionsForHistory).mockResolvedValue({
       items: [],

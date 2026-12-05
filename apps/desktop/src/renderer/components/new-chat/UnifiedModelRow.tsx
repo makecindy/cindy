@@ -315,6 +315,7 @@ export function UnifiedModelRow({
         className={narrowLayout ? 'w-auto min-w-0 shrink pl-0 pt-0' : undefined}
         providerId={entry.providerId}
         label={sourceDisplayLabel ?? sourceLabel}
+        customProviderName={provider?.customName}
         accountIdentity={
           provider?.openAiAccount?.identity?.trim() ||
             provider?.subscriptionAccount?.identity?.trim()

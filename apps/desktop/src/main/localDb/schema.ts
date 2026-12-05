@@ -194,6 +194,12 @@ export const sessions = sqliteTable(
     snoozedAt: integer('snoozed_at'), // host time of the explicit snooze
     archivedAt: integer('archived_at'), // host time of the explicit archive (unix ms)
     /**
+     * Host time (unix ms) of the last inbox Done on a task that stays open (active automation or
+     * pin). Until the list activity clock passes it, the task stays out of Pending; reading alone
+     * never settles it. NULL = never handled since the task was created.
+     */
+    inboxHandledAt: integer('inbox_handled_at'),
+    /**
      * 后台隐藏时刻（unix ms）。非 NULL = 插件以 `agent.hiddenTasks` 声明创建或切换为
      * 隐藏的后台任务：不进入任务列表、搜索、未结束提示与新任务通知；用户仍可在插件
      * 详情页「后台任务」打开或显示到任务列表。NULL = 普通可见任务（存量行全部为 NULL）。
@@ -268,6 +274,12 @@ export const sessions = sqliteTable(
      * 进入桌面 sidebar；feishu 仍由飞书模块独立查询，不混进桌面主列表。
      */
     source: text('source', { enum: SESSION_SOURCES }).notNull().default('desktop'),
+    /**
+     * 外部 IM 渠道标识（仅对 sessions.source 自身不足以表达 IM 来源的任务持久化，
+     * 例如保持 source='desktop' 的官方 Slack hook，或 source='plugin' 的 IM 插件任务）。
+     * 数据库瘦身清空 messages 后仍保留该字段，确保 IM 分组与隐藏不退化。
+     */
+    imChannel: text('im_channel'),
     /** Display an Orca lead as an independent task while retaining its side-chat provenance. */
     sideChatPromoted: integer('side_chat_promoted', { mode: 'boolean' }).notNull().default(false),
     sideChatClosePending: integer('side_chat_close_pending', { mode: 'boolean' }).notNull().default(false),
@@ -824,6 +836,13 @@ export const orcaTeams = sqliteTable(
     status: text('status', { enum: ['active', 'completed', 'cancelled', 'failed'] })
       .notNull()
       .default('active'),
+    /**
+     * 团队创建时显式指定的 Worker 权限（仅 `auto` / `bypassPermissions`）。
+     * null = 团队未显式选择，按 Lead 权限与已保存偏好解析；老团队不回填。
+     */
+    workerPermissionMode: text('worker_permission_mode', {
+      enum: ['auto', 'bypassPermissions'],
+    }),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
