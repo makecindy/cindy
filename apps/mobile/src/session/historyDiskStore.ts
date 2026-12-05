@@ -49,6 +49,7 @@ function contentDigest(text: string, bytes: number): string {
 export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
   private writtenDigests = new Map<string, string>();
+  private pendingClearPredicates: Array<(key: string) => boolean> = [];
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
   constructor(private io: HistoryDiskIO, private budget = HISTORY_DISK_BUDGET_BYTES) {}
@@ -81,6 +82,26 @@ export class HistoryDiskStore {
     }
   }
   private persist(): Promise<void> { return this.io.write('index.json', JSON.stringify(this.entries)); }
+  warm(): Promise<void> {
+    return this.run(() => this.init()).catch(() => undefined);
+  }
+  /** Synchronous index lookup once initialized; returns null before index.json has loaded. */
+  peek(key: string): boolean | null {
+    if (this.pendingClearPredicates.some(matches => matches(key))) return false;
+    if (!this.entries) return null;
+    const entry = this.entries[key];
+    return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
+  }
+  /** Index-only membership check without reading or parsing the message body file. */
+  has(key: string, current: () => boolean): Promise<boolean> {
+    const epoch = this.epoch;
+    return this.run(async () => {
+      await this.init();
+      if (epoch !== this.epoch || !current()) return false;
+      const entry = this.entries![key];
+      return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
+    }).catch(() => false);
+  }
   read(key: string, current: () => boolean): Promise<string | null> {
     const epoch = this.epoch;
     return this.run(async () => {
@@ -145,16 +166,22 @@ export class HistoryDiskStore {
   clear(matches: (key: string) => boolean = () => true): Promise<void> {
     // Revoke queued work immediately, including reads already waiting on native IO.
     this.epoch++;
+    this.pendingClearPredicates.push(matches);
     return this.run(async () => {
-      await this.init();
-      for (const [key, entry] of Object.entries(this.entries!)) {
-        if (!matches(key)) continue;
-        // Keep failed deletions indexed so a subsequent clear retries them.
-        await this.io.remove(entry.file);
-        delete this.entries![key];
-        this.writtenDigests.delete(key);
+      try {
+        await this.init();
+        for (const [key, entry] of Object.entries(this.entries!)) {
+          if (!matches(key)) continue;
+          // Keep failed deletions indexed so a subsequent clear retries them.
+          await this.io.remove(entry.file);
+          delete this.entries![key];
+          this.writtenDigests.delete(key);
+        }
+        await this.persist();
+      } finally {
+        const index = this.pendingClearPredicates.indexOf(matches);
+        if (index >= 0) this.pendingClearPredicates.splice(index, 1);
       }
-      await this.persist();
     });
   }
 }

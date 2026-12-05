@@ -5,7 +5,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
-import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { projectAliasComparisonKey, projectDirectoryName, resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -89,6 +89,7 @@ import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice
 import {
   ArrowDown,
   AudioLines,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
@@ -367,6 +368,7 @@ import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { clearSessionMirror, makeSessionMirrorAccessors } from '@/session/sessionModelMirror';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
   isSelectedSourceDisconnected,
@@ -597,6 +599,7 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { SessionPrStrip } from '@/session/SessionPrStrip';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
@@ -3280,7 +3283,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerCatalogModel = composerDisplaySession && composerPillSourceProvider
     ? getModel(composerPillSourceProvider, composerDisplaySession.model, composerDisplayAgentKind)
     : undefined;
-  const catalogModelName = composerCatalogModel?.name;
+  // 目录还没返回时借用上次查到的可读名(按账号 + 执行电脑 + 来源隔离),不露模型 ID 尾段。
+  const catalogModelName = useModelDisplayName(
+    composerDisplaySession?.model && (!pluginEngineTask || !!agentSwitchIntent)
+      ? {
+          deviceId: nextAgentDeviceId ?? deviceId ?? null,
+          providerId: composerDisplaySession.providerId ?? null,
+          agentKind: composerDisplayAgentKind,
+          modelId: composerDisplaySession.model,
+        }
+      : null,
+    composerCatalogModel?.name,
+    isModelCatalogPending(composerAgentCatalog),
+    composerPillSourceProvider?.id,
+  );
   const composerRuntimeSummary = useMemo(
     () => composerDisplaySession && composerDisplayRuntimeOptions
       ? buildComposerRuntimeSummary(composerDisplaySession, composerDisplayRuntimeOptions, catalogModelName)
@@ -5976,7 +5992,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
     // back over the acknowledged child or its retry state.
-    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id && s.deviceLinkDeviceId === deviceId);
+    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id
+      && (s.deviceLinkDeviceId === deviceId || s.canonicalDeviceId === deviceId));
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
     openCollabSession(row.id, undefined, row.pendingLocalCreation);
@@ -13396,6 +13413,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
               ) : null}
+              {/* 本任务关联的 PR:单行横向卡片条,与协同条同一停靠层,紧贴输入框上方;运行状态行在它上方,
+                  出现与消失都不推动卡片条。没有 PR 时不占高度;与菜单里的 PR 入口同一可见范围。
+                  键盘弹起或输入区不可用时只收起界面,不打断数据;待处理请求占用输入区或分享选择时整段停靠层不渲染。 */}
+              {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+                <SessionPrStrip
+                  deviceId={deviceId}
+                  enabled={creationScreenFocused && currentSession?.id === sessionId}
+                  hidden={keyboardState.visible
+                    || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
+                  horizontalInset={composerTouchLayout.composerPaddingHorizontal}
+                  refreshKey={currentSession?.updatedAt}
+                  sessionId={sessionId}
+                />
+              ) : null}
               {messageEditing && !queueEditing ? (
                 <View
                   style={[
@@ -13768,6 +13799,7 @@ function SessionHeaderBar({
   const projectComparison = projectInfo && hostProjectKey && projectAliasComparisonKey(hostProjectKey, projectInfo.platform);
   const projectName = projectInfo?.aliases.find(row => projectAliasComparisonKey(row.projectKey, projectInfo.platform) === projectComparison)?.alias
     || (projectDirectory ? projectDirectoryName(projectDirectory) : '');
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(projectInfo, hostProjectKey);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   useEffect(() => setProjectSettingsOpen(false), [deviceId, hostProjectKey]);
   const canShowProject = !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded
@@ -13783,14 +13815,22 @@ function SessionHeaderBar({
           <MessagesSquare size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textSecondary} />
         </View>
       : canShowProject && projectDirectory
-        ? <Pressable accessibilityRole="button" accessibilityLabel={t('settings.projectInfo.title')}
+        ? <Pressable accessibilityRole="button"
+            accessibilityLabel={projectNotificationsMuted
+              ? `${t('settings.projectInfo.title')} · ${t('settings.projectInfo.mutedBadge')}`
+              : t('settings.projectInfo.title')}
             onPress={() => setProjectSettingsOpen(true)} hitSlop={12}
-            style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
-            <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
-              remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+            <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+              <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
+                remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            </View>
+            {projectNotificationsMuted ? (
+              <BellOff size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+            ) : null}
           </Pressable>
         : null
-    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, colors.textSecondary, deviceId, t]);
+    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, projectNotificationsMuted, colors.textSecondary, colors.textTertiary, deviceId, t]);
   const overview = currentSession
     ? summarizeSessionOverview({
         diffCount,

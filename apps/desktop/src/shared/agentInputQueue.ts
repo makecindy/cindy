@@ -323,7 +323,21 @@ export const FEISHU_CARD_REPLY = Symbol('official-feishu-card-reply');
 /** Same-process model source prefix; cannot be supplied by JSON or survive queue persistence. */
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
+/** Host-owned quiet-archive intent attached to a preset-silent queued turn. */
+export interface QuietTurnArchiveInput {
+  /** Host epoch ms when the silent task or turn started. */
+  startedAtMs: number;
+  /** True when the session was newly created exclusively for this silent dispatch. */
+  createdForSilentDispatch: boolean;
+  /** Prior `archived_at` when an archived task is restored for a quiet turn. */
+  priorArchivedAt?: number | null;
+}
+
 export interface AgentInputQueuedMessage {
+  /** Host-owned preset silence flag: suppresses completion notifications, unread dot, list bump and inbox entry. */
+  silent?: true;
+  /** Host-owned auto-archive intent when a preset-silent turn finishes silently (never puts task into Pending). */
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   /** Absolute start deadline of a session delivery, preserved across queue restore. */
   expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */

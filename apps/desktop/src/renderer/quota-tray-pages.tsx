@@ -232,7 +232,7 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
     <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
     <p className="secondary">{selected === null ? caption : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
+    <small title={scope.devicesNote}>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
     <Chart daily={daily} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
     <div className="tile">{harnesses.map(({ key, value }) => <div className="setting" key={key}>

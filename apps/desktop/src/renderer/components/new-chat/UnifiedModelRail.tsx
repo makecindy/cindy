@@ -317,6 +317,7 @@ export function UnifiedModelRail({
                     : null
               }
               label={label}
+              customProviderName={provider?.customName}
               accountIdentity={routeMember ? undefined : accountIdentity}
               {...(routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
@@ -348,6 +349,7 @@ export function UnifiedModelRail({
 
 interface RailButtonProps {
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   /** 供应商组那一格:用量读的是哪台(或还没分到电脑),账号名跟在这一句后面。 */
   groupNote?: string;
@@ -530,6 +532,7 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
 
 function RailButtonView({
   label,
+  customProviderName,
   accountIdentity,
   groupNote,
   isActive,
@@ -564,7 +567,7 @@ function RailButtonView({
       : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
-  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t);
+  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [

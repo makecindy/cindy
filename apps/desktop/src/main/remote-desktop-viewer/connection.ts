@@ -596,12 +596,14 @@ export class RemoteViewerConnection {
       },
     );
   }
-  close(generation: number, forceLock = false): void {
+  close(generation: number): void {
     this.check(generation);
+    // Every end, including this computer locking or sleeping, protects the remote one
+    // only as 「退出后保护电脑」 says; the host covers rather than locks where it can.
     const lockScreen =
       !this.target?.handoff &&
       !this.target?.screen &&
-      (forceLock || this.preferencesValue.lockOnExit) &&
+      this.preferencesValue.lockOnExit &&
       this.caps?.lockOnExit === true;
     // A start reply may arrive after close. Its own cleanup must retain the
     // explicit exit policy even if this window has already opened a new target.
