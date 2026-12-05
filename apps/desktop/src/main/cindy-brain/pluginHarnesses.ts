@@ -33,6 +33,7 @@ import {
   type GhostHarnessMode,
   type GhostHarnessModel,
   type GhostHarnessModelProtocol,
+  type GhostEnterpriseModelRelayMetadata,
   type GhostHarnessUsage,
 } from '@cindy/plugin-protocol';
 import { AgentStartupStoppedError } from '@cindy/maker-core';
@@ -65,6 +66,7 @@ export interface PluginHarnessHostModelProxyConfig {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  enterprise?: GhostEnterpriseModelRelayMetadata & { revoke(): void; current(): boolean };
 }
 
 /** How one engine process is started. */
@@ -111,6 +113,7 @@ export interface PluginHarness {
   hostToolsOnly?: true;
   /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
   hostModelRouting?: GhostHarnessHostModelRouting;
+  enterpriseModelRelay?: true;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
   key: string;
   ghostId: string;
@@ -143,6 +146,7 @@ export interface PluginHarnessRegistry {
 export interface PluginHarnessRegistryDeps {
   /** 当前账号可见的已装插件(availableGhosts)。 */
   listGhosts(): InstalledGhost[];
+  canRelayEnterpriseModels?(ghostId: string): boolean;
   /** 当前会话可用(账号要求、owner 边界);花名册广播传入的全量列表据此过滤。 */
   isAvailable(ghostId: string): boolean;
   /** 读取 `PUT /harnesses` 落盘的原始内容;没有时返回空对象。 */
@@ -238,6 +242,8 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ghostId, error: error instanceof Error ? error.message : String(error),
       });
     }
+    const enterprise = ghost.approvedEnterpriseModelRelay?.length
+      && deps.canRelayEnterpriseModels?.(ghostId);
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
@@ -265,6 +271,8 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
+        ...(enterprise && harness.enterpriseModelRelay && ghost.approvedEnterpriseModelRelay?.includes(harness.id)
+          ? { enterpriseModelRelay: true as const } : {}),
         ...(status?.hostModelRouting ? {
           hostModelRouting: {
             protocols: [...status.hostModelRouting.protocols],
@@ -660,7 +668,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
         }
         if (options?.hostModelProxy) {
-          if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
+          if (options.hostModelProxy.enterprise
+            ? !current.enterpriseModelRelay
+            : !current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
           }
         }
@@ -705,6 +715,7 @@ const UNCONFIGURED: PluginHarnessRegistryDeps = {
 let registryDeps: PluginHarnessRegistryDeps = UNCONFIGURED;
 const registry = createPluginHarnessRegistry({
   listGhosts: () => registryDeps.listGhosts(),
+  canRelayEnterpriseModels: (ghostId) => registryDeps.canRelayEnterpriseModels?.(ghostId) === true,
   isAvailable: (ghostId) => registryDeps.isAvailable(ghostId),
   readAvailability: (ghostId) => registryDeps.readAvailability(ghostId),
   uiLocale: () => registryDeps.uiLocale(),

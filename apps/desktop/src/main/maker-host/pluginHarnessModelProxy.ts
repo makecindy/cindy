@@ -99,6 +99,7 @@ export interface PluginHarnessModelProxyHandle {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  enterprise?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['enterprise'];
   /** Immediately revokes the session token and closes the loopback server. */
   close: () => Promise<void>;
   /**

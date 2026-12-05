@@ -572,6 +572,7 @@ export function ErrorBanner({
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
+    errorReasonI18nKey === 'chat.errorBanner.enterpriseModelRelayRevoked' ||
     isCodexThreadStale ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||

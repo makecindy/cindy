@@ -175,6 +175,19 @@ export function confirmedRuntimeDefaultOn(
   return shown?.some(item => item.key === 'runtime-default-on') ?? false;
 }
 
+function confirmedEnterpriseModelRelay(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): string[] {
+  if (decision.mode !== 'confirmed') return [];
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'harnesses:enterprise-model-relay')
+    ? declaredGhostHarnesses(next).filter(harness => harness.enterpriseModelRelay).map(harness => harness.id)
+    : [];
+}
+
 /** Approved extensions shown in the install or update confirmation. */
 export function confirmedFileOpenerExtensions(
   decision: GhostInstallConsentDecision,
@@ -438,6 +451,7 @@ export function verifyGhostPackageApproval(
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedEnterpriseModelRelay: confirmedEnterpriseModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),

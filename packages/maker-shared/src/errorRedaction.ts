@@ -292,6 +292,11 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+/** A local enterprise relay lost authority. Never classify it as a retryable ACP crash. */
+export const ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON = 'acp-enterprise-model-relay-revoked';
+export const ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE =
+  'Enterprise model authorization is no longer valid. Check your access before starting a new task.';
+
 /** Fixed Host-produced message; keep the existing continuation reason across clients and stored rows. */
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
