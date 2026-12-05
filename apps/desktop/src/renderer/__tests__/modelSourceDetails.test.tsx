@@ -139,6 +139,39 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('reads only GLM plan routes and advances past a runtime with no key', async () => {
+    const glm: ProviderView = {
+      ...provider('mixed-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) =>
+      agent === 'pi' ? {
+        status: 'ready', stale: false, snapshot: {
+          kind: 'zhipu-coding-plan-quota', level: 'pro', noPlan: false, fetchedAt: now,
+          fiveHour: { usedPercent: 25, resetsAt: null }, weekly: null,
+        },
+      } : { status: 'unavailable', error: 'no-credentials' });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[glm]} scope={local}>
+          {details(glm.id, 'glm-5')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi']);
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('75%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['lite', 'pro', 'max'])('shows the returned GLM %s tier and both reset windows', async level => {
     const glm: ProviderView = {
       ...provider('glm-plan'), auth: { method: 'apiKey' }, access: { kind: 'api' },

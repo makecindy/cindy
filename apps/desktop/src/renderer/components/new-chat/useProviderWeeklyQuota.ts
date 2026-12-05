@@ -3,9 +3,11 @@ import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type Mi
 import {
   isZhipuCodingPlanRoute,
   PROVIDER_ACCOUNT_USAGE_AGENTS,
+  type ProviderAccountUsageRequest,
+  type ProviderAccountUsageResult,
   type ZhipuCodingPlanQuotaSnapshot,
 } from '../../../shared/providerAccountUsage';
-import { hasDeepSeekOfficialRouteView, isBailianPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
+import { isBailianPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
 import { FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES } from '@/lib/compactQuotaCountdown';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -281,16 +283,27 @@ export function useProviderUsageSnapshots(
   const mimoAgent = source === 'mimo-token-plan' && isBailianPersonalProviderView(provider)
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
-  // Unpinned reads can try every saved GLM key. Pin only when the generic
-  // reader could otherwise choose a different integration on a mixed connection.
-  const zhipuAgent = source === 'zhipu-coding-plan' &&
-    (isBailianPersonalProviderView(provider) || hasDeepSeekOfficialRouteView(provider))
-    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isZhipuCodingPlanRoute(provider.routing[agent]))
-    : undefined;
+  const readZhipuQuota = useMemo(() => {
+    if (source !== 'zhipu-coding-plan') return undefined;
+    const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isZhipuCodingPlanRoute(provider.routing[agent]));
+    return async (input: { providerId: string; forceRefresh: boolean }): Promise<ProviderAccountUsageResult> => {
+      // Keep the generic account reader on a confirmed GLM route. Only a missing
+      // credential (a local lookup) should advance to another runtime, not a failed request.
+      for (const agent of agents) {
+        const request: ProviderAccountUsageRequest = { ...input, agent };
+        const result = await window.electronAPI.maker.fetchProviderAccountUsage(request);
+        if (result.status === 'unsupported' || (result.status === 'unavailable' && result.error === 'no-credentials')) continue;
+        return result;
+      }
+      return { status: 'unavailable', error: 'no-credentials' };
+    };
+  }, [source, provider.routing]);
   const accountUsage = useProviderAccountUsage(
     source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'zhipu-coding-plan' ? provider : undefined,
-    mimoAgent ?? zhipuAgent,
+    mimoAgent,
     remoteDeviceId,
+    undefined,
+    readZhipuQuota,
   );
   const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
   const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id);
