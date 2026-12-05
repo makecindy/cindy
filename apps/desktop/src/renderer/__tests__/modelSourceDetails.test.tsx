@@ -140,7 +140,7 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
-  it('reads only GLM plan routes and advances past a runtime with no key', async () => {
+  it.each([false, true])('shows each GLM runtime only its own quota (Codex has key: %s)', async codexHasKey => {
     const glm: ProviderView = {
       ...provider('mixed-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
       routing: {
@@ -150,10 +150,10 @@ describe('model source second line', () => {
       },
     };
     const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) =>
-      agent === 'pi' ? {
+      agent === 'pi' || (agent === 'codex' && codexHasKey) ? {
         status: 'ready', stale: false, snapshot: {
-          kind: 'zhipu-coding-plan-quota', level: 'pro', noPlan: false, fetchedAt: now,
-          fiveHour: { usedPercent: 25, resetsAt: null }, weekly: null,
+          kind: 'zhipu-coding-plan-quota', level: agent === 'pi' ? 'pro' : 'lite', noPlan: false, fetchedAt: now,
+          fiveHour: { usedPercent: agent === 'pi' ? 25 : 60, resetsAt: null }, weekly: null,
         },
       } : { status: 'unavailable', error: 'no-credentials' });
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
@@ -169,7 +169,12 @@ describe('model source second line', () => {
       const [pi, codex] = view.container.querySelectorAll('[data-model-source-details]');
       expect(pi.textContent).toContain('PRO');
       expect(pi.textContent).toContain('75%');
-      expect(codex.textContent).toBe('Codex model');
+      if (codexHasKey) {
+        expect(codex.textContent).toContain('LITE');
+        expect(codex.textContent).toContain('40%');
+      } else {
+        expect(codex.textContent).toBe('Codex model');
+      }
     } finally {
       cleanup();
       vi.unstubAllGlobals();

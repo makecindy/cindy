@@ -28,6 +28,7 @@ import {
   poolCodexBuckets,
   zhipuPickerQuota,
   useProviderUsageSnapshots,
+  useZhipuQuotaByRuntime,
   type ProviderGroupUsage,
   type ProviderUsageScope,
   type ProviderUsageSnapshots,
@@ -60,17 +61,18 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal } = useProviderUsageSnapshots(
     provider,
     scope,
-    { web: true },
+    { web: true, zhipuPerRuntime: true },
   );
+  const zhipuByAgent = useZhipuQuotaByRuntime(source === 'zhipu-coding-plan' ? provider : undefined);
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuByAgent });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuByAgent]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -365,10 +367,10 @@ export function ModelSourceDetails({
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
   const sourceUsage = usages.get(providerId);
-  // The rail can summarize the connection with one read. A concrete model row
-  // must not display that account's quota when it belongs to a different runtime.
-  const usage = sourceUsage?.source === 'zhipu-coding-plan' && agent && sourceUsage.zhipuQuotaAgent !== agent
-    ? undefined
+  const usage = sourceUsage?.source === 'zhipu-coding-plan'
+    ? { ...sourceUsage, zhipuCodingPlan: agent
+        ? sourceUsage.zhipuByAgent?.[agent]
+        : Object.values(sourceUsage.zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
     : sourceUsage;
   const quota = modelSourceQuota(usage, modelId, nowMs);
   const { windows } = quota;

@@ -239,7 +239,7 @@ export interface ProviderUsageSnapshots {
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
   bailianPersonal?: BailianPersonalUsageSnapshot | null;
   zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
-  zhipuQuotaAgent?: AgentKind;
+  zhipuByAgent?: Partial<Record<AgentKind, ZhipuCodingPlanQuotaSnapshot | null>>;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -249,10 +249,25 @@ export interface ProviderUsageSnapshots {
  * One connection's subscription usage from the scope's owner. Local and remote readers are
  * mutually exclusive; each existing hook keeps owning its cache, fetching and invalidation.
  */
+function readyZhipuQuota(result: ProviderAccountUsageResult | null) {
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'zhipu-coding-plan-quota'
+    ? result.snapshot : null;
+}
+
+export function useZhipuQuotaByRuntime(provider: ProviderView | undefined) {
+  const eligible = (agent: AgentKind) =>
+    isZhipuCodingPlanRoute(provider?.routing[agent]) ? provider : undefined;
+  const claude = readyZhipuQuota(useProviderAccountUsage(eligible('claude-code'), 'claude-code').result);
+  const codex = readyZhipuQuota(useProviderAccountUsage(eligible('codex'), 'codex').result);
+  const pi = readyZhipuQuota(useProviderAccountUsage(eligible('pi'), 'pi').result);
+  return useMemo(() => provider ? { 'claude-code': claude, codex, pi } : undefined, [provider, claude, codex, pi]);
+}
+
 export function useProviderUsageSnapshots(
   provider: ProviderView,
   scope: ProviderUsageScope,
-  { web = false, allowBailianPersonal = true }: { web?: boolean; allowBailianPersonal?: boolean } = {},
+  { web = false, allowBailianPersonal = true, zhipuPerRuntime = false }:
+    { web?: boolean; allowBailianPersonal?: boolean; zhipuPerRuntime?: boolean } = {},
 ): ProviderUsageSnapshots {
 
   // Per-provider readers do not resolve accounts of providers Cindy created; those come from
@@ -288,7 +303,7 @@ export function useProviderUsageSnapshots(
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
   const readZhipuQuota = useMemo(() => {
-    if (source !== 'zhipu-coding-plan') return undefined;
+    if (source !== 'zhipu-coding-plan' || zhipuPerRuntime) return undefined;
     const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isZhipuCodingPlanRoute(provider.routing[agent]));
     return async (input: { providerId: string; forceRefresh: boolean }): Promise<ProviderAccountUsageResult> => {
       // Keep the generic account reader on a confirmed GLM route. Only a missing
@@ -297,14 +312,13 @@ export function useProviderUsageSnapshots(
         const request: ProviderAccountUsageRequest = { ...input, agent };
         const result = await window.electronAPI.maker.fetchProviderAccountUsage(request);
         if (result.status === 'unsupported' || (result.status === 'unavailable' && result.error === 'no-credentials')) continue;
-        // Every request above is pinned to a single runtime, even if the bridge omits the agent.
-        return result.status === 'ready' ? { ...result, agent: result.agent ?? agent } : result;
+        return result;
       }
       return { status: 'unavailable', error: 'no-credentials' };
     };
-  }, [source, provider.routing]);
+  }, [source, provider.routing, zhipuPerRuntime]);
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'bailian-personal' || source === 'zhipu-coding-plan' ? provider : undefined,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'bailian-personal' || readZhipuQuota ? provider : undefined,
     mimoAgent,
     remoteDeviceId,
     undefined,
@@ -346,7 +360,6 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
     zhipuCodingPlan: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'zhipu-coding-plan-quota' ? accountUsage.result.snapshot : null,
-    zhipuQuotaAgent: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' ? accountUsage.result.agent : undefined,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
