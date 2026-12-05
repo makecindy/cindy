@@ -1862,6 +1862,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'modelGroupBinding',
   'snoozedUntil',
   'snoozedAt',
+  'inboxHandledAt',
   'imAttached',
   'imChannel',
   'lastUserTurnFromAutomation',

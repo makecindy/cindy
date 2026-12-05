@@ -137,6 +137,11 @@ export interface RemoteSession {
   snoozedAt?: string | null;
   /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
   archivedAt?: string | null;
+  /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;

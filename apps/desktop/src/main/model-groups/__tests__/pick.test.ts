@@ -1177,7 +1177,7 @@ it('resolves flattened per-account candidates with individual quotas without inv
     candidates: [
       { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2' },
       { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
-      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2' },
+      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2', tier: 'secondary' },
     ],
   };
   const resolver = createModelGroupResolver({

@@ -2150,7 +2150,10 @@ describe('Orca reports in general next-turn batching', () => {
     const h = createQueueHarness();
     await h.coordinator.ensureQueueRestored(sid);
     for (const [id, sender] of [['a', 'lead'], ['b', 'lead'], ['c', 'other']]) {
-      h.coordinator.enqueue(sid, { ...report(id!, sender!, id!),
+      const base = report(id!, sender!, id!);
+      const persistedContent = JSON.stringify({ orcaSource: 'lead', content: id });
+      h.coordinator.enqueue(sid, { ...base, text: `[From Orca Lead]\n${id}`, persistedContent,
+        chatMessage: { ...base.chatMessage, content: persistedContent },
         origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: sender },
         autoReviewUserText: { kind: 'delegated-continuation' } });
     }

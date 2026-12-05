@@ -235,6 +235,8 @@ async function submit(options: {
   pluginRoute?: () => Promise<GhostStartTaskRouteResult>;
   /** 选了模型组：发送时解析出的结果。 */
   modelGroupRoute?: ModelGroupResolveResult;
+  detectCwdImpl?: () => Promise<{ gitInstalled: boolean; isGitRepo: boolean; isInsideWorktree: boolean; repoRoot?: string; currentBranch?: string }>;
+  resolveDraftModelGroupImpl?: () => Promise<ModelGroupResolveResult | null>;
   /** 底栏给这个任务单独调过的推理强度(键 = 设备 id + 换行 + 路由 id)。 */
   routeTaskEffort?: { key: string; effort: string };
   /** 这台电脑的路由配置里有供应商路由展开出来的路由；草稿没有记着任何路由。 */
@@ -368,6 +370,7 @@ async function submit(options: {
   const worktreePath = '/fixture/repo/.cindy-worktrees/creator';
   const hasWorktree = options.worktree?.enabled ?? options.worktreeSkills !== undefined;
   const detectCwd = vi.fn(async () => {
+    if (options.detectCwdImpl) return options.detectCwdImpl();
     if (options.detectFailure) throw new Error('fixture probe failed');
     const gitInstalled = options.gitInstalled ?? true;
     return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: !!options.worktree?.existingWorktreePath,
@@ -484,7 +487,7 @@ async function submit(options: {
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
     // 远程控制草稿由被控那台选；这里直接给出那台(或本机)的选路结果。
-    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
+    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
@@ -794,7 +797,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       createRemote: id => new Promise(resolve => { finishCreate = resolve; started(id); }),
     });
     const id = await arrived;
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/cc-agent/${id}`, { replace: true });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/cc-agent/${id}`, { replace: true, flushSync: true });
     const bubble = preview.mock.calls[0][2];
     expect(bubble.content).toBe('hello');
     finishCreate({ sessionId: id, workDir: '/remote' });
@@ -3742,7 +3745,7 @@ describe('local ordinary task optimistic navigation and recovery', () => {
       }),
     });
     await entered;
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true, flushSync: true });
     finishCreate({ id: 'draft-id', workingDir: '/isolated/dialogue', model: modelId, effort: '', agentKind: 'pi', providerId });
     finishCopy([]);
     const result = await submission;
@@ -3848,7 +3851,7 @@ describe('local ordinary task optimistic navigation and recovery', () => {
       }),
     });
     await entered;
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true, flushSync: true });
     finishCreate({
       id: 'draft-id',
       agentKind: 'acp',
@@ -3862,5 +3865,60 @@ describe('local ordinary task optimistic navigation and recovery', () => {
     expect(plainResult.environment.sessionsStore.setCreationPreview.mock.calls[0]?.[0]?.kind).toBe('task');
     expect(plainResult.environment.sessionsStore.clearCreationPreview).toHaveBeenCalledWith('draft-id');
     expect(plainResult.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  // 依据：Git 项目 + 模型组路由草稿发送前应并行发起只读分支复检与模型组选路，且分支复检提前失败时不得泄漏未处理 rejection。
+  // 生产入口：NewMakerDraftRoute handleSend；tier: unit。
+  it('starts model group resolution in parallel with branch check and suppresses rejections when branch check aborts', async () => {
+    const events: string[] = [];
+    let finishBranch!: (resp: { isGitRepo: boolean; isInsideWorktree: boolean; gitInstalled: boolean; currentBranch: string }) => void;
+    let rejectRoute!: (err: Error) => void;
+    const routeStarted = new Promise<void>((resolve) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      const pending = submit({
+        workingDir: '/fixture/repo',
+        displayedBranch: 'main',
+        worktree: { enabled: false, sourceBranch: 'main' },
+        detectCwdImpl: () => {
+          events.push('detectCwd:start');
+          return new Promise((res) => { finishBranch = res; });
+        },
+        resolveDraftModelGroupImpl: () => {
+          events.push('resolveModelGroup:start');
+          resolve();
+          return new Promise((_res, rej) => { rejectRoute = rej; });
+        },
+        modelGroupRoute: {
+          outcome: 'routed',
+          groupName: 'Smart',
+          modelName: modelId,
+          sourceName: 'Local',
+          route: { agentKind: 'pi', model: modelId, providerId },
+          why: 'order',
+          quota: null,
+          trace: [],
+        },
+      });
+      void pending.finally(() => {
+        process.off('unhandledRejection', onUnhandled);
+      });
+      (globalThis as Record<string, unknown>).__parallelBranchTest = { pending, unhandled };
+    });
+    await routeStarted;
+    expect(events).toEqual(['resolveModelGroup:start', 'detectCwd:start']);
+    rejectRoute(new Error('route cancelled after branch mismatch'));
+    finishBranch({ isGitRepo: true, isInsideWorktree: false, gitInstalled: true, currentBranch: 'feature/changed' });
+    const { pending, unhandled } = (globalThis as Record<string, unknown>).__parallelBranchTest as {
+      pending: ReturnType<typeof submit>;
+      unhandled: unknown[];
+    };
+    delete (globalThis as Record<string, unknown>).__parallelBranchTest;
+    const result = await pending;
+    expect(result.toastError).toHaveBeenCalledWith('ccAgent.draft.branchChanged');
+    expect(result.createSession).not.toHaveBeenCalled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(unhandled).toEqual([]);
   });
 });

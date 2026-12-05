@@ -70,6 +70,7 @@ import {
   type HostSubscriptionAccountsPorts,
   type HostUsagePorts,
 } from './device-link-usage-plugins.js';
+import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -312,6 +313,7 @@ export interface HostDeviceLinkPorts {
     releaseCaller(caller: string): Promise<void>;
   };
   usage?: HostUsagePorts;
+  usageService?: HostUsageService;
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
@@ -383,7 +385,7 @@ function readGitSafetyWire() {
 }
 
 const SESSION_BATCH_CHANNEL = 'local-db:sessions:get-many';
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
@@ -1712,6 +1714,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     usage: deps.usage,
+    usageService: deps.usageService,
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
@@ -2142,6 +2145,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'message_deleted': emit('local-db:messages:deleted', event); break;
       case 'error_persisted': emit('local-db:session:error-persisted', { sessionId: id, persistId: event.persistId }); break;
       case 'subagent_runs_changed': emit('local-db:subagent-runs:changed', event); break;
+      case 'session_background_work':
+        break;
       case 'session_created':
       case 'session_changed':
         if (event.session) emit('local-db:sessions:created', event.session);
@@ -2272,6 +2277,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
+    getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
       assertCurrent();
       if (!deps.canRegister() || !deps.listAccountDeviceViews)
