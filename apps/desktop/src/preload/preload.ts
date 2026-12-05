@@ -33,6 +33,7 @@ import {
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
+import type { DesktopActiveOrgSplash } from '../shared/orgSplash';
 import { REMOTE_PLUGIN_SETTINGS_STATUS } from '../shared/remotePluginSettings.js';
 import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
@@ -2817,6 +2818,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * 模式)。sendSync——renderer bootstrap 在首帧前判定「真首启」用,异步赶不上。 */
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
+  /** 企业定制启动图同步缓存读取(sendSync，首帧直出用；未配置或个人空间返回 null)。 */
+  authGetOrgSplashSync: (): DesktopActiveOrgSplash | null =>
+    (ipcRenderer.sendSync('auth:get-org-splash-sync') as DesktopActiveOrgSplash | null) ?? null,
   authInitialize: (): Promise<{
     user: unknown;
     mode: 'signed-out' | 'local' | 'cloud';
