@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { compactAcpToolInput, describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { collectLastTurnPaths } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
 import { collectGeneratedFiles } from '@/lib/generatedFiles';
 import type { Message } from '@/lib/ccAgent.types';
 
@@ -1889,6 +1890,8 @@ describe('makerChatStore active view tracking', () => {
     expect(compactedWrite?.toolInput).toEqual(excerpt ? undefined : { file_path: '/repo/src/large.ts' });
     expect(collectGeneratedFiles([compactedWrite!, compactedRes!], '/repo').map(file => file.path))
       .toEqual([excerpt ? '/repo/src/generated.ts' : '/repo/src/large.ts']);
+    expect([...collectLastTurnPaths([compactedWrite!], '/repo')])
+      .toEqual([excerpt ? 'src/generated.ts' : 'src/large.ts']);
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
     expect(compactedParallel?.payloadCompacted).toBe(true);
