@@ -197,10 +197,13 @@ import { createTeammateDirectory } from './teammateDirectory.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID, llamaCppModelPreset, llamaCppMaxContextSize } from '../../shared/llamaCpp.js';
 import { getManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLlamaCppProvider.js';
+import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-diagnostics/service.js';
+import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, isScopedPeer } from '@cindy/device-link';
+import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -5239,6 +5242,7 @@ type RecoverableInteractionSnapshot =
   | RenameSessionsConfirmInteractionSnapshot
   | GhostGrantConfirmInteractionSnapshot
   | InputHandoffSnapshot
+  | PhoneDiagnosticSnapshot
   | McpSetupRequest;
 
 type PendingInteractionSnapshotEntry = {
@@ -6056,6 +6060,7 @@ export function getHandoffProvisioningService(): HandoffProvisioningService | nu
 }
 
 onAppSessionInvalidated(() => {
+  phoneDiagnosticRequests.clear();
   libraryExtraDirSyncCoalescer.invalidate();
   libraryExtraDirSyncGeneration += 1;
   handoffProvisioningHolder?.onOwnerChanged();
@@ -6585,6 +6590,31 @@ export function getSessionLastUserActionAt(sessionId: string): number | null {
 /** Runtime-only attribution; queued or rejected steering cannot take ownership. */
 export function getSessionActiveInputClientIds(sessionId: string): string[] {
   return agentInputCoordinatorHolder?.getActiveInputClientIds(sessionId) ?? [];
+}
+
+/** Request a phone-only card without waiting for a response from the phone. */
+export function requestPhoneDiagnosticLogs(sessionId: string, purpose: string) {
+  const fallback = 'Ask the owner to export the diagnostic logs from Settings → Developer → Debug logs on their phone.';
+  const unavailable = { ok: false as const, errorCode: 'PHONE_UNAVAILABLE', message: 'No usable phone is viewing this task after sending its current message. ' + fallback };
+  if (isAppSessionBoundaryPending()) return unavailable;
+  const source = agentInputCoordinatorHolder?.getPhoneDiagnosticInputSource(sessionId);
+  if (source?.kind === 'guest' || (source?.kind === 'mobile' && isScopedPeer(source.device.deviceId)))
+    return { ok: false as const, errorCode: 'NOT_SAME_ACCOUNT', message: 'The controller is not a same-account device. ' + fallback };
+  if (!source || source.kind !== 'mobile') return unavailable;
+  const deviceId = source.device.deviceId;
+  if (!controllerHasTopic(deviceId, `session:${sessionId}`)) return unavailable;
+  if (!controllerSupports(deviceId, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1))
+    return { ok: false as const, errorCode: 'PHONE_UNSUPPORTED', message: 'This mobile version does not support diagnostic requests. ' + fallback };
+  const previous = phoneDiagnosticRequests.target(sessionId);
+  const request = phoneDiagnosticRequests.request(sessionId, deviceId, purpose, getLocalDeviceDisplayName());
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  if (previous && previous.deviceId !== deviceId) {
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId, requestId: previous.request.requestId, reason: 'superseded', phoneDiagnosticTarget: previous.deviceId,
+    }, ownerStamp);
+  }
+  tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId, request, phoneDiagnosticTarget: deviceId }, ownerStamp);
+  return { ok: true as const, message: `Sent a diagnostic request to ${getControllerName(deviceId) ?? source.device.name ?? 'your phone'}. The phone will ask the owner to enable recording or confirm upload based on its local state.` };
 }
 
 /** Runtime-only attribution; queued or rejected steering cannot take ownership. */
@@ -27232,6 +27262,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.RESOLVE_INTERACTION,
     async (event, requestId: unknown, decision: unknown) => {
       if (typeof requestId !== 'string') throwIpcError('INVALID_PARAMS', 'requestId required');
+      if (decision && typeof decision === 'object' && (decision as Record<string, unknown>).kind === 'phone_diagnostics') {
+        const context = getDeviceLinkInvokeContext();
+        const action = (decision as Record<string, unknown>).action;
+        return { accepted: !!context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
+          && (action === 'declined' || action === 'uploaded')
+          && phoneDiagnosticRequests.finish(requestId, context.controllerDeviceId) };
+      }
       if (
         isPluginSetupInteractionDecision(decision) &&
         !parseGhostSetupInteractionCommand(decision)
@@ -27374,6 +27411,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (typeof sessionId !== 'string' || !sessionId) return [];
     let pending = getPendingInteractionsForSession(sessionId);
     const deviceLinkContext = getDeviceLinkInvokeContext();
+    if (deviceLinkContext && !deviceLinkContext.sharedTask && !isScopedPeer(deviceLinkContext.controllerDeviceId)
+        && controllerSupports(deviceLinkContext.controllerDeviceId, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1)) {
+      const request = phoneDiagnosticRequests.snapshot(sessionId, deviceLinkContext.controllerDeviceId);
+      if (request) pending.push({ request });
+    }
     // Owner-only input, unpublished feedback/identity, and host file grants stay out of guest snapshots.
     if (deviceLinkContext?.sharedTask)
       pending = pending.filter(

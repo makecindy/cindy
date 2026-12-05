@@ -103,17 +103,6 @@ enum StatusButtonTests {
     }
     print("PASS: status button updates in Light and Dark")
 
-    // Usage page model list: ranked by tokens first (including unpriced ACP models), falling back to money.
-    let listed = MBModelUsage.listed([
-      MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000),
-      MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0),
-      MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000),
-      MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000),
-      MBModelUsage(name: "Media", harness: "codex", money: 12, tokens: 0),
-    ])
-    check(listed.map(\.name) == ["Gemini", "Claude", "GPT", "Media"], "models ranked by tokens first, then money")
-    print("PASS: usage model list ranks by tokens first")
-
     // Integration: the production chart accessor must accept snapshots with three slots,
     // and account for the fifth token slot and separate estimate on new snapshots.
     let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
@@ -161,6 +150,24 @@ enum StatusButtonTests {
     check(roundedSharePercents(splitValues).reduce(0, +) == 100, "extended shares sum to 100%")
     check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
     print("PASS: usage harness shares, token formatting, and daily totals")
+
+    // Owner request 2026-12-05: the chart's model and engine tabs arrive per range as main sends
+    // them; a main process without them still yields the engine split from the harness slots.
+    // Entry: the scope JSON decoded as in production. Minimal failures: `breakdowns` rejected or
+    // dropped, a short day row read past its end, or the fallback losing the auxiliary slot.
+    let scopeJson = #"{"daily":[],"models":{},"note":"","breakdowns":{"models":{"30":{"slices":[{"id":"model:a","name":"A","color":"model1"},{"id":"other","name":"Other","color":"ink3"}],"tokens":[[3,1],[2]]}}}}"#
+    let scope = try JSONDecoder().decode(MBScopeData.self, from: scopeJson.data(using: .utf8)!)
+    let models = scope.breakdowns?["models"]?["30"]
+    check(models?.slices.map(\.name) == ["A", "Other"], "model tab slices decode in order")
+    check(models?.total(slice: 0) == 5 && models?.total(slice: 1) == 1, "slice totals tolerate short day rows")
+    let legacyScope = try JSONDecoder().decode(MBScopeData.self, from: #"{"daily":[],"models":{},"note":""}"#.data(using: .utf8)!)
+    check(legacyScope.breakdowns == nil, "older main sends no tabs")
+    let fallback = harnessBreakdown([daily], name: { "name:" + $0 })
+    check(fallback.slices.map(\.id) == ["codex", "claude-code", "pi", "acp", "auxiliary"], "fallback keeps every used harness slot")
+    check(fallback.slices.map(\.color) == ["codex", "claude", "pi", "acp", "ink3"], "fallback uses harness colors")
+    check(fallback.tokens == [[200, 100, 50, 40, 10]], "fallback rows follow slice order")
+    print("PASS: usage chart tabs and their fallback")
+
     // Task list (same document, main page order): the menu bar count is the island's attention
     // candidates, so the list must show every one of them. Entry: activities decoded as main
     // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
