@@ -11,6 +11,15 @@
 import { useSyncExternalStore } from 'react';
 import { isCloudDeviceId } from '@cindy/device-link';
 import {
+  DEVICE_PRESET_ICON_IDS,
+  isDeviceCustomImage,
+  isDevicePresetIcon,
+  isValidDeviceCustomIcon,
+  type DeviceCustomIcon,
+  type DeviceCustomImage,
+  type DevicePresetIcon,
+} from '@cindy/maker-shared/device-icons';
+import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
@@ -19,71 +28,15 @@ const ICON_STORAGE_PREFIX = 'cindy.remoteDevices.icons.v1:';
 const CLOUD_IDS_STORAGE_PREFIX = 'cindy.remoteDevices.cloudIds.v1:';
 const MAX_STORED_DEVICES = 200;
 
-export const DEVICE_PRESET_ICON_IDS = [
-  'cindy',
-  'macbook',
-  'mac-studio',
-  'mac-mini',
-  'imac',
-  'mac-pro',
-  'laptop',
-  'desktop',
-  'pc-case',
-  'mini-pc',
-  'server',
-  'nas',
-  'cloud',
-  'handheld',
-  'smartphone',
-  'tablet',
-  'terminal',
-  'apple',
-  'windows',
-  'linux',
-  'android',
-  'ubuntu',
-  'debian',
-  'arch',
-  'fedora',
-  'nixos',
-  'alpine',
-  'raspberry-pi',
-  'docker',
-  'home',
-  'building',
-  'briefcase',
-  'globe',
-  'sparkles',
-  'rocket',
-  'wrench',
-  'shield',
-  'bot',
-  'gamepad',
-] as const;
-
-export type DevicePresetIcon = (typeof DEVICE_PRESET_ICON_IDS)[number];
-export type DeviceCustomImage = `data:image/png;base64,${string}`;
-export type DeviceCustomIcon = DevicePresetIcon | DeviceCustomImage;
-
-const PRESET_SET: ReadonlySet<string> = new Set(DEVICE_PRESET_ICON_IDS);
-
-export function isDevicePresetIcon(value: unknown): value is DevicePresetIcon {
-  return typeof value === 'string' && PRESET_SET.has(value);
-}
-
-/** 仅接受由前端 canvas 规整过的 48×48 PNG 缩略图（与 ProviderAppearanceDialog 同口径）。 */
-export function isDeviceCustomImage(value: unknown): value is DeviceCustomImage {
-  return (
-    typeof value === 'string' &&
-    value.length <= 16_384 &&
-    (value.length - 22) % 4 === 0 &&
-    /^data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw[A-Za-z0-9+/]+={0,2}$/.test(value)
-  );
-}
-
-export function isValidDeviceCustomIcon(value: unknown): value is DeviceCustomIcon {
-  return isDevicePresetIcon(value) || isDeviceCustomImage(value);
-}
+export {
+  DEVICE_PRESET_ICON_IDS,
+  isDeviceCustomImage,
+  isDevicePresetIcon,
+  isValidDeviceCustomIcon,
+  type DeviceCustomIcon,
+  type DeviceCustomImage,
+  type DevicePresetIcon,
+};
 
 export function currentDeviceIconAccountKey(): string {
   return getDataOwnerGeneration().dataOwnerId?.trim() || 'local';

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("lucide-react-native", () => ({ ListChecks: () => null }));
+import type { LucideIcon } from "lucide-react-native";
 import type { NativePullDownAction } from "@/platform/chrome";
 import {
   buildHomeDisplayPullDownActions,
@@ -43,8 +44,8 @@ describe("home chrome menus", () => {
     ], "全部任务");
 
     expect(actions).toEqual([
-      { id: "all", title: "全部任务", state: "off" },
-      { id: "mac", title: "MacBook", state: "on" },
+      { id: "all", title: "全部任务", state: "off", checkInIconSlot: true },
+      { id: "mac", title: "MacBook", state: "on", checkInIconSlot: true },
     ]);
     expect(actions.every((item) => !item.subactions)).toBe(true);
   });
@@ -68,8 +69,40 @@ describe("home chrome menus", () => {
       kind: "collection",
       collectionId: "teammates",
     });
-    expect(actions[2]).toEqual({ id: "mac", title: "MacBook", state: "off" });
+    expect(actions[2]).toEqual({ id: "mac", title: "MacBook", state: "off", checkInIconSlot: true });
     expect(parseHomeScopePullDownAction("mac")).toEqual({ kind: "select", filterId: "mac" });
+  });
+
+  it("attaches device icons, offline subtitles, and a bottom Manage Devices action when scope options are provided", () => {
+    const ManageIcon = (() => null) as unknown as LucideIcon;
+    const MacIcon = (() => null) as unknown as LucideIcon;
+    const actions = buildHomeScopePullDownActions(
+      [
+        filter({ id: "all", label: "全部任务" }),
+        filter({ id: "mac", label: "Mac Studio", deviceId: "d1", selected: true }),
+        filter({ id: "linux", label: "Linux Box", deviceId: "d2", available: false, state: "offline", sessionCount: 2 }),
+      ],
+      "全部任务",
+      [],
+      {
+        manageDevicesLabel: "管理设备",
+        manageDevicesIcon: ManageIcon,
+        resolveDeviceMeta: (deviceId, item) => ({
+          image: deviceId === "d1" ? "macstudio" : "terminal",
+          icon: MacIcon,
+          subtitle: item.available ? undefined : "离线",
+        }),
+      },
+    );
+
+    expect(actions[1]).toMatchObject({ id: "mac", title: "Mac Studio", state: "on", image: "macstudio", icon: MacIcon });
+    expect(actions[2]).toMatchObject({ id: "linux", title: "Linux Box", state: "off", image: "terminal", subtitle: "离线" });
+    expect(actions[3]).toMatchObject({
+      id: "scope.manage",
+      displayInline: true,
+      subactions: [{ id: "scope.manageDevices", title: "管理设备", image: "gearshape", icon: ManageIcon }],
+    });
+    expect(parseHomeScopePullDownAction("scope.manageDevices")).toEqual({ kind: "manageDevices" });
   });
 
   it("lists all-conversations and available devices, marking the selected one", () => {
@@ -277,9 +310,12 @@ describe("home chrome menus", () => {
       ["taskInfo.meta", "devices.list.menu.taskInfoSection.meta", true],
     ]);
     expect(find(numbered, "taskInfo.identity")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
-      ["taskInfo.harness", "on", undefined, true],
       ["taskInfo.project", "off", undefined, true],
+      ["taskInfo.projectName", "off", undefined, true],
+      ["taskInfo.harness", "on", undefined, true],
+      ["taskInfo.automation", "off", undefined, true],
       ["taskInfo.teammate", "off", undefined, true],
+      ["taskInfo.remote", "off", undefined, true],
     ]);
     expect(find(numbered, "taskInfo.meta")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
       ["taskInfo.time", "on", "2", true],
@@ -397,9 +433,19 @@ describe("home chrome menus", () => {
     expect(find(orphanActions, "filter.vendor:acp-plugin:removed:eng")?.keepPresented).toBeUndefined();
   });
 
-  it("keeps the task info root row compact without listing every field outside", () => {
-    expect(find(build({ taskInfoFields: ["time", "harness", "project", "teammate"] }), "taskInfo")?.subtitle).toBe("");
-    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("");
+  it("summarizes selected task info fields on the root row and shows summaryNone when empty", () => {
+    expect(find(build({ taskInfoFields: ["time", "project"] }), "taskInfo")?.subtitle).toBe(
+      ["devices.list.menu.taskInfo.project", "devices.list.menu.taskInfo.time"].join("devices.list.menu.summarySeparator"),
+    );
+    expect(find(build({ taskInfoFields: ["time", "project", "harness", "cost"] }), "taskInfo")?.subtitle).toBe(
+      [
+        "devices.list.menu.taskInfo.project",
+        "devices.list.menu.taskInfo.harness",
+        "devices.list.menu.taskInfo.time",
+        "devices.list.menu.taskInfo.cost",
+      ].join("devices.list.menu.summarySeparator"),
+    );
+    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("devices.list.menu.summaryNone");
   });
 
   it("selects multiple teammates in Filter and hides all teammates via Hide", () => {

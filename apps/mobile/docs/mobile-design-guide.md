@@ -317,6 +317,34 @@ iOS 新增与改造界面遵循 [iOS 原生界面规范](../../../docs/design-ru
 首页快照一起去抖落盘，登出一并清理。实现见 `src/session/homeStableOrder.ts`，回归见
 `src/__tests__/homeStableOrder.test.tsx` 与 `mobileHomeListCache.test.ts`。
 
+### 首页任务列表：设备段头、身份卡与状态过渡（2026-12-05）
+
+对齐桌面任务栏改版后的手机端外观与动效。结构与逻辑沿用既有实现，这里只约定长相和动法。
+
+- **一张网格**：设备段头、项目行、任务行共用同一组竖线。段头高 36pt，箭头（14）与设备图标（16）各自居中在
+  22pt 图标列里，正好落在下方项目行的箭头列与文件夹列上；设备名 13/18 medium `textSecondary`，与项目名左对齐。
+  离线设备整行 0.55 透明度，行尾「离线」12/18 `textTertiary`。折叠后行尾 18×18 状态槽显示该设备的聚合状态。
+  任务行双行 70pt、单行 52pt。
+- **身份卡**：任务长按 / 左滑面板顶部（`SessionContextHeader`）与设备面板顶部（`DeviceSectionContextHeader`）
+  是同一种外形：左侧 44pt 图块（项目图标；对话与设备用 `surfaceChip` + `radius.container` 的字形图块），右侧文字列。
+  任务卡三档文字：标题 16/22 semibold `textPrimary`（最多两行）→「项目 · Harness」13/18 `textSecondary` →
+  设备、用量、自动化、伙伴、派生来源等事实 12/18 `textTertiary`，小图标与文字并排、不加底色、不用标签块。
+  设备卡第一行「型号 · 系统」15/20 medium，第二行 6pt 状态点 +「在线 · 链路 · 传输 · 延迟」12/18 `textSecondary`。
+  卡片自身不画底色，由所在面板的分组承载；iOS 原生分组内左右不再加内边距，图块左缘与下方操作行对齐。
+- **设备图标编辑**：顶部居中的 88pt 预览图块 + 设备名 17/26 semibold + 当前选择说明 13/18 `textTertiary`；
+  图标网格按面板宽度取整分列（每列不少于 52pt，最少 5 列），格子均分整行，触控格 44pt；
+  选中 = `surfaceChip` 底 + 1.5pt `textPrimary` 描边，不再叠角标；「自定义图片」是整行 44pt 的 `surfaceChip` 胶囊。
+- **动效**（只动 transform / opacity；减弱动态效果或偏好未知时直接落到终态）：
+  - 分组箭头随展开 / 收起旋转 90°，时长与曲线取 `listDisclosureMotion`（225ms 二次缓出），和下面拉开的行是同一个动作。
+  - 行尾状态位（转圈 / 状态点）与折叠聚合灯在状态切换时由 0.6 缩放淡入（`motionDuration.base` + `motionEasing.out`）；
+    只在挂载之后的真实变化上播放，滚动带出的新行不播。
+  - 运行中的项目图标外环：出现时由 1.14 收拢淡入（`base`），结束时淡出（`exit`）后卸载；呼吸节奏不变。
+  - 图标编辑器：预览图块新旧图标交叉淡化（进 `base`、出 `exit`，缩放 0.86）；选中底 `fast` 淡入淡出；
+    每次改选一次 `selection` 触感。
+  - 「列表 / 单行」显示密度切换走列表过渡，行高平滑收放。
+- 实现见 `src/session/listMotion.tsx`、`HomeListVisuals.tsx`、`SessionContextHeader.tsx`、
+  `DeviceSectionContextHeader.tsx`、`src/device-link/DeviceIconEditorSheet.tsx`。
+
 ### 伙伴列表行与伙伴卡片(2026-09-29 定稿)
 
 伙伴页的行与聊天里的卡片各有一个共享组件,新入口直接复用,不要另画一套:

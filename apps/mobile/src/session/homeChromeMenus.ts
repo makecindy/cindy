@@ -79,6 +79,16 @@ function checkable(
 }
 
 export const HOME_SCOPE_COLLECTION_PREFIX = "scope.collection:";
+export const HOME_SCOPE_MANAGE_DEVICES_ID = "scope.manageDevices";
+
+export interface HomeScopePullDownOptions {
+  manageDevicesLabel?: string;
+  manageDevicesIcon?: NativePullDownAction["icon"];
+  resolveDeviceMeta?: (
+    deviceId: string,
+    item: MobileHomeDeviceFilterItem,
+  ) => { image?: string; icon?: NativePullDownAction["icon"]; subtitle?: string } | undefined;
+}
 
 /**
  * Collections the home scope menus offer. Teammates are the section at the top of the home, as on
@@ -104,7 +114,13 @@ export function openHomeRemoteCollection(
 
 export function parseHomeScopePullDownAction(
   id: string,
-): { kind: "select"; filterId: string } | { kind: "collection"; collectionId: string } {
+):
+  | { kind: "select"; filterId: string }
+  | { kind: "collection"; collectionId: string }
+  | { kind: "manageDevices" } {
+  if (id === HOME_SCOPE_MANAGE_DEVICES_ID) {
+    return { kind: "manageDevices" };
+  }
   if (id.startsWith(HOME_SCOPE_COLLECTION_PREFIX)) {
     return { kind: "collection", collectionId: id.slice(HOME_SCOPE_COLLECTION_PREFIX.length) };
   }
@@ -115,6 +131,7 @@ export function buildHomeScopePullDownActions(
   filters: readonly MobileHomeDeviceFilterItem[],
   allConversationsLabel: string,
   collections: readonly { id: string; title: string }[] = [],
+  options?: HomeScopePullDownOptions,
 ): NativePullDownAction[] {
   const allFilter = filters.find((item) => item.deviceId === null) ?? null;
   const deviceFilters = filters.filter(
@@ -123,7 +140,7 @@ export function buildHomeScopePullDownActions(
   const items: NativePullDownAction[] = [];
   if (allFilter) {
     items.push(
-      checkable(allFilter.id, allConversationsLabel, allFilter.selected),
+      { ...checkable(allFilter.id, allConversationsLabel, allFilter.selected), checkInIconSlot: true },
     );
   }
   for (const collection of collections) {
@@ -134,7 +151,21 @@ export function buildHomeScopePullDownActions(
   }
   for (const item of deviceFilters) {
     if (!item.deviceId) continue;
-    items.push(checkable(item.id, item.label, item.selected));
+    const meta = options?.resolveDeviceMeta?.(item.deviceId, item);
+    items.push({
+      ...checkable(item.id, item.label, item.selected, false, meta?.subtitle),
+      checkInIconSlot: true,
+      ...(meta?.image ? { image: meta.image } : {}),
+      ...(meta?.icon ? { icon: meta.icon } : {}),
+    });
+  }
+  if (options?.manageDevicesLabel) {
+    items.push(section("scope.manage", [{
+      id: HOME_SCOPE_MANAGE_DEVICES_ID,
+      title: options.manageDevicesLabel,
+      image: "gearshape",
+      ...(options.manageDevicesIcon ? { icon: options.manageDevicesIcon } : {}),
+    }]));
   }
   return items;
 }
@@ -502,8 +533,16 @@ export function buildHomeDisplayPullDownActions(input: {
         VIEW_OPTIONS.map((mode) =>
           checkable(`view.${mode}`, t(`${MENU}.view.${mode}`), state.viewMode === mode)),
       ),
-      // 字段较多且默认勾 4 项,一级行不堆叠文本副标题,点入子菜单查看和勾选。
-      submenu("taskInfo", t(`${MENU}.taskInfoHeading`), "", "info.circle", [
+      // v3 默认仅勾 2 项(项目图标、时间),在一级行展示精简摘要,与桌面拉齐。
+      submenu(
+        "taskInfo",
+        t(`${MENU}.taskInfoHeading`),
+        HOME_TASK_INFO_FIELDS
+          .filter((field) => state.taskInfoFields.includes(field))
+          .map((field) => t(`${MENU}.taskInfo.${field}`))
+          .join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`),
+        "info.circle",
+        [
         section(
           "taskInfo.identity",
           HOME_IDENTITY_FIELDS.map((field) =>

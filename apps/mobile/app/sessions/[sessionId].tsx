@@ -110,7 +110,6 @@ import {
   MessagesSquare,
   Mic,
   Pencil,
-  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -118,6 +117,7 @@ import {
   Square,
   Target,
   Terminal,
+  Timer,
   UsersRound,
   Zap,
   X,
@@ -775,7 +775,7 @@ import {
   shouldShowCachedHistoryNotice,
 } from '@/session/sessionEmptyState';
 import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
-import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import { isSessionBoundToScheduleInIndexCache, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
@@ -12059,6 +12059,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 label: taskLiveScreens[0].name,
                 onPress: () => openTaskLiveScreen(taskLiveScreens[0]),
               } : undefined}
+              automation={!isDeviceAccessRevoked && !isSharedTaskAccessRevoked && !sessionManagedByHost && !!deviceId && (
+                currentSession?.source === 'scheduler'
+                || (scheduleFailure?.source === scheduleNoticeSource && !!scheduleFailure.run)
+                || isSessionBoundToScheduleInIndexCache(deviceId, sessionId)
+              ) ? {
+                label: t('devices.list.menu.groupAutomation'),
+                onPress: () => {
+                  guardedPush({
+                    pathname: '/automations/[deviceId]',
+                    params: { deviceId },
+                  });
+                },
+              } : undefined}
               onToggleSearch={() => {
                 if (searchOpen) closeSearch();
                 else setSearchOpen(true);
@@ -13771,6 +13784,7 @@ function SessionHeaderBar({
   onOpenUsage,
   onOpenRemoteDesktop,
   liveScreen,
+  automation,
   onTitleDoubleTap,
   onToggleSearch,
   pendingCount,
@@ -13810,6 +13824,8 @@ function SessionHeaderBar({
    * 文件移到「更多 → 打开」。远程桌面始终在最左。
    */
   liveScreen?: { label: string; onPress(): void };
+  /** 绑定自动化或由自动化创建时展示可点击入口，跳转该设备的自动化页面。 */
+  automation?: { label: string; onPress(): void };
   /** 双击标题直接打开重命名;不可重命名时不传。 */
   onTitleDoubleTap?: () => void;
   onToggleSearch(): void;
@@ -13927,7 +13943,7 @@ function SessionHeaderBar({
   if (horizontalSystemHeader) {
     const files = overview?.actions.find((action) => action.id === 'files');
     return <>{projectSettings}<SessionStackHeader projectIcon={projectIcon} titleMaxWidth={nativeTitleMaxWidth}
-      title={title} pinned={!messageOnly && !!currentSession?.pinnedAt}
+      title={title} automation={automation}
       tags={isDeviceAccessRevoked ? undefined : currentSession?.tags} onTagsPress={onOpenSettings}
       onTitleDoubleTap={titleDoubleTap} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice}
       available={!!currentSession} detailsOnly={workerHeader}
@@ -13976,10 +13992,10 @@ function SessionHeaderBar({
       {nativeHeader ? <SessionHeaderNativeTitle
         title={sharedTaskEnded ? t('sharedTask.ended') : title}
         projectIcon={projectIcon}
+          automation={automation}
           tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
           onTagsPress={onOpenSettings}
           onTitleDoubleTap={titleDoubleTap}
-        pinned={!messageOnly && !!currentSession?.pinnedAt}
         syncing={syncing}
         syncingImmediately={syncingImmediately}
         notice={notice}
@@ -13987,13 +14003,6 @@ function SessionHeaderBar({
       // 双击标题改名;不参与读屏焦点,读屏用户从「任务详情」进入重命名。
       <View style={styles.sessionHeaderTextBlock}>
         <View style={styles.sessionHeaderTitleRow}>
-          {!messageOnly && currentSession?.pinnedAt ? (
-            <Pin
-              color={colors.textTertiary}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-          ) : null}
           {projectIcon}
           <Pressable accessible={false} disabled={!titleDoubleTap} onPress={handleTitlePress}
             style={{ flexShrink: 1, minWidth: 0, minHeight: 44, justifyContent: 'center' }} testID="session.titleArea">
@@ -14001,6 +14010,21 @@ function SessionHeaderBar({
             {sharedTaskEnded ? t('sharedTask.ended') : title}
           </Text>
           </Pressable>
+          {automation ? (
+            <Pressable
+              accessibilityLabel={automation.label}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={automation.onPress}
+              testID="session.headerAutomation"
+            >
+              <Timer
+                color={colors.textTertiary}
+                size={iconSize.sm}
+                strokeWidth={iconStroke.regular}
+              />
+            </Pressable>
+          ) : null}
           <TaskTagDots
               tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
               maxVisible={7}

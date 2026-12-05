@@ -381,6 +381,14 @@ export function sessionMayHaveScheduleRuns(
   return known.sessionIds.has(sessionId);
 }
 
+/** Whether the latest cached schedule index for this device explicitly binds this session. */
+export function isSessionBoundToScheduleInIndexCache(
+  deviceId: string,
+  sessionId: string,
+): boolean {
+  return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
+}
+
 export function loadDeviceSessionScheduleIndex(
   deviceId: string,
   invoke: RemoteInvoke,

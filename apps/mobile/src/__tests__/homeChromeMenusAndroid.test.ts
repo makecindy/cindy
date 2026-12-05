@@ -118,21 +118,18 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
       .toEqual([["filter.projects.all"], ["filter.project:dialogue", "filter.project:p1"]]);
   });
 
-  it("wires the Android header to the same pull-down actions as the iOS header", () => {
+  it("wires the Android header to the same device picker as the iOS header", () => {
     const home = readSource("src/session/HomeSurface.tsx");
     const androidHeader = home.slice(
       home.indexOf("{nativeHomeHeader ? null : ("),
       home.indexOf("{searchOpen || !!searchQuery.trim()"),
     );
-    expect(androidHeader).toContain("actions={homeScopePullDownActions}");
-    expect(androidHeader).toContain("onAction={handleHomeScopeAction}");
+    expect(androidHeader).toContain("onPress={openDeviceMenu}");
     expect(androidHeader).toContain("actions={stableDisplayActions}");
-    // 自绘范围面板只在包里没有 MenuView 时兜底;显示菜单兜底用同一份菜单模型的自绘下拉。
-    expect(androidHeader).toContain("onPress={nativeHomeMenus ? () => undefined : openDeviceMenu}");
     // Display selection is exercised through the rendered platform component in
     // nativeGlassControls.test.tsx; do not freeze its JSX prop list here.
     const iosHeader = home.slice(home.indexOf("<HomeNativeStackHeader"), home.indexOf("/>", home.indexOf("<HomeNativeStackHeader")));
-    expect(iosHeader).toContain("scopeActions={homeScopePullDownActions}");
+    expect(iosHeader).toContain("onOpenDeviceMenu={openDeviceMenu}");
     // iOS 系统顶栏的菜单项属于顶栏选项:传结构稳定的同一份菜单,后台同步不重建顶栏(会关掉菜单)。
     expect(iosHeader).toContain("displayActions={stableDisplayActions}");
     expect(home).toContain("useStableValue(homeDisplayPullDownActions, pullDownActionsEqual)");

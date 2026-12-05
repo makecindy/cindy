@@ -52,6 +52,7 @@ function CheckedMenuItem({
   testID: string;
 }) {
   const { colors } = useTheme();
+  const Icon = action.icon;
   const color = action.disabled
     ? colors.textTertiary
     : action.destructive
@@ -89,6 +90,12 @@ function CheckedMenuItem({
             gap: spacing.md,
           }}
         >
+          {action.checkInIconSlot ? (
+            <View style={{ width: iconSize.md, alignItems: "center" }}>
+              {action.state === "on" ? <AppText style={{ color }}>✓</AppText>
+                : Icon ? <Icon color={color} size={iconSize.md} strokeWidth={iconStroke.regular} /> : null}
+            </View>
+          ) : null}
           <View style={{ flex: 1 }}>
             <AppText
               style={{
@@ -117,7 +124,7 @@ function CheckedMenuItem({
             ) : null}
           </View>
           {action.filterReminder ? <FilterReminderDot /> : null}
-          {action.subactions?.length || action.state !== "off" ? (
+          {!action.checkInIconSlot && (action.subactions?.length || action.state !== "off") ? (
             <AppText
               style={{
                 color,
