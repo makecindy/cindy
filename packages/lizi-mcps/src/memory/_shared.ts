@@ -256,7 +256,9 @@ export async function withStore(
 ): Promise<MemoryToolResult>;
 export async function withStore(
   deps: MemoryMcpDeps,
-  fn: (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>,
+  fn:
+    | ((store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>)
+    | ((store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>),
   /** `accountWide`: 这次调用要看账号下的全部范围 (memory_scopes), 与 `project` 一样只对有账号级记忆的任务开放。 */
   options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean } = {},
 ): Promise<MemoryToolResult> {
@@ -364,7 +366,10 @@ export async function withStore(
         ? opened.getStore(key, { createIfMissing: false })
         : opened.getStore(key);
     };
-    const data = await fn(store, { store, scopeKey, manager, scopes, open });
+    const data = await (fn as (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>)(
+      store,
+      { store, scopeKey, manager, scopes, open },
+    );
     // 操作后复核: owner 在 fn 执行期间切换 → 结果不可信, 不得按成功返回。
     if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
       return buildJsonResult(
