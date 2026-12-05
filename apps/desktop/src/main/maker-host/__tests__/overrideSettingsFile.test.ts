@@ -83,6 +83,35 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(process.platform === 'win32')('leaves a preexisting temporary symlink and its target untouched', async () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      const sentinel = path.join(dir, 'sentinel');
+      fs.writeFileSync(sentinel, 'keep');
+      fs.symlinkSync(sentinel, file + '.tmp');
+      await store.updateAtomic(() => ({ limit: 9 }));
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+      expect(fs.readlinkSync(file + '.tmp')).toBe(sentinel);
+      expect(fs.readdirSync(dir).sort()).toEqual(['sentinel', 'settings.json', 'settings.json.tmp']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('retains the previous preferences and removes its temporary file if replacement fails', async () => {
+    const { dir, file, store } = createTempStore();
+    fs.writeFileSync(file, '{"limit":7}');
+    const rename = fs.renameSync;
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow('replacement failed');
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":7}');
+      expect(fs.readdirSync(dir)).toEqual(['settings.json']);
+    } finally { fault.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps explicit default values and clears individual keys with same-lock CAS', async () => {
     const first = createTempStore();
     const second = createTempStore(first);

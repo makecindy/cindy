@@ -219,6 +219,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, ini
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostMcpHarnessRefresher } from './ipc-bindings/maker-mcp.js';
 import { projectHostAuthState } from './auth-state.js';
@@ -2638,6 +2639,18 @@ const assertHostIpcWritable = () => {
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    skillhub: {
+      getMaker: () => {
+        if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
+        return agentGraph.maker;
+      },
+      getManagedSkillRoots: () => pluginManager?.managedRootDirs() ?? [],
+      verifySkillSnapshot: expected => plugins?.verifySkillSnapshot(expected) ?? Promise.resolve(false),
+      assertWritable: assertHostIpcWritable,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      fetch: createSkillhubMarketFetcher(serverApi, () =>
+        readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl),
+    },
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,

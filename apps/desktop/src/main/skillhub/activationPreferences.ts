@@ -137,8 +137,10 @@ export function snapshotSkillActivation(source: string): SkillActivationSnapshot
 
 /** Compare the captured intent inside the settings lock; later toggles always win. */
 export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnapshot, canMutate: () => boolean): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  const assertCurrent = () => {
     if (!canMutate()) throw new Error('Skill mutation context changed');
+  };
+  await store.updateAtomic(({ value }) => {
     const { key } = snapshot;
     if (value.revisions?.[key] !== snapshot.revision
       || JSON.stringify(value.discoveryPaths?.[key] ?? []) !== JSON.stringify(snapshot.aliases)) return value;
@@ -152,8 +154,12 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
 
 export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
   const key = skillActivationKey(source);
-  await store.updateAtomic(({ value }) => {
+  const assertCurrent = () => {
     if (!canMutate()) throw new Error('Skill mutation context changed');
+  };
+  assertCurrent();
+  await store.updateAtomic(({ value }) => {
+    assertCurrent();
     const aliases = { ...value.discoveryPaths };
     const revisions = { ...value.revisions };
     delete revisions[key];

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import type { StoredInstall } from './registry/types';
 import type { SkillActivationSnapshot } from './activationPreferences';
@@ -108,7 +108,7 @@ export function compareFileIdentity(
 }
 
 function journalDir(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'uninstall-cleanups');
+  return path.join(getUserDataDir(), 'skillhub', 'uninstall-cleanups');
 }
 
 function journalPath(token: string): string {
@@ -120,8 +120,8 @@ export function writeUninstallCleanup(cleanup: UninstallCleanup): void {
   atomicWriteFileSync(journalPath(cleanup.token), JSON.stringify(cleanup));
 }
 
-export function readUninstallCleanup(token: string): UninstallCleanup | null {
-  const raw = readAtomicFileSync(journalPath(token));
+export function readUninstallCleanup(token: string, repair = true): UninstallCleanup | null {
+  const raw = readAtomicFileSync(journalPath(token), { repair });
   if (raw === null) return null;
   const value = JSON.parse(raw) as UninstallCleanup;
   if (
@@ -149,7 +149,7 @@ export function readUninstallCleanup(token: string): UninstallCleanup | null {
   return value;
 }
 
-export function listUninstallCleanups(): UninstallCleanup[] {
+export function listUninstallCleanups({ repair = true } = {}): UninstallCleanup[] {
   let files: string[];
   try { files = fs.readdirSync(journalDir()); }
   catch (error) {
@@ -158,7 +158,7 @@ export function listUninstallCleanups(): UninstallCleanup[] {
   }
   return [...new Set(files.filter((file) => /\.json(?:\.bak)?$/.test(file))
     .map((file) => file.replace(/\.json(?:\.bak)?$/, '')))]
-    .flatMap((token) => { const record = readUninstallCleanup(token); return record ? [record] : []; });
+    .flatMap((token) => { const record = readUninstallCleanup(token, repair); return record ? [record] : []; });
 }
 
 export function deleteUninstallCleanup(token: string): void {
