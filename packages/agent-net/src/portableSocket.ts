@@ -9,7 +9,7 @@ import {
 import { computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike, type WsWireGuard } from '@cindy/device-link';
 import { CERT_LIFETIME_MS, delegationEndpointCertificate, delegationVisibleTo, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { frameMatchesDelegation, scopedFrame, delegatedPeerKey, delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
-import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
+import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type NetworkChangeOptions, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
 import { SessionPeer, type SessionConfig, type SessionRole } from './session/peer.js';
 export type { SessionHandlers } from './session/peer.js';
 
@@ -546,9 +546,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     };
   }
   setPeerPathPreference(deviceId: string, preference: PathPreference): void {
+    // The effective route may already prefer Direct because of the other peer.
+    // A new local selection can retry; replaying it on adoption cannot.
+    const retryWebRtc = preference === 'direct' && this.peerPathPreferences.get(deviceId) !== 'direct';
     if (preference === 'auto') this.peerPathPreferences.delete(deviceId);
     else this.peerPathPreferences.set(deviceId, preference);
-    this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
+    this.peers.get(deviceId)?.channel.setPathPreference?.(preference, retryWebRtc);
   }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;
@@ -864,9 +867,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * to 15 s): it starts now, as Device Link's client does on a network hint, and an attempt already in flight is kept.
    * Once the relay is back the transport is told again, so what it sent while the relay was down goes out at once.
    */
-  networkChanged(): void {
+  networkChanged(options?: NetworkChangeOptions): void {
     if (this.closed) return;
-    this.transport?.networkChanged?.();
+    this.transport?.networkChanged?.(options);
     if (!this.uplink) this.reconnectRelayNow(false);
   }
   /** Updates the STUN server list (e.g. peer official region STUN discovered asynchronously). */
@@ -979,7 +982,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.uplink = uplink;
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
-      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
+      if (this.resendWhenRelayBack) {
+        this.resendWhenRelayBack = false;
+        this.transport?.networkChanged?.({ resetWebRtcBackoff: false });
+      }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
       uplink.onDatagram((id, data) => this.receive(id, data));

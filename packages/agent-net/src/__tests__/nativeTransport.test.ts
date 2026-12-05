@@ -16,6 +16,13 @@ import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
 import { CoreChannel } from '../transport.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
+import {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AgentNetWebRtcOverlay,
+  parseAgentNetRtcSignal,
+  type AgentNetRtcRuntime,
+} from '../webrtcOverlay.js';
 
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
   const local = generateIdentity('phone');
@@ -33,6 +40,210 @@ it('does not offer TURN on an older relay-UDP engine before late relay discovery
     await transport.configureUdpServer('192.0.2.1:3478');
     expect(transport.webrtcOverlay?.capabilityMessage().rtc ?? []).toEqual([]);
   } finally { await transport.close(); }
+});
+
+/** PR #15732: the real socket's local Direct selection must wake WebRTC even
+ * when already following peer Direct. Overlay-only tests do not cover how a
+ * user action differs from restoring a saved preference on a new channel.
+ * Minimum input: one rejected offer on relay, then select Direct.
+ * Tier: unit, real socket and channels, in-memory transport IO and fake time.
+ */
+it.each(['native', 'wasm'] as const)(
+  'retries on explicit local Direct while following peer Direct (%s)',
+  async mode => {
+    vi.useFakeTimers();
+    const local = generateIdentity('controller'), remote = generateIdentity('desktop');
+    const { root, bootstrap } = createPrivateNetwork('WebRTC preference', local);
+    const certificate = issueCertificate(root, {
+      networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+    });
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [{ certificate, name: 'Desktop', online: false, remoteControlEnabled: true, capabilities: [] }],
+      delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+    });
+    const runtime: AgentNetRtcRuntime = {
+      create() {
+        return {
+          async offer() { return 'v=0'; },
+          async accept() { return 'v=0'; },
+          async answer() {},
+          send: () => false,
+          close() {},
+        };
+      },
+    };
+    const offers: string[] = [];
+    const recordWrites = (bytes: Uint8Array) => {
+      for (const line of Buffer.from(bytes).toString().split('\n')) {
+        if (!line.startsWith('{')) continue;
+        const signal = parseAgentNetRtcSignal(JSON.parse(line).rtcSignal);
+        if (signal?.action === 'offer') offers.push(signal.id);
+      }
+    };
+    const encode = (message: object) => Buffer.from(JSON.stringify(message) + '\n');
+    let socket: AgentNetSocket | undefined;
+    let native: NativeTransport | undefined;
+    let connect!: () => void;
+    let deliver!: (message: object) => void;
+    try {
+      socket = await AgentNetSocket.openWithBindings({
+        client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, identity: local, connect: async () => uplink },
+        userId: bootstrap.ownerCertificate.subject,
+        bindings: { verifyCertificate, async createTransport(options) {
+          if (mode === 'wasm') {
+            const overlay = new AgentNetWebRtcOverlay({ role: 'initiator', runtime });
+            connect = () => {
+              const conn = Object.assign(new EventEmitter(), {
+                closed: false,
+                remotePublicKey: Buffer.from(remote.transportKey, 'base64url'),
+                openStream: () => ({ write: recordWrites, finish() {}, onPartialRevoke() {} }),
+                peerAddress: () => ({ link: 1 }),
+                stats: () => null,
+                setPreferRelay() {}, measure() {}, probe() {},
+                close() { conn.closed = true; conn.emit('close'); },
+              });
+              options.onIncoming(new CoreChannel(conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+                [], 60_000, () => false, false, () => ({ link: 1 }), undefined, overlay, remote.deviceId, () => {}));
+              const control = Object.assign(new EventEmitter(), { id: 70 });
+              conn.emit('stream', control);
+              control.emit('data', Buffer.from('C'));
+              deliver = message => { control.emit('data', encode(message)); };
+            };
+            return { id: 'local', dial: {}, async connect() { throw new Error('unexpected outgoing connection'); },
+              async close() { overlay.close(); } };
+          }
+          let id = 0;
+          let nextStream = 0;
+          let opensControl = true;
+          const incoming: Buffer[] = [];
+          const engine: NativeEnginePort = {
+            async command<T>(command: Record<string, unknown>) {
+              let value: unknown;
+              if (command.op === 'identity') {
+                value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['path-routing'] };
+              } else if (command.op === 'openStream') {
+                value = ++nextStream;
+              } else if (command.op === 'write') {
+                const bytes = Buffer.from(command.data as string, 'base64url');
+                recordWrites(bytes);
+                value = bytes.length;
+              } else if (command.op === 'poll') {
+                const chunks = incoming.splice(0);
+                const opening = opensControl && chunks.length > 0;
+                if (opening) {
+                  opensControl = false;
+                  chunks.unshift(Buffer.from('C'));
+                }
+                value = { packets: [], connections: id === 0 ? [] : [{
+                  id, established: true, dead: false, closedByPeer: false, unacked: false,
+                  remoteKey: remote.transportKey, path: { link: 1 }, rttUs: 100_000, sent: 0, received: 0, rotations: 0,
+                  events: opening ? [{ kind: 'open', stream: 70 }] : [],
+                  data: chunks.length ? [{ stream: 70, data: Buffer.concat(chunks).toString('base64url') }] : [],
+                }] };
+              }
+              return value as T;
+            },
+            async destroy() {},
+          };
+          native = await NativeTransport.create(engine, { ...options, webrtcRuntime: runtime, webrtcRole: 'initiator' }, [], true);
+          connect = () => { id++; opensControl = true; native!.wake(); };
+          deliver = message => { incoming.push(encode(message)); native!.wake(); };
+          return native;
+        } },
+      });
+      const peerDirect = {
+        pathPreference: 'direct',
+        rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+      };
+      const flush = () => vi.advanceTimersByTimeAsync(30);
+      const rejectOffer = () => deliver({ rtcSignal: { v: 1, id: offers.at(-1), action: 'close' } });
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(1);
+      rejectOffer();
+      await flush();
+
+      socket.setPeerPathPreference(remote.deviceId, 'direct');
+      await flush();
+      expect(offers).toHaveLength(2);
+      rejectOffer();
+      await flush();
+
+      socket.setPeerPathPreference(remote.deviceId, 'direct');
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(2);
+
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(offers).toHaveLength(3);
+    } finally {
+      socket?.close();
+      await native?.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+/** Regression (PR #15732): a foreground/relay hint refreshes native UDP candidates
+ * and wakes WebRTC only when it finds a changed address set. Comparing two
+ * nonempty reads misses a switch when an empty read comes between them.
+ * Minimum reproduction: Wi-Fi A → no addresses → Wi-Fi B.
+ * Tier: unit, native command boundary faked, no wall-clock waits.
+ */
+it('keeps WebRTC backoff on native recovery hints until the local addresses change', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('phone');
+  const commands: string[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      commands.push(String(command.op));
+      return (command.op === 'identity'
+        ? { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000 }
+        : command.op === 'poll' ? { packets: [], connections: [] } : undefined) as T;
+    },
+    async destroy() {},
+  };
+  let addresses = ['192.168.1.2', '2001:db8::2'];
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming() {},
+    webrtcRole: 'initiator',
+    webrtcRuntime: { create() { throw new Error('no peer connected'); } },
+  }, async () => addresses);
+  const wakeWebRtc = vi.spyOn(transport.webrtcOverlay!, 'networkChanged');
+  const refresh = async (next: string[]) => {
+    addresses = next;
+    transport.networkChanged({ resetWebRtcBackoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  try {
+    await refresh(['2001:db8::2', '192.168.1.2']);
+    expect(commands).toContain('migrate');
+    expect(wakeWebRtc).not.toHaveBeenCalled();
+
+    await refresh([]);
+    expect(transport.candidates()).toEqual([]);
+    await refresh(['192.168.1.2', '2001:db8::2']);
+    expect(wakeWebRtc).not.toHaveBeenCalled();
+
+    await refresh([]);
+    await refresh(['192.168.2.2', '2001:db8::2']);
+    expect(wakeWebRtc).toHaveBeenCalledOnce();
+    expect(transport.candidates()).toContainEqual({ address: '192.168.2.2', port: 42000 });
+  } finally {
+    await transport.close();
+    vi.useRealTimers();
+  }
 });
 
 // Unit at the production NativeTransport IO boundary: a poll is still initializing

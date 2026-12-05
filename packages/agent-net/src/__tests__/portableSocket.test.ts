@@ -1134,11 +1134,14 @@ it('replaces only the relay connection when the phone changes networks', async (
     expect(first.close).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenNthCalledWith(1);
     // A second change while the new relay connection is still being made keeps that attempt.
     socket.replaceRelayConnection();
     expect(connect).toHaveBeenCalledTimes(2);
     pending!(second);
     await vi.waitFor(() => expect(networkChanged).toHaveBeenCalledTimes(3));
+    // A recovered relay resends datagrams, but must not clear WebRTC's pending backoff again.
+    expect(networkChanged).toHaveBeenNthCalledWith(3, { resetWebRtcBackoff: false });
     expect(channelClose).not.toHaveBeenCalled();
     expect(socket.pathTo('b-remote')).toBe('relay');
   } finally { socket.close(); }

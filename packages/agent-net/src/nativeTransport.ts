@@ -3,7 +3,7 @@ import {
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
-  type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
+  type NetworkChangeOptions, type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -247,6 +247,7 @@ export class NativeTransport implements Transport {
   private pendingBytes = 0;
   private readonly features: Set<string>;
   private localAddresses: string[];
+  private lastNonemptyLocalAddresses: readonly string[];
   private mapped: Address[] = [];
   private stunObservations: Address[] | null = null;
   private portMapped: PortMappingEntry | null = null;
@@ -315,6 +316,7 @@ export class NativeTransport implements Transport {
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
+    this.lastNonemptyLocalAddresses = addresses;
     if (enhanced && identity.udpPort && !options.publicCandidatesOnly && options.createPortMap) {
       this.portMapper = options.createPortMap((mapping) => {
         if (this.closed) return;
@@ -653,9 +655,10 @@ export class NativeTransport implements Transport {
    * The phone changed networks: connections send from the new address now (the peer follows), STUN asks again, and the
    * local addresses are read again for the candidates.
    */
-  networkChanged(): void {
+  networkChanged(options?: NetworkChangeOptions): void {
     if (this.closed || !this.enhanced) return;
-    this.webrtcOverlay?.networkChanged();
+    const resetWebRtcBackoff = options?.resetWebRtcBackoff !== false;
+    if (resetWebRtcBackoff) this.webrtcOverlay?.networkChanged();
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -686,6 +689,16 @@ export class NativeTransport implements Transport {
     this.refreshingAddresses = true;
     void this.readAddresses().then(addresses => {
       if (this.closed) return;
+      // Keep the comparison point through a brief loss of addresses, without
+      // continuing to advertise candidates from the old interface.
+      if (addresses.length > 0) {
+        const previous = this.lastNonemptyLocalAddresses;
+        this.lastNonemptyLocalAddresses = addresses;
+        if (!resetWebRtcBackoff && previous.length > 0
+          && (addresses.length !== previous.length || addresses.some(address => !previous.includes(address)))) {
+          this.webrtcOverlay?.networkChanged();
+        }
+      }
       this.localAddresses = addresses;
       this.updateCandidates();
     }).catch(() => undefined).finally(() => { this.refreshingAddresses = false; });
@@ -1934,7 +1947,7 @@ class NativeChannel implements PeerChannel {
     return base;
   }
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router?.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
       this.owner.webrtcOverlay?.setRelayPreferred(
@@ -1946,6 +1959,7 @@ class NativeChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }
