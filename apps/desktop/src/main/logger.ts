@@ -175,6 +175,32 @@ const mainSlot: DailySlot = createDailySlot('', 'main-', '.log');
 const agentSlot: DailySlot = createDailySlot('', 'agent-', AGENT_LOG_EXT);
 let agentSeq = 0;
 
+interface PendingMainWrite {
+  dateKey: string;
+  line: string;
+  isSentinel?: boolean;
+}
+
+/**
+ * `mainSlot` 异步写流的显式待写队列与单飞状态。
+ *
+ * 正常路径仍走异步 `fs.WriteStream`（不阻塞事件循环），但把未提交给 `WriteStream` 的行
+ * 保留在 `mainPendingQueue`，由 `setImmediate` 批量单飞泵入。这样在致命崩溃/退出热路径
+ * 调用 `flushMainLogSync()` 时，同一事件循环 turn 内连续产生的核心日志全部仍在队列中
+ * （尚未交给 `stream.write`），可按原序同步一次性落盘，既不依赖 Node 私有 `_writableState`，
+ * 也不与异步 `WriteStream` 重复写入或乱序。
+ */
+const mainPendingQueue: PendingMainWrite[] = [];
+const MAX_BACKOFF_FATAL_QUEUE = 32;
+let mainPumpTimer: ReturnType<typeof setImmediate> | null = null;
+let mainInFlight: {
+  stream: fs.WriteStream;
+  dateKey: string;
+  hasSentinel: boolean;
+} | null = null;
+/** 进入不可逆退出/致命崩溃阶段后置为 true：后续所有 main 日志直接同步落盘，不再进异步缓冲。 */
+let mainSyncMode = false;
+
 // 有 session 关联的 agent 日志 → sessions/<full-id>/<date>.ndjson (per-session 目录, 目录内按天)。
 // sessionSlots LRU 缓存打开的 slot 控制并发 fd 数; 超过 MAX_OPEN_SESSION_SLOTS 关掉最久未用的。
 const SESSIONS_DIR = 'sessions';
@@ -564,6 +590,9 @@ export function initLogger(opts?: InitOptions): void {
   process.on('unhandledRejection', (reason) => {
     emit('fatal', 'process', ['unhandledRejection:', reason]);
   });
+  process.on('exit', () => {
+    flushMainLogSync({ enterSyncMode: true });
+  });
 
   emit('info', 'logger', [
     `=== App started === v${appVersion} level=${currentLevel} isDev=${isDevMode}`,
@@ -638,7 +667,8 @@ export function getLogStreamHealth(): { main: LogStreamHealth; agent: LogStreamH
   return { main: slotHealth(mainSlot), agent: slotHealth(agentSlot) };
 }
 function slotHealth(slot: DailySlot): LogStreamHealth {
-  return { initialized: slot.dir !== '', active: slot.stream !== null, lastFailure: slot.lastFailure };
+  const active = slot.stream !== null || (slot === mainSlot && mainSyncMode && slot.lastFailure === null);
+  return { initialized: slot.dir !== '', active, lastFailure: slot.lastFailure };
 }
 
 // host 用: 拼某 session 的 cc-debug raw 落盘路径 + mkdir, 给 ClaudeCodeAgent 的
@@ -729,11 +759,237 @@ function purgeLegacyAgentLogs(dir: string): void {
  * 写成功(flush 回调无错)才记为已落地: 第一次开流就失败时哨兵会跟着一起丢掉,重试时
  * 必须再排一次,否则当天文件第 0 字节不是哨兵,整份不可上报。
  */
+function formatRecordSentinelLine(now = new Date()): string {
+  return (
+    `[${localTimestamp(now)}] [${LEVEL_TAG.info}] ` +
+    `[${RECORD_FORMAT_SENTINEL_SCOPE}] ${RECORD_FORMAT_SENTINEL_MSG}\n`
+  );
+}
+
+function cancelMainPump(): void {
+  if (mainPumpTimer !== null) {
+    clearImmediate(mainPumpTimer);
+    mainPumpTimer = null;
+  }
+}
+
+function canPumpMainStream(stream: fs.WriteStream | null): stream is fs.WriteStream {
+  return stream !== null && !stream.writableEnded && !stream.destroyed;
+}
+
+function scheduleMainPump(): void {
+  const stream = mainSlot.stream;
+  const blockedByInFlight = mainInFlight !== null && (!stream || stream.writableCorked === 0);
+  if (mainSyncMode || mainPumpTimer !== null || blockedByInFlight || mainPendingQueue.length === 0) {
+    return;
+  }
+  mainPumpTimer = setImmediate(() => {
+    mainPumpTimer = null;
+    pumpMainQueue();
+  });
+}
+
+function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: string): void {
+  let count = 0;
+  let payload = '';
+  while (count < mainPendingQueue.length && mainPendingQueue[count].dateKey === oldDateKey) {
+    payload += mainPendingQueue[count].line;
+    count++;
+  }
+  if (count === 0) return;
+  mainPendingQueue.splice(0, count);
+  if (!canPumpMainStream(oldStream)) return;
+  try {
+    oldStream.write(payload);
+  } catch {
+    /* best effort during day rollover */
+  }
+}
+
+function dropStaleMainQueueEntries(keepDateKey: string): void {
+  let writeIdx = 0;
+  for (let i = 0; i < mainPendingQueue.length; i++) {
+    if (mainPendingQueue[i].dateKey === keepDateKey) {
+      mainPendingQueue[writeIdx++] = mainPendingQueue[i];
+    }
+  }
+  mainPendingQueue.length = writeIdx;
+}
+
+function pumpMainQueue(): void {
+  if (mainSyncMode || mainPendingQueue.length === 0) return;
+  const stream = mainSlot.stream;
+  if (!canPumpMainStream(stream)) {
+    if (stream) {
+      if (mainInFlight?.stream === stream) mainInFlight = null;
+      if (mainSlot.stream === stream) mainSlot.stream = null;
+    }
+    mainPendingQueue.length = 0;
+    return;
+  }
+  // 正常未 cork 流保持单飞，避免未提交行进入 Node Writable 私有队列；
+  // 若外部（如测试夹具）主动 cork 了流，允许继续写入其 cork 缓冲，防止队列饥饿。
+  if (mainInFlight !== null && stream.writableCorked === 0) return;
+  const targetDateKey = mainSlot.dateKey;
+  // 仅跳过并移除队头不属于当前活跃日期的过期条目，绝不整队清空以免误丢新一天日志。
+  let staleCount = 0;
+  while (staleCount < mainPendingQueue.length && mainPendingQueue[staleCount].dateKey !== targetDateKey) {
+    staleCount++;
+  }
+  if (staleCount > 0) {
+    mainPendingQueue.splice(0, staleCount);
+  }
+  if (mainPendingQueue.length === 0) return;
+
+  let batchCount = 0;
+  let hasSentinel = false;
+  let payload = '';
+  while (batchCount < mainPendingQueue.length && mainPendingQueue[batchCount].dateKey === targetDateKey) {
+    const entry = mainPendingQueue[batchCount];
+    payload += entry.line;
+    if (entry.isSentinel) hasSentinel = true;
+    batchCount++;
+  }
+  mainPendingQueue.splice(0, batchCount);
+  const flight = { stream, dateKey: targetDateKey, hasSentinel };
+  mainInFlight = flight;
+  try {
+    stream.write(payload, (err?: Error | null) => {
+      if (mainInFlight === flight) mainInFlight = null;
+      if (!err) {
+        if (hasSentinel && mainSlot.dateKey === targetDateKey) {
+          mainSlot.sentinelWritten = true;
+        }
+        // 仅当未进入同步模式且当前活跃流仍是本 stream 时才复位健康并续泵：
+        // 已退役流（切入同步模式或跨天换流）的晚到写回调不得抹掉新流/同步落盘记下的 lastFailure。
+        if (!mainSyncMode && mainSlot.stream === stream) {
+          markSlotHealthy(mainSlot);
+          if (mainPendingQueue.length > 0 && canPumpMainStream(mainSlot.stream)) {
+            pumpMainQueue();
+          }
+        }
+      }
+    });
+  } catch (err) {
+    if (mainInFlight === flight) mainInFlight = null;
+    // 写不进去时不再静默:留下原因,并让下一次写入重新开流。
+    reportSlotFailure(mainSlot, 'write', err);
+    if (mainSlot.stream === stream) {
+      mainSlot.stream = null;
+      scheduleSlotRetry(mainSlot);
+    }
+    mainPendingQueue.length = 0;
+    try { stream.destroy(); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 将一批格式化好的 main 日志行同步追加到 `main-<dateKey>.log`（fail-safe，绝不抛异常）。
+ *
+ * 安全不变量：若当天文件尚未确认写入格式哨兵且目标文件尚不存在或为 0 字节，会在批次头部
+ * 补写 `#cindy-log-format:2`，保证第 0 字节始终是格式哨兵。
+ *
+ * 使用 `fs.appendFileSync`：内部以追加模式打开、循环写完所有字节并在 finally 中自动关闭 fd，
+ * 零句柄泄漏，兼容 Windows 与 POSIX，且不触碰 `mainSlot.stream` 的 fd。
+ */
+function appendMainLinesSync(dateKey: string, payload: string, hasSentinel: boolean): void {
+  if (!mainSlot.dir || !dateKey || !payload) return;
+  const filePath = dailyLogPath(mainSlot, dateKey);
+  let toWrite = payload;
+  let wroteSentinel = hasSentinel;
+
+  if (!wroteSentinel && !(mainSlot.dateKey === dateKey && mainSlot.sentinelWritten)) {
+    let isFileEmptyOrMissing = false;
+    try {
+      isFileEmptyOrMissing = fs.statSync(filePath).size === 0;
+    } catch (err) {
+      isFileEmptyOrMissing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    if (isFileEmptyOrMissing) {
+      toWrite = `${formatRecordSentinelLine()}${toWrite}`;
+      wroteSentinel = true;
+    }
+  }
+
+  try {
+    fs.appendFileSync(filePath, toWrite, 'utf8');
+    if (wroteSentinel && mainSlot.dateKey === dateKey) {
+      mainSlot.sentinelWritten = true;
+    }
+    markSlotHealthy(mainSlot);
+  } catch (err) {
+    // 坏盘 / 只读 / 权限失败 / ENOSPC 时绝不抛二次异常，记录失败原因后静默降级。
+    reportSlotFailure(mainSlot, 'write', err);
+  }
+}
+
+export interface FlushMainLogSyncOptions {
+  /**
+   * 是否同时将 `mainSlot` 切入同步落盘模式（用于不可逆的退出/致命崩溃热路径）。
+   * 切入后不再走异步 `WriteStream` 缓冲，确保 `runQuitDisposers` 期间、退出中途的
+   * `uncaughtException` 以及 `app.exit()` 前的最后一条日志全部同步落盘。
+   */
+  enterSyncMode?: boolean;
+}
+
+/**
+ * 同步将 `mainSlot` 待写队列中的主日志刷盘（fail-safe，绝不抛异常）。
+ *
+ * 用于致命崩溃与退出热路径（`uncaughtException`、`render-process-gone`、`beginShutdown`、
+ * `app.exit()` 前、`session-end`、`process.on('exit')`），避免日志滞留在异步 `WriteStream`
+ * 内存缓冲中随进程退出丢失，并确保 `notifyFatalShutdown` 触发 `crash-immediate` 读盘前
+ * 核心崩溃日志已落盘。
+ *
+ * ⚠️ 调用顺序约束：在退出/崩溃路径上，必须排在 `armShutdownHardKillWatchdog()` 之后，
+ * 防止坏盘/网络盘阻塞同步磁盘 IO 时外部硬杀 watchdog 尚未布防。
+ */
+export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
+  if (options?.enterSyncMode) {
+    mainSyncMode = true;
+  }
+  cancelMainPump();
+
+  if (!mainSlot.dir) {
+    mainPendingQueue.length = 0;
+    return;
+  }
+
+  const drained = mainPendingQueue.splice(0);
+  let idx = 0;
+  while (idx < drained.length) {
+    const dateKey = drained[idx].dateKey;
+    let payload = '';
+    let hasSentinel = false;
+    while (idx < drained.length && drained[idx].dateKey === dateKey) {
+      payload += drained[idx].line;
+      if (drained[idx].isSentinel) hasSentinel = true;
+      idx++;
+    }
+    appendMainLinesSync(dateKey, payload, hasSentinel);
+  }
+
+  // 进入不可逆同步模式后停用异步 WriteStream：队列已排空不会重复写入，end() 让极少数
+  // 已在 libuv 线程池飞行的旧写入平稳收尾并关闭 fd，不截断、不泄漏句柄。
+  if (mainSyncMode && mainSlot.stream) {
+    const retiring = mainSlot.stream;
+    mainSlot.stream = null;
+    try {
+      retiring.end();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function writeRecordFormatSentinel(slot: DailySlot): void {
   if (!slot.stream) return;
-  const line =
-    `[${localTimestamp(new Date())}] [${LEVEL_TAG.info}] ` +
-    `[${RECORD_FORMAT_SENTINEL_SCOPE}] ${RECORD_FORMAT_SENTINEL_MSG}\n`;
+  const line = formatRecordSentinelLine();
+  if (slot === mainSlot) {
+    // 哨兵必须排在当天任何未写行之前，保证新文件第 0 字节永远是格式哨兵。
+    mainPendingQueue.unshift({ dateKey: slot.dateKey, line, isSentinel: true });
+    scheduleMainPump();
+    return;
+  }
   try {
     slot.stream.write(line, (err?: Error | null) => {
       if (!err) {
@@ -804,8 +1060,19 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     if (Date.now() < slot.nextRetryAt) return;
   } else {
     if (slot.stream) {
+      if (slot === mainSlot) {
+        flushQueuedLinesForOldStream(slot.stream, slot.dateKey);
+      }
       try { slot.stream.end(); } catch { /* ignore */ }
       slot.stream = null;
+    }
+    if (slot === mainSlot) {
+      // 无论旧流是否仍存活（例如退避期 slot.stream === null 时暂存的旧日期 FATAL 行），
+      // 跨天切换时必须清掉旧日期残留条目，避免阻塞或污染新一天的写入队列。
+      dropStaleMainQueueEntries(key);
+      if (mainInFlight?.dateKey === slot.dateKey) {
+        mainInFlight = null;
+      }
     }
     slot.dateKey = key;
     // 换了一天:格式哨兵要重新排一次(读侧只看第 0 字节)。
@@ -822,6 +1089,10 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
       if (slot === mainSlot) updateCurrentMainLogPointers(filePath);
     });
     stream.on('error', (err) => {
+      if (slot === mainSlot) {
+        if (mainInFlight?.stream === stream) mainInFlight = null;
+        if (slot.stream === stream) mainPendingQueue.length = 0;
+      }
       if (slot.stream === stream) {
         slot.stream = null;
         scheduleSlotRetry(slot);
@@ -889,25 +1160,31 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
   }
 }
 
-/** main 行写成功:此刻才是真的健康了,退避与失败原因复位(#10790)。 */
-function mainLineFlushed(err?: Error | null): void {
-  if (!err) markSlotHealthy(mainSlot);
-}
-
-// main 纯文本行写入: 按天切 + append。
-function writeMainLine(line: string): void {
-  ensureDailySlot(mainSlot, new Date());
-  if (!mainSlot.stream) return;
-  try {
-    mainSlot.stream.write(line, mainLineFlushed);
-  } catch (err) {
-    // 写不进去时不再静默:留下原因,并让下一次写入重新开流。
-    reportSlotFailure(mainSlot, 'write', err);
-    const broken = mainSlot.stream;
-    mainSlot.stream = null;
-    scheduleSlotRetry(mainSlot);
-    try { broken?.destroy(); } catch { /* ignore */ }
+// main 纯文本行写入: 正常路径入队由 setImmediate 单飞泵入异步 WriteStream；
+// 进入不可逆退出/致命崩溃同步模式后直接同步追加落盘。
+function writeMainLine(line: string, now: Date, isFatal = false): void {
+  if (mainSyncMode) {
+    if (!mainSlot.dir) return;
+    const key = dateKeyLocal(now);
+    if (key !== mainSlot.dateKey) {
+      mainSlot.dateKey = key;
+      mainSlot.sentinelWritten = false;
+      updateCurrentMainLogPointers(dailyLogPath(mainSlot, key));
+    }
+    appendMainLinesSync(key, line, false);
+    return;
   }
+  ensureDailySlot(mainSlot, now);
+  if (!mainSlot.stream) {
+    // 处于失败退避期时不重开流；仅对极少数 FATAL 行在有界上限内暂存，
+    // 以便紧随其后的 flushMainLogSync() 在磁盘恢复时仍能把崩溃堆栈落盘。
+    if (isFatal && mainSlot.dir && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
+      mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line });
+    }
+    return;
+  }
+  mainPendingQueue.push({ dateKey: mainSlot.dateKey, line });
+  scheduleMainPump();
 }
 
 // agent NDJSON 写入点: maker/proxy (经 emit) 与 cc-debug (经 writeCcDebugLine) 都汇到这里。
@@ -1003,7 +1280,7 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
   // 续行若能伪装成放行来源的记录头, 被封禁来源的多行内容就能把用户内容送出去。
   // 详见 shared/mainLogRecordFormat.ts。
   const line = `[${ts}] [${LEVEL_TAG[level]}] [${scope}] ${escapeMainLogContinuationLines(msg)}\n`;
-  writeMainLine(line);
+  writeMainLine(line, now, level === 'fatal');
   if (isDevMode) {
     // dev 额外双写终端,实时观察用
     if (level === 'error' || level === 'fatal') writeDevTerminal(origStderr, line);

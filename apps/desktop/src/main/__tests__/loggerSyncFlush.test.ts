@@ -1,0 +1,405 @@
+/**
+ * loggerSyncFlush.test.ts —— 主进程致命崩溃/退出热路径下 `flushMainLogSync` 的行为回归锁。
+ *
+ * 测试价值（engineering-conventions.md §3.2）：
+ * - 生产入口与可观察结果：经真实 `initLogger` / `createLogger` / `flushMainLogSync` 与真实
+ *   `collectLogs` 采集管道，验证同事件循环 turn 内连续致命日志立即同步落盘、byte-0 格式哨兵
+ *   完整、续行转义不被破坏、切入同步模式后退役 WriteStream 正常关闭 fd 且无重复行、写盘异常时
+ *   fail-safe 不抛二次异常。
+ * - Bug / 规则依据：生产 `v0.1.159` win32（`CN-YNGN-RESW`、`CN-5QNZ-8QKF`）崩溃热路径下
+ *   `mainSlot` 异步 `WriteStream` 缓冲中的 `render-process-gone` / `uncaughtException` /
+ *   `beginShutdown` 随进程退出丢失；遵守 `docs/dev-rules/log-upload-and-redaction.md` 记录边界与
+ *   byte-0 哨兵不变量。
+ * - 现有覆盖缺口：`loggerRecordFormat.test.ts` 等已有测试均异步轮询落盘，未验证同步刷盘、
+ *   首写未完成前即崩溃、同步/异步切换去重以及同步写盘失败降级。
+ * - 最小失败输入：同 turn 连续写多条主日志后零等待调用 `flushMainLogSync()` 并同步读盘。
+ * - 独立文件原因：`initLogger()` 模块级幂等且 `enterSyncMode: true` 不可逆切换模块状态，
+ *   需要显式模拟全新进程实例并配合独立 `mkdtempSync` 目录隔离生命周期。
+ * - tier：`unit`（纯本机临时目录，无子进程、无网络）。
+ */
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  MAIN_LOG_RECORD_HEAD_RE,
+  RECORD_FORMAT_SENTINEL_MSG,
+} from '../../shared/mainLogRecordFormat';
+import { collectLogs } from '../log-upload/collect';
+
+type ProcessEventName = 'uncaughtException' | 'unhandledRejection' | 'exit';
+
+const PROCESS_EVENTS: ProcessEventName[] = ['uncaughtException', 'unhandledRejection', 'exit'];
+
+function snapshotGlobals() {
+  const listenersBefore = new Map(
+    PROCESS_EVENTS.map((event) => [event, new Set(process.listeners(event))]),
+  );
+  const origConsole = {
+    log: console.log,
+    info: console.info,
+    warn: console.warn,
+    error: console.error,
+    debug: console.debug,
+    trace: console.trace,
+  };
+  return () => {
+    for (const event of PROCESS_EVENTS) {
+      const previous = listenersBefore.get(event) ?? new Set();
+      for (const listener of process.listeners(event)) {
+        if (!previous.has(listener)) {
+          process.removeListener(event, listener);
+        }
+      }
+    }
+    Object.assign(console, origConsole);
+  };
+}
+
+/** 透明捕获真实打开的 main WriteStream（不改变任何写入行为），供测试确定性等待其 close 释放 fd。 */
+function captureRealMainStreams(): fs.WriteStream[] {
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const captured: fs.WriteStream[] = [];
+  vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    if (String(args[0]).endsWith('.log')) {
+      captured.push(stream);
+    }
+    return stream;
+  });
+  return captured;
+}
+
+async function waitForStreamClosed(stream: fs.WriteStream): Promise<void> {
+  if (stream.closed) return;
+  await once(stream, 'close');
+}
+
+async function runCollectLogs(logDir: string) {
+  return collectLogs(
+    {
+      logDir,
+      listDir: (dir) => fs.promises.readdir(dir),
+      openFile: async (file) => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        if (!data) return null;
+        return {
+          size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length),
+          close: async () => {},
+        };
+      },
+      now: Date.now,
+      homeDir: '/unused-home',
+      joinPath: path.join,
+      yieldToEventLoop: async () => {},
+    },
+    { reason: 'manual', anchors: [] },
+  );
+}
+
+describe('logger mainSlot synchronous flush on fatal/shutdown hot path', () => {
+  let restoreGlobals: (() => void) | null = null;
+  let logDir = '';
+
+  beforeEach(() => {
+    restoreGlobals = snapshotGlobals();
+    logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-logger-sync-flush-'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    restoreGlobals?.();
+    restoreGlobals = null;
+    if (logDir) {
+      fs.rmSync(logDir, { recursive: true, force: true });
+      logDir = '';
+    }
+  });
+
+  it('flushes same-turn fatal and shutdown logs synchronously without duplicates and preserves record boundaries for collectLogs', async () => {
+    // reset-modules: initLogger() is one-shot per process and enterSyncMode permanently latches the module.
+    vi.resetModules();
+    const mainStreams = captureRealMainStreams();
+    const logger = await import('../logger.js');
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+
+    // 先让启动哨兵与启动行经正常异步 WriteStream 落盘，复现已运行应用的常态。
+    const mainLogPath = logger.getCurrentMainLogPath();
+    await vi.waitFor(() => {
+      expect(fs.existsSync(mainLogPath)).toBe(true);
+      expect(fs.readFileSync(mainLogPath, 'utf8')).toContain('=== App started ===');
+    });
+
+    // 同一事件循环 turn 内连续产生崩溃与退出核心日志（含多行堆栈与伪造记录头攻击串）。
+    const processLog = logger.createLogger('process');
+    const lifecycleLog = logger.createLogger('lifecycle');
+    const forgedMarker = 'FORGED_INFRA_IN_STACK_SHOULD_STAY_CONTINUATION';
+
+    processLog.fatal(
+      'uncaughtException:',
+      `Error: BOOM_SYNC_FLUSH\n    at crashSite (/app/main.js:42:7)\n[2026-12-05T10:00:00.000+08:00] [INFO ] [lifecycle] ${forgedMarker}`,
+    );
+    lifecycleLog.info('arming shutdown hard-kill watchdog: pid=34456 grace=20s');
+    lifecycleLog.error('render-process-gone: reason=crashed exitCode=2');
+    lifecycleLog.info('beginShutdown timeoutMs=2000 reason=render-process-gone:crashed');
+
+    // 零等待同步刷盘并切入同步模式。
+    logger.flushMainLogSync({ enterSyncMode: true });
+
+    // 紧接其后在 disposer 结束前记录的收尾日志也必须立即同步落盘。
+    lifecycleLog.info('runQuitDisposers completed');
+
+    const immediateContent = fs.readFileSync(mainLogPath, 'utf8');
+    const immediateLines = immediateContent.trimEnd().split('\n');
+
+    // Byte-0 必须是格式哨兵。
+    expect(MAIN_LOG_RECORD_HEAD_RE.test(immediateLines[0])).toBe(true);
+    expect(immediateLines[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+
+    // 五条核心崩溃/退出日志全部在同一 tick 落盘且严格按发出顺序排列。
+    const expectedOrder = [
+      '[FATAL] [process] uncaughtException: Error: BOOM_SYNC_FLUSH',
+      '[INFO ] [lifecycle] arming shutdown hard-kill watchdog: pid=34456 grace=20s',
+      '[ERROR] [lifecycle] render-process-gone: reason=crashed exitCode=2',
+      '[INFO ] [lifecycle] beginShutdown timeoutMs=2000 reason=render-process-gone:crashed',
+      '[INFO ] [lifecycle] runQuitDisposers completed',
+    ];
+    let lastPos = -1;
+    for (const needle of expectedOrder) {
+      const pos = immediateContent.indexOf(needle);
+      expect(pos).toBeGreaterThan(lastPos);
+      lastPos = pos;
+    }
+
+    // 伪造记录头必须已被续行转义（以空格开头、不命中 head 正则）。
+    const forgedLine = immediateLines.find((line) => line.includes(forgedMarker))!;
+    expect(forgedLine.startsWith(' ')).toBe(true);
+    expect(MAIN_LOG_RECORD_HEAD_RE.test(forgedLine)).toBe(false);
+
+    // 确定性等待退役的异步 WriteStream 正常 close（同时验证零 fd 泄漏、无重复写入）。
+    expect(mainStreams.length).toBe(1);
+    await waitForStreamClosed(mainStreams[0]);
+    const settledContent = fs.readFileSync(mainLogPath, 'utf8');
+    expect(settledContent).toBe(immediateContent);
+    for (const needle of expectedOrder) {
+      expect(settledContent.split(needle).length - 1).toBe(1);
+    }
+
+    // 真实 collectLogs 采集必须认出 byte-0 哨兵、零跳过旧格式、完整采出全部基础设施崩溃记录。
+    const collected = await runCollectLogs(logDir);
+    expect(collected.stats.filesSkippedLegacyFormat).toBe(0);
+    const msgs = collected.records.map((r) => `[${r.scope}] ${r.msg}`);
+    expect(msgs.some((m) => m.includes('[process] uncaughtException: Error: BOOM_SYNC_FLUSH'))).toBe(true);
+    expect(msgs.some((m) => m.includes('[lifecycle] arming shutdown hard-kill watchdog:'))).toBe(true);
+    expect(msgs.some((m) => m.includes('[lifecycle] render-process-gone: reason=crashed exitCode=2'))).toBe(true);
+    expect(msgs.some((m) => m.includes('[lifecycle] beginShutdown timeoutMs=2000 reason=render-process-gone:crashed'))).toBe(true);
+    expect(msgs.some((m) => m.includes('[lifecycle] runQuitDisposers completed'))).toBe(true);
+    // 伪造头不能产生独立的 lifecycle 记录。
+    expect(collected.records.filter((r) => r.scope === 'lifecycle' && r.msg === forgedMarker)).toHaveLength(0);
+  });
+
+  it('writes format sentinel at byte 0 when fatal flush happens in the very first turn before initial async write completes', async () => {
+    // reset-modules: fresh process boot boundary before the first async sentinel pump runs.
+    vi.resetModules();
+    const mainStreams = captureRealMainStreams();
+    const logger = await import('../logger.js');
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+    const mainLogPath = logger.getCurrentMainLogPath();
+
+    // 不让出事件循环，在 initLogger 同一 turn 立即崩溃并同步刷盘。
+    logger.createLogger('lifecycle').error('early-boot-crash-before-first-async-flush');
+    logger.flushMainLogSync({ enterSyncMode: true });
+
+    const content = fs.readFileSync(mainLogPath, 'utf8');
+    const lines = content.trimEnd().split('\n');
+    expect(lines[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+    expect(lines[1]).toContain('=== App started ===');
+    expect(lines[2]).toContain('early-boot-crash-before-first-async-flush');
+
+    expect(mainStreams.length).toBe(1);
+    await waitForStreamClosed(mainStreams[0]);
+    const settled = fs.readFileSync(mainLogPath, 'utf8');
+    expect(settled).toBe(content);
+    expect(settled.split(RECORD_FORMAT_SENTINEL_MSG).length - 1).toBe(1);
+
+    const collected = await runCollectLogs(logDir);
+    expect(collected.stats.filesSkippedLegacyFormat).toBe(0);
+    expect(collected.records.some((r) => r.msg.includes('early-boot-crash-before-first-async-flush'))).toBe(true);
+  });
+
+  it('keeps async logging working without duplicates after a one-off flushMainLogSync() without enterSyncMode', async () => {
+    // reset-modules: fresh logger instance not latched into sync mode.
+    vi.resetModules();
+    const logger = await import('../logger.js');
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+    const mainLogPath = logger.getCurrentMainLogPath();
+    const log = logger.createLogger('lifecycle');
+
+    log.info('sync-flushed-line-A');
+    logger.flushMainLogSync();
+
+    // Line A 立即可见。
+    expect(fs.readFileSync(mainLogPath, 'utf8')).toContain('sync-flushed-line-A');
+
+    // 后续日志仍通过异步 WriteStream 正常落盘，且 Line A 仅出现一次。
+    log.info('async-line-B-after-flush');
+    await vi.waitFor(() => {
+      expect(fs.readFileSync(mainLogPath, 'utf8')).toContain('async-line-B-after-flush');
+    });
+
+    const content = fs.readFileSync(mainLogPath, 'utf8');
+    expect(content.split('sync-flushed-line-A').length - 1).toBe(1);
+    expect(content.split('async-line-B-after-flush').length - 1).toBe(1);
+    expect(content.indexOf('sync-flushed-line-A')).toBeLessThan(content.indexOf('async-line-B-after-flush'));
+  });
+
+  it('degrades fail-safe without throwing when synchronous flush hits a disk error (ENOSPC/EACCES)', async () => {
+    // reset-modules: fresh logger instance to observe lastFailure transition from healthy to ENOSPC.
+    vi.resetModules();
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const mainStreams = captureRealMainStreams();
+    const logger = await import('../logger.js');
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+    const mainLogPath = logger.getCurrentMainLogPath();
+    await vi.waitFor(() => {
+      expect(fs.existsSync(mainLogPath)).toBe(true);
+    });
+
+    const appendSpy = vi.spyOn(fs, 'appendFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    });
+
+    const log = logger.createLogger('lifecycle');
+    log.error('crash-on-full-disk');
+
+    expect(() => logger.flushMainLogSync({ enterSyncMode: true })).not.toThrow();
+    expect(() => log.info('post-sync-mode-line-on-full-disk')).not.toThrow();
+    expect(appendSpy).toHaveBeenCalled();
+
+    const health = logger.getLogStreamHealth().main;
+    expect(health.initialized).toBe(true);
+    expect(health.active).toBe(false);
+    expect(health.lastFailure?.stage).toBe('write');
+    expect(health.lastFailure?.code).toBe('ENOSPC');
+    expect(stderrSpy).toHaveBeenCalled();
+
+    expect(mainStreams.length).toBe(1);
+    await waitForStreamClosed(mainStreams[0]);
+  });
+
+  // 回归依据（Review P2-1）：Day 1 处于失败退避期（mainSlot.stream === null）时暂存的旧日期 FATAL 行，
+  // 跨午夜进入 Day 2 后若未清理且 pumpMainQueue 在遇到非当前日期队头时整队清空，会把 Day 2 新日志全部静默丢失。
+  it('does not drop Day-2 logs when a Day-1 FATAL line was buffered during backoff before midnight rollover', async () => {
+    // reset-modules: fresh logger instance driven by fake wall clock across midnight.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 59, 0));
+      const day2Written: string[] = [];
+      let mainOpenCount = 0;
+
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const isMain = String(file).endsWith('.log');
+        const openIdx = isMain ? ++mainOpenCount : 0;
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (isMain && openIdx === 1) {
+              done(Object.assign(new Error('ENOSPC: day1 full'), { code: 'ENOSPC' }));
+              return;
+            }
+            if (isMain) day2Written.push(String(chunk));
+            done();
+          },
+        });
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(logger.getLogStreamHealth().main.active).toBe(false);
+      expect(logger.getLogStreamHealth().main.lastFailure?.code).toBe('ENOSPC');
+
+      // 仍在 Day 1 退避期（mainSlot.stream === null）收到非致命 FATAL 日志，暂存进旧日期队列。
+      logger.createLogger('process').fatal('day1-backoff-fatal');
+
+      // 跨午夜进入 Day 2，写入新一天日志。
+      await vi.advanceTimersByTimeAsync(2_000);
+      const day2Log = logger.createLogger('lifecycle');
+      day2Log.info('day2-first-line');
+      day2Log.info('day2-second-line');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const day2Text = day2Written.join('');
+      const day2Lines = day2Text.trimEnd().split('\n');
+      expect(day2Lines[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+      expect(day2Text).toContain('day2-first-line');
+      expect(day2Text).toContain('day2-second-line');
+      expect(day2Text).not.toContain('day1-backoff-fatal');
+      expect(logger.getLogStreamHealth().main.active).toBe(true);
+      expect(logger.getLogStreamHealth().main.lastFailure).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 回归依据（Review P2-2）：已退役的旧 WriteStream 飞行中写回调晚到时若无条件 markSlotHealthy，
+  // 会将切入同步模式后 appendMainLinesSync 刚记录的 ENOSPC 故障清成 null 并误报 active=true。
+  it('does not let a late write callback from a retired WriteStream clear a sync-mode failure', async () => {
+    // reset-modules: fresh logger instance to deterministically hold and release one in-flight stream write.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      const inFlightDone: Array<() => void> = [];
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const isMain = String(file).endsWith('.log');
+        const stream = new Writable({
+          write(_chunk, _encoding, done) {
+            if (isMain) {
+              inFlightDone.push(() => done());
+              return;
+            }
+            done();
+          },
+        });
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      // 触发首次 setImmediate 泵，使初始写入进入旧 WriteStream 的飞行态（回调暂未返回）。
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inFlightDone).toHaveLength(1);
+
+      vi.spyOn(fs, 'appendFileSync').mockImplementation(() => {
+        throw Object.assign(new Error('ENOSPC: sync flush disk full'), { code: 'ENOSPC' });
+      });
+
+      logger.createLogger('lifecycle').error('crash-while-old-write-in-flight');
+      logger.flushMainLogSync({ enterSyncMode: true });
+
+      expect(logger.getLogStreamHealth().main.lastFailure?.code).toBe('ENOSPC');
+      expect(logger.getLogStreamHealth().main.active).toBe(false);
+
+      // 旧 WriteStream 飞行中的写回调晚到并报告成功：不得抹掉同步模式的 ENOSPC 故障。
+      inFlightDone.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const health = logger.getLogStreamHealth().main;
+      expect(health.lastFailure?.stage).toBe('write');
+      expect(health.lastFailure?.code).toBe('ENOSPC');
+      expect(health.active).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
