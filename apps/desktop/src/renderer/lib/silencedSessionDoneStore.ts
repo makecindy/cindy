@@ -35,6 +35,8 @@ const runAttentionBaselines = new Map<
   { sessionId: string; hadSessionAttention: boolean }
 >();
 const clearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const silentTurnArchivePendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const SILENT_TURN_ARCHIVE_PENDING_MAX_MS = 5_000;
 let inflightSilencedSessionIds: ReadonlySet<string> = new Set();
 const inflightSilencedListeners = new Set<() => void>();
 
@@ -51,9 +53,41 @@ function syncInflightSilencedSnapshot(): void {
   for (const [sessionId, runId] of silencedSessionRunIds) {
     if (!clearTimers.has(runId)) next.add(sessionId);
   }
+  for (const sessionId of silentTurnArchivePendingTimers.keys()) {
+    next.add(sessionId);
+  }
   if (setsEqual(inflightSilencedSessionIds, next)) return;
   inflightSilencedSessionIds = next;
   for (const listener of inflightSilencedListeners) listener();
+}
+
+/**
+ * Holds a non-scheduler silent task (e.g. `send_to_session(create, silent: true)`)
+ * in TaskInbox's "Working" section during the brief window between `done` and
+ * host `archiveQuietSilentTask` committing `status: 'archived'`, preventing a
+ * one-frame flash into "Pending".
+ */
+export function markSilentTurnArchivePending(
+  sessionId: string,
+  timeoutMs = SILENT_TURN_ARCHIVE_PENDING_MAX_MS,
+): void {
+  if (!sessionId) return;
+  const existing = silentTurnArchivePendingTimers.get(sessionId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    silentTurnArchivePendingTimers.delete(sessionId);
+    syncInflightSilencedSnapshot();
+  }, Math.max(0, timeoutMs));
+  silentTurnArchivePendingTimers.set(sessionId, timer);
+  syncInflightSilencedSnapshot();
+}
+
+export function clearSilentTurnArchivePending(sessionId: string): void {
+  const existing = silentTurnArchivePendingTimers.get(sessionId);
+  if (!existing) return;
+  clearTimeout(existing);
+  silentTurnArchivePendingTimers.delete(sessionId);
+  syncInflightSilencedSnapshot();
 }
 
 /**
@@ -363,6 +397,7 @@ export function scheduleClearSilencedRun(runId: string, delayMs: number): void {
 
 /** 与 `clearCompletedSchedulerOwnedRunForNewActivity` 对称。 */
 export function clearCompletedSilencedRunForNewActivity(sessionId: string): void {
+  clearSilentTurnArchivePending(sessionId);
   const runId = silencedSessionRunIds.get(sessionId);
   if (!runId || !clearTimers.has(runId)) return;
   clearSilencedRun(runId);
@@ -405,6 +440,8 @@ export function resetSilencedSessionDoneStoreForTests(): void {
   schedulerOwnedClearTimers.clear();
   schedulerOwnedRunSessionIds.clear();
   schedulerOwnedSessionRunIds.clear();
+  for (const timer of silentTurnArchivePendingTimers.values()) clearTimeout(timer);
+  silentTurnArchivePendingTimers.clear();
   syncInflightSilencedSnapshot();
 }
 

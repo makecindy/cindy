@@ -5,6 +5,7 @@ import {
   clearSchedulerOwnedRun,
   clearCompletedSilencedRunForNewActivity,
   clearSilencedRun,
+  clearSilentTurnArchivePending,
   getInflightSilencedSessionIdsSnapshot,
   getScheduleRunSessionAttentionBaseline,
   getSilencedRunSessionIdForAttentionFallback,
@@ -12,6 +13,7 @@ import {
   isSessionDoneSilenced,
   markNextSessionTerminalNotificationOwnedByScheduler,
   markNextSessionDoneSilenced,
+  markSilentTurnArchivePending,
   MARKER_TERMINAL_LINGER_MS,
   reconcileRunMarkers,
   rememberScheduleRunSessionAttentionBaseline,
@@ -488,6 +490,18 @@ describe('silencedSessionDoneStore', () => {
         expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(true);
         clearSilencedRun('run-2');
         expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(false);
+
+        // Non-scheduler silent turn archive hold keeps newly created silent tasks in Working across start/settle.
+        markSilentTurnArchivePending('silent-turn-1', 5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-1')).toBe(true);
+        clearCompletedSilencedRunForNewActivity('silent-turn-1');
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-1')).toBe(false);
+
+        markSilentTurnArchivePending('silent-turn-2', 5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-2')).toBe(true);
+        vi.advanceTimersByTime(5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-2')).toBe(false);
+        clearSilentTurnArchivePending('silent-turn-2');
       } finally {
         unsubscribe();
         vi.useRealTimers();

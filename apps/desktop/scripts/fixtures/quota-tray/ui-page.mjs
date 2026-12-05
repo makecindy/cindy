@@ -5,11 +5,12 @@ export default {
   real: 'QuotaTray, its settings/detail/usage pages, shared presentation contract and buildMenubarView',
   notCovered: 'OS tray hover, native window positioning, persisted user settings and Swift rendering',
   cases: {
-    'usage-money': { about: 'Full currency amounts in the usage range, day and task rows', viewport: { width: 320, height: 700 } },
+    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only rows', viewport: { width: 320, height: 700 } },
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
+    devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -17,6 +18,7 @@ export default {
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
+    if (ui.case === 'devices') return checkDevices(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -132,24 +134,33 @@ export default {
   },
 };
 
-// #14329: the default fixture navigates here but does not check values across the 10,000 cutoff.
+// #14329 + token-first usage: verify primary token totals and preserve full localized currency
+// precision on paid spend and zero-token fee-only model/task rows across the 10,000 cutoff.
 async function checkUsageMoney(page, ui) {
   const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
   await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
   const usage = page.locator('.usage-page');
   const total = usage.locator('.usage-total');
-  if (await total.innerText() !== amount(26221.17)) throw new Error('Range total lost currency precision: ' + await total.innerText());
-  for (const value of [9999.99, 10000, 6221.18, 100.01]) await usage.getByText(amount(value), { exact: true }).waitFor();
-  await usage.locator('small').filter({ hasText: amount(26221.17 / 7) }).first().waitFor();
+  if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Range total lost token-first summary: ' + await total.innerText());
+  for (const label of ['48.6M', '12.4M', '933K', '11.7M']) await usage.locator('.tile b', { hasText: label }).first().waitFor();
+  const auxiliary = await ui.t('usageHistory.auxiliary.label');
+  const auxiliaryRow = usage.locator('.tile .setting').filter({ has: page.getByText(auxiliary, { exact: true }) });
+  await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
+  await usage.getByText(amount(100.01), { exact: true }).waitFor();
+  await usage.locator('small').filter({ hasText: '10.8M' }).first().waitFor();
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   await ui.capture('usage-range');
   const chart = await usage.locator('.chart').boundingBox();
+  await page.mouse.move(chart.x + 1, chart.y + chart.height / 2);
+  await auxiliaryRow.waitFor({ state: 'hidden' });
   await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
-  await usage.locator('small').filter({ hasText: amount(26221.17) }).first().waitFor();
-  if (await total.innerText() !== amount(26221.17)) throw new Error('Selected day lost currency precision');
+  await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
+  await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
+  if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Selected day lost token-first summary: ' + await total.innerText());
   await ui.capture('usage-day');
   await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
+  await usage.getByText('12.4M', { exact: true }).first().waitFor();
   await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
   await ui.capture('usage-task');
 }
@@ -249,4 +260,41 @@ async function checkCapacityPlans(page, ui) {
   await page.locator('.source').nth(1).click();
   await page.locator('.detail-segments').waitFor();
   await ui.capture('detail-antigravity');
+}
+
+/**
+ * Device button (2026-12-05): the remote-control strip left the overview for a header button that
+ * opens every device of the account, as the Swift panel's device chip does. Online rows show,
+ * offline ones wait behind their heading, and the settings row still reaches remote control.
+ */
+async function checkDevices(page, ui) {
+  const button = page.getByRole('button', { name: await ui.t('menubar.ui.devicesTitle'), exact: true });
+  if ((await button.innerText()).trim() !== '3') throw new Error('Device button does not count the 3 other online devices');
+  if (await button.getAttribute('data-controlled') !== 'true') throw new Error('Device button lost the remote-control dot');
+  await ui.capture('devices-header', { locator: page.locator('header') });
+  await button.click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  const rows = page.locator('.device-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 online devices before opening Offline, got ${await rows.count()}`);
+  await rows.first().getByText(await ui.t('menubar.ui.deviceThisComputer'), { exact: true }).waitFor();
+  await rows.nth(1).getByText(await ui.t('menubar.ui.deviceControlling'), { exact: true }).waitFor();
+  const offline = page.locator('.devices-toggle');
+  await offline.click();
+  if (await offline.getAttribute('aria-expanded') !== 'true' || await rows.count() !== 6) throw new Error('Offline devices did not unfold');
+  await ui.capture('devices');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesRemoteSettings') }).click();
+  if (await page.locator('html').getAttribute('data-opened-remote-settings') !== 'true') throw new Error('Remote control settings did not open');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');
+  // #15685 review: the list emptying sends the open page back to the overview, and the list
+  // returning later must not reopen it on its own (Swift panel parity).
+  await button.click();
+  await page.locator('.devices').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
 }

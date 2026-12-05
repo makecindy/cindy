@@ -1,4 +1,5 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { CodexResetCredits } from './CodexResetCredits';
@@ -141,6 +142,7 @@ import {
   buildZhipuUsageCard,
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
+  buildStepFunPlanUsageCard,
   buildBailianPersonalUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
@@ -1123,12 +1125,6 @@ export function TodaySpendChip({
   const isAnyRemoteSession = Boolean(remoteHostId) || isDeviceLinkRemote;
   // API Key 计费供应商（DeepSeek 余额 / 智谱 Coding Plan 额度）：只认本机会话且显式选中
   // 该供应商的形态；额度事实在本机账户，远程会话不借用（口径同订阅形态）。
-  const usesDeepSeekAccountForm =
-    !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
-  const usesZhipuCodingPlanForm =
-    !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
-  const usesKimiCodingForm = !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
-  const usesOpenCodeGoForm = !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   // 会话所在引擎 → 查询用 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 余额/配额必须对准当前会话实际路由的账户（vendorKey 缺省 = 默认路由，不传）。
   const providerAccountAgent: AgentKind | undefined =
@@ -1139,8 +1135,15 @@ export function TodaySpendChip({
         : vendorKey === 'pi'
           ? 'pi'
           : undefined;
-  const usesBailianPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesProviderAccountUsageForm = usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesStepFunPlanForm = !isAnyRemoteSession && !!providerAccountAgent && isStepFunPlanProvider(selectedQuotaProvider, providerAccountAgent);
+  const usesDeepSeekAccountForm =
+    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
+  const usesZhipuCodingPlanForm =
+    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
+  const usesKimiCodingForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
+  const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
+  const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1595,6 +1598,7 @@ export function TodaySpendChip({
             ? t('providerAccountUsage.kimi.usage')
             : usesBailianPersonalForm
               ? t('providerAccountUsage.bailian.dashboard')
+            : usesStepFunPlanForm ? 'Step Plan'
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
             : usesZhipuCodingPlanForm
@@ -1628,6 +1632,13 @@ export function TodaySpendChip({
         resetsAtMs: w.resetsAt,
         resetPending: isResetPending(w.resetsAt, windowLabelNowMs),
         level: quotaLevelFromUsed(w.usedPercent),
+      })) : [])
+    : usesStepFunPlanForm
+    ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? currentStepFunPlanBuckets(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, windowLabelNowMs).map((w, index) => ({
+        key: `stepfun-plan-${index}`, label: t('providerAccountUsage.stepFunPlan.allowance'),
+        remainingPercent: 100 - w.usedPercent, resetsAtMs: w.resetsAt,
+        resetPending: false, level: quotaLevelFromUsed(w.usedPercent),
       })) : [])
     : usesOpenCodeGoForm
     ? (providerAccountSnapshot?.kind === 'opencode-go-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
@@ -1925,6 +1936,8 @@ export function TodaySpendChip({
         ? buildBailianPersonalUsageCard(bailianWindow, t)
         : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
+        : usesStepFunPlanForm
+        ? buildStepFunPlanUsageCard(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
         : usesCodexQuotaForm
@@ -1951,7 +1964,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }

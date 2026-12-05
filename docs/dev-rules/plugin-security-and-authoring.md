@@ -255,7 +255,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   普通定时任务读改不受影响，使用脚本仍需已批准的 `node` 能力；Agent 的工具分类与权限档保持原行为。
   调用方显式为插件实例与请求时 owner 快照，不绑定任务；整体安装批准授予的已声明能力直接进入共享 Host 处理器，不套用 Agent MCP Full/Auto/Ask 逐次策略，不自动弹原生框或插件权限卡，也不另加逐次许可或固定拒绝。真实 Agent 执行继续走自己的既有权限机制。
   每次调用及现有写入、返回和投递边界仍复核账号、安装目录与批准版本、启用状态、声明组和整体安装批准；保留 Host 业务准入，停用、卸载、批准失效与账号变化继续拒绝。
-  每次批准查询均重新读取和验证 receipt，不使用授权缓存或同步段去重。
+  批准事实每次现读盘校验 receipt（优先走单实例轻量目标读），禁止跨调用授权缓存、mtime 缓存或脱离当次调用的授权复用；跨 `await`、写入／变更执行点、返回及延迟投递边界必须重新读盘 fail-closed，同一同步段内（无 `await` 交错）允许复用刚读取并验明的批准事实，避免同段重复读盘（落实 [`host-capabilities-plan.md`](../host-capabilities-plan.md) Phase 2 ③）。
   需要目标任务的工具要求插件显式指定目标。插件用 `history` 读取标签、用 `control` 写入标签，省略必填的 `session_ids` 返回 `INVALID_ARGS`；按任务读取或修改标签时沿用 Agent 的伙伴任务过滤，标签删除确认绑定插件实例标识与账号快照。
   项目管理和应用默认模型以当前账号作用域执行。任务移动和批量改名使用显式 ID 并复用既有写入守卫。
   `set_current_session_title`、`create_task_worktree`、`get_shared_task_state` 和 `create_shared_task_invitation` 仅作用于调用任务，插件调用返回 `UNSUPPORTED_CAPABILITY`。
@@ -984,6 +984,8 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   - 快问快答（`cindy.text.oneshot`）不创建任务、没有 Agent 工具；沿用其统一轻量模型通道。
     模型依次取插件详情的「模型」字段（与插件新建任务共用、钉死不回落）、身份卡
     `oneshotModel` 声明、系统辅助模型链；每单现读，辅助模型改动后跟随默认的插件自动跟随。
+    用户钉选和解析成功的身份卡模型也复用辅助模型的[最少思考策略](../../apps/desktop/src/main/utility-model/utilityReasoningPlan.ts)：
+    支持思考的 Messages 模型首次请求尝试关闭思考；若参数被拒，优先尝试最低档，不更换供应商或模型。
   - `agent.run` 承接已有用户任务的继续／新建／分叉，保留原任务的交互与权限语义；
     真实点击票／后台关联授权不因共用模型校验而扩大。
   - `cindy.tasks` 创建并管理插件自己的普通任务，有独立的 tasks 声明、批准与持久回执；
@@ -1207,6 +1209,11 @@ UTF-8 字节计量；历史市场 release 入口 `validateStoredGhostManifest` �
   Approve 才能合并，**不看 diff 大小，也不因为「是 bugfix／纯技术改动」就放过**——#1080
   正是以 `fix` 身份、按纯技术改动被放过的。这条与本节前面的义务是一套：门只保证「有人
   看过存量影响」，看什么按上面逐条对。纯粹改插件面板视觉、纯文案／locale 不算基座。
+  **适用范围**：本节的白名单放行门与把关人确认**仅约束合入上游官方仓 `makecindy/cindy` 的 PR**，
+  不约束个人或下游 fork 仓库（目标仓库不是 `makecindy/cindy`）的自有分支合并或原样同步上游
+  已合并提交。fork 仓库是否需要审批、由谁合并，以该 fork 自身的分支保护与维护者指令为准；
+  Agent 不得以本节上游审批条款拒绝合并 fork 的上游同步 PR 或对抗 fork 维护者的明确合并授权。
+  当 fork 改动最终向 `makecindy/cindy` 提交 PR 合并时，再按本节走主仓白名单放行门。
 - **历史教训（本节的由来）**：2026-07-31 合入的批准 receipt 改造
   （`ghostInstallReceipt.ts`）把"无 receipt = 不构成运行授权"一次性作用到全部存量安装，
   只给随包内置插件留了自动补批准的路，市场与本地安装没有 backfill 路径，结果升级后用户

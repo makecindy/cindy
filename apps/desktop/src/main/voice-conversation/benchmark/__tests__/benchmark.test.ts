@@ -125,7 +125,9 @@ describe('Voice Conductor Benchmark suite', () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const port = (server.address() as { port: number }).port;
-    server.on('connection', (socket) => {
+    const handshakeLocales: (string | undefined)[] = [];
+    server.on('connection', (socket, request) => {
+      handshakeLocales.push(request.headers['accept-language']);
       socket.on('message', (raw) => {
         const ev = JSON.parse(raw.toString()) as Record<string, unknown>;
         if (ev.type === 'session.update') {
@@ -191,6 +193,7 @@ describe('Voice Conductor Benchmark suite', () => {
           url: `ws://127.0.0.1:${port}/v1/realtime?model=cindy/realtime-beta`,
           headers: { authorization: 'Bearer test' },
           protocol: 'openai-realtime' as const,
+          diagnostics: { provider: 'xd', requestedModel: 'custom', credentialSource: 'gateway' } as const,
         }),
       };
 
@@ -218,7 +221,10 @@ describe('Voice Conductor Benchmark suite', () => {
         models: [target],
       });
       expect(bench.models[0].connectError).toContain('noise_reduction is not supported');
+      expect(bench.models[0].connectError).toContain('stage=session_setup');
       expect(bench.models[0].failed).toBe(1);
+      // S0 opens its own socket; the benchmark scenario uses the call session.
+      expect(handshakeLocales).toEqual(['zh-CN', 'zh-CN']);
 
       // Premature socket close right after session.updated must NOT vacuously mark compatibleWithDefaultClient=true.
       const dropServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -380,7 +386,9 @@ describe('Voice Conductor Benchmark suite', () => {
     await once(server, 'listening');
     const port = (server.address() as { port: number }).port;
     const bytesPerMs = 32; // 16 kHz mono PCM16
-    server.on('connection', (socket) => {
+    const handshakeLocales: (string | undefined)[] = [];
+    server.on('connection', (socket, request) => {
+      handshakeLocales.push(request.headers['accept-language']);
       let inSpeech = false;
       let silentMs = 0;
       let stopIndex = 0;
@@ -449,10 +457,13 @@ describe('Voice Conductor Benchmark suite', () => {
             url: 'ws://127.0.0.1:' + port + '/v1/realtime?model=vad-test',
             headers: { authorization: 'Bearer test' },
             protocol: 'openai-realtime' as const,
+            diagnostics: { provider: 'xd', requestedModel: 'custom', credentialSource: 'gateway' },
           }),
         },
         { fastForward: true, pauseCasesMs: [900, 1_100, 1_500] },
       );
+      // The VAD-only probe keeps its original English prompt and omits the header.
+      expect(handshakeLocales).toEqual([undefined]);
       expect(result.configuredSilenceMs).toBe(1200);
       expect(result.cases.map((c) => c.observedSplits)).toEqual([1, 1, 1]);
       expect(result.cases.map((c) => c.ok)).toEqual([false, false, true]);

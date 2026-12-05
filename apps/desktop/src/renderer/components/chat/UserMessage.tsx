@@ -217,6 +217,7 @@ interface UserMessageProps {
   sessionRunning?: boolean;
   /** Host-side delivery marker. Same-turn steer user rows are unstable while running. */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** True iff this is the first user message in the visible list. Both
    *  Fork and Rewind buttons are hidden — fork-at-first 等价于复制整条
    *  session（无意义），rewind-at-first 后端会抛 NO_PRIOR_ASSISTANT。 */
@@ -876,6 +877,7 @@ export function UserMessage({
   messageItemKey,
   sessionRunning,
   delivery,
+  queuedBatchHeadClientId,
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
@@ -1226,9 +1228,9 @@ export function UserMessage({
         userSendAt: session.userSendAt,
       });
       // Force chat store to re-fetch messages (server filters rewind_at).
-      makerChatStore.reloadMessages(sessionId, { rewindFromClientId: messageClientId });
+      makerChatStore.reloadMessages(sessionId, { rewindFromClientId: queuedBatchHeadClientId ?? messageClientId });
     },
-    [sessionId, messageClientId, draftBody, quoteDraftDocument, images, files],
+    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files],
   );
 
   // 第一条消息同样可回退：Codex / Pi 回到原生线程开头，Claude 目标之前没有可续接的
@@ -1253,7 +1255,10 @@ export function UserMessage({
   // 普通重发(onCommitOverride),故可编辑条件与 rewind 无关——只要有
   // session/clientId 就能改了重发。
   const isBlocked = Boolean(blockedByGhost);
-  const canEdit = !sharedGuest && (isBlocked
+  const batchFollower = !!queuedBatchHeadClientId && queuedBatchHeadClientId !== messageClientId;
+  const batchEditDisabledReason = batchFollower && canRewindTarget && isLastUserMessage
+    ? t('chat.userMessage.editQueuedBatchFollower') : undefined;
+  const canEdit = !batchFollower && !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
     : canRewindTarget && Boolean(isLastUserMessage));
 
@@ -1308,8 +1313,8 @@ export function UserMessage({
   // 退出无内容损失风险 —— 用户改到一半的文本被放弃,但这是极罕见路径,
   // 保数据正确性优先)。
   useEffect(() => {
-    if (editing && !isLastUserMessage) setEditing(false);
-  }, [editing, isLastUserMessage]);
+    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
+  }, [editing, isLastUserMessage, batchFollower]);
 
   // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
   // （2026-11-10 主人裁决；普通任务页不变）。
@@ -1352,7 +1357,8 @@ export function UserMessage({
       onShareAsImage={handleShareAsImage}
       onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
-      editInMenu={sessionRunning === true}
+      editDisabledReason={batchEditDisabledReason}
+      editInMenu={sessionRunning === true && !batchEditDisabledReason}
       onRewind={!isBlocked && canRewind ? handleRewind : undefined}
       rewindInFlight={rewindOpen}
     />
@@ -1994,6 +2000,7 @@ export function UserMessage({
           sessionId={sessionId}
           clientId={messageClientId}
           sessionRunning={sessionRunning === true}
+          queuedBatch={!!queuedBatchHeadClientId}
           onCommitted={handleRewindCommitted}
         />
       )}

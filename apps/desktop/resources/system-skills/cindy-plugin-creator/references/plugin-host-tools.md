@@ -99,6 +99,68 @@ const page = await cindy.host.call('lifecycle', 'original', {
 （不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
 完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
 
+## 模型参考价查询
+
+模型参考价是公开目录数据（无用户内容、无凭证、无副作用），与 lifecycle 同级作为内建只读通道开放，
+不需要在 manifest 声明宿主工具组；调用仍要求插件已安装、已批准且启用：
+
+```js
+const page = await cindy.host.call('model-prices', 'quote', {
+  models: ['glm-5.3-flash', 'z-ai/glm-5.4']
+});
+// content[0].text 是 { ok, at, source, quotes }。
+// quotes 是数组：每个查询名一个条目 { model, quotes }；未收录的模型 quotes 为空数组。
+```
+
+数据正本是宿主模型目录的公开参考价层（`source: 'model-registry'`）。刻意不包含连接自带价与
+用户覆盖价：那两层属于用户配置数据，不出仓。同一模型名可能命中多个 provider 的报价
+（`quotes[].providerId` 区分），按 providerId 选择需要的条目；目录未收录时该条目的 `quotes`
+为空数组，不会伪装成零价。
+
+名称匹配自带归一化：Claude Code 的日期型 wire id（`claude-sonnet-4-6-20260701`，含或不含
+`anthropic/` 前缀）会归一到稳定路由 id；裸家族别名（`opus` / `sonnet` / `haiku`）按目录
+声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。传原始上报名即可，不需要
+插件侧预处理；但同一个名字在目录真不存在时返回空数组，不要把空数组当异常重试。
+
+同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
+在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
+（按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别
+成条，按客户端手上的引擎自选，不把其中一个引擎的价格当成通用的。
+
+匹配大小写不敏感，支持 `provider/model` 写法：先按原名查，未命中时只剥最外一层前缀再查
+（`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
+返回该 provider 的报价。单次最多 64 个名字，非字符串与空名字被跳过。每条报价的未定价字段
+（`cacheReadPerMtok`、`cacheCreatePerMtok` 等）返回显式 `null`；报价自身的 `source` 固定为
+`provider-reference`，快照级 `at` 是这次投影的时间。承载进程没有接上公开目录时返回 `ok: false`
+与 `pricing_directory_unavailable`，不会用空 `quotes` 冒充「目录未收录」——后者会被算成零价。
+
+报价完整保留目录的计价结构：`inputTokenPriceBands` 是上下文长度分档价（`minInputTokens`
+含、`maxInputTokens` 不含，未列的字段沿用基线价），`priority` 是目录声明的快/优先档价目
+（同样可带分档）。估算长上下文或快档运行的费用时必须用这两项，只用基线价会算错。分档与
+快档也计入价目身份：分档不同的报价不会跟基线报价合并成一条。
+
+执行环境没有接上公开目录时（例如尚未接线的承载进程），调用返回 `INVALID_PARAMS`，
+`message` 为 `pricing_directory_unavailable`，而不是“全部未收录”的空成功。
+
+调用前先看能力位，避免在旧宿主上盲目试错：
+
+```js
+const caps = await cindy.host.capabilities();
+const canQuotePrices = caps?.ok && caps.features['models.publicPrices'] === true;
+```
+
+- `models.publicPrices` 与 `model-prices` 通道由同一个目录接线状态决定：位为 true 时调用可用，
+  位为 false 或宿主尚未接上目录时调用得到 `INVALID_PARAMS`，`message` 为
+  `pricing_directory_unavailable`。
+- 远程与多机场景以**执行任务的宿主**为准：插件逻辑页跑在哪台电脑，`capabilities()` 反映的就是
+  那台电脑宿主的能力；手机或另一台电脑上的界面只是展示层，不代表逻辑页所在宿主支持该位。
+- 旧宿主不认识 `models.publicPrices` 时该键缺失（undefined），按不支持处理：保留插件内置的
+  价格快照兜底，并在展示层注明快照来源与日期。该通道的任何错误都按「通道不可用」降级：
+  不当致命错误、不重试、不提示用户重新授权。已知形态供诊断参考——旧宿主对未知服务名返回
+  `PERMISSION_DENIED`（与「插件未批准/未启用」同码，所以更不能当成权限问题）；新宿主对未知
+  工具名返回 `UNKNOWN_TOOL`；目录未接线返回 `INVALID_PARAMS` 与
+  `pricing_directory_unavailable`。
+
 ## 项目、任务和应用默认模型
 
 - 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。

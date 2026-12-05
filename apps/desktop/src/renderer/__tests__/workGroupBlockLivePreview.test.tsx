@@ -112,6 +112,7 @@ const thinking = (message: ChatMessage): WorkGroupChild => ({
 const rendered = (key: string, text: string): WorkGroupChild => ({
   kind: 'rendered',
   key,
+  text,
   renderNode: () => createElement('div', { 'data-testid': 'assistant-progress' }, text),
 });
 
@@ -139,7 +140,7 @@ function clickGroup(label: string) {
 // Body callbacks are plain text here; Markdown formatting is not this contract.
 // Unlike a boolean projection assertion, an old grouper leaves failed welcomes
 // mounted in the DOM, and a broken disclosure makes the original text unreadable.
-function samplingTimeline(input: RenderItem[], streaming: boolean) {
+function samplingTimeline(input: RenderItem[], streaming: boolean, onJumpToMessage?: (clientId: string) => void) {
   const blockChild = (item: WorkGroupChildItem): WorkGroupChild => {
     if (item.type === 'work_group') return { kind: 'group', key: item.key,
       blockId: `work:${item.key.slice('work-'.length)}`, durationMs: item.durationMs, isStreaming: item.isStreaming,
@@ -153,7 +154,7 @@ function samplingTimeline(input: RenderItem[], streaming: boolean) {
     if (item.type === 'work_group') return createElement('section', { key: item.key, 'data-testid': item.key },
       createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: `work:${item.key.slice('work-'.length)}`, isStreaming: item.isStreaming,
         durationMs: item.durationMs, childItems: item.children.map(blockChild),
-        summary: item.key.startsWith('work-summary-'), openTail: item.openTail }));
+        summary: item.key.startsWith('work-summary-'), openTail: item.openTail, onJumpToMessage }));
     if (item.type === 'message') return createElement('p', { key: item.key, 'data-testid': item.key }, item.message.content);
     throw new Error('Unexpected sampling fixture item');
   }));
@@ -272,10 +273,10 @@ describe('running work fold (P4-2)', () => {
     expect(screen.getAllByText('chat.workGroup.working')).toHaveLength(1);
     expect(screen.getByTestId('assistant-progress').textContent).toBe('The build fails; checking the config.');
     expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['pnpm test']);
-    // One tick per step: the failed build is marked, the newest step is the live tick.
+    // One tick per step, one cluster per phase; only the failed build is marked.
     const beats = [...fold.querySelectorAll('.work-rhythm-beat')];
     expect(beats.map((beat) => beat.hasAttribute('data-error'))).toEqual([false, true, false]);
-    expect(beats.at(-1)!.hasAttribute('data-live')).toBe(true);
+    expect([...fold.querySelectorAll('.work-rhythm-cluster')].map((cluster) => cluster.children.length)).toEqual([2, 1]);
 
     // Opening the fold reveals the finished phase; the current group gets its header back.
     fireEvent.click(fold.querySelector('button')!);
@@ -291,6 +292,69 @@ describe('running work fold (P4-2)', () => {
     expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
     expect(screen.getByText('Fixed the config.')).toBeTruthy();
     expect(screen.getByTestId('work-summary-t1').querySelectorAll('.work-rhythm-beat[data-error]')).toHaveLength(1);
+  });
+
+  // 测试价值：生产分组 groupWorkRuns → 真实 WorkGroupBlock 的节奏条交互。改动前节奏条是纯装饰（aria-hidden、不可点），
+  // 用户看不出一簇代表什么、也到不了出错的那一步。最小输入是「含失败步骤的阶段 → 说明 → 第二阶段 → 答复」。unit tier。
+  it('opens the fold on the step a rhythm cluster stands for and explains the phase on focus', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const onJump = vi.fn();
+    render(samplingTimeline([message('u1', 'user', 'Fix the build'),
+      segment('t1', 'git status', 'clean'), message('h1', 'thinking', '***Inspecting*** `**kwargs` and Array<T>'),
+      segment('t2', 'pnpm build', 'Error: exit code 2'),
+      message('p1', 'assistant', '<Button> **build *fails***; checking the config.'), segment('t3', 'pnpm test', 'ok'),
+      message('final', 'assistant', 'Fixed the config.', { turnCompleted: true })], false, onJump));
+    const fold = screen.getByTestId('work-summary-t1');
+    const [first, second] = [...fold.querySelectorAll<HTMLButtonElement>('.work-rhythm-cluster')];
+    expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
+
+    // A phase with a failure opens on the failed step: fold and phase expand in the same pass.
+    fireEvent.click(first);
+    expect(onJump).toHaveBeenLastCalledWith('t2');
+    expect(fold.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['git status', 'pnpm build']);
+    // The opened fold starts with the turn in numbers, counted from the same steps as the ticks.
+    const overview = fold.querySelector('[data-work-rhythm-overview]')!;
+    expect(overview.textContent).toContain('chat.workGroup.rhythm.steps:4');
+    expect(overview.querySelector('[data-rhythm-kind="error"]')!.textContent).toContain('1');
+    // The failed entry of the overview leads to the same step.
+    fireEvent.click(overview.querySelector('[data-rhythm-kind="error"]')!);
+    expect(onJump).toHaveBeenCalledTimes(2);
+    expect(onJump).toHaveBeenLastCalledWith('t2');
+
+    // A phase without a failure opens on its first step.
+    fireEvent.click(second);
+    expect(onJump).toHaveBeenLastCalledWith('t3');
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['git status', 'pnpm build', 'pnpm test']);
+
+    // Keyboard focus shows what the phase is: its narration as plain text, and what a click does.
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(second);
+    const card = document.querySelector('[data-work-rhythm-card]')!;
+    expect(card.textContent).toContain('<Button> build fails; checking the config.');
+    expect(second.getAttribute('aria-label')).toContain('<Button> build fails; checking the config.');
+    expect(card.textContent).toContain('chat.workGroup.rhythm.openPhase');
+    fireEvent.blur(second);
+    fireEvent.focus(first);
+    expect(document.querySelector('[data-work-rhythm-card]')?.textContent).toContain('Inspecting **kwargs and Array<T>');
+  });
+
+  it('opens a merged success cluster at its first step even when the fold is already open', () => {
+    const onJump = vi.fn();
+    const phases = Array.from({ length: 41 }, (_, index) => [
+      message('phase-' + index, 'assistant', 'Phase ' + index),
+      segment('tool-' + index, 'pnpm test', 'ok'),
+    ]).flat();
+    render(samplingTimeline([message('u1', 'user', 'Check the build'), ...phases,
+      message('final', 'assistant', 'Done', { turnCompleted: true })], false, onJump));
+    const fold = screen.getByTestId('work-summary-tool-0');
+    const cluster = fold.querySelector('.work-rhythm-cluster')!;
+    fireEvent.click(cluster);
+    expect(onJump).toHaveBeenLastCalledWith('tool-0');
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['pnpm test']);
+    fireEvent.click(cluster);
+    expect(fold.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+    expect(onJump).toHaveBeenCalledTimes(2);
   });
 });
 

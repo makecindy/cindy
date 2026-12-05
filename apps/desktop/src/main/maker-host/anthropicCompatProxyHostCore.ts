@@ -148,7 +148,7 @@ export interface AnthropicCompatProxyHostPorts {
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   withSubscriptionFastRequestPolicy: typeof import('./subscription-fast-request-policy.js').withSubscriptionFastRequestPolicy;
   /** Optional cross-Harness `will-model-request` payload transform for local Claude Code sessions. */
-  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withRuntimeModelRequestPolicy'];
+  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withScopedRuntimeModelRequestPolicy'];
   resolveDesktopOutboundProxy: typeof import('./outbound-proxy-resolver.js').resolveDesktopOutboundProxy;
   claudeUpstreamEndpoint: typeof import('./runtime-configs.js').claudeUpstreamEndpoint;
   readSilentEncryptedRetrySettings: typeof import('./silent-encrypted-retry-store.js').readSilentEncryptedRetrySettings;
@@ -1203,7 +1203,7 @@ function createModelRoutingTransform(): RoutingTransform {
         ],
       };
     };
-    const finalize = (resolved: RoutingDecision | null): RoutingDecision | null => {
+    const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       // beginAppSessionBoundary 的 fail-closed:teardown 期间 getActiveAppSession() 仍是
       // 上一任 owner。订阅桥 / PI 原生转发 / oauth headerOverride 都会读那份凭证,不能
       // 因为 localHandler 不是「默认上游透传」就放行。
@@ -1216,18 +1216,22 @@ function createModelRoutingTransform(): RoutingTransform {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
-      const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
-      if (ports.withRuntimeModelRequestPolicy && runtimePluginIdentity) {
-        resolved = ports.withRuntimeModelRequestPolicy(
-          resolved,
-          { sessionId: runtimePluginIdentity.sessionId, agentKind: 'cc', providerId: runtimePluginIdentity.providerId },
-          ctx,
-        );
-      }
-      return withOwnerBoundaryDispatchGate(
-        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(resolved)), ctx),
+      const finish = (decision: RoutingDecision | null) => withOwnerBoundaryDispatchGate(
+        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
         ctx,
       );
+      const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
+      const policy = ports.withRuntimeModelRequestPolicy;
+      if (!policy || !runtimePluginIdentity) return finish(resolved);
+      const adjusted = policy(resolved, {
+        sessionId: runtimePluginIdentity.sessionId,
+        agentKind: 'cc',
+        providerId: runtimePluginIdentity.providerId,
+        companionEligible: () => !ownerBoundDispatchUnsafe(ctx)
+          && _resolveCcSessionId?.(ctx.headers['x-claude-code-session-id'] ?? '') === runtimePluginIdentity.sessionId
+          && !hasHostedSessionModelAccess(runtimePluginIdentity.sessionId),
+      }, ctx);
+      return adjusted instanceof Promise ? adjusted.then(finish) : finish(adjusted);
     };
     // 供应商分享受邀者的 Claude Code 请求(带路由令牌)：令牌无效、带着 Pi 会话头、或分享的
     // 供应商不提供这个模型时本地拒绝；无 body 的控制面请求只在分享的就是网关(默认上游)时放行。
