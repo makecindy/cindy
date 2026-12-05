@@ -379,7 +379,7 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 仅当前企业市场安装的插件、以及在当前企业命名空间显式 Forge 安装的作者自测包可申请。引擎的 `harnesses[]` 清单中声明 `enterpriseModelRelay: { "protocol": "anthropic-messages" }`；安装或权限扩大的更新由宿主显示「使用企业模型」并要求确认。不继承普通引擎批准。
 
-`enterpriseModelRelay` 对象只允许 `protocol` 一个字段。旧宿主会拒绝对象中有额外字段的包；以后如需扩展，应在 `harnesses[]` 的引擎声明上追加可选的同级字段。
+发布企业转发能力之前的宿主会保留不认识的引擎扩展，但不会启用企业转发。理解本期协议的宿主在安装新包时只接受 `enterpriseModelRelay` 对象中的 `protocol`，有额外字段就会拒装。以后如需扩展，应在 `harnesses[]` 的引擎声明上追加可选的同级字段。
 
 手动导入、公开市场、root 和旧来源不授予本能力。第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。本机执行的任务可像内置企业模型任务一样接受同账号远程操作以及共享任务访客输入；转发和用量始终归持有企业凭证的电脑及其当前账号。
 
