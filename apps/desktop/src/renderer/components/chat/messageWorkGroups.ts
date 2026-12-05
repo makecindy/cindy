@@ -275,7 +275,7 @@ function isDeliveryProseItem(it: RenderItem): boolean {
 }
 
 /** 最终可见正文候选:同一用户 turn 内最后一条普通 assistant 文本。 */
-function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
+export function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
   return (
     it.type === 'message' &&
     it.message.role === 'assistant' &&

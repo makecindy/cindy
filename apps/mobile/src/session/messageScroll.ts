@@ -4,11 +4,30 @@ import {
   isNearMessageListBottom,
   type MessageScrollMetrics,
 } from '@cindy/maker-shared/message-window';
+import {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+  type TurnReplyCandidate,
+  type TurnReplyItemKind,
+} from '@cindy/maker-shared/turn-top-anchor';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+
+export {
+  DEFAULT_TURN_TOP_PADDING_PX,
+  evaluateMobileTurnTopAnchor,
+  findLatestTurnReplyKey,
+  shouldResetTurnTopOverride,
+  type MobileTurnTopAnchorDecision,
+  type MobileTurnTopAnchorInput,
+};
 
 export {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
@@ -595,4 +614,113 @@ function findClientIdInRenderItem(
 
 function mobileMessageClientId(message: NormalizedRemoteMessage): string {
   return message.source.clientId || message.source.id || message.key;
+}
+
+export type MobileTurnReplyLike = MobileMessageRenderItem;
+
+export function findMobileLatestTurnReply(
+  items: readonly MobileMessageRenderItem[],
+): { key: string; index: number; textLength: number; lineCount: number } | null {
+  const candidates: TurnReplyCandidate[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    let kind: TurnReplyItemKind = 'other';
+    let hasContent = false;
+    if (item.type === 'pending_send') {
+      kind = 'user';
+    } else if (
+      item.type === 'work_group'
+      || item.type === 'tool_group'
+      || item.type === 'subagent_group'
+      || item.type === 'agent_task'
+      || item.type === 'tool_media'
+      || item.type === 'thinking'
+    ) {
+      kind = 'work';
+    } else if (item.type === 'message') {
+      const role = item.message?.role;
+      const messageKind = item.message?.kind;
+      if (role === 'user' || messageKind === 'user') {
+        kind = 'user';
+      } else if (
+        role === 'tool_use'
+        || role === 'tool_result'
+        || role === 'thinking'
+        || messageKind === 'tool'
+        || messageKind === 'thinking'
+      ) {
+        kind = 'work';
+      } else if (
+        (role === 'assistant' || messageKind === 'assistant')
+        && !item.message?.systemCardType
+      ) {
+        const body =
+          typeof item.message?.body === 'string'
+            ? item.message.body
+            : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
+              ? ((item.message as unknown as { content: string }).content)
+              : '';
+        if (body.trim().length > 0) {
+          kind = 'assistant';
+          hasContent = true;
+        }
+      }
+    }
+    candidates.push({ key, kind, hasContent });
+  }
+
+  const replyKey = findLatestTurnReplyKey(candidates);
+  if (!replyKey) return null;
+
+  const index = candidates.findIndex((c) => c.key === replyKey);
+  if (index < 0) return null;
+
+  const item = items[index];
+  const body =
+    item.type === 'message'
+      ? typeof item.message?.body === 'string'
+        ? item.message.body
+        : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
+          ? ((item.message as unknown as { content: string }).content)
+          : ''
+      : '';
+  const textLength = body.length;
+  const lineCount = body ? body.split('\n').length : 0;
+
+  return {
+    key: replyKey,
+    index,
+    textLength,
+    lineCount,
+  };
+}
+
+export function doesMobileReplyOverflowViewport(input: {
+  textLength: number;
+  lineCount: number;
+  viewportHeight: number;
+  contentHeight: number;
+  replyGrowthDeltaPx?: number;
+  topInsetPx?: number;
+  bottomInsetPx?: number;
+}): boolean {
+  const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
+  const bottomInset = typeof input.bottomInsetPx === 'number' && Number.isFinite(input.bottomInsetPx) ? Math.max(0, input.bottomInsetPx) : 0;
+  const unobscuredHeight = Math.max(0, input.viewportHeight - topInset - bottomInset);
+
+  if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight || unobscuredHeight <= 0) {
+    return false;
+  }
+  const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
+  if (
+    typeof input.replyGrowthDeltaPx === 'number'
+    && Number.isFinite(input.replyGrowthDeltaPx)
+    && input.replyGrowthDeltaPx > threshold
+  ) {
+    return true;
+  }
+  const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
+  const estimatedHeight = estimatedLines * 22;
+  return estimatedHeight > threshold;
 }
