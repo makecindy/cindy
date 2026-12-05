@@ -2460,6 +2460,24 @@
         "aria": "세션 목록 표시 방식 전환"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "배경화면 목록",
+          "import": "로컬 파일 추가",
+          "add": "기본 배경화면 추가",
+          "current": "현재 배경화면",
+          "remove": "삭제",
+          "next": "다음 배경화면",
+          "stop": "재생 중지",
+          "order": "재생 순서",
+          "sequence": "순차",
+          "random": "무작위",
+          "trigger": "전환 시점",
+          "manual": "수동",
+          "interval": "일정 간격",
+          "startup": "시작할 때",
+          "minutes": "간격(분)",
+          "error": "배경화면 목록을 업데이트할 수 없습니다."
+        },
         "title": "배경화면",
         "description": "앱 전체에 Cindy 배경이나 내 이미지 또는 동영상을 적용하세요. 테마는 별도로 선택할 수 있습니다.",
         "reset": "기본값으로 복원",

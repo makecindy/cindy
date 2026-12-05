@@ -2460,6 +2460,24 @@
         "aria": "セッションリストの表示を切り替える"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙リスト",
+          "import": "ローカルファイルを追加",
+          "add": "内蔵壁紙を追加",
+          "current": "現在の壁紙",
+          "remove": "削除",
+          "next": "次の壁紙",
+          "stop": "再生を停止",
+          "order": "再生順",
+          "sequence": "順番",
+          "random": "ランダム",
+          "trigger": "切り替え",
+          "manual": "手動",
+          "interval": "一定間隔",
+          "startup": "起動時",
+          "minutes": "間隔（分）",
+          "error": "壁紙リストを更新できませんでした。"
+        },
         "title": "壁紙",
         "description": "アプリ全体に Cindy の壁紙や自分の画像・動画を設定できます。テーマは独立して選べます。",
         "reset": "デフォルトに戻す",

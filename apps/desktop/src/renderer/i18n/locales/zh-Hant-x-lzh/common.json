@@ -2460,6 +2460,24 @@
         "aria": "易差事列表之顯式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙輪顯",
+          "import": "添本機圖影",
+          "add": "添內置壁紙",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止輪顯",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "隨機",
+          "trigger": "更替之時",
+          "manual": "手更",
+          "interval": "定時",
+          "startup": "啟時",
+          "minutes": "間隔（分）",
+          "error": "壁紙之列未能更新。"
+        },
         "title": "桌布",
         "description": "為全應用擇 Cindy 之景、自家之圖或影，與主題各自獨立。",
         "reset": "復預設",

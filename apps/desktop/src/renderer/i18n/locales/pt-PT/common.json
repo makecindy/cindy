@@ -2545,6 +2545,24 @@
         "aria": "Alterar estilo da lista de sessões"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Lista de fundos",
+          "import": "Adicionar ficheiros locais",
+          "add": "Adicionar fundo integrado",
+          "current": "Fundo atual",
+          "remove": "Remover",
+          "next": "Fundo seguinte",
+          "stop": "Parar reprodução",
+          "order": "Ordem de reprodução",
+          "sequence": "Por ordem",
+          "random": "Aleatória",
+          "trigger": "Mudar de fundo",
+          "manual": "Manualmente",
+          "interval": "Periodicamente",
+          "startup": "Ao iniciar",
+          "minutes": "Intervalo (minutos)",
+          "error": "Não foi possível atualizar a lista de fundos."
+        },
         "title": "Imagem de fundo",
         "description": "Escolha uma cena do Cindy, uma imagem ou um vídeo para toda a aplicação, independentemente do tema.",
         "reset": "Repor",

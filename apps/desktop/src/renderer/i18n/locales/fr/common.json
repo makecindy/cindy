@@ -2545,6 +2545,24 @@
         "aria": "Changer le style de la liste des sessions"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Liste de fonds d’écran",
+          "import": "Ajouter des fichiers locaux",
+          "add": "Ajouter un fond intégré",
+          "current": "Fond actuel",
+          "remove": "Retirer",
+          "next": "Fond suivant",
+          "stop": "Arrêter la lecture",
+          "order": "Ordre de lecture",
+          "sequence": "Dans l’ordre",
+          "random": "Aléatoire",
+          "trigger": "Changer de fond",
+          "manual": "Manuellement",
+          "interval": "À intervalles réguliers",
+          "startup": "Au démarrage",
+          "minutes": "Intervalle (minutes)",
+          "error": "Impossible de mettre à jour la liste."
+        },
         "title": "Fond d'écran",
         "description": "Choisissez une scène Cindy, une image ou une vidéo pour toute l'application, indépendamment du thème.",
         "reset": "Réinitialiser",
