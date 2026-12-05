@@ -63,7 +63,8 @@ vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
   return { desktopMakerLogger: logger };
 });
-vi.mock('../../maker-host/override-settings-file.js', () => ({
+vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
   createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T; normalize: (raw: unknown) => T }) => {
     const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(options.defaults));
     return {
