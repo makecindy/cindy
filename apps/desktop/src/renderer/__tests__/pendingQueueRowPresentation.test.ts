@@ -120,6 +120,25 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
+// Unit through the real queue bubble. Both rows preserve the same unsent text;
+// only the terminal authorization refusal must omit the retry control.
+it.each([true, false])('only offers retry on a retryable unsent input (terminal=%s)', (terminal) => {
+  const view = render(createElement(PendingQueueBubble, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true, hideDeliveryRetry: terminal,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(Boolean(view.queryByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }))).toBe(!terminal);
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+});
+
 // 插件引擎不支持同轮插话时，任务视图不传 onSteer：排队消息的菜单不出现插话，其他操作照旧。
 // 缺口：此前插话项始终显示，点了之后变成报错。最小失败输入：不传 onSteer 的普通排队消息。
 describe('PendingQueueBubble steer action', () => {

@@ -23,6 +23,9 @@ import { runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
+import { IpcHarness } from './helpers/ipcHarness';
+import { MAKER_INVOKE } from '../channels';
+import { registerMakerSessionSendHandler } from '../sessionSendHandler';
 import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
@@ -17083,6 +17086,35 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // Only bootstrap/native execution and route application are injected. Existing
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
+  // Unit: real coordinator, send transaction and registered legacy IPC handler.
+  // A fresh grant can accept a new user message but must not re-send the old one.
+  it('keeps a revoked input unsent when the next input starts successfully', async () => {
+    const failure = new AgentStartupStoppedError(new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+    }));
+    const h = startupHarness(false, false, false, false, { failure, enterprise: true });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+    expect(h.session.send).not.toHaveBeenCalled();
+    const before = h.coordinator.getProjection(h.sid);
+    h.coordinator.enqueue(h.sid, makeItem('next', 'new input', { createOpts: h.item.createOpts }));
+    await flush();
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: 'new input' }), expect.anything(),
+    );
+    expect(before).toMatchObject({ pendingQueue: [], recovery: null, errorRetryText: null,
+      unsentInputs: [{ item: { clientId: h.item.clientId }, retryable: false }],
+    });
+    const retained = h.coordinator.getProjection(h.sid).unsentInputs?.[0];
+    if (!retained) throw new Error('revoked input was not retained');
+    await h.coordinator.mutateUnsentInput(h.sid, { clientId: h.item.clientId, generation: retained.generation, action: 'retry' });
+    expect(h.coordinator.getProjection(h.sid).pendingQueue).toEqual([]);
+  });
+
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
     routed?: { failure: string | Error; failingSources?: number; enterprise?: boolean }) {
     const scheduledQuotaInputs = new WeakSet<object>();
@@ -17182,7 +17214,7 @@ describe('Bot subscription startup admission', () => {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
     }
-    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery,
+    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction,
       setAvailable: () => { backup = true; } };
   }
 
@@ -17202,9 +17234,28 @@ describe('Bot subscription startup admission', () => {
       error: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
       errorRetryText: null, networkRecoveryWait: null,
     });
-    expect(outcome).toMatchObject({ accepted: false, code: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
+    expect(outcome).toMatchObject({ accepted: false, code: rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED' });
     expect(h.networkRecovery).not.toHaveBeenCalled();
     expect(h.session.send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps the legacy maker send startup outcome for a revoked grant (rehydrate=%s)', async rehydrate => {
+    const failure = new AgentStartupStoppedError(new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+    }));
+    const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true, failingSources: 2 });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+    expect(h.coordinator.getProjection(h.sid).errorReason).toBe(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON);
+    const ipc = new IpcHarness();
+    registerMakerSessionSendHandler(ipc, h.transaction);
+    const code = rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED';
+    const legacy = await ipc.invoke(MAKER_INVOKE.SEND, h.sid, 'legacy input', h.item.createOpts);
+    expect(structuredClone(legacy)).toEqual({ accepted: false, reason: code, outcome: {
+      accepted: false, kind: 'host-send', code, message: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE,
+    } });
   });
 
   it.each([

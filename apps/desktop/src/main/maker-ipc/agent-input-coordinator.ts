@@ -76,7 +76,9 @@ import type { createMessage as createDbMessage } from '../localDb/ipc/messages.j
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
-import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
+import type { UnsentInputMutation } from '@cindy/device-link';
+import type { AgentInputUnsentInput } from '../../shared/agentInputQueue.js';
+import { HOST_STARTUP_ERROR_REASON } from '../maker-host/send-outcome.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   codexReconnectRecoveryNote,
@@ -961,7 +963,7 @@ interface SessionInputState {
   /** Last committed route while a crash snapshot may still be loading. */
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
-  unsentInputs: Map<string, UnsentInput<AgentInputQueuedMessage>>;
+  unsentInputs: Map<string, AgentInputUnsentInput>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
   /** Identity of the currently owned steer transaction for each visible clientId. */
@@ -5127,7 +5129,7 @@ export class AgentInputCoordinator {
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
   }
 
-  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: UnsentInput<AgentInputQueuedMessage>): void {
+  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: AgentInputUnsentInput): void {
     state.unsentInputs.set(entry.item.clientId, entry);
     if (state.unsentInputs.size <= MAX_UNSENT_INPUTS) return;
     const oldest = state.unsentInputs.values().next().value;
@@ -5163,6 +5165,8 @@ export class AgentInputCoordinator {
       await this.deps.awaitQueuePersistence?.(sessionId);
       return { ...this.getProjection(sessionId), inputDeliveryCancelled: true };
     }
+
+    if (entry.retryable === false) return this.getProjection(sessionId);
 
     const lock = `unsent-retry:${entry.generation}`;
     // The lock is installed before publishing the runnable queue. Only the
@@ -6702,8 +6706,9 @@ export class AgentInputCoordinator {
       sessionId,
       pendingQueue,
       ...(state.unsentInputs.size ? {
-        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation }) => ({
+        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation, retryable }) => ({
           item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
+          ...(retryable === false ? { retryable } : {}),
         })),
       } : {}),
       turnInProgress: this.isDispatchBoundaryBusy(sessionId, state),
@@ -8320,9 +8325,9 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
-    if (result.kind === 'host-send' && result.code === ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON) {
-      // A revoked grant cannot be restored by another attempt. Keep ordinary
-      // queued input, but do not issue a retry target or an automatic takeover.
+    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON) {
+      // Keep the user's text, but never let a later input or wake-up dispatch
+      // the revoked submission, even if a new grant has since been issued.
       latest.activeTurn = null;
       this.clearCredentialSwitchWait(latest);
       if (latest.remoteStartupLease?.clientId === item.clientId) {
@@ -8330,9 +8335,15 @@ export class AgentInputCoordinator {
       }
       if (item.autoResume) {
         this.discardAutoResumeBeforeDispatch(sessionId, item);
-      } else if (!active.persisted && !latest.pendingQueue.some(q => q.clientId === item.clientId)) {
-        latest.pendingQueue = [item, ...latest.pendingQueue];
-        this.prependPendingCompactWaitClientId(latest, item.clientId);
+      } else if (!active.persisted) {
+        latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
+        this.removePendingCompactWaitClientId(latest, item.clientId);
+        if (canKeepUnsentInput(item)) {
+          this.keepUnsentInput(sessionId, latest, { generation: crypto.randomUUID(), item, retryable: false });
+        } else {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+          this.discardReplayFollowers(sessionId, item);
+        }
       }
       this.notifyRejectedUserTurn(sessionId, item);
       if (active.persisted) {
@@ -8343,7 +8354,7 @@ export class AgentInputCoordinator {
       latest.error = result.message;
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: result.code });
+      setErrorProjectionSignals(latest, { reason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
       latest.recovery = null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);

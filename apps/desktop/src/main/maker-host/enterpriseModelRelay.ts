@@ -176,10 +176,11 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   let proxy: Awaited<ReturnType<typeof createAnthropicCompatProxy>> | undefined;
   let closing: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const current = (): boolean => {
-    if (lifetime.signal.aborted || Date.now() >= expiresAt) return false;
+  const authorityCurrent = (): boolean => {
+    if (authorityRevoked || Date.now() >= expiresAt) return false;
     try { return ports.current(); } catch { return false; }
   };
+  const current = () => !lifetime.signal.aborted && authorityCurrent();
   const close = () => {
     if (!lifetime.signal.aborted) lifetime.abort();
     if (timer) clearTimeout(timer);
@@ -416,7 +417,8 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   return {
     url: proxy.url, token,
     protocol: ports.metadata.protocol, modelId: ports.metadata.modelId,
-    enterprise: { ...ports.metadata, current, revoke: () => { void close().catch(() => {}); } },
+    // Process cleanup closes the listener; it does not revoke the underlying approval.
+    enterprise: { ...ports.metadata, current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
     close,
     onRevoked(listener) {
       if (authorityRevoked) { listener(); return () => {}; }

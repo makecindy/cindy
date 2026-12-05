@@ -1,4 +1,3 @@
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
@@ -1240,7 +1239,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           case 'SEND_FAILED':
           case 'PLUGIN_TURN_SKIPPED':
           case 'PLUGIN_TURN_BLOCKED':
-          case ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON:
             return 'AGENT_NOT_READY';
         }
       })();

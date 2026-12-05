@@ -34,6 +34,7 @@ export interface PendingQueueBubbleProps {
   onReleaseHold?(): void;
   readOnly?: boolean;
   retainedUnsent?: boolean;
+  hideDeliveryRetry?: boolean;
   localSend?: boolean;
   simplifiedBotConversation?: boolean;
   onEdit(entry: QueuedMessage): void;
@@ -45,8 +46,8 @@ export interface PendingQueueBubbleProps {
   onDiscardDelivery?(clientId: string, delivery: RemoteQueueDelivery): void;
 }
 
-function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery }: Pick<
-  PendingQueueBubbleProps, 'entry' | 'readOnly' | 'onRetryDelivery' | 'onDiscardDelivery'
+function RemoteQueueStatus({ entry, readOnly, hideDeliveryRetry, onRetryDelivery, onDiscardDelivery }: Pick<
+  PendingQueueBubbleProps, 'entry' | 'readOnly' | 'hideDeliveryRetry' | 'onRetryDelivery' | 'onDiscardDelivery'
 >) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -71,10 +72,10 @@ function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery
     <div className="flex flex-col items-end gap-1" data-remote-delivery={delivery.state}>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <span>{t(unconfirmed ? 'newChat.remoteOutbox.deliveryUnconfirmed' : 'newChat.remoteOutbox.notSent')}</span>
-        <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} aria-busy={delivery.checking}
+        {!hideDeliveryRetry && <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} aria-busy={delivery.checking}
           onClick={() => onRetryDelivery?.(entry.clientId)}>
           {t(unconfirmed ? 'newChat.remoteOutbox.recheckDelivery' : 'newChat.remoteOutbox.retry')}
-        </Button>
+        </Button>}
         <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onDiscardDelivery} onClick={() => void remove()}>
           {t('newChat.remoteOutbox.delete')}
         </Button>
@@ -100,6 +101,7 @@ export function PendingQueueBubble({
   onReleaseHold,
   readOnly,
   retainedUnsent,
+  hideDeliveryRetry,
   localSend,
   simplifiedBotConversation = false,
   onEdit,
@@ -164,7 +166,7 @@ export function PendingQueueBubble({
   const status = (
     <div className={`flex items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
       {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly}
-        onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
+        hideDeliveryRetry={hideDeliveryRetry} onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
         <>
           <Pencil size={14} />
           <span>{t('newChat.pendingQueue.editingInComposer')}</span>
