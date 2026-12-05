@@ -6595,6 +6595,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "ダウンロード完了、インストール中…",
+          "autoUpdated": "v{{version}} に自動更新しました",
+          "permissionNotice": {
+            "title": "コンピュータ自動操作の再許可が必要です",
+            "body": "cua-driver を v{{version}} に自動更新しました。コンピュータ自動操作を続けるには、macOS で権限を再度許可する必要があります。クリックして設定を開きます。"
+          },
           "toast": {
             "success": "cua-driver を最新バージョンに更新しました",
             "failed": "cua-driver の更新に失敗しました。しばらくしてからもう一度お試しください。"

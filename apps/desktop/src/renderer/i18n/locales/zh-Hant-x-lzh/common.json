@@ -6595,6 +6595,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已畢，方安裝…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此機須重新授權",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 須重新授權，方可續操此機。點此往規制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘辦事，君放心。",
             "failed": "cua-driver 更新未成，請稍後再試"

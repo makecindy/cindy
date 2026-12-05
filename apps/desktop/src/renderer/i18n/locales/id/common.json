@@ -6642,6 +6642,11 @@
           "action": "Perbarui",
           "updating": "Memperbarui…",
           "installing": "Unduhan selesai, memasang…",
+          "autoUpdated": "Diperbarui otomatis ke versi {{version}}",
+          "permissionNotice": {
+            "title": "Otomasi komputer perlu izin lagi",
+            "body": "cua-driver diperbarui otomatis ke versi {{version}}. macOS meminta izin diberikan ulang agar otomasi komputer bisa dilanjutkan. Klik untuk membuka Pengaturan."
+          },
           "toast": {
             "success": "cua-driver diperbarui ke versi terbaru",
             "failed": "Gagal memperbarui cua-driver, coba lagi nanti"

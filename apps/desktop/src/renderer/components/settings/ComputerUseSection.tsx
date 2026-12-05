@@ -977,6 +977,18 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [refreshDriverUpdateCheck, setComputerEnabled, t],
   );
 
+  // One join per install: the opening check and a progress broadcast can both
+  // report the same running update, and each join reprobes permissions.
+  const driverUpdateJoinActiveRef = useRef(false);
+  const joinRunningDriverUpdate = useCallback(() => {
+    if (driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
+    setDriverUpdatePending(true);
+    void joinDriverUpdate(true).finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
+  }, [joinDriverUpdate]);
+
   useEffect(() => {
     if (!computerStatus?.installed || driverUpdateCheckedRef.current) return;
     driverUpdateCheckedRef.current = true;
@@ -989,8 +1001,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         if (result.updating) {
           // 上次面板关闭前发起的更新还在 main 侧跑:恢复「更新中」态并以
           // join-only 语义重挂结果(安装恰好已完成时只读状态,不起新安装)。
-          setDriverUpdatePending(true);
-          void joinDriverUpdate(true);
+          joinRunningDriverUpdate();
         }
       })
       .catch((err) => {
@@ -1003,12 +1014,29 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       // request settles. Let the next effect consume the shared main check.
       if (!settled) driverUpdateCheckedRef.current = false;
     };
-  }, [computerStatus?.installed, joinDriverUpdate, refreshDriverUpdateCheck]);
+  }, [computerStatus?.installed, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
+
+  // A background update can start while this page is open. Join it the same way
+  // as an update that was already running when the page opened.
+  useEffect(() => {
+    if (!computerStatus?.installed || driverUpdatePending) return;
+    return window.electronAPI.maker.computer.onUpdateProgress((progress) => {
+      if (progress.phase !== 'done') {
+        joinRunningDriverUpdate();
+      } else if (!driverUpdateJoinActiveRef.current) {
+        // Finished before this page saw it start: drop the stale offer quietly.
+        void refreshDriverUpdateCheck();
+      }
+    });
+  }, [computerStatus?.installed, driverUpdatePending, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
 
   const handleUpdateDriver = useCallback(() => {
-    if (driverUpdatePending || driverCheckPending) return;
+    if (driverUpdatePending || driverCheckPending || driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(false);
+    void joinDriverUpdate(false).finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
   }, [driverUpdatePending, driverCheckPending, joinDriverUpdate]);
 
   const persistComputerEnabled = useCallback(
@@ -1922,7 +1950,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                                     : driverCheckFailed
                                       ? t('settings.computerUse.directControl.update.checkFailed')
                                       : driverUpdate
-                                        ? t('settings.computerUse.directControl.update.upToDate')
+                                        ? driverUpdate.autoUpdated &&
+                                          driverUpdate.autoUpdated.version === driverUpdate.currentVersion
+                                          ? t('settings.computerUse.directControl.update.autoUpdated', {
+                                              version: driverUpdate.autoUpdated.version,
+                                            })
+                                          : t('settings.computerUse.directControl.update.upToDate')
                                         : t('settings.computerUse.directControl.update.notChecked')}
                             </span>
                           </>

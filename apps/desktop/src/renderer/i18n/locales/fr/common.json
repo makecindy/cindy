@@ -6735,6 +6735,11 @@
           "action": "Mettre à jour",
           "updating": "Mise à jour…",
           "installing": "Téléchargement terminé, installation…",
+          "autoUpdated": "Mis à jour automatiquement vers v{{version}}",
+          "permissionNotice": {
+            "title": "L'automatisation de l'ordinateur doit être autorisée à nouveau",
+            "body": "cua-driver a été mis à jour automatiquement vers v{{version}}. macOS demande d'accorder à nouveau les autorisations pour poursuivre l'automatisation de l'ordinateur. Cliquez pour ouvrir les Paramètres."
+          },
           "toast": {
             "success": "cua-driver mis à jour vers la dernière version",
             "failed": "Échec de la mise à jour de cua-driver. Réessayez plus tard."
