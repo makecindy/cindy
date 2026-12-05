@@ -673,49 +673,71 @@ export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean)
 }
 
 /**
- * 首页账号头像连接圆环的渐变色停点（DESIGN.md §2 Gradient System 登记例外，只服务
- * `HomeConnectionAvatar`）。顺序固定为 deep → core → mid → highlight，沿视觉左下 → 右上的
- * 对角线排布；core 恒等于当前色板的语义状态色（已连接 statusDone、连接中 warningFg），
- * 其余停点只做明暗与色相上的微移，保证圆环仍读作同一状态色。辨色友好色板沿用
- * accessibleStatusInks 的蓝 / 橙两族，不引入绿红。几何见下方 `homeAvatarRingGeometry`。
+ * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-05 负责人裁决 A2-Full，
+ * 只服务 `HomeConnectionAvatar`）。
+ * - 连接中（`comet`）：复用桌面端 Stop 工作中光环 `.composer-send-beam`（composer.md）同款 8 色彗星谱
+ *   与 3.4s 慢速旋转工艺；辨色友好色板收敛为橙金族（25°–55°），core 锚定 `warningFg`。
+ * - 已连接：彗星边转边淡出后彻底退场，不再保留常驻绿圈、内沿柔晕或高光层。
+ * - 离线照片态（`offlinePhoto`）：在满幅照片外沿用柔和暗衬 + 亮虚线保可读性，无图首字母或图加载失败态仍用 `textTertiary`。
+ * 几何见下方 `homeAvatarRingGeometry`。
  */
-export interface HomeAvatarRingStops {
-  deep: string;
-  core: string;
-  mid: string;
-  highlight: string;
+export interface HomeAvatarCometPalette {
+  /** 从尾端渐入到彗星头部的色停列表（标准色板为桌面 `.composer-send-beam` 同款 8 色；辨色友好为橙金族）。 */
+  spectrum: readonly string[];
+  headRim: string;
+  headBloom: string;
+  rimOpacity: number;
+  washOpacity: number;
+  headRimOpacity: number;
+  headBloomOpacity: number;
 }
 
 export interface HomeAvatarRingPalette {
-  connected: HomeAvatarRingStops;
-  connecting: HomeAvatarRingStops;
-  /** 顶层白色高光弧的颜色与整层不透明度（浅色底上压低，深色底上提亮）。 */
-  sheen: { color: string; opacity: number };
+  comet: HomeAvatarCometPalette;
+  /** 满幅照片离线时的双层虚线色（柔和暗底衬 + 高对比亮虚线）。 */
+  offlinePhoto: { dash: string; halo: string };
 }
+
+/** 桌面端 `.composer-send-beam` 登记的 8 色彗星光谱（尾端绿 → 青 → 蓝 → 紫 → 粉 → 红 → 头部暖橙）。 */
+const HOME_AVATAR_BEAM_SPECTRUM = [
+  '#32C850', '#1EB9AA', '#288CFF', '#6446FF', '#B428F0', '#F032B4', '#FF3264', '#FF7828',
+] as const;
 
 const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, HomeAvatarRingPalette>> = {
   standard: {
     light: {
-      connected: { deep: '#0B6E4F', core: lightColors.statusDone, mid: '#0E9AA0', highlight: '#0A86B8' },
-      connecting: { deep: '#8A4A12', core: lightColors.warningFg, mid: '#C27A0E', highlight: '#B8650A' },
-      sheen: { color: '#FFFFFF', opacity: 0.22 },
+      comet: {
+        spectrum: HOME_AVATAR_BEAM_SPECTRUM,
+        headRim: '#FFFFFF', headBloom: '#FF7828',
+        rimOpacity: 0.90, washOpacity: 0.56, headRimOpacity: 0.62, headBloomOpacity: 0.40,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
-      connected: { deep: '#168964', core: darkColors.statusDone, mid: '#36C4DA', highlight: '#C8EEF4' },
-      connecting: { deep: '#CB6B1F', core: darkColors.warningFg, mid: '#EEB52B', highlight: '#F9EEB7' },
-      sheen: { color: '#FFFFFF', opacity: 0.78 },
+      comet: {
+        spectrum: HOME_AVATAR_BEAM_SPECTRUM,
+        headRim: '#FFFFFF', headBloom: '#FF7828',
+        rimOpacity: 0.94, washOpacity: 0.64, headRimOpacity: 0.68, headBloomOpacity: 0.44,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
   friendly: {
     light: {
-      connected: { deep: '#114D92', core: accessibleStatusInks.light.positive, mid: '#1258C2', highlight: '#017CBB' },
-      connecting: { deep: '#7A480A', core: accessibleStatusInks.light.attention, mid: '#9B5304', highlight: '#995E05' },
-      sheen: { color: '#FFFFFF', opacity: 0.22 },
+      comet: {
+        spectrum: ['#7A480A', accessibleStatusInks.light.attention, '#9B5304', '#995E05'],
+        headRim: '#FFFFFF', headBloom: accessibleStatusInks.light.attention,
+        rimOpacity: 0.90, washOpacity: 0.54, headRimOpacity: 0.60, headBloomOpacity: 0.38,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
-      connected: { deep: '#4192EA', core: accessibleStatusInks.dark.positive, mid: '#6F9DF2', highlight: '#CADFFB' },
-      connecting: { deep: '#D98B31', core: accessibleStatusInks.dark.attention, mid: '#F6B734', highlight: '#FCEDAF' },
-      sheen: { color: '#FFFFFF', opacity: 0.78 },
+      comet: {
+        spectrum: ['#D98B31', accessibleStatusInks.dark.attention, '#F6B734', '#FCEDAF'],
+        headRim: '#FFFFFF', headBloom: accessibleStatusInks.dark.attention,
+        rimOpacity: 0.94, washOpacity: 0.62, headRimOpacity: 0.66, headBloomOpacity: 0.42,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
 };
@@ -972,14 +994,31 @@ export const iconStroke = {
 } as const;
 
 /**
- * 首页账号头像连接圆环几何（顶栏 compact 32pt、抽屉 regular 44pt）。圆环外沿贴齐头像外框，
- * 不越界裁切；`gap` 是圆环内沿到头像照片的同心留白，`inset = stroke + gap` 传给
- * MobileUserAvatar。高光弧压在圆环外半带上：半径外移 `sheenOffset`，线宽 `sheenStroke`
- * （约为圆环线宽 36%），整条落在圆环色带内。色值见 `resolveHomeAvatarRingPalette`。
+ * 首页账号头像满幅光环几何（Android 顶栏 compact 32pt、iOS 顶栏与抽屉 regular 44pt；
+ * 2026-12-05 负责人裁决 A2-Full）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
+ * 连接中彗星细边 `cometRim` 贴齐外沿向内晕染，不越界裁切；已连接后完全退场，不保留常驻光环。
  */
 export const homeAvatarRingGeometry = {
-  compact: { stroke: iconStroke.regular, gap: 1.75, inset: 3.75, sheenStroke: 0.72, sheenOffset: 0.32 },
-  regular: { stroke: iconStroke.bold, gap: 2, inset: 4.5, sheenStroke: 0.9, sheenOffset: 0.4 },
+  compact: {
+    inset: 0,
+    cometRim: 1.75,
+    washInnerOffset: 2.2,
+    washInnerStroke: 2.4,
+    washOuterOffset: 4.0,
+    washOuterStroke: 2.6,
+    offlineStroke: 1.4,
+    offlineHaloStroke: 2.6,
+  },
+  regular: {
+    inset: 0,
+    cometRim: 2.0,
+    washInnerOffset: 2.8,
+    washInnerStroke: 3.0,
+    washOuterOffset: 5.2,
+    washOuterStroke: 3.4,
+    offlineStroke: 1.6,
+    offlineHaloStroke: 3.0,
+  },
 } as const;
 
 /**
@@ -1042,8 +1081,7 @@ export const loginSizes = {
 /**
  * Motion token(全局动效档位,ms)——与桌面端 DESIGN.md §14.4 的 --motion-* 同名
  * 同值,双端同构。新增动效一律引用这些档位,不要在组件里硬编码时长。
- * spinnerCycle 与 sidebarTitleMarqueePerViewport 是 §14.4 登记的语义例外,
- * 不是额外交互时长档位。
+ * 功能性循环的独立周期登记在设计规范「动效例外」，仅供对应组件使用。
  */
 export const motionDuration = {
   /** hover / 即时反馈、轻浮层退场 */
@@ -1058,6 +1096,11 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
+  /** 首页账号头像连接中彩虹彗星完整一圈（对齐桌面 `.composer-send-beam-spin` 3.4s，exceptions/motion.md 登记例外） */
+  homeAvatarBeamCycle: 3400,
+  /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
+  workGroupOrbit: 1100,
+  workStepSweep: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
@@ -1085,6 +1128,18 @@ export const motionEasing = {
  */
 export const listDisclosureMotion = {
   duration: 225,
+} as const;
+
+/**
+ * 移动端抽屉与直接操纵手势的临界阻尼物理弹簧（零过冲，符合 DESIGN.md §14.4）。
+ * 用于承接手势松手时的真实初速度（velocity handoff），消除固定时长 timing 导致的
+ * 速度断层感，同时保持克制无回弹。
+ */
+export const mobileDrawerSpring = {
+  mass: 1,
+  stiffness: 320,
+  damping: 36,
+  overshootClamping: true,
 } as const;
 
 /** Shared size for floating iOS navigation/menu controls (points). */

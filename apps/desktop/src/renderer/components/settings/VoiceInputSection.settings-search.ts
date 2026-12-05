@@ -230,7 +230,6 @@ export const voiceInputSettings = defineSettings({
       ...option,
       isVisible: ({ speakerFilter }: SettingsSearchContext) => speakerFilter?.supported === true && speakerFilter.enrolled,
     })),
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
   },
   shortcutLabel: {
     id: 'settings.voiceInput.shortcut.label',
@@ -254,6 +253,12 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
+    // The local hint only appears in local mode; it is indexed through
+    // descriptionKeyForContext so cloud search never matches hidden copy.
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.activeDefaultHint',
+      'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
@@ -277,6 +282,11 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.asr.label',
     descriptionKey: 'settings.voiceInput.serviceSource.asr.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.asr.byokGroup',
+      'settings.voiceInput.serviceSource.asr.cindyModel',
+      'settings.voiceInput.serviceSource.asr.cindyModelWithPrice',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
   },
   customAsrProtocol: {

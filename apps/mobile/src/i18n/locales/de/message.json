@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -312,6 +315,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
@@ -376,6 +380,8 @@
     "clearError": "Fehler zurücksetzen",
     "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
+    "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+    "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
@@ -439,7 +445,7 @@
       "handoffTitleEnglishSource": "Übergabe — die Kontextzusammenfassung für den nächsten Abschnitt dieser Unterhaltung (nicht Teil des Chatverlaufs; nur hier angezeigt)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} Tokens gespart",
+      "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
       "manual": "Manuelle Komprimierung",
       "auto": "Automatische Komprimierung",
       "aria": "Chat komprimiert"
@@ -453,6 +459,7 @@
       "failed": "Erneute Verbindung fehlgeschlagen",
       "neutral": "Erneut verbinden",
       "usageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+      "networkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
       "pending": "Verbindung wird wiederhergestellt…",
       "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}…",
@@ -489,7 +496,8 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "queuePresentation": {
     "panel": {

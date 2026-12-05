@@ -43,7 +43,10 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
-import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
+import {
+  ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
+  splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
+} from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -860,6 +863,33 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
     expect(target('@Cindy 看一下')).toEqual(['cindy']);
     expect(target('@Cindy (Chris) 看一下')).toEqual(['cindy-namesake']);
+  });
+
+  // Basis: task-and-conversation-naming.md「新建任务的自动标题」— strip leading @mentions
+  // from group task title seeds without touching mid-sentence mentions or @scope/pkg tokens.
+  it.each([
+    ['@小助理🐈‍⬛ 排查 429 报错', '排查 429 报错'],
+    ['@小助理🐈‍⬛排查 429 报错', '排查 429 报错'],
+    ['@Cindy @小助理🐈‍⬛，一起看下', '一起看下'],
+    ['@所有人：今天发版检查', '今天发版检查'],
+    ['@Everyone please check', 'please check'],
+    ['@All buddies', ''],
+    ['@Alle Freunde bitte prüfen', 'bitte prüfen'],
+    ['@すべての仲間 確認', '確認'],
+    ['@모든 동반자 확인', '확인'],
+    ['＠Cindy: review PR', 'review PR'],
+    ['@小助理🐈‍⬛', ''],
+    ['帮我查下 @小助理🐈‍⬛ 的配置', '帮我查下 @小助理🐈‍⬛ 的配置'],
+    ['@Anna check login', '@Anna check login'],
+    ['@cindy/maker-shared 构建失败', '@cindy/maker-shared 构建失败'],
+  ])('strips only leading group mentions for title seed: %s -> %s', (input, expected) => {
+    const members = [
+      { botId: 'cat', name: '小助理🐈‍⬛', displayName: '小助理🐈‍⬛' },
+      { botId: 'cindy', name: 'Cindy', displayName: 'Cindy' },
+      { botId: 'cindy-lower', name: 'cindy', displayName: 'cindy' },
+      { botId: 'ann', name: 'Ann', displayName: 'Ann' },
+    ];
+    expect(stripLeadingBotGroupMentions(input, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS })).toBe(expected);
   });
 });
 

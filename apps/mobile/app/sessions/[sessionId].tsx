@@ -1,3 +1,5 @@
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
+import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
@@ -5,7 +7,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
-import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { projectAliasComparisonKey, projectDirectoryName, resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -80,7 +82,13 @@ import { useSessionResourceCards } from '@/session/useSessionResourceCards';
 import { SessionResourceCards } from '@/session/SessionResourceCards';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { mobileDurableOutbox, durableOutboxDisplayItem, getCurrentMobileOutboxRecords, reconcileMobileOutboxDrafts } from '@/session/mobileDurableOutbox';
+import {
+  cancelSideChatOutboxRecords,
+  mobileDurableOutbox,
+  durableOutboxDisplayItem,
+  getCurrentMobileOutboxRecords,
+  reconcileMobileOutboxDrafts,
+} from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
@@ -89,6 +97,7 @@ import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice
 import {
   ArrowDown,
   AudioLines,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
@@ -114,6 +123,7 @@ import {
   Settings,
   Square,
   Target,
+  Terminal,
   UsersRound,
   Zap,
   X,
@@ -215,7 +225,24 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { readPendingSideChats, runSideChatCreation, sideChatErrorKey, startSideChatCreation } from '@/session/sideChatCreation';
+import {
+  consumePendingSideChatMenuAction,
+  discardPendingSideChat,
+  readPendingSideChatIds,
+  readPendingSideChats,
+  readSideChatCreationSession,
+  removePendingSideChatId,
+  retrySideChatCreation,
+  sideChatErrorKey,
+  startSideChatCreation,
+  subscribePendingSideChats,
+  type PendingSideChatMenuState,
+} from '@/session/sideChatCreation';
+import {
+  closeMobileSideChat,
+  type SideChatCloseConfirmKind,
+  type SideChatCloseOutcome,
+} from '@/session/sideChatClose';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
@@ -340,7 +367,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
+import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -358,6 +385,7 @@ import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { clearSessionMirror, makeSessionMirrorAccessors } from '@/session/sessionModelMirror';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
   isSelectedSourceDisconnected,
@@ -378,10 +406,22 @@ import {
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
 import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
-import { OrcaTeamPanelView, OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
+import {
+  OrcaTeamPanelView,
+  OrcaWorkerDispatchView,
+  OrcaWorkerEditView,
+  OrcaWorkerFormView,
+  OrcaWorkerManageView,
+} from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
-import { useSessionOrcaCollab } from '@/session/useSessionOrcaCollab';
-import { orcaWorkerProvidersForLead, subscribeOrcaStartFailure, takeOrcaStartFailure } from '@/session/orcaTeam';
+import { useSessionOrcaCollab, type CollabSheetView } from '@/session/useSessionOrcaCollab';
+import {
+  orcaWorkerDisplayName,
+  orcaWorkerProvidersForLead,
+  subscribeOrcaStartFailure,
+  summarizeOrcaTeamBar,
+  takeOrcaStartFailure,
+} from '@/session/orcaTeam';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
@@ -431,6 +471,7 @@ import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/Composer
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
+  clearComposerDraft,
   flushComposerDraftWrites,
   readComposerDocumentDraft,
   readComposerDocumentDraftSync,
@@ -540,6 +581,7 @@ import {
 import {
   mergePendingSendItems,
   buildPendingSendItems,
+  pendingSendPreparationKey,
   pendingSendItemKey,
   type MobilePendingSendActions,
   type MobilePendingSendWaitingFor,
@@ -575,6 +617,9 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { SessionPrStrip } from '@/session/SessionPrStrip';
+import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
+import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
@@ -749,6 +794,7 @@ import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
+import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
@@ -811,10 +857,11 @@ import {
   useSessionTaskUpdates,
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
-import type {
-  MobileGoalLimitsInput,
-  MobileGoalStatusPayload,
-  MobileSessionAgentSwitchIntent,
+import {
+  patchSessionWithDeleteTarget,
+  type MobileGoalLimitsInput,
+  type MobileGoalStatusPayload,
+  type MobileSessionAgentSwitchIntent,
 } from '@cindy/maker-shared/device-link-contract';
 import {
   type MobileRemoteMediaPresignResult,
@@ -831,7 +878,8 @@ import {
   type CachedRemoteMediaQueue,
 } from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
-import { pathDisplayName } from '@/session/chatPathCandidate';
+import { pathDisplayName, toWorkdirRel } from '@/session/chatPathCandidate';
+import type { RemoteMediaSshContext } from '@/session/fileBrowserGallery';
 import { fetchRemoteAbsFileToUrl } from '@/session/remoteAbsFileFetch';
 import { showActionMenu, usesSystemActionMenu } from '@/platform/chrome';
 import { ChatFileChipMenuSheet } from '@/session/ChatFileChipMenuSheet';
@@ -1476,7 +1524,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [mode, shareCharacterSrc, shareLogoSrc, shareSelectionActive]);
   // Context 面板(+ 号弹出的可拖动 sheet):open + 面板内子视图(主视图 / 截图列表 / 目标模式)。
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
-  const [contextSheetView, setContextSheetView] = useState<'main' | 'goal' | 'collab' | 'collab-create'>('main');
+  const [contextSheetView, setContextSheetView] = useState<'main' | 'goal' | CollabSheetView>('main');
   const contextSheetMediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
   // 模型 + 权限浮窗(ContextSheet 同款 Modal,含二级「模型选项 / 权限」叠层)。
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
@@ -1669,11 +1717,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
-  const [sideChatsPendingOpen, setSideChatsPendingOpen] = useState(false);
+  const [sideChatClosing, setSideChatClosing] = useState(false);
+  const sideChatClosingIdsRef = useRef(new Set<string>());
+  const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
   useEffect(() => {
     setSideChatsOpen(false);
-    setSideChatsPendingOpen(false);
+    setSideChatClosing(sideChatClosingIdsRef.current.has(sessionId));
+    sideChatMenuPendingRef.current.pending = false;
   }, [deviceId, sessionId]);
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   // inline 排队区:展开操作行的条目(同时只展开一条;null=全收起)。
@@ -2370,7 +2421,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 插件引擎任务同样可以作为协同 Lead（对齐 Desktop PR #13001；旧被控端报错由 describeOrcaError 兜底）。
     enabled: collabAvailable && !sessionManagedByHost,
     browseCompanionTeam: collabAvailable && sessionManagedByHost,
-    sheetView: contextSheetView === 'collab' || contextSheetView === 'collab-create' ? contextSheetView : null,
+    sheetView: contextSheetView === 'collab'
+      || contextSheetView === 'collab-create'
+      || contextSheetView === 'collab-worker'
+      || contextSheetView === 'collab-dispatch'
+      || contextSheetView === 'collab-edit'
+      ? contextSheetView
+      : null,
     sheetOpen: contextSheetOpen,
     setSheetView: setContextSheetView,
     setSheetOpen: setContextSheetOpen,
@@ -2379,6 +2436,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     workerAgentLocationSelectable: capabilities?.supportsOrcaWorkerAgentDevice === true,
     workerModelGroupSelectable: capabilities?.supportsOrcaWorkerModelGroup === true,
     screenFocused: pluginPushRefreshActive,
+    canUpdateWorker: capabilities?.supportsOrcaWorkerUpdate === true,
+    hasOlderMessages: hasOlderMessages || historyView.snapshot.hasMore,
   });
   const { running: runningModel, pending: pendingModel } = taskModelCatalogRoutes(currentSession, deviceId);
   const composerDeviceProviders = useDeviceProviders(
@@ -2514,6 +2573,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
+  const canonicalShareRedirect = useRef<string | null>(null);
+  const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
+    canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
+  }, [deviceId, sessionId]);
   const companionEntry = useRemoteResourceSession(deviceId, deviceName, sessionId,
     currentSession?.id === sessionId && hasRenderedMessages
       && readAckSyncedKey === `${sessionId}:${connectionEpoch}` &&
@@ -2521,7 +2584,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       contentRecoveryKey !== null && contentSyncedKey === contentRecoveryKey
       && !outboxRecoverySyncHeld && !loading,
     sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`
-      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'));
+      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'),
+    preserveShareForCanonicalRedirect);
   const companionResource = companionEntry.resource;
 
   // 对齐 Desktop：输入与发送仍可排队，但模型、权限、Plan、停止等需要即时访问
@@ -3242,7 +3306,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerCatalogModel = composerDisplaySession && composerPillSourceProvider
     ? getModel(composerPillSourceProvider, composerDisplaySession.model, composerDisplayAgentKind)
     : undefined;
-  const catalogModelName = composerCatalogModel?.name;
+  // 目录还没返回时借用上次查到的可读名(按账号 + 执行电脑 + 来源隔离),不露模型 ID 尾段。
+  const catalogModelName = useModelDisplayName(
+    composerDisplaySession?.model && (!pluginEngineTask || !!agentSwitchIntent)
+      ? {
+          deviceId: nextAgentDeviceId ?? deviceId ?? null,
+          providerId: composerDisplaySession.providerId ?? null,
+          agentKind: composerDisplayAgentKind,
+          modelId: composerDisplaySession.model,
+        }
+      : null,
+    composerCatalogModel?.name,
+    isModelCatalogPending(composerAgentCatalog),
+    composerPillSourceProvider?.id,
+  );
   const composerRuntimeSummary = useMemo(
     () => composerDisplaySession && composerDisplayRuntimeOptions
       ? buildComposerRuntimeSummary(composerDisplaySession, composerDisplayRuntimeOptions, catalogModelName)
@@ -3522,19 +3599,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
+    sideChatMenuPendingRef.current.pending = false;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
-  const handleSessionMenuClosed = useCallback(() => {
-    if (sideChatsPendingOpen) {
-      setSideChatsPendingOpen(false);
-      setSideChatsOpen(true);
-    }
-    if (sessionSearchPendingOpen) {
-      setSessionSearchPendingOpen(false);
-      setSearchOpen(true);
-    }
-  }, [sessionSearchPendingOpen, sideChatsPendingOpen]);
   const measureSendButtonTarget = useCallback(() => {
     sendButtonRef.current?.measureInWindow((x, y, width, height) => {
       sendButtonFrameRef.current = { x, y, width, height };
@@ -3620,18 +3688,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  const incomingShareDestinations = useMemo(() => [
-    incomingShareDestination(deviceId, sessionId),
-    incomingShareDestination(deviceId, sessionId, {
+  const isCompanionSubpage = companionEntry.readOnly
+    || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
+  const incomingShareDestinations = useMemo(() => {
+    const task = incomingShareDestination(deviceId, sessionId);
+    // A topic can receive a task-specific share, but not the companion's main-chat share.
+    if (isCompanionSubpage) return [task];
+    const resource = incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
       kind: readRouteParam(params.resourceKind) ?? '',
       id: readRouteParam(params.resourceId) ?? '',
-    }),
-  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+    });
+    return resource === task ? [task] : [task, resource];
+  }, [deviceId, sessionId, isCompanionSubpage, params.resourceCollectionId, params.resourceKind, params.resourceId]);
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,
-    ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
+    canonicalRedirect: canonicalShareRedirect,
+    ready: composerDraftHydrated && canUseComposer && companionEntry.ready
+      && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
     attachmentCount: attachments.length,
@@ -4724,7 +4799,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null;
     const sending = new Set(sendingQueueClientIds);
     for (const record of durableOutboxRecords) {
-      if (record.item.sessionId === sessionId && record.deviceId === deviceId && record.state !== 'host-owned') sending.add(record.item.clientId);
+      if (record.item.sessionId === sessionId && record.deviceId === deviceId
+        && !(record.state === 'host-owned' && isDurableOutboxHandedOff(record))) sending.add(record.item.clientId);
     }
     if (!creationPendingClientId || sending.has(creationPendingClientId)) {
       return sending;
@@ -5398,17 +5474,61 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : routeFocusedItemKey && routeFocusKey
         ? `route:${routeFocusKey}`
         : null;
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(
+  const prevAskUserFollowUpIndexRef = useRef<ReturnType<typeof buildAskUserFollowUpIndex>>(new Map());
+  const askUserFollowUpIndex = useMemo(() => {
+    const next = buildAskUserFollowUpIndex(
       projectedMessages,
       inputProjection.pendingQueue.map((entry) => entry.clientId),
-    ),
-    [projectedMessages, inputProjection.pendingQueue],
+    );
+    const prev = prevAskUserFollowUpIndexRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [key, entry] of next) {
+        const existing = prev.get(key);
+        if (!existing || existing.status !== entry.status || existing.clientId !== entry.clientId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevAskUserFollowUpIndexRef.current = next;
+    return next;
+  }, [projectedMessages, inputProjection.pendingQueue]);
+  const hasPendingAskUserQuestion = useMemo(
+    () => pending.some((item) => item.request.kind === 'ask_user_question'),
+    [pending],
   );
-  const askUserContextMessages = useMemo(
-    () => toMobileAskQuestionContextMessages(projectedMessages),
-    [projectedMessages],
-  );
+  const prevAskUserContextMessagesRef = useRef<ReturnType<typeof toMobileAskQuestionContextMessages>>([]);
+  const askUserContextMessages = useMemo(() => {
+    // Only project context descriptors when the session actually contains an ask_user
+    // card or a pending ask_user_question. Ignore trailing streaming-only assistant
+    // deltas when no pending question is active so streaming flushes do not break
+    // MessageRenderer's `actions` memo and force all visible history rows to re-render.
+    let lastAskUserIndex = -1;
+    for (let i = projectedMessages.length - 1; i >= 0; i -= 1) {
+      if (projectedMessages[i]?.role === 'ask_user') {
+        lastAskUserIndex = i;
+        break;
+      }
+    }
+    const prev = prevAskUserContextMessagesRef.current;
+    if (lastAskUserIndex === -1 && !hasPendingAskUserQuestion) {
+      if (prev.length === 0) return prev;
+      const empty: ReturnType<typeof toMobileAskQuestionContextMessages> = [];
+      prevAskUserContextMessagesRef.current = empty;
+      return empty;
+    }
+    const relevantMessages = hasPendingAskUserQuestion
+      ? projectedMessages
+      : projectedMessages.slice(0, lastAskUserIndex + 1);
+    const next = toMobileAskQuestionContextMessages(relevantMessages);
+    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+      return prev;
+    }
+    prevAskUserContextMessagesRef.current = next;
+    return next;
+  }, [projectedMessages, hasPendingAskUserQuestion]);
   const getPendingAskSourceTarget = useCallback(
     (item: PendingInteraction) => {
       if (item.request.kind !== 'ask_user_question') return null;
@@ -5878,15 +5998,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const canUseSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
     && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '')
     && !currentSession.pendingLocalCreation;
+  const readSideChatDraftIds = useCallback(
+    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sessionId, hostIds),
+    [deviceId, sessionId],
+  );
   const sideChatCount = useSideChatCount({ deviceId, sessionId, maker, owner: outboxOwner,
-    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat' && remoteHistoryAvailable,
+    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat',
+    remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
+    readPendingIds: readSideChatDraftIds,
+    subscribePending: subscribePendingSideChats,
   });
+  const cleanupDiscardedSideChat = useCallback((childId: string) =>
+    patchSessionWithDeleteTarget({ status: 'deleted' }, 'side-chat', (body) =>
+      invoke<RemoteSession>(deviceId, 'local-db:sessions:patch-meta', [childId, body]),
+    ).then(() => undefined),
+  [deviceId, invoke]);
+  const sideChatSummaryAvailable = !companionChat && !shareSelectionActive
+    && sessionOperationLayout.composerSlot === 'editable';
+  const useSideChatPickerFallback = !remoteHistoryAvailable || (!sideChatSummaryAvailable && sideChatCount > 0);
   const openSideChat = useCallback((row: RemoteSession) => {
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
     // back over the acknowledged child or its retry state.
-    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id && s.deviceLinkDeviceId === deviceId);
+    const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id
+      && (s.deviceLinkDeviceId === deviceId || s.canonicalDeviceId === deviceId));
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
     openCollabSession(row.id, undefined, row.pendingLocalCreation);
@@ -5906,7 +6042,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const parent = pickerParent ?? (currentSession.id === parentId ? currentSession : sideChatParent);
       const optimistic = capabilities?.supportsSideChatChildId && parent?.status === 'active' && !parent.cacheSeeded;
       const child = optimistic
-        ? startSideChatCreation(parent, { deviceId, deviceName }, maker)
+        ? startSideChatCreation(parent, { deviceId, deviceName }, maker, { cleanupDiscarded: cleanupDiscardedSideChat })
         : await maker.createSideChat(parentId);
       if (!isCurrent()) return null;
       if (draft || quoteText) saveComposerDocumentDraft(child.id, draft ?? {
@@ -5917,7 +6053,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (isCurrent()) setError(t(sideChatErrorKey(err)));
       return null;
     } finally { sideChatCreatingRef.current = false; }
-  }, [canUseSideChats, capabilities?.supportsSideChatChildId, currentSession, deviceId, deviceName, maker, sessionId, sideChatParent, t]);
+  }, [canUseSideChats, capabilities?.supportsSideChatChildId, cleanupDiscardedSideChat, currentSession, deviceId, deviceName, maker, sessionId, sideChatParent, t]);
   const readSideChatDrafts = useCallback((parent: RemoteSession, hostIds: ReadonlySet<string>) =>
     readPendingSideChats(parent, deviceId, hostIds), [deviceId]);
   const askInSideChat = useCallback((text?: string) => {
@@ -5925,6 +6061,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (child && messageScreenFocusedRef.current) openSideChat(child);
     });
   }, [createSideChat, openSideChat]);
+  const sideChatMenuTargetRef = useRef({
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  });
+  sideChatMenuTargetRef.current = {
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  };
+  const handleSessionMenuClosed = useCallback(() => {
+    const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
+    if (action === 'create') {
+      sideChatMenuTargetRef.current.askInSideChat();
+    } else if (action === 'picker') {
+      setSideChatsOpen(true);
+    }
+    if (sessionSearchPendingOpen) {
+      setSessionSearchPendingOpen(false);
+      setSearchOpen(true);
+    }
+  }, [sessionSearchPendingOpen]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -5978,6 +6138,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(nextDocument);
   }, [applyComposerDocument]);
 
+  const stopReplyForRecording = useRef<(() => void) | null>(null);
   const startVoiceRecording = useCallback(async () => {
     const requestedAt = Date.now();
     if (
@@ -6026,6 +6187,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voicePermissionRequestInFlightRef.current = true;
       let permissionResult: Awaited<ReturnType<typeof resolveMobileVoiceRecordingPermission>>;
       try {
+        stopReplyForRecording.current?.();
+        if (currentPermissionAbortController.signal.aborted) return;
         permissionResult = await resolveMobileVoiceRecordingPermission({
           getPermission: getRecordingPermissionsAsync,
           requestPermission: requestRecordingPermissionsAsync,
@@ -6698,6 +6861,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
+        deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
         canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
@@ -6705,7 +6869,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
       items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error }),
-        sentAt: entry.startedAt, pendingDelivery: false, historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
+        sentAt: entry.startedAt, pendingDelivery: false, deliveryAccepted: false,
+        historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
     }
     return items;
   }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
@@ -6813,6 +6978,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds),
     [timelineItems, pendingSendItems, optimisticClientIds],
   );
+  // Receipt and execution are separate facts. Keep the host's interaction,
+  // recovery and reconnect presentation ahead of this local hint; do not let
+  // a previous turn's unread terminal activity hide preparation for a new send.
+  const preparingActivityPhase = useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.getSessionLiveActivity(sessionId)?.phase ?? null,
+  );
+  const preparationKey = pendingSendPreparationKey(pendingSendItems, {
+    turnRunning: makerTurnRunning,
+    runStatus: remoteSessionRunStatus,
+    activityPhase: preparingActivityPhase,
+    replyStreaming: currentTurnStreaming,
+    blocked: !showComposerActivity || outboxWaitingFor !== null
+      || !!remoteSessionRunStatus.reconnectAttempt || !!pendingRecoveryStatus,
+  });
+  const preparationLabel = preparationKey ? t(preparationKey) : null;
   const canLoadEarlierHistory = (historyView.snapshot.ready ? historyView.snapshot.hasMore : hasOlderMessages && messages.length > 0)
     && !isScheduleDetail;
   // A window of only hidden rows (a teammate's scheduled prompts) renders nothing and cannot scroll back:
@@ -7494,6 +7675,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pendingSkillSelectionRef.current = null;
       dismissPromptRecommendation();
     }
+    // 跟桌面一样在真人发送入口取消，不等历史同步或 outbox 回执。
+    if (outboxEligible && !earlyLocalCommand && !earlyDesktopCommand) taskAutoArchive.cancelPending(sessionId);
     // 乐观第一拍:点发送立刻清空输入框并跟到底部,不等任何网络往返(enqueue 是
     // device-link 远程调用,弱网下数秒;文字已捕获进 text)。失败时若输入框仍为空
     // 则恢复原文——用户可能在 await 期间又打了字,不能覆盖。
@@ -8274,6 +8457,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
+    playHaptic('commit');
     setStopPending(true);
     void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
@@ -8352,11 +8536,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null;
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
-                ? (customManagedRoute.deferredEffort
-                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
-                        defaultValue: customManagedRoute.deferredEffort,
-                      })
-                    : '')
+                ? (() => {
+                    const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+                    const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
+                    const pendingUniform = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
+                      ? matched.effort
+                      : null;
+                    const pendingEffort = customManagedRoute.deferredEffort
+                      && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
+                      ? customManagedRoute.deferredEffort
+                      : pendingUniform;
+                    return pendingEffort
+                      ? t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort })
+                      : t('models.modelGroups.picker.customEffort');
+                  })()
                 : composerPluginEngine
                   ? (() => {
                       const pluginEffort = resolvePluginEngineEffort(
@@ -8737,6 +8930,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     transientNoticeSeqRef.current += 1;
     setTransientNotice({ id: transientNoticeSeqRef.current, message });
   }, []);
+  const replyReadAloud = useMobileReplyReadAloud({
+    deviceId, sessionId, botId: companionChat ? companionDisplay?.ref.id : undefined,
+    enabled: (isCompanionVoiceTarget || isOrdinarySessionVoiceTarget) && !!deviceId && !!sessionId
+      && !isScopedPeer(deviceId) && canUseComposer && appStateActive && liveScreensFocused
+      && !remoteUnavailableReason && !voiceCallState.target && voiceState !== 'listening' && !voiceIsProcessing,
+    stopForRecording: stopReplyForRecording,
+    recordingBusy: () => voicePermissionRequestInFlightRef.current || voiceStartupInFlightRef.current || voiceRecordingActiveRef.current || voiceStopInFlightRef.current,
+    owner: auth.accountGeneration, invoke, failed: () => showTransientNotice(t('message.voiceCall.readAloudFailed')),
+  });
+
   const dismissTransientNotice = useCallback(() => setTransientNotice(null), []);
 
   const resumeQueue = () => {
@@ -9363,6 +9566,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (queueAvailabilityReason) return;
     void runQueueAction(() => maker.input.cancelUsageLimitWait(sessionId));
   };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const quickSendText = useCallback(
+    async (text: string) => (await sendRef.current({ independentText: text })) === true,
+    [],
+  );
 
   const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
@@ -10396,7 +10606,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10495,16 +10705,75 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return null;
     }
     const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
-    const routeDefaultEffort = matchedGroup?.effort;
+    const customEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const uniformEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
+      ? matchedGroup.effort
+      : null;
+    const customLabel = t('models.modelGroups.picker.customEffort');
+    const resolveSettledCandidateDefault = (running: {
+      agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+      providerId: string | null | undefined;
+      model: string | null | undefined;
+      agentDeviceId: string | null | undefined;
+    }): string | undefined => {
+      const overrides = matchedGroup?.candidateEfforts ?? [];
+      const expandedRoutes = sessionHostModelGroupsPayload?.expandedRoutes ?? [];
+      const matchesCandidate = (
+        entry: NonNullable<typeof matchedGroup>['candidateEfforts'] extends Array<infer T> | undefined ? T : never,
+        matchDevice: boolean,
+      ): boolean => {
+        if (entry.mergedId && entry.mergedModel) {
+          const child = expandedRoutes.find((route) => route.parent.id === entry.mergedId && (route.parent.model ?? route.id) === entry.mergedModel);
+          if (child?.candidates.some((member) =>
+            !member.off
+            && member.agentKind === running.agentKind
+            && member.providerId === running.providerId
+            && member.model === running.model
+            && (!matchDevice || (member.agentDeviceId ?? null) === (running.agentDeviceId ?? null))
+          )) {
+            return true;
+          }
+        }
+        return entry.agentKind === running.agentKind
+          && entry.providerId === running.providerId
+          && entry.model === running.model
+          && (!matchDevice || (entry.agentDeviceId ?? null) === (running.agentDeviceId ?? null));
+      };
+      const matchedOverride = (running.providerId && running.model)
+        ? (overrides.find((entry) => matchesCandidate(entry, true)) ?? overrides.find((entry) => matchesCandidate(entry, false)))
+        : undefined;
+      const target = matchedOverride?.effort ?? matchedGroup?.routeEffort ?? uniformEffort ?? undefined;
+      return target && (customEfforts as readonly string[]).includes(target) ? target : undefined;
+    };
+    const clampRouteDefault = (target: string | undefined, supported: readonly string[]): string | undefined => {
+      if (!target || supported.length === 0) return undefined;
+      if (supported.includes(target)) return target;
+      return nearestSupportedEffort(target, supported)
+        ?? clampEffortToSupported(target, supported)
+        ?? undefined;
+    };
     if (activeSessionModelGroupBinding.pendingSwitch) {
-      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      const deferredEffort = activeSessionModelGroupBinding.deferredEffort
+        && (customEfforts as readonly string[]).includes(activeSessionModelGroupBinding.deferredEffort)
+        ? activeSessionModelGroupBinding.deferredEffort
+        : null;
+      const effort = deferredEffort ?? uniformEffort ?? '';
       return {
-        efforts,
+        efforts: customEfforts,
         effort,
-        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
+        effortLabel: effort
+          ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
+          : customLabel,
+        ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
+        ...(uniformEffort === null
+          ? {
+              customOption: {
+                label: customLabel,
+                onSelect: () => {
+                  if (deferredEffort) void switchSessionByModelGroup(activeSessionModelGroupBinding.selection.id);
+                },
+              },
+            }
           : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
@@ -10517,13 +10786,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const efforts = pluginModel?.efforts ?? [];
       if (efforts.length < 2) return null;
       const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      const clampedDefault = clampRouteDefault(
+        resolveSettledCandidateDefault({
+          agentKind: 'acp',
+          providerId: currentSession.providerId,
+          model: currentSession.model,
+          agentDeviceId: currentSession.agentDeviceId,
+        }),
+        efforts,
+      );
       return {
         efforts,
         effort,
         effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
@@ -10540,13 +10816,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
     if (efforts.length < 2) return null;
     const effort = composerDisplaySession.effort || efforts[0] || '';
+    const clampedDefault = clampRouteDefault(
+      resolveSettledCandidateDefault({
+        agentKind: composerDisplaySession.agentKind,
+        providerId: composerDisplaySession.providerId,
+        model: composerDisplaySession.model,
+        agentDeviceId: composerDisplaySession.agentDeviceId,
+      }),
+      efforts,
+    );
     return {
       efforts,
       effort,
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
-        ? { recommendedEffort: routeDefaultEffort }
-        : {}),
+      ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
       onChange: (next: string) => {
         void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
@@ -10565,7 +10848,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pluginEngineTask,
     runControlAction,
     sessionHostModelGroups,
+    sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
+    switchSessionByModelGroup,
     t,
   ]);
   const composerModelGroupExtra = useMemo(() => ({
@@ -11003,6 +11288,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? { remoteHostId: currentSession.remoteHostId.trim() }
         : {}),
       statPath: async (absPath: string) => {
+        const sshHostId = currentSession?.remoteHostId?.trim();
+        if (sshHostId) {
+          const rel = toWorkdirRel(workdir, absPath);
+          if (rel === null) {
+            // SSH workdir 外路径不能打被控桌面的本地 fs:stat-path(那是另一台机器);
+            // 抛出占位错误让 verdict 层归为 unknown 乐观点亮,点开后由 media:fetch + ssh 取件。
+            throw new Error('SSH_ABS_STAT_UNAVAILABLE');
+          }
+          await ensureLink();
+          try {
+            const st = await maker.fileBrowser.stat(workdir, rel);
+            return { kind: st.type === 'directory' ? 'dir' : 'file', resolvedPath: absPath };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/ENOENT|NOT_FOUND|NO_SUCH|no such file/i.test(msg)) {
+              return { kind: 'missing', resolvedPath: absPath };
+            }
+            linkReady = null;
+            throw err;
+          }
+        }
         await ensureLink();
         try {
           return await maker.fs.statPath(absPath);
@@ -11057,11 +11363,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
         }).catch(() => undefined);
       };
+      const remoteHostId = currentSession?.remoteHostId?.trim();
+      const ownerSessionId = target.scope?.sessionId ?? sessionId;
+      const sshContext: RemoteMediaSshContext | null =
+        remoteHostId && ownerSessionId && workdir
+          ? { sessionId: ownerSessionId, remoteHostId, workdir }
+          : null;
       let url: string;
-      if (target.relPath === null) {
+      if (target.relPath === null || sshContext) {
         url = await fetchRemoteAbsFileToUrl(
           { maker, deviceId, openLink, presignGet, stream: false, deleteOssObject },
           target.absPath,
+          sshContext,
         );
       } else {
         url = await exportRemoteFileToUrl(
@@ -11085,7 +11398,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       setChipShareBusy(false);
     }
-  }, [auth, chipShareBusy, currentSession?.workingDir, deviceId, maker, openLink]);
+  }, [auth, chipShareBusy, currentSession?.remoteHostId, currentSession?.workingDir, deviceId, maker, openLink, sessionId]);
 
   /** chip 长按菜单动作分发。除「分享」(异步、行内 busy)外均即时执行并关面板。 */
   const handleChipMenuAction = useCallback((key: ChatFileChipMenuActionKey, target: ChatFilePathTarget) => {
@@ -11280,6 +11593,156 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     })();
   }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, prepareSessionRemovalAdvance, sessionId, sessionSubscriptionIdentity, t]);
+
+  const canCloseCurrentSideChat = !!currentSession
+    && !sessionManagedByHost
+    && !currentSession.remoteHostId
+    && !isSharedTaskPeer(deviceId)
+    && currentSession.source === 'side-chat'
+    && !currentSession.sideChatPromoted
+    && !!currentSession.parentSessionId;
+
+  const confirmSideChatClose = useCallback((
+    kind: SideChatCloseConfirmKind,
+    onConfirmed?: () => void,
+  ): Promise<boolean> => new Promise((resolve) => {
+    const isPromoted = kind === 'promoted' || kind === 'promoted-running';
+    const title = t(isPromoted ? 'session.sideChat.closePromotedTitle' : 'session.sideChat.closeConfirmTitle');
+    const body = t(
+      kind === 'promoted-running'
+        ? 'session.sideChat.closePromotedRunningBody'
+        : kind === 'promoted'
+          ? 'session.sideChat.closePromotedBody'
+          : kind === 'pending'
+            ? 'session.sideChat.closePendingBody'
+            : 'session.sideChat.closeConfirmBody',
+    );
+    const confirmLabel = t(isPromoted ? 'session.sideChat.closePromotedAction' : 'session.sideChat.closeConfirmAction');
+    let settled = false;
+    const finish = (accepted: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (accepted) onConfirmed?.();
+      resolve(accepted);
+    };
+    Alert.alert(title, body, [
+      { text: t('session.common.cancel'), style: 'cancel', onPress: () => finish(false) },
+      { text: confirmLabel, style: 'destructive', onPress: () => finish(true) },
+    ], { cancelable: true, onDismiss: () => finish(false) });
+  }), [t]);
+
+  const closeSideChatSession = useCallback(async (
+    row: RemoteSession,
+    options?: {
+      onConfirmed?: () => void;
+      deferCommit?: (commit: () => void) => void;
+    },
+  ): Promise<SideChatCloseOutcome> => {
+    const parentId = row.parentSessionId;
+    if (!deviceId || !parentId || sideChatClosingIdsRef.current.has(row.id)) return 'cancelled';
+    const owner = getMobileAuthOwner();
+    const isCurrent = () => isMobileAuthOwnerCurrent(owner);
+    const isClosingCurrent = row.id === sessionId;
+    const targetIdentity = sessionSubscriptionIdentity;
+    const { rpcDeviceId, shardId } = resolveSessionWriteDevices(row.id, row, deviceId)
+      ?? { rpcDeviceId: deviceId, shardId: deviceId };
+    const deferCommit = options?.deferCommit;
+    sideChatClosingIdsRef.current.add(row.id);
+    if (isClosingCurrent) setSideChatClosing(true);
+    const finishClosing = () => {
+      sideChatClosingIdsRef.current.delete(row.id);
+      if (isClosingCurrent && sessionSubscriptionIdentityRef.current === targetIdentity) {
+        setSideChatClosing(false);
+      }
+    };
+    let commitDeferred = false;
+    let confirmedNotified = false;
+    const notifyConfirmed = () => {
+      if (confirmedNotified) return;
+      confirmedNotified = true;
+      options?.onConfirmed?.();
+    };
+    try {
+      return await closeMobileSideChat({
+        row,
+        parentId,
+        shardId,
+        maker,
+        readLocalSession: (targetId) => readSideChatCreationSession(targetId, [deviceId, shardId]),
+        invokePatchMeta: (targetId, patch) => invoke<RemoteSession>(
+          rpcDeviceId,
+          'local-db:sessions:patch-meta',
+          [targetId, patch],
+        ),
+        confirm: (kind) => confirmSideChatClose(kind, notifyConfirmed),
+        isCurrent,
+        deferCommit: deferCommit && ((commit) => {
+          deferCommit(() => {
+            try { commit(); } finally { finishClosing(); }
+          });
+          commitDeferred = true;
+        }),
+        cancelOutbox: async (targetId, targetShardId) => {
+          await cancelSideChatOutboxRecords(targetId, deviceId);
+          if (targetShardId !== deviceId) {
+            await cancelSideChatOutboxRecords(targetId, targetShardId);
+          }
+        },
+        discardPending: async (child, targetShardId, discardOpts) => {
+          await Promise.all((targetShardId === deviceId ? [deviceId] : [deviceId, targetShardId])
+            .map((targetDeviceId) => discardPendingSideChat(child, targetDeviceId, discardOpts)));
+        },
+        removePendingId: async (targetShardId, targetParentId, targetChildId) => {
+          await removePendingSideChatId(deviceId, targetParentId, targetChildId);
+          if (targetShardId !== deviceId) {
+            await removePendingSideChatId(targetShardId, targetParentId, targetChildId);
+          }
+        },
+        clearDraft: (targetId) => {
+          clearComposerDraft(targetId);
+          clearQuotes(targetId);
+        },
+        applyClosedStatus: (targetShardId, targetSessionId, status) => {
+          const stillOnTarget = isClosingCurrent
+            && sessionSubscriptionIdentityRef.current === targetIdentity;
+          const advance = stillOnTarget ? prepareSessionRemovalAdvance({
+            sessionId: targetSessionId,
+            deviceId,
+            source: row.source,
+          }, {
+            returnToParent: () => router.dismissTo({
+              pathname: '/sessions/[sessionId]',
+              params: { sessionId: parentId, deviceId, deviceName },
+            }),
+          }) : null;
+          remoteSessionStore.applySessionPatch(targetShardId, targetSessionId, { status });
+          advance?.commit();
+        },
+      });
+    } finally {
+      if (!commitDeferred) finishClosing();
+    }
+  }, [
+    confirmSideChatClose,
+    deviceId,
+    deviceName,
+    invoke,
+    maker,
+    prepareSessionRemovalAdvance,
+    router,
+    sessionId,
+    sessionSubscriptionIdentity,
+  ]);
+
+  const closeCurrentSideChat = useCallback((onConfirmed?: () => void) => {
+    if (!currentSession || !canCloseCurrentSideChat) return;
+    const owner = getMobileAuthOwner();
+    void closeSideChatSession(currentSession, onConfirmed ? { onConfirmed } : undefined).catch(() => {
+      if (isMobileAuthOwnerCurrent(owner)) {
+        Alert.alert(t('session.screen.operationFailed'), t('session.sideChat.closeFailed'));
+      }
+    });
+  }, [canCloseCurrentSideChat, closeSideChatSession, currentSession, t]);
 
   // 插件卡片「立即归档」走与菜单相同的流程;合并后自动归档在离开任务页时进行(与电脑端同一规则)。
   const archiveFromCard = useCallback(() => {
@@ -11885,6 +12348,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
                 },
               },
+              ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{
+                id: 'remoteTerminal',
+                label: t('remoteTerminal.title'),
+                icon: Terminal,
+                onPress: () => {
+                  setSettingsOpen(false);
+                  guardedPush({
+                    pathname: '/devices/terminal/[deviceId]',
+                    params: {
+                      deviceId,
+                      deviceName,
+                      ...(currentSession.workingDir ? { cwd: currentSession.workingDir } : {}),
+                    },
+                  });
+                },
+              }] : []),
               ...taskLiveScreens.map((screen) => ({
                 id: `screen-${screen.plugin}-${screen.id}`,
                 label: screen.name,
@@ -11906,9 +12385,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               },
             ] : undefined}
             onOpenSideChats={canUseSideChats ? () => {
-              setSideChatsPendingOpen(true);
+              sideChatMenuPendingRef.current.pending = true;
               setSettingsOpen(false);
             } : undefined}
+            onCloseSideChat={canCloseCurrentSideChat ? closeCurrentSideChat : undefined}
+            sideChatClosing={sideChatClosing}
             tagDeviceId={deviceId}
             onLeaveSharing={() => void sharedTaskExit.leave()}
             leavingSharing={sharedTaskExit.busy}
@@ -11970,6 +12451,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               });
             }}
             worker={collab.isWorker ? {
+              onIdle: collab.workerSelf && collab.workerSelf.status !== 'idle'
+                ? (onConfirmed) => collab.confirmIdleSelf(onConfirmed)
+                : undefined,
               onArchive: collab.workerSelf ? (onConfirmed) => collab.confirmArchiveSelf(onConfirmed) : undefined,
             } : undefined}
             onRegenerateTitle={() => maker.regenerateSessionTitle(sessionId)}
@@ -11991,8 +12475,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }</MountOnFirstOpen>
         {currentSession ? (
             <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen}
-          session={currentSession} maker={maker} onClose={() => setSideChatsOpen(false)}
-          onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat} />
+          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable} onClose={() => setSideChatsOpen(false)}
+          onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat}
+          onCloseSideChat={closeSideChatSession} />
           ) : null}
         <SessionSearchSheet
           activeIndex={activeSearchIndex}
@@ -12030,9 +12515,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ) : null}
         error={contextSheetView === 'main' ? attachmentError : null}
           keyboardAvoidingBehavior={nativeShellLayout.keyboardAvoidingBehavior}
-          onBack={contextSheetView === 'collab-create'
-            ? () => setContextSheetView('collab')
-            : contextSheetView !== 'main' ? () => setContextSheetView('main') : undefined}
+          onBack={contextSheetView === 'collab-dispatch' || contextSheetView === 'collab-edit'
+            ? () => setContextSheetView('collab-worker')
+            : contextSheetView === 'collab-create' || contextSheetView === 'collab-worker'
+              ? () => setContextSheetView('collab')
+              : contextSheetView !== 'main' ? () => setContextSheetView('main') : undefined}
           onClose={() => setContextSheetOpen(false)}
           footer={contextSheetView === 'collab' && !collab.isLead ? (
             <ContextSheetFooterButton
@@ -12050,6 +12537,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onPress={() => void collab.submitCreate()}
               testID="session.collabCreateWorkerButton"
             />
+          ) : contextSheetView === 'collab-dispatch' ? (
+            <ContextSheetFooterButton
+              busy={collab.busy}
+              disabled={!collab.canSubmitDispatch}
+              label={t('session.collab.dispatchSubmit')}
+              onPress={() => void collab.submitDispatchWorker()}
+              testID="session.collabDispatchWorkerButton"
+            />
+          ) : contextSheetView === 'collab-edit' ? (
+            <ContextSheetFooterButton
+              busy={collab.busy}
+              disabled={!collab.canSubmitEdit}
+              label={t('session.collab.editSubmit')}
+              onPress={() => void collab.submitEditWorker()}
+              testID="session.collabEditWorkerButton"
+            />
           ) : contextSheetView === 'main' && contextSheetMediaLibraryEnabled && mediaSelection.assets.length > 0 ? (
             <ContextSheetMediaAddButton
               disabled={!canUseComposer}
@@ -12065,7 +12568,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ? collab.isLead ? t('session.collab.title') : t('session.collab.enableTitle')
               : contextSheetView === 'collab-create'
                 ? t('session.collab.createWorkerTitle')
-                : t('session.common.context')}
+                : contextSheetView === 'collab-worker'
+                  ? (collab.selectedWorker ? orcaWorkerDisplayName(collab.selectedWorker) : t('session.collab.title'))
+                  : contextSheetView === 'collab-dispatch'
+                    ? t('session.collab.dispatchTitle')
+                    : contextSheetView === 'collab-edit'
+                      ? t('session.collab.editTitle')
+                      : t('session.common.context')}
           visible={contextSheetOpen}
         >
           {contextSheetView === 'main' ? (
@@ -12163,6 +12672,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onWorkerPress={collab.openWorker}
               settings={collab.team.settings}
               workers={collab.team.workers}
+            />
+          ) : contextSheetView === 'collab-worker' && collab.isLead && collab.selectedWorker ? (
+            <OrcaWorkerManageView
+              busy={collab.busy}
+              canUpdateWorker={collab.canUpdateWorker}
+              deviceId={deviceId}
+              error={collab.error}
+              onArchive={() => collab.confirmArchive(collab.selectedWorker!)}
+              onDispatch={() => collab.openDispatchWorker(collab.selectedWorker!)}
+              onEdit={() => collab.openEditWorker(collab.selectedWorker!)}
+              onIdle={() => collab.confirmIdleWorker(collab.selectedWorker!)}
+              onOpen={() => collab.openWorker(collab.selectedWorker!)}
+              worker={collab.selectedWorker}
+            />
+          ) : contextSheetView === 'collab-dispatch' && collab.isLead && collab.selectedWorker ? (
+            <OrcaWorkerDispatchView
+              busy={collab.busy}
+              error={collab.error}
+              onChangeTask={collab.setDispatchTask}
+              task={collab.dispatchTask}
+              worker={collab.selectedWorker}
+            />
+          ) : contextSheetView === 'collab-edit' && collab.isLead && collab.selectedWorker && collab.editDraft ? (
+            <OrcaWorkerEditView
+              busy={collab.busy}
+              draft={collab.editDraft}
+              error={collab.error}
+              labelError={collab.editValidation.labelError}
+              onChange={collab.updateEditDraft}
+              roleError={collab.editValidation.roleError}
+              roles={collab.workerForm.roles}
             />
           ) : contextSheetView === 'collab' || contextSheetView === 'collab-create' ? (
             <OrcaWorkerFormView
@@ -12466,7 +13006,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
-                <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
+                <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
+                <ReplyReadAloudContext.Provider value={replyReadAloud}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
@@ -12563,6 +13104,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onError={setError}
                         />
                               ) : null}
+                        {/* 托管 worktree 被回收或残留未应用快照时的恢复入口(对齐桌面 WorktreeRestoreBanner)。 */}
+                        {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
+                          <WorktreeRestoreBanner
+                            deviceId={deviceId}
+                            sessionId={sessionId}
+                            online={canUseRemoteSessionControls}
+                            hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
+                          />
+                        ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥
                             (resolveSessionTailBanner 内部已按 projection.error 抑制)。 */}
                         {tailBannerState ? (
@@ -12635,6 +13185,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     testID="session.messageList"
                   />
                 </ChatFilePathContext.Provider>
+                </ReplyReadAloudContext.Provider>
                 </SessionQuickSendProvider>
                 </SessionGestureLockProvider>
                 </SessionPluginCallProvider>
@@ -12932,11 +13483,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </>} />
               )}
               {sideChatPending && currentSession?.sideChatCreationError && (
-                <ErrorNotice message={t(currentSession.sideChatCreationError)} actions={
+                <ErrorNotice message={t(currentSession.sideChatCreationError)} actions={<>
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => {
-                    if (isMobileAuthOwnerCurrent(outboxOwner)) void runSideChatCreation(currentSession, { deviceId, deviceName }, maker);
+                    if (isMobileAuthOwnerCurrent(outboxOwner) && !sideChatClosingIdsRef.current.has(sessionId)) {
+                      void retrySideChatCreation(sessionId, { deviceId, deviceName }, maker, { cleanupDiscarded: cleanupDiscardedSideChat });
+                    }
                   }} />
-                } />
+                  {canCloseCurrentSideChat ? (
+                    <ErrorNoticeAction label={t('session.sideChat.closeShort')} onPress={() => closeCurrentSideChat()} />
+                  ) : null}
+                </>} />
               )}
               {/* 消息区还在「正在同步」占位(新建会话第一帧 / 冷开首屏)时不谈运行状态:
                   「正在同步 + 思考中 + 0s · 0 tokens」三件事同时铺开,反倒像出错,而且
@@ -12956,13 +13512,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
+                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                     <ComposerActivityStatus
                       availableRegion={composerRegion}
                       key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
                       pendingRecovery={pendingRecoveryStatus}
+                      preparationLabel={preparationLabel}
                       sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
                       startedAt={composerActivityStartedAtMs}
                       rateStartedAt={remoteSessionRunStatus.startedAt}
@@ -12983,9 +13540,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ) : null}
               {/* Desktop BotWorkingStatus: a teammate's paced public status stays above the composer,
                   also while the user reads older messages. Interactions carry their own panel. */}
-              {companionChat && companionWorkingLabel && !messageListItems.some(
+              {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
                           (item) => item.type === 'work_group' && item.teammateJournal && item.isStreaming) && !companionInlineInteraction
-                && !(syncingWhileEmpty && !hasRenderedMessages) ? (
+                && (preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   style={[
                     styles.composerActivityFrame,
@@ -12994,30 +13551,66 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 >
                   <CompanionWorkingStatus
                     key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                    label={companionWorkingLabel}
+                    label={preparationLabel ?? companionWorkingLabel}
                     avatar={companionPortrait(COMPANION_STATUS_AVATAR_SIZE)}
                   />
                 </View>
               ) : null}
               {!shareSelectionActive && currentSession?.source === 'side-chat'
                 && currentSession.parentSessionId ? (
-                <Pressable accessibilityRole="button"
-                  onPress={() => openCollabSession(currentSession.parentSessionId!)}
-                  style={({ pressed }) => [styles.queueEditBar,
+                <View
+                  style={[
+                    styles.sideChatActionBar,
                     { marginHorizontal: composerTouchLayout.composerPaddingHorizontal },
-                    pressed && styles.collabBarPressed]}
-                  testID="session.sideChat.returnMain">
-                  <MessagesSquare color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                  <Text numberOfLines={1} style={styles.queueEditBarText}>{t('session.sideChat.returnMain')}</Text>
-                  <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                </Pressable>
+                  ]}
+                >
+                  <Pressable accessibilityRole="button"
+                    onPress={() => openCollabSession(currentSession.parentSessionId!)}
+                    style={({ pressed }) => [
+                      styles.sideChatActionBarPrimary,
+                      pressed && styles.collabBarPressed,
+                    ]}
+                    testID="session.sideChat.returnMain">
+                    <MessagesSquare color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                    <Text numberOfLines={1} style={styles.queueEditBarText}>{t('session.sideChat.returnMain')}</Text>
+                    <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                  </Pressable>
+                  {canCloseCurrentSideChat ? (
+                    <>
+                      <View style={styles.sideChatActionBarDivider} />
+                      <Pressable
+                        accessibilityLabel={t('session.sideChat.close')}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: sideChatClosing }}
+                        disabled={sideChatClosing}
+                        onPress={() => closeCurrentSideChat()}
+                        style={({ pressed }) => [
+                          styles.sideChatActionBarClose,
+                          pressed && styles.collabBarPressed,
+                          sideChatClosing && styles.sideChatActionBarDisabled,
+                        ]}
+                        testID="session.sideChat.closeBar"
+                      >
+                        <Text numberOfLines={1} style={styles.sideChatActionBarCloseText}>
+                          {t('session.sideChat.closeShort')}
+                        </Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                </View>
               ) : null}
-              {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;Worker 回到所属 Lead。 */}
+              {/* 协同状态条:Lead 显示 Worker 概况并打开协同面板;本机/跨机 Worker 回到所属 Lead。 */}
               {!shareSelectionActive
-                && (collab.isLead || (collab.isWorker && collab.workerLeadSessionId)) ? (
+                && (collab.isLead
+                  || (collab.isWorker && collab.workerLeadSessionId)
+                  || (collab.isRemoteWorker && collab.remoteLead)) ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
+                    if (collab.isRemoteWorker && collab.remoteLead) {
+                      collab.openRemoteLead();
+                      return;
+                    }
                     if (!collab.isLead) {
                       collab.openLead();
                       return;
@@ -13033,17 +13626,54 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ]}
                   testID="session.collabBar"
                 >
-                  <UsersRound color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                  <UsersRound
+                    color={collab.isLead && summarizeOrcaTeamBar(collab.team.workers).errorCount > 0
+                      ? colors.statusError
+                      : colors.textTertiary}
+                    size={iconSize.sm}
+                    strokeWidth={iconStroke.regular}
+                  />
                   <Text numberOfLines={1} style={styles.queueEditBarText}>
                     {collab.isLead
-                      ? t('session.collab.barLead', {
-                        count: collab.team.workers.length,
-                        running: collab.team.workers.filter((worker) => worker.status === 'running').length,
-                      })
-                      : t('session.collab.barWorker')}
+                      ? (() => {
+                          const summary = summarizeOrcaTeamBar(collab.team.workers);
+                          const base = t('session.collab.barLead', {
+                            count: summary.total,
+                            running: summary.running,
+                          });
+                          if (summary.errorCount > 0) {
+                            return `${base} · ${t('session.collab.barErrorSuffix', { count: summary.errorCount })}`;
+                          }
+                          if (summary.remoteCount > 0) {
+                            return `${base} · ${t('session.collab.remoteCountSuffix', { count: summary.remoteCount })}`;
+                          }
+                          return base;
+                        })()
+                      : collab.isRemoteWorker && collab.remoteLead
+                        ? (() => {
+                            const leadDevice = collab.remoteLead.leadDeviceName?.trim() || t('session.collab.otherComputer');
+                            return collab.remoteLead.releasedAt != null
+                              ? t('session.collab.barRemoteWorkerEnded', { device: leadDevice })
+                              : t('session.collab.barRemoteWorker', { device: leadDevice });
+                          })()
+                        : t('session.collab.barWorker')}
                   </Text>
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
+              ) : null}
+              {/* 本任务关联的 PR:单行横向卡片条,与协同条同一停靠层,紧贴输入框上方;运行状态行在它上方,
+                  出现与消失都不推动卡片条。没有 PR 时不占高度;与菜单里的 PR 入口同一可见范围。
+                  键盘弹起或输入区不可用时只收起界面,不打断数据;待处理请求占用输入区或分享选择时整段停靠层不渲染。 */}
+              {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+                <SessionPrStrip
+                  deviceId={deviceId}
+                  enabled={creationScreenFocused && currentSession?.id === sessionId}
+                  hidden={keyboardState.visible
+                    || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
+                  horizontalInset={composerTouchLayout.composerPaddingHorizontal}
+                  refreshKey={currentSession?.updatedAt}
+                  sessionId={sessionId}
+                />
               ) : null}
               {messageEditing && !queueEditing ? (
                 <View
@@ -13120,8 +13750,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && !companionChat && !shareSelectionActive
-                && sessionOperationLayout.composerSlot === 'editable' ? (
+              {sideChatCount > 0 && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
                   onPress={() => { Keyboard.dismiss(); setModelSheetOpen(false); setSideChatsOpen(true); }}
                   style={({ pressed }) => [styles.queueEditBar,
@@ -13418,6 +14047,7 @@ function SessionHeaderBar({
   const projectComparison = projectInfo && hostProjectKey && projectAliasComparisonKey(hostProjectKey, projectInfo.platform);
   const projectName = projectInfo?.aliases.find(row => projectAliasComparisonKey(row.projectKey, projectInfo.platform) === projectComparison)?.alias
     || (projectDirectory ? projectDirectoryName(projectDirectory) : '');
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(projectInfo, hostProjectKey);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   useEffect(() => setProjectSettingsOpen(false), [deviceId, hostProjectKey]);
   const canShowProject = !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded
@@ -13433,14 +14063,22 @@ function SessionHeaderBar({
           <MessagesSquare size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textSecondary} />
         </View>
       : canShowProject && projectDirectory
-        ? <Pressable accessibilityRole="button" accessibilityLabel={t('settings.projectInfo.title')}
+        ? <Pressable accessibilityRole="button"
+            accessibilityLabel={projectNotificationsMuted
+              ? `${t('settings.projectInfo.title')} · ${t('settings.projectInfo.mutedBadge')}`
+              : t('settings.projectInfo.title')}
             onPress={() => setProjectSettingsOpen(true)} hitSlop={12}
-            style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
-            <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
-              remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+            <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+              <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
+                remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            </View>
+            {projectNotificationsMuted ? (
+              <BellOff size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+            ) : null}
           </Pressable>
         : null
-    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, colors.textSecondary, deviceId, t]);
+    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, projectNotificationsMuted, colors.textSecondary, colors.textTertiary, deviceId, t]);
   const overview = currentSession
     ? summarizeSessionOverview({
         diffCount,
@@ -15131,6 +15769,7 @@ function ComposerActivityStatus({
   sessionKey,
   reconnectAttempt,
   pendingRecovery = null,
+  preparationLabel = null,
   sideTaskRunning,
   startedAt,
   rateStartedAt = startedAt,
@@ -15151,6 +15790,8 @@ function ComposerActivityStatus({
   /** 自愈 / 供应商组换电脑进行中：只显示这一行状态(与消息流里的进行中行同一个说法)。 */
   pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number;
   } | null;
+  /** A durable input was accepted but no execution signal has arrived yet. */
+  preparationLabel?: string | null;
   sideTaskRunning: boolean;
   startedAt: number | null;
   rateStartedAt?: number | null;
@@ -15201,7 +15842,7 @@ function ComposerActivityStatus({
     // The host's own speed measurement stands on its own, and outlives the pill's visibility:
     // the legacy usage-paired flag only covers the counters (it clears when a Claude turn has
     // subagent output), and the card keeps the finished turn's reading.
-    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning,
+    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning && !preparationLabel,
     tokenSpeed,
     streaming,
   });
@@ -15230,7 +15871,7 @@ function ComposerActivityStatus({
   const tokenCount = formatComposerActivityTokenCount(tokenUsage);
   const tokenText = t('session.screen.tokenCount', { tokens: tokenCount });
   const tokenA11yText = t('session.screen.tokenCountFull', { tokens: tokenCount });
-  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt);
+  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt) || Boolean(preparationLabel);
   const showLiveRate = !showElapsedOnly && (tokenSpeed?.measurement || !tokenSpeed || (tokenSpeed.streaming && tokenSpeed.rate > 0));
   // The pill shows only a live reading; the card keeps the last one.
   const rateValue = formatComposerActivityRateValue(
@@ -15285,6 +15926,8 @@ function ComposerActivityStatus({
             ? 'session.screen.rateLimitRetrying'
             : 'session.screen.networkReconnecting',
       )
+    : preparationLabel
+      ? preparationLabel
     : // 发送等待超过阈值时,同一行先说明卡在哪一步;创建完成后回到「思考中」。
       slowSendPhase ? t(`session.new.slowSend.${slowSendPhase}`)
     : replyStreaming && !sideTaskRunning ? t('session.screen.replyStreaming')
@@ -15296,7 +15939,7 @@ function ComposerActivityStatus({
       style={pillStyles.composerActivityStatus}
       testID="session.composerActivityStatus"
     >
-      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt}>
+      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt && !preparationLabel}>
         {reconnectAttempt ? (
           <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
             {reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}
@@ -15481,6 +16124,47 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   collabBarPressed: {
     opacity: 0.7,
+  },
+  sideChatActionBar: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    marginBottom: spacing.xs,
+    minHeight: 44,
+  },
+  sideChatActionBarPrimary: {
+    alignItems: 'center',
+    flex: 1,
+    flexDirection: 'row',
+    gap: spacing.sm,
+    minHeight: 44,
+    minWidth: 0,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  sideChatActionBarDivider: {
+    backgroundColor: colors.border,
+    height: 18,
+    width: StyleSheet.hairlineWidth,
+  },
+  sideChatActionBarClose: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  sideChatActionBarCloseText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  sideChatActionBarDisabled: {
+    opacity: 0.4,
   },
   queueEditBarText: {
     color: colors.textSecondary,

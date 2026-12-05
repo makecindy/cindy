@@ -32,6 +32,11 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 import { validateMigrationFreeze } from './lib/migration-freeze.mjs';
+import {
+  findCompanionBasenameViolations,
+  findNewMigrationCommentViolations,
+  findPersistentUdfViolations,
+} from './lib/migration-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -303,10 +308,79 @@ info(
     `${freezeResult.fixedCheck.runtimeScriptCount} 条 runtime script${mainSummary}`,
 );
 
+// ── 7. 配套脚本基名对齐、持久 DDL 禁用连接级 UDF、新 migration 零注释 ────
+
+const companionScriptFiles = fs.existsSync(SCRIPTS_DIR)
+  ? fs
+      .readdirSync(SCRIPTS_DIR)
+      .filter((f) => /^\d{4}_.+\.ts$/.test(f))
+      .sort()
+  : [];
+
+const companionViolations = findCompanionBasenameViolations(
+  sqlFiles.map((item) => item.tag),
+  companionScriptFiles,
+);
+if (companionViolations.length > 0) {
+  fail(companionViolations.map((v) => `${v.file}: ${v.reason}`).join('; '));
+}
+
+const sqlFilesWithText = sqlFiles.map(({ file }) => ({
+  file,
+  kind: 'sql',
+  text: fs.readFileSync(path.join(DRIZZLE_DIR, file), 'utf-8'),
+}));
+const companionFilesWithText = companionScriptFiles.map((file) => ({
+  file: `scripts/${file}`,
+  kind: 'ts',
+  text: fs.readFileSync(path.join(SCRIPTS_DIR, file), 'utf-8'),
+}));
+const migrationFiles = [...sqlFilesWithText, ...companionFilesWithText];
+const udfViolations = findPersistentUdfViolations(migrationFiles);
+if (udfViolations.length > 0) {
+  fail(udfViolations.map((v) => `${v.file} (${v.udf}): ${v.reason}`).join('; '));
+}
+
+const frozenPaths = new Set();
+const baselineJson = JSON.parse(
+  fs.readFileSync(path.join(DRIZZLE_DIR, 'migration-baseline.json'), 'utf-8'),
+);
+for (const fileName of Object.keys(baselineJson.migrations ?? {})) {
+  frozenPaths.add(`apps/desktop/drizzle/${fileName}`);
+}
+for (const fileName of Object.keys(baselineJson.runtimeScripts ?? {})) {
+  frozenPaths.add(`apps/desktop/drizzle/scripts/${fileName}`);
+}
+if (freezeResult.baseline?.commit) {
+  const lsRes = spawnSync(
+    'git',
+    ['ls-tree', '-r', '--name-only', freezeResult.baseline.commit, '--', 'apps/desktop/drizzle'],
+    { cwd: REPO_ROOT, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (lsRes.status === 0) {
+    for (const p of lsRes.stdout.split(/\r?\n/).filter(Boolean)) {
+      frozenPaths.add(p);
+    }
+  }
+}
+
+const policyCommentEntries = migrationFiles.map(({ file, kind, text }) => ({
+  gitPath: `apps/desktop/drizzle/${file}`,
+  kind,
+  text,
+}));
+const commentViolations = findNewMigrationCommentViolations(policyCommentEntries, frozenPaths);
+if (commentViolations.length > 0) {
+  fail(commentViolations.map((v) => `${v.file}: ${v.reason}`).join('; '));
+}
+info(
+  `step 7/7 ok — companion 基名对齐 + 持久 DDL 无连接级 UDF + 新增 migration 零注释`,
+);
+
 // ── Done ───────────────────────────────────────────────────────────────────
 
 const maxSeqTag = String(maxSeq).padStart(4, '0');
 console.log(
-  `✅ migration validation passed: 0000..${maxSeqTag} sql files + journal aligned + no schema drift + scripts CJS-only + historical runtime identities frozen`,
+  `✅ migration validation passed: 0000..${maxSeqTag} sql files + journal aligned + no schema drift + scripts CJS-only + historical runtime identities frozen + policy checks ok`,
 );
 process.exit(0);

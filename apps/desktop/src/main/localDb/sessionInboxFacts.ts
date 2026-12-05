@@ -19,6 +19,8 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
       snoozedAt: sessions.snoozedAt,
       userSendAt: sessions.userSendAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
+      lastActivityAt: sessions.lastActivityAt,
+      inboxHandledAt: sessions.inboxHandledAt,
       source: sessions.source,
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
@@ -41,6 +43,8 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
     snoozedUntil: iso(row.snoozedUntil),
     snoozedAt: iso(row.snoozedAt),
     userSendAt: iso(inputAt),
+    lastActivityAt: iso(row.lastActivityAt),
+    inboxHandledAt: iso(row.inboxHandledAt),
     // Main conversations live under the teammate workspace too, but have their own inbox row.
     kind: canonical ? 'canonical' : isTeammateOwnInboxTask({
       source: row.source,

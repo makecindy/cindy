@@ -4,6 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -47,6 +48,17 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  // #14989 · unit: actual persisted-error tail text must expose update cause, not only rawError.
+  it.each([true, false])('localizes only the Host-confirmed update in the visible tail (%s)', (update) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-agent-exited', message: update
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.',
+    })] }));
+    expect(state).toMatchObject({ kind: 'error-tail', reason: 'acp-agent-exited', text: i18n.t(update
+      ? 'session.tail.acpPluginUpdateInterrupted' : 'session.tail.replyFailed'), retryable: true });
+    if (update) expect(state && 'text' in state ? state.text : null)
+      .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
+  });
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
@@ -272,6 +284,7 @@ describe('findRetryableDismissedErrorTailClientId', () => {
     ['local dismissal before it syncs', overload, new Set(['e1']), 'e1'],
     ['upstream 5xx', { message: '550 status code (no body)', dismissed: true }, new Set<string>(), 'e1'],
     ['network', { message: 'fetch failed: ECONNRESET', dismissed: true }, new Set<string>(), 'e1'],
+    ['certificate code', { message: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', dismissed: true }, new Set<string>(), 'e1'],
     ['still shown in the tail notice', overload, new Set<string>(), null],
     ['unknown failure', { message: 'process exited unexpectedly', dismissed: true }, new Set<string>(), null],
     ['app-exit marker', { message: 'interrupted', reason: APP_EXIT_INTERRUPTED_REASON, dismissed: true }, new Set<string>(), null],
@@ -285,6 +298,7 @@ describe('findRetryableDismissedErrorTailClientId', () => {
   it.each([
     ['overload', overload, 'session.tail.overloadBusyRetry'],
     ['network', { message: 'fetch failed: ECONNRESET' }, 'session.tail.networkUnreachableRetry'],
+    ['certificate', { message: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' }, 'session.tail.certificateError'],
   ])('points the %s tail notice to its Retry button', (_case, content, key) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', content)] }));
     expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t(key), retryable: true });

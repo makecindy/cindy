@@ -37,6 +37,7 @@ vi.mock('@/hooks/useComposerDraftPresence', () => ({ useComposerDraftPresence: (
 vi.mock('@/hooks/useSessionPausedQueue', () => ({ useSessionPausedQueue: () => false }));
 
 import { sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { isSilhouetteIcon, rememberPluginIconSilhouetteForTests } from '@/components/icons/pluginIconSilhouette';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -48,6 +49,7 @@ import {
   markRemotePluginEnginesStale,
   prefetchRemotePluginEngines,
   resetPluginEnginesStoreForTests,
+  usePluginEngineIdentity,
   usePluginEngines,
 } from '@/hooks/usePluginEngines';
 import type { Session } from '@/lib/ccAgent.types';
@@ -66,6 +68,23 @@ afterEach(() => {
 const pixels = (alpha: number[]) => alpha.flatMap((value) => [77, 107, 254, value]);
 
 describe('plugin engine identity icon', () => {
+  it('keeps a legacy engine’s Harness mark separate from its provider mark', async () => {
+    const legacy = remoteEngine('legacy:cli', 'Antigravity');
+    vi.stubGlobal('electronAPI', { maker: {
+      listPluginEngines: async () => [legacy], onPluginEnginesChanged: () => () => {},
+    } });
+    function Identity() {
+      const identity = usePluginEngineIdentity(legacy.providerId);
+      return <span data-harness-icon={identity.iconDataUrl} data-provider-icon={identity.providerIconDataUrl}>
+        {identity.name} / {identity.providerName}
+      </span>;
+    }
+    const { findByText } = render(<Identity />);
+    const label = await findByText('Antigravity / Google Gemini');
+    expect(label.getAttribute('data-harness-icon')).toBe(ANTIGRAVITY_MARK_DATA_URL);
+    expect(label.getAttribute('data-provider-icon')).toBe(GOOGLE_GEMINI_MARK_DATA_URL);
+  });
+
   it('does not expose a previous owner’s delayed local engine details', async () => {
     const initial = getDataOwnerGeneration();
     const modelId = 'gemini-4-neon';
@@ -86,7 +105,7 @@ describe('plugin engine identity icon', () => {
       const { container } = render(<Detail />);
       await act(async () => setDataOwnerGeneration('owner-new'));
       await act(async () => resolveOld([{ ...engine, reportedModelDetails: [{ modelId, contextWindow: 524_288 }] }]));
-      expect(container.textContent).toBe('Antigravity');
+      expect(container.textContent).toBe('Google Gemini');
     } finally {
       cleanup();
       setDataOwnerGeneration(initial.dataOwnerId, initial.generation);

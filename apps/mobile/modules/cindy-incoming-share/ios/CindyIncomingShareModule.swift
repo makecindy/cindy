@@ -12,34 +12,50 @@ public final class CindyIncomingShareModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
     let read = { (wait: Bool) throws -> String? in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: wait) { defaults in
-        IncomingShareSlot.read(defaults.data(forKey: IncomingShareSlot.key)) {
-          try IncomingShareSlot.clear($0, from: defaults)
+      try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
+        try IncomingShareSlot.read(storage.snapshot()) {
+          try storage.clear($0)
         }.flatMap { String(data: $0, encoding: .utf8) }
       }
     }
-    // Foreground receipt can wait on the writer off the JS/UI thread. The
-    // synchronous entry remains for atomic account fences and old JS bundles.
-    Function("readSnapshot") { () throws -> String? in try read(false) }
-    AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
-      .runOnQueue(DispatchQueue(label: "cindy.incoming-share.read"))
-    Function("clearSnapshot") { (expected: String) throws -> Bool in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
-        try IncomingShareSlot.clear(Data(expected.utf8), from: defaults)
+    let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
+    let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
+      try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+        try storage.clear(Data(expected.utf8))
       }
     }
+    let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
+      let bytes = Data(expected.utf8)
+      return try IncomingShareSlot.discard(bytes) { expected in
+        try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+          try storage.clear(expected)
+        }
+      }
+    }
+    let completeDiscard = { (expected: String) throws -> Bool in
+      let bytes = Data(expected.utf8)
+      return try IncomingShareSlot.completeDiscard(bytes) { expected in
+        try IncomingShareSlot.withStorage(group: self.group, wait: true, retryTimeoutMs: 0) { storage in
+          guard IncomingShareSlot.isRejected(expected) else { return false }
+          return try storage.clear(expected)
+        }
+      }
+    }
+    // Foreground receipt and fallback acknowledgements can wait on the writer off
+    // the JS/UI thread. Synchronous entries remain for atomic fences and old JS bundles.
+    Function("readSnapshot") { () throws -> String? in try read(false) }
+    AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
+      .runOnQueue(ioQueue)
+    Function("clearSnapshot") { (expected: String) throws -> Bool in try clear(expected, false, 150) }
+    AsyncFunction("clearSnapshotAsync") { (expected: String) throws -> Bool in try clear(expected, true, 0) }
+      .runOnQueue(ioQueue)
     Function("rejectUnreadableSnapshot") { () throws -> Void in
       // Deliberately independent of self.group / App Group locks and I/O.
       try IncomingShareSlot.rejectUnreadable()
     }
-    Function("discardSnapshot") { (expected: String) throws -> Bool in
-      let bytes = Data(expected.utf8)
-      return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
-          try IncomingShareSlot.clear(expected, from: defaults)
-        }
-      }
-    }
+    Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
+    AsyncFunction("completeDiscardSnapshotAsync") { (expected: String) throws -> Bool in try completeDiscard(expected) }
+      .runOnQueue(ioQueue)
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,
             let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)

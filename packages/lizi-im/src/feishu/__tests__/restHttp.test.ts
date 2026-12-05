@@ -18,6 +18,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
 
+  let cardDenied: { status: number; code: number; subject: string } | undefined;
   let rejectToken = true;
   let rejectSend = true;
   const replyUuids: string[] = [];
@@ -26,6 +27,12 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
     if (tokenRoute) expect(config.data).toContain(secret);
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
+    if (!tokenRoute && cardDenied) {
+      const { code, status, subject } = cardDenied;
+      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }] } };
+      if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
+      return { data, config, status, statusText: 'OK', headers: {} };
+    }
     if (tokenRoute && rejectToken) {
       throw Object.assign(new Error(secret), {
         config,
@@ -69,6 +76,16 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
+    // Unit: transport redaction must preserve only the confirmed CardKit denial, for HTTP and business errors.
+    for (const [status, code, subject, missing] of [
+      [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
+      [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
+    ] as const) {
+      cardDenied = { status, code, subject };
+      const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
+      await expect(refusal).rejects.toMatchObject({ code, missingCardWritePermission: missing });
+      expect(inspect(await refusal.catch(err => err))).not.toContain(secret);
+    }
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
     expect(logs).not.toContain(bearer);

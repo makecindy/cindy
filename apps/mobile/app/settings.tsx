@@ -56,6 +56,7 @@ import {
   AUTH_API_BASE_URL,
   AUTH_REGION,
   DESKTOP_PACKAGE_VERSION,
+  ENDPOINT_MANIFEST_BASE_URL,
   IS_OTA_SELFHOST,
   IS_TESTFLIGHT_BUILD,
   REVIEW_MODE,
@@ -70,6 +71,10 @@ import { RELAY_JOIN_ROUTE, startRelayAccountJoin } from '@/device-link/relayJoin
 import { AgentNetSettingsGroup } from '@/device-link/AgentNetSettingsGroup';
 import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
+import {
+  resolveMobileDownloadPageUrl,
+  shouldShowIosBetaWebsiteHint,
+} from '@/settings/betaPreviewHint';
 import {
   isPushSupported,
   readPushEnabled,
@@ -92,7 +97,13 @@ import {
   type ManualUpdateCheckOutcome,
 } from '@/update/manualUpdateCheck';
 import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
+import { mobileUpdateNoticeStore } from '@/update/mobileUpdateNoticeStore';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
+import {
+  reconcileTestFlightManualOutcome,
+  type TestFlightCheckOutcome,
+} from '@/update/testFlightUpdate';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
@@ -239,6 +250,10 @@ export default function SettingsScreen() {
     auto: false,
     channel: updateChannel.channel,
   });
+  const {
+    enabled: tfUpdateCheckEnabled,
+    checkNow: checkTestFlightUpdate,
+  } = useTestFlightUpdatePrompt({ auto: false });
   const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,
@@ -247,6 +262,7 @@ export default function SettingsScreen() {
     isGooglePlayInstallation: playManagedUpdates,
   });
   const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;
+  const manualUpdateCheckAvailable = updateCheckEnabled || tfUpdateCheckEnabled;
   // 保存未翻译的结果，语言切换触发重渲染时用当前 t() 重新生成提示。
   const updateMessage = useMemo(
     () => updateOutcome && manualUpdateCheckMessage(updateOutcome, {
@@ -369,11 +385,26 @@ export default function SettingsScreen() {
 
   const checkForUpdate = useCallback(async () => {
     // 审核模式:入口按钮已隐藏,这里再挡一层(状态由代码保证,不依赖 UI 层记得隐藏)。
-    if (REVIEW_MODE || !updateCheckEnabled || updateCheckInFlightRef.current) return;
+    if (REVIEW_MODE || !manualUpdateCheckAvailable || updateCheckInFlightRef.current) return;
     updateCheckInFlightRef.current = true;
     setUpdateOutcome(null);
     try {
-      const outcome = await runManualUpdateCheck({
+      let tfOutcome: TestFlightCheckOutcome = 'skipped';
+      if (tfUpdateCheckEnabled) {
+        setUpdatePhase('checking');
+        tfOutcome = await checkTestFlightUpdate();
+        if (tfOutcome === 'update-available') {
+          setUpdateOutcome({ kind: 'bundle-update-available' });
+          setUpdatePhase('idle');
+          return;
+        }
+        if (tfOutcome === 'busy') {
+          setUpdateOutcome({ kind: 'busy' });
+          setUpdatePhase('idle');
+          return;
+        }
+      }
+      const manualOutcome = await runManualUpdateCheck({
         checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
         otaEnabled: updatesEnabled,
         // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
@@ -392,6 +423,7 @@ export default function SettingsScreen() {
         isEmergencyLaunch: () => currentlyRunning.isEmergencyLaunch,
         onPhase: (phase) => setUpdatePhase(phase),
       });
+      const outcome = reconcileTestFlightManualOutcome(tfOutcome, manualOutcome);
       setUpdateOutcome(outcome);
       if (outcome.kind === 'bundle-update-available') {
         setUpdatePhase('idle');
@@ -415,10 +447,12 @@ export default function SettingsScreen() {
   }, [
     bundleCheckEnabled,
     checkBundleUpdate,
+    checkTestFlightUpdate,
     currentlyRunning.isEmergencyLaunch,
+    manualUpdateCheckAvailable,
     t,
+    tfUpdateCheckEnabled,
     updateChannel.channel,
-    updateCheckEnabled,
     updatesEnabled,
   ]);
 
@@ -668,6 +702,23 @@ export default function SettingsScreen() {
             ? t('settings.version.updateMethodPackage')
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
+  const showManualUpdateCheck = showUpdateCheck || (!REVIEW_MODE && tfUpdateCheckEnabled);
+  const showReleaseNotes = !REVIEW_MODE && IS_OTA_SELFHOST && Boolean(ENDPOINT_MANIFEST_BASE_URL);
+  const openReleaseNotes = useCallback(() => {
+    if (!showReleaseNotes) return;
+    mobileUpdateNoticeStore.openChangelog({
+      cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL,
+      locale: effectiveLocale,
+    });
+  }, [effectiveLocale, showReleaseNotes]);
+  const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
+    platform: Platform.OS,
+    isReviewMode: REVIEW_MODE,
+    isTestFlightBuild: IS_TESTFLIGHT_BUILD,
+  });
+  const openIosBetaWebsite = useCallback(() => {
+    void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
+  }, []);
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -767,6 +818,13 @@ export default function SettingsScreen() {
             更新方式与检查结果写在分组下方。检查不可用或审核模式时不显示检查行。 */}
         <SettingsGroup
           footer={updateMethodHint}
+          footerAction={showIosBetaWebsiteHint ? {
+            accessibilityLabel: t('settings.version.tryBetaHintAccessibility'),
+            accessibilityRole: 'link',
+            label: t('settings.version.tryBetaHint'),
+            onPress: openIosBetaWebsite,
+            testID: 'settings.version.betaWebsiteHint',
+          } : null}
           footerTestID="settings.updateMethod"
           messages={[updateMessage ? { text: updateMessage, testID: 'settings.updateMessage' } : null]}
           testID="settings.version"
@@ -792,7 +850,7 @@ export default function SettingsScreen() {
               value={DESKTOP_PACKAGE_VERSION}
             />
           ) : null}
-          {showUpdateCheck ? (
+          {showManualUpdateCheck ? (
             <ActionInfoRow
               accessibilityLabel={updateBusy
                 ? t(
@@ -808,6 +866,15 @@ export default function SettingsScreen() {
               onPress={() => void checkForUpdate()}
               testID="settings.checkUpdateButton"
               value={updateBusy ? t('settings.version.checking') : ''}
+            />
+          ) : null}
+          {showReleaseNotes ? (
+            <ActionInfoRow
+              accessibilityLabel={t('settings.version.releaseNotesAction')}
+              key="release-notes"
+              label={t('settings.version.releaseNotesAction')}
+              onPress={openReleaseNotes}
+              testID="settings.releaseNotesButton"
             />
           ) : null}
         </SettingsGroup>
