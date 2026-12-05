@@ -51,13 +51,15 @@ import {
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
+  GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG,
+  GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV,
+  GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
-  type GhostHarnessModelProtocol,
 } from '@cindy/plugin-protocol';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -113,7 +115,7 @@ export interface NodeWorkerProcess {
   /** 宿主日志消费者须隐藏原始 stderr；不改变字节流或业务中继。 */
   redactStderr?: boolean;
   /** Host-only stop context, bound to this process; never supplied by the plugin. */
-  hostStopReason?: 'plugin-update';
+  hostStopReason?: 'plugin-update' | 'enterprise-model-relay-revoked';
   pid?: number;
   killed?: boolean;
   /** Confirm OS absence and emit the existing exit lifecycle once, when supported. */
@@ -374,6 +376,7 @@ interface ChildProcEntry {
 
 /** Cindy 主进程启动的任务执行引擎进程(harness;不挂在任何 worker 名下)。 */
 interface HarnessProcEntry {
+  revokeModelRelay?: () => void;
   ghostId: string;
   harnessId: string;
   proc: NodeWorkerProcess;
@@ -1614,7 +1617,7 @@ export class GhostNodeRuntimeBroker {
       remoteWorkspace?: boolean;
       guestWorkspace?: boolean;
       accountDir?: string;
-      hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
+      hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
     const readGhostSafely = (): InstalledGhost | null => {
@@ -1684,6 +1687,7 @@ export class GhostNodeRuntimeBroker {
         && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
         && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
     };
+    const enterprise = options?.hostModelProxy?.enterprise;
     let proc: NodeWorkerProcess;
     try {
       // 唯一的启动参数由宿主固定给出(任务的文件与命令在另一台电脑，以及是否为跨账号分享访客),插件仍然没有参数面。
@@ -1695,6 +1699,7 @@ export class GhostNodeRuntimeBroker {
             ? [GHOST_HARNESS_REMOTE_WORKSPACE_ARG]
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
+        ...(enterprise && options?.hostModelProxy ? [GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG, options.hostModelProxy.url] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace
@@ -1716,8 +1721,18 @@ export class GhostNodeRuntimeBroker {
           }
         };
       }
-      const hostModelEnv = options?.hostModelProxy
-        ? {
+      if (enterprise && (!isLocalWorkspace || !stillApproved() || !enterprise.current()
+        || !ghost.approvedEnterpriseModelRelay?.includes(harnessId))) {
+        throw new Error('The enterprise model permission changed while starting the task engine');
+      }
+      const hostModelEnv: Record<string, string> | undefined = options?.hostModelProxy
+        ? enterprise ? {
+            [GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV]: options.hostModelProxy.token,
+            [GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV]: JSON.stringify({
+              modelId: enterprise.modelId, protocol: enterprise.protocol,
+              contextWindow: enterprise.contextWindow, maxOutputTokens: enterprise.maxOutputTokens,
+            }),
+          } : {
             [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
             [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: options.hostModelProxy.token,
             [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: options.hostModelProxy.protocol,
@@ -1738,7 +1753,8 @@ export class GhostNodeRuntimeBroker {
     }
     // fork 已产生真实 OS 进程:先记账再等握手,stop/stopAndWait 在启动空窗内也能收掉它。
     this.trackLiveProcess(ghostId, proc);
-    const entry: HarnessProcEntry = { ghostId, harnessId, proc, hardKillTimer: null, stopping: false };
+    const entry: HarnessProcEntry = { ghostId, harnessId, proc, hardKillTimer: null, stopping: false,
+      ...(enterprise ? { revokeModelRelay: enterprise.revoke } : {}) };
     const processes = this.harnessProcesses.get(ghostId) ?? new Set<HarnessProcEntry>();
     processes.add(entry);
     this.harnessProcesses.set(ghostId, processes);
@@ -1753,7 +1769,7 @@ export class GhostNodeRuntimeBroker {
     // error 不是退出证明:开始有界停止,记账保留到真实 exit。
     proc.on('error', () => this.stopHarnessProcess(entry, true));
     try {
-      proc.redactStderr = ghost.manifest.node?.inheritEnv === true;
+      proc.redactStderr = !!enterprise || ghost.manifest.node?.inheritEnv === true;
       this.logHarnessStderr(entry);
       await new Promise<void>((resolve, fail) => {
         let settled = false;
@@ -1831,6 +1847,7 @@ export class GhostNodeRuntimeBroker {
   }
 
   private forgetHarnessProcess(entry: HarnessProcEntry): void {
+    entry.revokeModelRelay?.();
     if (entry.hardKillTimer) {
       this.clearTimer(entry.hardKillTimer);
       entry.hardKillTimer = null;
@@ -1841,9 +1858,15 @@ export class GhostNodeRuntimeBroker {
     if (processes.size === 0) this.harnessProcesses.delete(entry.ghostId);
   }
 
-  private stopHarnessProcess(entry: HarnessProcEntry, force = false, reason?: 'plugin-update'): void {
+  private stopHarnessProcess(entry: HarnessProcEntry, force = false, reason?: 'plugin-update', revokeAuthority = false): void {
     if (entry.stopping) return;
     entry.stopping = true;
+    // Disable/uninstall can enter here before the install registry publishes its change.
+    // Normal process exit, shutdown and planned updates keep their existing classifications.
+    if (revokeAuthority && !reason && entry.revokeModelRelay) {
+      entry.proc.hostStopReason = 'enterprise-model-relay-revoked';
+    }
+    entry.revokeModelRelay?.();
     const kill = (signal: NodeJS.Signals): void => {
       const previousReason = entry.proc.hostStopReason;
       let signalled = false;
@@ -1884,7 +1907,7 @@ export class GhostNodeRuntimeBroker {
     this.harnessSpawnBlocked.add(ghostId);
     this.deps.onStopped?.(ghostId);
     for (const harness of [...(this.harnessProcesses.get(ghostId) ?? [])]) {
-      this.stopHarnessProcess(harness, false, reason);
+      this.stopHarnessProcess(harness, false, reason, true);
     }
     for (const starting of [...(this.startingChildren.get(ghostId) ?? [])]) {
       this.stopStartingChild(starting);

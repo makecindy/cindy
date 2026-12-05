@@ -354,6 +354,7 @@ import {
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
   pluginEngineKeyFromProviderId,
+  pluginEngineHostProviderIdFromProviderId,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
@@ -25984,6 +25985,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertRemoteInputClearNotInFlight(sid, remote);
     if (remote) {
       const row = await getInputSessionRow(sid);
+      if (intent === 'external-input' && pluginEngineHostProviderIdFromProviderId(row.providerId)?.startsWith('byok-')) {
+        throwIpcError('PERMISSION_DENIED', 'Enterprise model relay is only available from the local desktop.');
+      }
       const durableRow = await retryPendingInputClearBoundary(sid, true, row);
       if (!inputCoordinator.isGenerationCurrent(sid, expectedInputGeneration)) {
         throwIpcError(

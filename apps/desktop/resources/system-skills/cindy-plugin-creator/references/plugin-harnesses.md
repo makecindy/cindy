@@ -372,3 +372,19 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 `subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
 `session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
 同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+### 本机引擎使用企业模型
+
+仅当前企业市场安装的插件、以及在当前企业命名空间显式 Forge 安装的作者自测包可申请。引擎的 `harnesses[]` 清单中声明 `enterpriseModelRelay: { "protocol": "anthropic-messages" }`；安装或权限扩大的更新由宿主显示「使用企业模型」并要求确认。不继承普通引擎批准。手动导入、公开市场、root、旧来源、Node Host、跨设备与分享执行不授予本能力。
+
+用户经 Cindy 的模型选择器选择企业供应商已向自己开放的 Anthropic 对话模型。每个包装进程只允许这一个模型；在 Cindy 换模型会关闭旧引擎，下次发送时启动新进程并续接已有会话。引擎只在获得以下宿主注入时启用企业模型模式，旧宿主或未批准时不会注入：
+
+- `--cindy-enterprise-model-relay-url <url>`：不带路径的本机回环根地址，格式为 `http://127.0.0.1:<port>`。推理请求发送到 `POST <url>/v1/messages`。
+- `CINDY_ENTERPRISE_MODEL_RELAY_TOKEN`：仅随转发请求使用的 Bearer 凭证；不是上游密钥。
+- `CINDY_ENTERPRISE_MODEL_RELAY_METADATA`：JSON 对象，包含 `modelId`、`protocol: "anthropic-messages"`，目录确认时还含 `contextWindow`、`maxOutputTokens`（单位为 token）。
+
+包装进程启动外部 CLI 前，必须从传给 CLI 的 argv 和环境里剥除上述参数和两个变量。不要把它们记日志、写盘或发到外部。CLI 仅访问包装进程自己的本机代理；包装进程用宿主的目的地、凭证和模型发送请求，不接受用户正文指定的目的地。包装进程仍活着时，重启其 CLI 子进程不改变凭证。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，此凭证作废；最长保留 24 小时。
+
+转发错误以 Anthropic 格式返回，限流保留 `Retry-After`。流式请求开始交付后宿主不重放；包装器按自身的 ACP 恢复策略处理流中的错误。CLI 主动断开时宿主只取消相应上游请求，不关闭包装进程。宿主按收到的上游用量对任务结算，不依赖插件重复上报用量。该能力不提供外部 CLI 自身的登录资格。
+
+插件页面可读 `cindy.host.capabilities().features['models.enterprisePluginRelay']` 判断桌面宿主是否支持；这不是对当前包、对话或模型的授权证明。实际是否获准以本次入口的启动数据为准。

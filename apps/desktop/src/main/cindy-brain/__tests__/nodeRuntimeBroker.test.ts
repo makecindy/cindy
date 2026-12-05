@@ -4090,6 +4090,24 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
+  // Unit: disabling an approved enterprise engine may stop it before the registry changes.
+  // The real transport must carry host revocation, not classify this exit as a crash.
+  it('terminates enterprise relay authority when the plugin is disabled before the registry changes', async () => {
+    const { broker } = setupHarness(harnessGhost(ghost => { ghost.approvedEnterpriseModelRelay = ['dsh']; }));
+    const retireRelay = vi.fn();
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+        enterprise: { current: () => true, revoke: retireRelay, modelId: 'model', protocol: 'anthropic-messages' },
+      } });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'enterprise-model-relay-revoked' }));
+      expect(retireRelay).toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
   // #14989 · unit: broker -> actual ACP transport close payload. Previous stop tests did not
   // distinguish update intent from an ordinary stop, nor stale context on a replacement process.
   // Minimal input: an engine stopped for update, followed by a newly spawned engine stopped normally.

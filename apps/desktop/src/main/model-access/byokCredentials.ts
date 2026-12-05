@@ -3,6 +3,16 @@ let keyReader: (providerId: string, agent: string) => string | null = () => null
 let endpointReader: (providerId: string) => string | null = () => null;
 let managedProviderReader: (providerId: string) => boolean = () => false;
 
+let readyOrganizationReader: (providerId: string) => string | null = () => null;
+
+export function setReadyByokOrganizationReader(next: typeof readyOrganizationReader): void {
+  readyOrganizationReader = next;
+}
+
+export function readReadyByokOrganization(providerId: string): string | null {
+  return readyOrganizationReader(providerId);
+}
+
 export function setByokCredentialReader(next: typeof keyReader): void {
   keyReader = next;
 }

@@ -11,3 +11,9 @@
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
 - Orca 远端 Worker 的主动回报可在既有 `…:bridge` 请求携带 `senderMessageClientId`。自动回报只从已有历史读取中取匹配的可见输入；`reportedInputClientIds` 只用于结算，不作定位兜底。旧客户端忽略新字段，不新增通道、网络往返、relay 帧或数据库迁移。
+
+## 本机企业模型转发
+
+在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].enterpriseModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedEnterpriseModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
+
+Desktop 本机以固定 argv `--cindy-enterprise-model-relay-url` 和两个仅包装进程可用的环境变量 `CINDY_ENTERPRISE_MODEL_RELAY_TOKEN` / `CINDY_ENTERPRISE_MODEL_RELAY_METADATA` 交付。只允许该进程选中的一对企业供应商和对话模型，真凭证只在 Main 的 HTTPS 出站使用，不跟随重定向。只开放 `POST /v1/messages`；本地鉴权失败不出网。没有 ACP、Device Link 或中转协议变更；旧 Host 不发这些参数，Node Host、远程与分享不提供本能力。作者契约见随包手册「本机引擎使用企业模型」。

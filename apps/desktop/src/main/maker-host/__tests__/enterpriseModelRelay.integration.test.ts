@@ -1,0 +1,239 @@
+// Production entry / gap: the authenticated Messages proxy must bind requests to the task's
+// exact model, retry only before delivering a response, preserve SSE usage and cancel just
+// the affected request. The generic host-model proxy does not cover these enterprise rules.
+// Basis: plugin-security-and-authoring §4 and the enterprise model relay author contract.
+// Tier: integration, real loopback socket and controllable upstream transport.
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import type { AgentEvent, Logger } from '@cindy/maker-core';
+import { modelGroupFailureScope } from '../../maker-ipc/botCandidateRecovery.js';
+import { isInterruptedTurnError } from '../../maker-ipc/interruptedTurnAutoResume.js';
+import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
+import { buildAcpAgentCore } from '../acpHostCore.js';
+import type { NodeWorkerProcess } from '../../cindy-brain/nodeRuntimeBroker.js';
+import { describe, expect, it, vi } from 'vitest';
+import { openEnterpriseModelRelay } from '../enterpriseModelRelay.js';
+
+type Ports = Parameters<typeof openEnterpriseModelRelay>[0];
+type Handle = Awaited<ReturnType<typeof openEnterpriseModelRelay>>;
+const model = 'example/chat';
+const upstreamKey = 'invalid-fixture-key';
+
+function fixture(outboundFetch: Ports['outboundFetch']) {
+  const state = { current: true, changed: () => {} };
+  const recordUsage = vi.fn();
+  const open = () => openEnterpriseModelRelay({
+    metadata: { modelId: model, protocol: 'anthropic-messages', contextWindow: 10000 },
+    current: () => state.current,
+    resolveUpstream: () => ({ url: 'https://example.invalid/v1/messages', key: upstreamKey }),
+    outboundFetch,
+    recordUsage,
+    watchAuthority: fn => { state.changed = fn; return () => { state.changed = () => {}; }; },
+  });
+  return { open, state, recordUsage };
+}
+
+function request(proxy: Handle, { selected = model, useToken = true, signal }: {
+  selected?: string; useToken?: boolean; signal?: AbortSignal;
+} = {}) {
+  return fetch(`${proxy.url}/v1/messages`, {
+    method: 'POST', signal,
+    headers: { 'content-type': 'application/json', ...(useToken ? { authorization: `Bearer ${proxy.token}` } : {}) },
+    body: JSON.stringify({ model: selected, messages: [] }),
+  });
+}
+
+describe('enterprise Messages relay over loopback', () => {
+  it('refuses a caller who only knows the port and a valid credential used for a different model', async () => {
+    const send = vi.fn<Ports['outboundFetch']>();
+    const proxy = await fixture(send).open();
+    try {
+      const anonymous = await request(proxy, { useToken: false });
+      expect(anonymous.status).toBe(401);
+      expect(await anonymous.json()).toMatchObject({ type: 'error', error: { type: 'authentication_error' } });
+      const wrongModel = await request(proxy, { selected: 'other/model' });
+      expect(wrongModel.status).toBe(403);
+      expect(await wrongModel.json()).toMatchObject({ type: 'error', error: { type: 'permission_error' } });
+      expect(send).not.toHaveBeenCalled();
+    } finally { await proxy.close(); }
+  });
+
+  it('retries pre-response overload, preserves SSE, and settles the cumulative usage once', async () => {
+    const frames = [
+      'event: message_start\ndata: {"message":{"usage":{"input_tokens":4,"cache_read_input_tokens":2}}}\n\n',
+      'event: message_delta\ndata: {"usage":{"output_tokens":3}}\n\n',
+      'event: message_delta\ndata: {"usage":{"output_tokens":7}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    const send = vi.fn<Ports['outboundFetch']>().mockResolvedValueOnce(new Response(null, { status: 529 }))
+      .mockImplementationOnce(async (_url, init, beforeDispatch) => {
+        beforeDispatch();
+        expect(init.headers).toMatchObject({ 'x-api-key': upstreamKey, authorization: `Bearer ${upstreamKey}` });
+        expect(init.redirect).toBe('error');
+        return new Response(frames, { headers: { 'content-type': 'text/event-stream' } });
+      });
+    const { open, recordUsage } = fixture(send);
+    const proxy = await open();
+    try {
+      const response = await request(proxy);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(frames);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(recordUsage).toHaveBeenCalledExactlyOnceWith({
+        input_tokens: 4, output_tokens: 7, cache_read_input_tokens: 2,
+      }, expect.any(Number));
+    } finally { await proxy.close(); }
+  });
+
+  it('does not replay a stream interrupted after its first byte; returns an Anthropic SSE error', async () => {
+    let abortStream!: () => void;
+    const first = 'event: message_start\ndata: {"type":"message_start"}\n\n';
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(first + 'data: {"partial"'));
+        abortStream = () => controller.error(Object.assign(new Error('fixture stream interrupted'), { code: 'ECONNRESET' }));
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } }));
+    const proxy = await fixture(send).open();
+    try {
+      const response = await request(proxy);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+      abortStream();
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: error\ndata: {"type":"error","error":{"type":"api_error"');
+      expect((await reader.read()).done).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { await proxy.close(); }
+  });
+
+  it('cancels one disconnected caller without revoking its wrapper, then revokes on permission loss', async () => {
+    let observedAbort!: () => void;
+    const upstreamAborted = new Promise<void>(resolve => { observedAbort = resolve; });
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementationOnce(async (_url, init) => {
+      init.signal!.addEventListener('abort', observedAbort, { once: true });
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(': ping\n\n')); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    }).mockResolvedValueOnce(new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    const { open, state } = fixture(send);
+    const proxy = await open();
+    try {
+      const caller = new AbortController();
+      const response = await request(proxy, { signal: caller.signal });
+      expect(response.status).toBe(200);
+      caller.abort();
+      await upstreamAborted;
+      expect(await (await request(proxy)).text()).toBe('{}');
+      const revoked = vi.fn();
+      proxy.onRevoked!(revoked);
+      state.current = false;
+      state.changed();
+      expect(revoked).toHaveBeenCalledOnce();
+      expect(proxy.enterprise!.current()).toBe(false);
+      await expect(request(proxy)).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally { await proxy.close(); }
+  });
+});
+
+// Production path: real ACP host + task handle + loopback relay, fake wrapper stdio and upstream.
+// Gap/minimal input: one approved task loses authority around an open stream or between turns.
+// Check the task terminal and all local retry decisions, not merely that the wrapper stopped.
+// Tier: integration (real loopback); synchronization is by stream/exit, not elapsed time.
+it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process crash'] as const)(
+  'classifies the task termination after %s without leaving the old token active',
+  async (scenario) => {
+    const crashed = scenario === 'process crash';
+    const streaming = scenario === 'streaming revocation' || crashed;
+    const expired = scenario === 'idle expiry';
+    const { promise: upstreamAborted, resolve: markAborted } = Promise.withResolvers<void>();
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async (_url, init) => {
+      init.signal!.addEventListener('abort', markAborted, { once: true });
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(': ping\n\n')); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const { open, state } = fixture(send);
+    const proxy = await open();
+    const logger = { child: () => logger, debug() {}, info() {}, warn() {}, error() {} } as Logger;
+    const child = new EventEmitter();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const { promise: promptStarted, resolve: markPrompt } = Promise.withResolvers<void>();
+    let promptId: number | undefined;
+    const reply = (message: object) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+    const spawn = vi.fn(async () => Object.assign(child, {
+      stdout, stderr, stdin: { write(encoded: string) {
+        const request = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+        queueMicrotask(() => {
+          if (request.method === 'session/prompt') {
+            promptId = request.id;
+            markPrompt();
+          } else if (request.id != null) {
+            const result = request.method === 'initialize'
+              ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+              : { sessionId: 'native-fixture-session' };
+            reply({ id: request.id, result });
+          }
+        });
+        return true;
+      } },
+      sendControl() {
+        // The wrapper can lose its HTTP stream and reply before its process exit arrives.
+        if (promptId !== undefined) reply({ id: promptId, error: { code: -32603, message: 'HTTP connection closed' } });
+        child.emit('exit', 0, null);
+      },
+      kill() { child.emit('exit', 1, null); return true; },
+    }) as unknown as NodeWorkerProcess);
+    const agent = buildAcpAgentCore({
+      logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}),
+      supportsEnterpriseModelRelay: true, openHostModelProxy: async () => proxy, spawnHarness: spawn,
+    });
+    let restoreClock: (() => void) | undefined;
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'fixture-task', workingDir: process.cwd(), providerId: 'acp-plugin:org__fixture:engine@byok-fixture',
+      });
+      const events: AgentEvent[] = [];
+      const drained = (async () => { for await (const event of handle.events()) events.push(event); })();
+      if (streaming) {
+        await handle.send({ type: 'user', content: [{ type: 'text', text: 'test' }] });
+        await promptStarted;
+        const response = await request(proxy);
+        expect(response.status).toBe(200);
+        expect((await response.body!.getReader().read()).done).toBe(false);
+      }
+      if (crashed) {
+        child.emit('exit', 1, null);
+      } else if (expired) {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
+        restoreClock = () => clock.mockRestore();
+        // Force the request-boundary expiry check without waiting a day or faking socket I/O.
+        await request(proxy).then(response => expect(response.status).toBe(403), () => {});
+      } else {
+        state.current = false;
+        state.changed();
+      }
+      await drained;
+      if (streaming) await upstreamAborted;
+      const failures = events.filter(event => event.type === 'error');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.data).toMatchObject({
+        isTerminal: true,
+        ...(crashed
+          ? { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }
+          : { reason: 'acp-enterprise-model-relay-revoked', message: /Enterprise model authorization/ }),
+      });
+      const signals = failures[0]!.data as { reason: string; message: string };
+      expect(isInterruptedTurnError(signals)).toBe(crashed);
+      expect(classifyNetworkRecoveryReason(signals)).toBeNull();
+      expect(modelGroupFailureScope(signals)).toBe(crashed ? 'transient' : null);
+      await expect(request(proxy)).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(streaming ? 1 : 0);
+      expect(spawn).toHaveBeenCalledOnce();
+    } finally {
+      restoreClock?.();
+      await proxy.close();
+    }
+  },
+);

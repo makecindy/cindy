@@ -716,6 +716,7 @@ function respondRequestTooLarge(opts: {
   /** Content-Length 预检命中时的声明字节数;流式守卫命中时为 null。 */
   declaredBytes: number | null;
   receivedBytes: number;
+  anthropicRequestErrors?: boolean;
   reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
     | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
 }): void {
@@ -731,8 +732,9 @@ function respondRequestTooLarge(opts: {
     receivedBytes: opts.receivedBytes,
   });
   const payload = Buffer.from(JSON.stringify({
+    ...(opts.anthropicRequestErrors ? { type: 'error' } : {}),
     error: {
-      type: 'proxy_error',
+      type: opts.anthropicRequestErrors ? 'request_too_large' : 'proxy_error',
       reason: opts.reason ?? 'request_body_too_large',
       message: storageExhausted ? 'Not enough free disk space to recover this request. Free disk space and retry; the original conversation is unchanged.' : `request body too large: ${opts.declaredBytes ?? `>${opts.receivedBytes}`} bytes exceeds proxy limit of ${opts.limitBytes} bytes`,
     },
@@ -2708,7 +2710,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
     const headers = flattenRequestHeaders(req.headers);
-    const inboundRejection = admitInbound(opts.authorizeInbound, { method, url, headers });
+    const inboundRejection = admitInbound(opts.authorizeInbound, {
+      method, url, headers,
+      authority: req.headers.host,
+      authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+    });
     if (inboundRejection) {
       logger.warn?.('inbound request rejected', { reqId, method, path: url.split('?')[0], code: inboundRejection.code });
       req.resume();
@@ -2918,6 +2924,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
         limitBytes: maxBodyBytes,
+        anthropicRequestErrors: opts.anthropicRequestErrors,
         declaredBytes,
         receivedBytes: 0,
       });
@@ -2952,6 +2959,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         respondRequestTooLarge({
           req, res, logger, reqId, method, url, headers,
           limitBytes: maxBodyBytes,
+          anthropicRequestErrors: opts.anthropicRequestErrors,
           reason: msg === 'RECOVERY_STORAGE_EXHAUSTED' ? 'attachment_recovery_storage_exhausted'
             : recoveryReason === 'attachment_recovery_unavailable' || recoveryReason === 'recovered_body_too_large'
               ? recoveryReason : 'request_body_too_large',
@@ -2961,8 +2969,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         return null;
       }
       logger.warn?.('failed to read request body', { reqId, err: msg });
-      res.writeHead(400);
-      res.end();
+      if (opts.anthropicRequestErrors) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'The request body could not be read.' } }));
+      } else {
+        res.writeHead(400);
+        res.end();
+      }
       return null;
     } finally {
       res.off('close', abortRecovery);
@@ -3631,7 +3644,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     };
     const headers = flattenRequestHeaders(req.headers);
     const url = req.url ?? '/';
-    const inboundRejection = admitInbound(opts.authorizeInbound, { method: req.method ?? 'GET', url, headers });
+    const inboundRejection = admitInbound(opts.authorizeInbound, {
+      method: req.method ?? 'GET', url, headers,
+      authority: req.headers.host,
+      authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+    });
     if (inboundRejection) {
       finishUpgrade('failed', 'inbound upgrade rejected', inboundRejection.status, 'warn');
       writeUpgradeFailure(clientSocket, inboundRejection.status, inboundRejection.status === 401 ? 'Unauthorized' : 'Forbidden');

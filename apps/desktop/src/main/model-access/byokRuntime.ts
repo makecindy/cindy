@@ -2,6 +2,7 @@ import type { ByokCache } from './byokCache.js';
 import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
   setByokCredentialReader,
+  setReadyByokOrganizationReader,
   setByokEndpointReader,
   setByokManagedProviderReader,
 } from './byokCredentials.js';
@@ -105,6 +106,9 @@ export function createByokRuntime(
 ) {
   let installed: readonly ByokConnection[] = [];
   let installedDirectory: readonly ByokProvider[] = [];
+  let installedOrganization: string | null = null;
+  setReadyByokOrganizationReader(providerId =>
+    installed.some(entry => entry.provider.id === providerId) ? installedOrganization : null);
   setByokCredentialReader((providerId, agent) => {
     const connection = installed.find((entry) => entry.provider.id === providerId);
     if (!connection) return null;
@@ -179,7 +183,8 @@ export function createByokRuntime(
       log.debug('byok.sync.request_succeeded', 'path=' + logLabel, 'elapsedMs=' + (Date.now() - startedAt));
       return response;
     },
-    replace: (_owner, connections, directory = connections.map((entry) => entry.provider)) => {
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider)) => {
+      installedOrganization = owner?.organizationId ?? null;
       if (
         isDeepStrictEqual(installed, connections) &&
         isDeepStrictEqual(installedDirectory, directory)
