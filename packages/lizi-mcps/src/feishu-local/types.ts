@@ -44,6 +44,13 @@ export interface FeishuLocalCliResult {
   outputTruncated?: boolean;
 }
 
+/** One captured owner/session scope for an entire multi-step tool operation. */
+export interface FeishuLocalOperationBinding {
+  /** Non-secret stable fingerprint of the captured owner/session scope. */
+  ownerKey: string;
+  assertCurrent(): void;
+}
+
 export interface FeishuLocalImageHandoff {
   cwd: string;
   relativePath: string;
@@ -60,6 +67,7 @@ export interface FeishuLocalCliInvocation {
   cwd?: string;
   withCredential: boolean;
   timeoutMs?: number;
+  operation?: FeishuLocalOperationBinding;
 }
 
 export interface FeishuLocalConnectInput {
@@ -67,20 +75,23 @@ export interface FeishuLocalConnectInput {
   onAuthorizationUrl?: (url: string) => void | Promise<void>;
   assertCurrent?: () => void;
   beforeCommit?: () => Promise<void>;
+  operation?: FeishuLocalOperationBinding;
 }
 
 export interface FeishuLocalSetupInput {
   sessionId?: string;
   reauthorize?: boolean;
+  operation?: FeishuLocalOperationBinding;
 }
 
 export interface FeishuLocalHostPort {
+  bindOperation?(): FeishuLocalOperationBinding | null;
   deviceId(): string | Promise<string>;
-  probeBinary(): Promise<FeishuLocalBinaryProbe>;
-  readAuth(): Promise<FeishuLocalAuthState>;
-  checkUpdate(): Promise<FeishuLocalUpdateProbe | null>;
+  probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe>;
+  readAuth(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalAuthState>;
+  checkUpdate(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalUpdateProbe | null>;
   runCli(invocation: FeishuLocalCliInvocation): Promise<FeishuLocalCliResult>;
-  resolveImage(imageRef: string): Promise<FeishuLocalImageHandoff>;
+  resolveImage(imageRef: string, operation?: FeishuLocalOperationBinding): Promise<FeishuLocalImageHandoff>;
   requestSetup(input: FeishuLocalSetupInput): Promise<{ ok: boolean; reasonCode?: FeishuLocalReasonCode; message?: string }>;
   connect(input: FeishuLocalConnectInput): Promise<{ ok: boolean; reasonCode?: FeishuLocalReasonCode; message?: string }>;
 }

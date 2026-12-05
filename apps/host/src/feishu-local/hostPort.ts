@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
 import type {
@@ -16,6 +17,7 @@ import {
   type HostConfirmations,
   type SetupResult,
 } from './setupAdapter.js';
+import { assertManagedImageGrant } from '../../../desktop/src/main/feishu-local/mediaGrantCore.js';
 
 interface HostPortOptions {
   profileDir: string;
@@ -98,6 +100,22 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
     };
   }
 
+  function bindOwnerOperation(): { ownerKey: string; assertCurrent(): void } | null {
+    if (!options.current?.() || !options.ownerScope) return null;
+    try {
+      const scope = options.ownerScope();
+      return {
+        ownerKey: createHash('sha256').update(scope).digest('hex'),
+        assertCurrent: () => {
+          if (!options.current?.()) throw new Error('OWNER_SCOPE_CHANGED');
+          if (options.ownerScope?.() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
   const credentials = {
     async read(): Promise<string | null> {
       return (await bindCredential()?.read()) ?? null;
@@ -117,6 +135,7 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
     profileDir: options.profileDir,
     deviceId: () => options.deviceId?.() ?? 'node-host',
     credentials,
+    ownerBinding: bindOwnerOperation,
     managedBinaryPath: path.join(options.profileDir, 'managed-tools', 'lark-cli', 'current', process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'),
     ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
     nodeLauncher: (entrypoint, argv, env, cwd) => (options.spawnFn ?? spawn)(process.execPath, [entrypoint, ...argv], {
@@ -126,10 +145,11 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
       shell: false,
       windowsHide: true,
     }) as unknown as ReturnType<NonNullable<NodeFeishuLocalPortOptions['nodeLauncher']>>,
-    resolveManagedImage: async (imageRef) => {
+    resolveManagedImage: async (imageRef, operation) => {
       try {
         const resolved = resolveImageUrl(imageRef);
         if (!resolved?.absPath || !resolved.mimeType.startsWith('image/')) return null;
+        await assertManagedImageGrant(resolved, operation);
         return { absPath: resolved.absPath, mimeType: resolved.mimeType };
       } catch {
         return null;

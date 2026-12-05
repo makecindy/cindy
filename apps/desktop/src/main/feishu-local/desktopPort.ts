@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
@@ -14,6 +14,7 @@ import { getSelfDeviceId } from '../device-link/index.js';
 import { resolveGhostAttachmentUrl } from '../mcp-integrations/ghostAttachmentResolve.js';
 import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService.js';
 import { launchFeishuLocalNodeWithUtilityProcess } from './utilityNodeLauncher.desktop.js';
+import { assertManagedImageGrant } from './mediaGrantCore.js';
 
 let singleton: FeishuLocalHostPort | null = null;
 const CREDENTIAL_KEY = 'feishu_local_cli_profile_v1';
@@ -89,6 +90,20 @@ async function writeCredential(value: string): Promise<void> {
   await bound.write(value);
 }
 
+function bindOwnerOperation(): { ownerKey: string; assertCurrent(): void } | null {
+  const binding = credentialBinding();
+  if (!binding) return null;
+  try {
+    const scope = activeOwnerScopeKey();
+    return {
+      ownerKey: createHash('sha256').update(scope).digest('hex'),
+      assertCurrent: binding.assertCurrent,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function getFeishuLocalDesktopPort(): FeishuLocalHostPort {
   if (singleton) return singleton;
   const profileDir = app.getPath('userData');
@@ -97,12 +112,14 @@ export function getFeishuLocalDesktopPort(): FeishuLocalHostPort {
     profileDir,
     deviceId: () => getSelfDeviceId() ?? 'desktop-local',
     credentials: { read: readCredential, write: writeCredential, bind: bindCredential },
+    ownerBinding: bindOwnerOperation,
     managedBinaryPath: path.join(profileDir, 'managed-tools', 'lark-cli', 'current', process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'),
     nodeLauncher: launchFeishuLocalNodeWithUtilityProcess,
-    resolveManagedImage: async (imageRef) => {
+    resolveManagedImage: async (imageRef, operation) => {
       try {
         const resolved = resolveGhostAttachmentUrl(imageRef);
         if (!resolved?.absPath || !resolved.mimeType.startsWith('image/')) return null;
+        await assertManagedImageGrant(resolved, operation);
         return { absPath: resolved.absPath, mimeType: resolved.mimeType };
       } catch {
         return null;

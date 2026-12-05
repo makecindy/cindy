@@ -21,6 +21,7 @@ import type {
   FeishuLocalError,
   FeishuLocalHostPort,
   FeishuLocalImageHandoff,
+  FeishuLocalOperationBinding,
   FeishuLocalReasonCode,
   FeishuLocalResult,
   FeishuLocalStatus,
@@ -93,6 +94,9 @@ export interface FeishuLocalConnectRequest {
 
 type ConfirmationPayload = Record<string, string>;
 
+/** The initiating owner/session changed before this tool operation settled. */
+class OperationOwnerChangedError extends Error {}
+
 function error(reason_code: FeishuLocalReasonCode, message: string, target_device?: string): FeishuLocalError {
   return target_device === undefined
     ? { ok: false, reason_code, message }
@@ -160,21 +164,56 @@ function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationP
 export class FeishuLocalRunner {
   constructor(private readonly port: FeishuLocalHostPort) {}
 
+  /** Capture one owner/session scope before any resource access in a tool call. */
+  private operationBinding(): FeishuLocalOperationBinding {
+    const binding = this.port.bindOperation
+      ? this.port.bindOperation()
+      : { ownerKey: 'local', assertCurrent: () => {} };
+    if (!binding) throw new OperationOwnerChangedError();
+    this.assertOperation(binding);
+    return binding;
+  }
+
+  private assertOperation(operation: FeishuLocalOperationBinding): void {
+    try {
+      operation.assertCurrent();
+    } catch {
+      throw new OperationOwnerChangedError();
+    }
+  }
+
+  private async guarded<T>(
+    operation: FeishuLocalOperationBinding,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    this.assertOperation(operation);
+    const result = await task();
+    this.assertOperation(operation);
+    return result;
+  }
+
+  private ownerError(targetDevice?: string): FeishuLocalError {
+    return error('SETUP_REQUIRED', 'The Feishu Local CLI owner changed; retry the operation.', targetDevice);
+  }
+
   private async target(requested?: string): Promise<TargetInfo> {
     const device_id = await this.port.deviceId();
     const target_device = requested ?? device_id;
     return { local: !requested || requested === device_id, target_device, device_id };
   }
 
-  private async readBaseStatus(refreshVersion: boolean): Promise<BaseStatus> {
+  private async readBaseStatus(
+    refreshVersion: boolean,
+    operation: FeishuLocalOperationBinding,
+  ): Promise<BaseStatus> {
     // Authorization is rechecked on every call. A cached snapshot can outlive
     // setup and let a late pre-connection result survive a completed connect.
     const [deviceId, probe, auth] = await Promise.all([
       this.port.deviceId(),
-      this.port.probeBinary(),
-      this.port.readAuth(),
+      this.port.probeBinary(operation),
+      this.port.readAuth(operation),
     ]);
-    const update = refreshVersion ? await this.port.checkUpdate() : null;
+    const update = refreshVersion ? await this.port.checkUpdate(operation) : null;
     let reasonCode: FeishuLocalReasonCode = 'OK';
     if (!probe.installed) reasonCode = 'LOCAL_CLI_NOT_INSTALLED';
     else if (!probe.version_supported) reasonCode = 'LOCAL_CLI_VERSION_UNSUPPORTED';
@@ -186,9 +225,12 @@ export class FeishuLocalRunner {
     return { deviceId, probe, auth, update, reasonCode };
   }
 
-  private async ensureReady(target: TargetInfo): Promise<FeishuLocalError | null> {
+  private async ensureReady(
+    target: TargetInfo,
+    operation: FeishuLocalOperationBinding,
+  ): Promise<FeishuLocalError | null> {
     if (!target.local) return error('TARGET_DEVICE_UNAVAILABLE', 'Remote Feishu CLI execution is not available in this version.', target.target_device);
-    const base = await this.readBaseStatus(false);
+    const base = await this.guarded(operation, () => this.readBaseStatus(false, operation));
     if (base.reasonCode === 'OK') return null;
     const messages: Record<FeishuLocalReasonCode, string> = {
       OK: 'Ready.',
@@ -202,7 +244,7 @@ export class FeishuLocalRunner {
       PATH_HANDOFF_REJECTED: 'The image handoff reference was rejected.',
       VERIFY_FAILED: 'The write could not be verified by readback.',
       CONFIRMATION_REQUIRED: 'A matching dry-run confirmation token is required.',
-      INVALID_ARGS: 'The tool arguments are invalid.',
+      INVALID_ARGS: 'The arguments are invalid.',
       CLI_FAILED: 'The local Feishu CLI command failed.',
       SETUP_REQUIRED: 'A native setup card is required.',
       SETUP_UNAVAILABLE: 'A native setup card is unavailable in this host.',
@@ -219,11 +261,13 @@ export class FeishuLocalRunner {
   private async readValues(
     input: Pick<FeishuLocalReadCellsInput, 'spreadsheet' | 'sheet' | 'range' | 'include'>,
     target_device: string,
+    operation: FeishuLocalOperationBinding,
   ): Promise<{ ok: true; values: unknown[][]; row_hash: string } | FeishuLocalError> {
-    const result = await this.port.runCli({
+    const result = await this.guarded(operation, () => this.port.runCli({
       argv: buildReadCellsArgs(input),
       withCredential: true,
-    });
+      operation,
+    }));
     if (!result.ok) return this.cliError(result, target_device);
     if (result.outputTruncated) {
       return error('CLI_FAILED', 'Feishu CLI output was truncated; raw output was withheld.', target_device);
@@ -239,45 +283,54 @@ export class FeishuLocalRunner {
   }
 
   async status(input: FeishuLocalStatusInput = {}): Promise<FeishuLocalStatus | FeishuLocalError> {
-    const target = await this.target(input.device_id);
-    if (!target.local) {
+    let target: TargetInfo | undefined;
+    try {
+      const operation = this.operationBinding();
+      target = await this.guarded(operation, () => this.target(input.device_id));
+      if (!target.local) {
+        this.assertOperation(operation);
+        return {
+          ok: true,
+          device_id: target.device_id,
+          installed: false,
+          binary_source: 'unavailable',
+          version: null,
+          min_supported_version: FEISHU_LOCAL_MIN_VERSION,
+          version_supported: false,
+          identity_alias: null,
+          auth_state: 'missing',
+          scopes: [],
+          capabilities: FEISHU_LOCAL_CAPABILITIES,
+          target_device: target.target_device,
+          reason_code: 'TARGET_DEVICE_UNAVAILABLE',
+        };
+      }
+      const base = await this.guarded(operation, () => this.readBaseStatus(input.refresh_version === true, operation));
+      this.assertOperation(operation);
+      const hint = input.capability_hint;
+      const reason_code: FeishuLocalReasonCode = base.reasonCode === 'OK' && hint !== undefined
+        ? 'PLUGIN_UNSUPPORTED_BUT_LOCAL_CLI_AVAILABLE'
+        : base.reasonCode;
       return {
         ok: true,
         device_id: target.device_id,
-        installed: false,
-        binary_source: 'unavailable',
-        version: null,
+        installed: base.probe.installed,
+        binary_source: base.probe.binary_source,
+        version: base.probe.version,
         min_supported_version: FEISHU_LOCAL_MIN_VERSION,
-        version_supported: false,
-        identity_alias: null,
-        auth_state: 'missing',
-        scopes: [],
+        version_supported: base.probe.version_supported,
+        identity_alias: base.auth.identity_alias,
+        auth_state: base.auth.state,
+        scopes: base.auth.scopes,
         capabilities: FEISHU_LOCAL_CAPABILITIES,
         target_device: target.target_device,
-        reason_code: 'TARGET_DEVICE_UNAVAILABLE',
+        reason_code,
+        ...(base.update?.latest_version ? { latest_version: base.update.latest_version } : {}),
       };
+    } catch (error) {
+      if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
+      throw error;
     }
-    const base = await this.readBaseStatus(input.refresh_version === true);
-    const hint = input.capability_hint;
-    const reason_code: FeishuLocalReasonCode = base.reasonCode === 'OK' && hint !== undefined
-      ? 'PLUGIN_UNSUPPORTED_BUT_LOCAL_CLI_AVAILABLE'
-      : base.reasonCode;
-    return {
-      ok: true,
-      device_id: target.device_id,
-      installed: base.probe.installed,
-      binary_source: base.probe.binary_source,
-      version: base.probe.version,
-      min_supported_version: FEISHU_LOCAL_MIN_VERSION,
-      version_supported: base.probe.version_supported,
-      identity_alias: base.auth.identity_alias,
-      auth_state: base.auth.state,
-      scopes: base.auth.scopes,
-      capabilities: FEISHU_LOCAL_CAPABILITIES,
-      target_device: target.target_device,
-      reason_code,
-      ...(base.update?.latest_version ? { latest_version: base.update.latest_version } : {}),
-    };
   }
 
   async readCells(input: FeishuLocalReadCellsInput): Promise<FeishuLocalResult<{
@@ -285,18 +338,26 @@ export class FeishuLocalRunner {
     row_hash: string;
     target_device: string;
   }>> {
-    const target = await this.target(input.device_id);
-    const ready = await this.ensureReady(target);
-    if (ready) return ready;
-    const values = await this.readValues(input, target.target_device);
-    if (!values.ok) return values;
-    return {
-      ok: true,
-      reason_code: 'OK',
-      values: values.values,
-      row_hash: values.row_hash,
-      target_device: target.target_device,
-    };
+    let target: TargetInfo | undefined;
+    try {
+      const operation = this.operationBinding();
+      target = await this.guarded(operation, () => this.target(input.device_id));
+      const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
+      if (ready) return ready;
+      const values = await this.guarded(operation, () => this.readValues(input, target!.target_device, operation));
+      if (!values.ok) return values;
+      this.assertOperation(operation);
+      return {
+        ok: true,
+        reason_code: 'OK',
+        values: values.values,
+        row_hash: values.row_hash,
+        target_device: target!.target_device,
+      };
+    } catch (error) {
+      if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
+      throw error;
+    }
   }
 
   async setCellImage(input: FeishuLocalSetCellImageInput): Promise<FeishuLocalResult<{
@@ -305,32 +366,35 @@ export class FeishuLocalRunner {
     verified?: boolean;
     target_device: string;
   }>> {
-    const target = await this.target(input.device_id);
-    const ready = await this.ensureReady(target);
-    if (ready) return ready;
-    if (!isValidImageRef(input.image_ref)) {
-      return error('PATH_HANDOFF_REJECTED', 'image_ref must be a managed Cindy media reference.', target.target_device);
-    }
-    const rowBounds = parseA1Range(input.row_range);
-    const cellBounds = parseA1Cell(input.cell);
-    if (!rowBounds || !cellBounds || !a1RangeCovers(rowBounds, cellBounds)) {
-      return error('INVALID_ARGS', 'row_range must cover the target cell; re-read the whole containing range.', target.target_device);
-    }
+    let target: TargetInfo | undefined;
     let handoff: FeishuLocalImageHandoff | undefined;
     try {
-      handoff = await this.port.resolveImage(input.image_ref);
-    } catch {
-      return error('PATH_HANDOFF_REJECTED', 'The managed image reference could not be handed off.', target.target_device);
-    }
-    try {
-      const row = await this.readValues({
+      const operation = this.operationBinding();
+      target = await this.guarded(operation, () => this.target(input.device_id));
+      const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
+      if (ready) return ready;
+      if (!isValidImageRef(input.image_ref)) {
+        return error('PATH_HANDOFF_REJECTED', 'image_ref must be a managed Cindy media reference.', target!.target_device);
+      }
+      const rowBounds = parseA1Range(input.row_range);
+      const cellBounds = parseA1Cell(input.cell);
+      if (!rowBounds || !cellBounds || !a1RangeCovers(rowBounds, cellBounds)) {
+        return error('INVALID_ARGS', 'row_range must cover the target cell; re-read the whole containing range.', target!.target_device);
+      }
+      try {
+        handoff = await this.guarded(operation, () => this.port.resolveImage(input.image_ref, operation));
+      } catch (cause) {
+        if (cause instanceof OperationOwnerChangedError) throw cause;
+        return error('PATH_HANDOFF_REJECTED', 'The managed image reference could not be handed off.', target!.target_device);
+      }
+      const row = await this.guarded(operation, () => this.readValues({
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         range: input.row_range,
-      }, target.target_device);
+      }, target!.target_device, operation));
       if (!row.ok) return row;
       if (row.row_hash !== input.expected_row_hash) {
-        return error('ROW_CHANGED', 'The target row changed after the preview.', target.target_device);
+        return error('ROW_CHANGED', 'The target row changed after the preview.', target!.target_device);
       }
       const payload: ConfirmationPayload = {
         spreadsheet: input.spreadsheet,
@@ -341,7 +405,8 @@ export class FeishuLocalRunner {
         expected_row_hash: input.expected_row_hash,
         image_ref: input.image_ref,
         display_name: input.display_name ?? '',
-        device_id: target.device_id,
+        device_id: target!.device_id,
+        owner_key: operation.ownerKey,
       };
       const purpose = 'set_cell_image';
       const dryRun = input.dry_run !== false;
@@ -354,14 +419,15 @@ export class FeishuLocalRunner {
         dryRun,
       });
       if (dryRun) {
-        const preview = await this.port.runCli({ argv, cwd: handoff.cwd, withCredential: true });
-        if (!preview.ok) return this.cliError(preview, target.target_device);
+        const preview = await this.guarded(operation, () => this.port.runCli({ argv, cwd: handoff!.cwd, withCredential: true, operation }));
+        if (!preview.ok) return this.cliError(preview, target!.target_device);
+        this.assertOperation(operation);
         return {
           ok: true,
           reason_code: 'OK',
           preview: { cell: input.cell, row_range: input.row_range, image_ref: input.image_ref },
           confirmation_token: encodeConfirmationToken(purpose, payload),
-          target_device: target.target_device,
+          target_device: target!.target_device,
         };
       }
       const tokenPayload = input.confirmation_token
@@ -369,24 +435,28 @@ export class FeishuLocalRunner {
           (value): value is ConfirmationPayload => !!value && typeof value === 'object' && !Array.isArray(value))
         : null;
       if (!samePayload(tokenPayload, payload)) {
-        return error('CONFIRMATION_REQUIRED', 'A matching dry-run confirmation token is required.', target.target_device);
+        return error('CONFIRMATION_REQUIRED', 'A matching dry-run confirmation token is required.', target!.target_device);
       }
-      const write = await this.port.runCli({ argv, cwd: handoff.cwd, withCredential: true });
-      if (!write.ok) return this.cliError(write, target.target_device);
+      const write = await this.guarded(operation, () => this.port.runCli({ argv, cwd: handoff!.cwd, withCredential: true, operation }));
+      if (!write.ok) return this.cliError(write, target!.target_device);
       let verified = false;
       if (input.verify !== false) {
-        const readback = await this.readValues({
+        const readback = await this.guarded(operation, () => this.readValues({
           spreadsheet: input.spreadsheet,
           sheet: input.sheet,
           range: input.cell,
-        }, target.target_device);
+        }, target!.target_device, operation));
         if (!readback.ok) return readback;
         if (!hasEmbeddedImage(readback.values)) {
-          return error('VERIFY_FAILED', 'The target cell did not contain an embedded image after the write.', target.target_device);
+          return error('VERIFY_FAILED', 'The target cell did not contain an embedded image after the write.', target!.target_device);
         }
         verified = true;
       }
-      return { ok: true, reason_code: 'OK', verified, target_device: target.target_device };
+      this.assertOperation(operation);
+      return { ok: true, reason_code: 'OK', verified, target_device: target!.target_device };
+    } catch (error) {
+      if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
+      throw error;
     } finally {
       if (handoff) await handoff.cleanup();
     }
@@ -398,108 +468,126 @@ export class FeishuLocalRunner {
     verified?: boolean;
     target_device: string;
   }>> {
-    const target = await this.target(input.device_id);
-    const ready = await this.ensureReady(target);
-    if (ready) return ready;
-    const scope = input.scope ?? 'content';
-    const dryRun = input.dry_run !== false;
-    const rowBounds = parseA1Range(input.row_range);
-    const targetBounds = parseA1Range(input.range);
-    if (!rowBounds || !targetBounds || !a1RangeCovers(rowBounds, targetBounds)) {
-      return error('INVALID_ARGS', 'row_range must cover every target cell; re-read the whole containing range.', target.target_device);
-    }
-    const row = await this.readValues({
-      spreadsheet: input.spreadsheet,
-      sheet: input.sheet,
-      range: input.row_range,
-    }, target.target_device);
-    if (!row.ok) return row;
-    if (row.row_hash !== input.expected_row_hash) {
-      return error('ROW_CHANGED', 'The target row changed after the preview.', target.target_device);
-    }
-    const payload: ConfirmationPayload = {
-      spreadsheet: input.spreadsheet,
-      sheet_id: input.sheet.sheet_id ?? '',
-      sheet_name: input.sheet.sheet_name ?? '',
-      range: input.range,
-      row_range: input.row_range,
-      expected_row_hash: input.expected_row_hash,
-      scope,
-      device_id: target.device_id,
-    };
-    const purpose = 'clear_cells';
-    const argv = buildClearCellsArgs({
-      spreadsheet: input.spreadsheet,
-      sheet: input.sheet,
-      range: input.range,
-      scope,
-      dryRun,
-      confirmed: input.confirm === true,
-    });
-    if (dryRun) {
-      const preview = await this.port.runCli({ argv, withCredential: true });
-      if (!preview.ok) return this.cliError(preview, target.target_device);
-      return {
-        ok: true,
-        reason_code: 'OK',
-        preview: { range: input.range, row_range: input.row_range, scope },
-        confirmation_token: encodeConfirmationToken(purpose, payload),
-        target_device: target.target_device,
+    let target: TargetInfo | undefined;
+    try {
+      const operation = this.operationBinding();
+      target = await this.guarded(operation, () => this.target(input.device_id));
+      const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
+      if (ready) return ready;
+      const scope = input.scope ?? 'content';
+      const dryRun = input.dry_run !== false;
+      const rowBounds = parseA1Range(input.row_range);
+      const targetBounds = parseA1Range(input.range);
+      if (!rowBounds || !targetBounds || !a1RangeCovers(rowBounds, targetBounds)) {
+        return error('INVALID_ARGS', 'row_range must cover every target cell; re-read the whole containing range.', target!.target_device);
+      }
+      const row = await this.guarded(operation, () => this.readValues({
+        spreadsheet: input.spreadsheet,
+        sheet: input.sheet,
+        range: input.row_range,
+      }, target!.target_device, operation));
+      if (!row.ok) return row;
+      if (row.row_hash !== input.expected_row_hash) {
+        return error('ROW_CHANGED', 'The target row changed after the preview.', target!.target_device);
+      }
+      const payload: ConfirmationPayload = {
+        spreadsheet: input.spreadsheet,
+        sheet_id: input.sheet.sheet_id ?? '',
+        sheet_name: input.sheet.sheet_name ?? '',
+        range: input.range,
+        row_range: input.row_range,
+        expected_row_hash: input.expected_row_hash,
+        scope,
+        device_id: target!.device_id,
+        owner_key: operation.ownerKey,
       };
-    }
-    const tokenPayload = input.confirmation_token
-      ? decodeConfirmationToken<ConfirmationPayload>(purpose, input.confirmation_token,
-        (value): value is ConfirmationPayload => !!value && typeof value === 'object' && !Array.isArray(value))
-      : null;
-    if (input.confirm !== true || !samePayload(tokenPayload, payload)) {
-      return error('CONFIRMATION_REQUIRED', 'Clearing requires confirm=true and a matching dry-run confirmation token.', target.target_device);
-    }
-    const write = await this.port.runCli({ argv, withCredential: true });
-    if (!write.ok) return this.cliError(write, target.target_device);
-    let verified = false;
-    if (input.verify !== false) {
-      const needsFormats = scope !== 'content';
-      const readback = await this.readValues({
+      const purpose = 'clear_cells';
+      const argv = buildClearCellsArgs({
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         range: input.range,
-        ...(needsFormats ? { include: ['style', 'data_validation'] as const } : {}),
-      }, target.target_device);
-      if (!readback.ok) return readback;
-      if (!hasVerifiableCells(readback.values)) {
-        return error('VERIFY_FAILED', 'The clear operation could not be verified by readback.', target.target_device);
+        scope,
+        dryRun,
+        confirmed: input.confirm === true,
+      });
+      if (dryRun) {
+        const preview = await this.guarded(operation, () => this.port.runCli({ argv, withCredential: true, operation }));
+        if (!preview.ok) return this.cliError(preview, target!.target_device);
+        this.assertOperation(operation);
+        return {
+          ok: true,
+          reason_code: 'OK',
+          preview: { range: input.range, row_range: input.row_range, scope },
+          confirmation_token: encodeConfirmationToken(purpose, payload),
+          target_device: target!.target_device,
+        };
       }
-      if (scope === 'formats') {
-        if (hasResidualFormats(readback.values)) {
-          return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target.target_device);
-        }
-      } else {
-        if (!isClearedValues(readback.values)) {
-          return error('VERIFY_FAILED', 'The target range was not empty after the clear operation.', target.target_device);
-        }
-        if (scope === 'all' && hasResidualFormats(readback.values)) {
-          return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target.target_device);
-        }
+      const tokenPayload = input.confirmation_token
+        ? decodeConfirmationToken<ConfirmationPayload>(purpose, input.confirmation_token,
+          (value): value is ConfirmationPayload => !!value && typeof value === 'object' && !Array.isArray(value))
+        : null;
+      if (input.confirm !== true || !samePayload(tokenPayload, payload)) {
+        return error('CONFIRMATION_REQUIRED', 'Clearing requires confirm=true and a matching dry-run confirmation token.', target!.target_device);
       }
-      verified = true;
+      const write = await this.guarded(operation, () => this.port.runCli({ argv, withCredential: true, operation }));
+      if (!write.ok) return this.cliError(write, target!.target_device);
+      let verified = false;
+      if (input.verify !== false) {
+        const needsFormats = scope !== 'content';
+        const readback = await this.guarded(operation, () => this.readValues({
+          spreadsheet: input.spreadsheet,
+          sheet: input.sheet,
+          range: input.range,
+          ...(needsFormats ? { include: ['style', 'data_validation'] as const } : {}),
+        }, target!.target_device, operation));
+        if (!readback.ok) return readback;
+        if (!hasVerifiableCells(readback.values)) {
+          return error('VERIFY_FAILED', 'The clear operation could not be verified by readback.', target!.target_device);
+        }
+        if (scope === 'formats') {
+          if (hasResidualFormats(readback.values)) {
+            return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target!.target_device);
+          }
+        } else {
+          if (!isClearedValues(readback.values)) {
+            return error('VERIFY_FAILED', 'The target range was not empty after the clear operation.', target!.target_device);
+          }
+          if (scope === 'all' && hasResidualFormats(readback.values)) {
+            return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target!.target_device);
+          }
+        }
+        verified = true;
+      }
+      this.assertOperation(operation);
+      return { ok: true, reason_code: 'OK', verified, target_device: target!.target_device };
+    } catch (error) {
+      if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
+      throw error;
     }
-    return { ok: true, reason_code: 'OK', verified, target_device: target.target_device };
   }
 
   async connect(input: FeishuLocalConnectRequest): Promise<FeishuLocalResult<{ message: string }>> {
-    // Every later status/read rechecks authorization; no stale snapshot can outlive setup.
-    if (!input.sessionId) {
-      return error('SETUP_UNAVAILABLE', 'A native setup card is unavailable for this task.');
+    try {
+      const operation = this.operationBinding();
+      // Every later status/read rechecks authorization; no stale snapshot can outlive setup.
+      if (!input.sessionId) {
+        return error('SETUP_UNAVAILABLE', 'A native setup card is unavailable for this task.');
+      }
+      const result = await this.guarded(operation, () => this.port.requestSetup({
+        sessionId: input.sessionId,
+        reauthorize: input.reauthorize === true,
+        operation,
+      }));
+      this.assertOperation(operation);
+      if (result.ok) return { ok: true, reason_code: 'OK', message: 'Feishu Local CLI setup completed.' };
+      return {
+        ok: false,
+        reason_code: result.reasonCode ?? 'SETUP_UNAVAILABLE',
+        message: result.message ?? 'Feishu Local CLI setup is unavailable.',
+      };
+    } catch (error) {
+      if (error instanceof OperationOwnerChangedError) return this.ownerError();
+      throw error;
     }
-    const result = await this.port.requestSetup({
-      sessionId: input.sessionId,
-      reauthorize: input.reauthorize === true,
-    });
-    if (result.ok) return { ok: true, reason_code: 'OK', message: 'Feishu Local CLI setup completed.' };
-    return {
-      ok: false,
-      reason_code: result.reasonCode ?? 'SETUP_UNAVAILABLE',
-      message: result.message ?? 'Feishu Local CLI setup is unavailable.',
-    };
   }
 }

@@ -62,6 +62,7 @@ vi.mock('@cindy/mcps/feishu-local', () => ({
 
 vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'device-fixture' }));
 vi.mock('../../mcp-integrations/ghostAttachmentResolve.js', () => ({ resolveGhostAttachmentUrl: () => null }));
+vi.mock('../mediaGrantCore.js', () => ({ assertManagedImageGrant: async () => {} }));
 vi.mock('../../maker-ipc/botAuthorizationService.js', () => ({ getBotAuthorizationService: () => null }));
 vi.mock('../utilityNodeLauncher.desktop.js', () => ({
   launchFeishuLocalNodeWithUtilityProcess: mocks.desktopNodeLauncher,

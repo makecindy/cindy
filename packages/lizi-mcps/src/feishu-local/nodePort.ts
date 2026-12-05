@@ -19,6 +19,7 @@ import type {
   FeishuLocalConnectInput,
   FeishuLocalHostPort,
   FeishuLocalImageHandoff,
+  FeishuLocalOperationBinding,
   FeishuLocalReasonCode,
   FeishuLocalSetupInput,
   FeishuLocalUpdateProbe,
@@ -60,7 +61,12 @@ export interface NodeFeishuLocalPortOptions {
     /** Capture the account/owner binding before any queue wait or CLI run. */
     bind?(): BoundCredentials | null;
   };
-  resolveManagedImage(imageRef: string): Promise<{ absPath: string; mimeType: string } | null>;
+  /** Capture the initiating owner/session scope for one whole tool operation. */
+  ownerBinding?(): FeishuLocalOperationBinding | null;
+  resolveManagedImage(
+    imageRef: string,
+    operation?: FeishuLocalOperationBinding,
+  ): Promise<{ absPath: string; mimeType: string } | null>;
   managedBinaryPath?: string;
   additionalBinaryPaths?: readonly string[];
   requestSetup?: (input: FeishuLocalSetupInput) => Promise<{ ok: boolean; reasonCode?: FeishuLocalReasonCode; message?: string }>;
@@ -95,6 +101,30 @@ function withInputAssertion(bound: BoundCredentials, assertCurrent?: () => void)
     assertCurrent: () => {
       bound.assertCurrent();
       assertCurrent();
+    },
+  };
+}
+
+function assertOperation(operation?: FeishuLocalOperationBinding): void {
+  if (!operation) return;
+  try {
+    operation.assertCurrent();
+  } catch {
+    throw new OwnerBindingChangedError('owner binding changed');
+  }
+}
+
+function withOperationAssertion(
+  bound: BoundCredentials,
+  operation?: FeishuLocalOperationBinding,
+): BoundCredentials {
+  if (!operation) return bound;
+  return {
+    read: bound.read,
+    write: bound.write,
+    assertCurrent: () => {
+      bound.assertCurrent();
+      operation.assertCurrent();
     },
   };
 }
@@ -534,13 +564,19 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   }
 
   return {
+    bindOperation: () => options.ownerBinding
+      ? options.ownerBinding()
+      : { ownerKey: 'local', assertCurrent: () => {} },
+
     deviceId: () => options.deviceId(),
 
     probeBinary,
 
-    async readAuth(): Promise<FeishuLocalAuthState> {
-      const bound = currentCredentials();
+    async readAuth(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalAuthState> {
       try {
+        assertOperation(operation);
+        const rawBound = currentCredentials();
+        const bound = rawBound ? withOperationAssertion(rawBound, operation) : null;
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
         if (!resolved) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_NOT_INSTALLED' };
         if (!bound) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_UNAVAILABLE' };
@@ -548,6 +584,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         if (!raw) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
         const result = await withMaterializedProfile(bound, async home =>
           spawnBoundCli(bound, resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000));
+        assertOperation(operation);
         const auth = result ? authStateFromStatus(result) : null;
         return auth ?? { state: 'missing', identity_alias: null, scopes: [], reason_code: result ? cliFailure(result).reasonCode : 'SETUP_REQUIRED' };
       } catch (error) {
@@ -566,18 +603,24 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     },
 
     async runCli(invocation): Promise<FeishuLocalCliResult> {
-      const bound = invocation.withCredential ? currentCredentials() : null;
+      const operation = invocation.operation;
       try {
+        assertOperation(operation);
+        const rawBound = invocation.withCredential ? currentCredentials() : null;
+        const bound = rawBound ? withOperationAssertion(rawBound, operation) : null;
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
         if (!resolved) {
           return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' };
         }
         if (!invocation.withCredential) {
-          return spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000);
+          const result = await spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000);
+          assertOperation(operation);
+          return result;
         }
         if (!bound) return setupRequiredCliResult();
         const result = await withMaterializedProfile(bound, async home =>
           spawnBoundCli(bound, resolved.path, invocation.argv, baseEnv(home, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000));
+        assertOperation(operation);
         return result ?? setupRequiredCliResult();
       } catch (error) {
         if (error instanceof OwnerBindingChangedError) return setupRequiredCliResult();
@@ -585,14 +628,17 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       }
     },
 
-    async resolveImage(imageRef: string): Promise<FeishuLocalImageHandoff> {
+    async resolveImage(imageRef: string, operation?: FeishuLocalOperationBinding): Promise<FeishuLocalImageHandoff> {
+      assertOperation(operation);
       if (!isValidImageRef(imageRef)) throw new Error('invalid managed image reference');
-      const resolved = await options.resolveManagedImage(imageRef);
+      const resolved = await options.resolveManagedImage(imageRef, operation);
+      assertOperation(operation);
       if (!resolved || !resolved.mimeType.startsWith('image/')) throw new Error('managed image reference rejected');
       const tempDir = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-image-'));
       const basename = path.basename(resolved.absPath).replace(/[^A-Za-z0-9._-]/g, '_');
       const relativePath = basename || 'image.png';
       await fs.copyFile(resolved.absPath, path.join(tempDir, relativePath));
+      assertOperation(operation);
       return {
         cwd: tempDir,
         relativePath,
@@ -609,10 +655,12 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
 
     async connect(input: FeishuLocalConnectInput) {
       const mode = input.mode ?? 'login';
-      const bound = currentCredentials();
-      if (!bound) return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const };
-      const connectBound = withInputAssertion(bound, input.assertCurrent);
       try {
+        assertOperation(input.operation);
+        const bound = currentCredentials();
+        if (!bound) return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const };
+        const operationBound = withOperationAssertion(bound, input.operation);
+        const connectBound = withInputAssertion(operationBound, input.assertCurrent);
         assertBound(connectBound);
         const expected = await withCredentialQueue(queueKey, () => readBound(connectBound));
         const resolved = await resolveBoundBinary(connectBound);

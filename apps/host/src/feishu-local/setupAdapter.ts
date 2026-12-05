@@ -56,6 +56,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
       if (!options.current()) throw new Error('OWNER_SCOPE_CHANGED');
       try {
         if (options.ownerScope() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
+        input.operation?.assertCurrent();
       } catch {
         throw new Error('OWNER_SCOPE_CHANGED');
       }
@@ -75,7 +76,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
       return accepted;
     };
     try {
-      const auth = await options.port.readAuth();
+      const auth = await options.port.readAuth(input.operation);
       assertCurrent();
       if (auth.reason_code && !['NOT_AUTHORIZED', 'SCOPE_MISSING', 'SETUP_REQUIRED'].includes(auth.reason_code)) {
         return { ok: false, reasonCode: auth.reason_code };
@@ -88,6 +89,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
           mode: 'import-terminal',
           assertCurrent,
           beforeCommit: async () => assertCurrent(),
+          operation: input.operation,
         });
         if (imported.ok) return { ok: true };
         if (imported.reasonCode && !['NOT_AUTHORIZED', 'SCOPE_MISSING'].includes(imported.reasonCode)) {
@@ -111,6 +113,7 @@ export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) 
         },
         assertCurrent,
         beforeCommit: async () => assertCurrent(),
+        operation: input.operation,
       });
       if (login.ok) return { ok: true };
       return {
