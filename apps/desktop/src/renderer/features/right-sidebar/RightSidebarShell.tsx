@@ -95,6 +95,7 @@ import { moveTabToGroup } from './moveTab';
 import {
   DEFAULT_TAB_GROUP,
   getGroupActiveTabId,
+  getTabGroup,
   setGroupActiveTabId,
   tabGroupOf,
   subscribeTabGroups,
@@ -738,8 +739,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   );
 
   // 程序打开的任务页签(插件任务页)要露出来:与用户点选同口径离开本组的全局页签。
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  const revealContextRef = useRef({ activeGlobalTabId, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, pinnedTabs, hostedTabIds };
   useEffect(() => {
     if (!sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
@@ -751,8 +752,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         }
         return;
       }
-      // 与页签投影共用弹出归属镜像;不要依赖尚未重渲染的新页签列表。
-      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      // 与页签投影共用实时组归属与弹出归属镜像;不要依赖尚未重渲染的新页签列表。
+      if (getTabGroup(tabId) !== groupId || isTabPoppedOut(tabId)) return;
       setGroupActiveTabId(groupId, sessionId, tabId);
       const activeGlobal = context.activeGlobalTabId;
       if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
