@@ -422,7 +422,16 @@ const DropdownMenuContent = React.forwardRef<
           ref={mergedRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
-          onPointerDownOutside={onPointerDownOutside}
+          onPointerDownOutside={(event) => {
+            onPointerDownOutside?.(event);
+            const target = event.detail.originalEvent.target;
+            // Radix keeps the dismissable layer mounted during the exit animation.
+            // A press on this trigger belongs to the trigger's open toggle.
+            if (outsideGuard.blockOutsideClick && target instanceof Node &&
+                outsideGuard.triggerRef.current?.contains(target)) {
+              event.preventDefault();
+            }
+          }}
           onFocusOutside={(event) => {
             onFocusOutside?.(event);
             // 与 Radix MenuRootContentModal 对齐：默认菜单不因异步/程序化焦点回退（如上一个
