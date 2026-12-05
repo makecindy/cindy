@@ -555,9 +555,9 @@ describe('plugin-card-rich projection', () => {
   });
 
   it.each([false, true])('preserves link labels and detail order (native task links: %s)', sessionLinks => {
-    const html = '<div data-ghost-progress="success">状态 <a data-ghost-link="https://example.com/log" aria-label="打开日志">日志</a></div>'
+    const html = '<div data-ghost-progress="success">状态 <a data-ghost-link="https://example.com/log" aria-label="打开日志"><span data-ghost-icon="file-text">↗</span>日志</a></div>'
       + '<div data-ghost-details=""><div>开始</div><a data-ghost-link="https://example.com/docs" aria-label="访问文档"><span>使用</span><span>说明</span></a>'
-      + '<div>中间</div><button data-ghost-action="x:session" data-ghost-session-link="cindy://session/target" aria-label="打开任务"><span>原</span><span>任务</span></button><div>末尾</div></div>'
+      + '<div>中间</div><button data-ghost-action="x:session" data-ghost-session-link="cindy://session/target" aria-label="打开任务"><span data-ghost-icon="external-link">↗</span><span>原</span><span>任务</span></button><div>末尾</div></div>'
       + '<button data-ghost-action="link:1">插件按钮</button>';
     const rich = projectRichCardParts(html, { structured: true, externalLinks: true, sessionLinks });
     const items = projectGhostCardActions(html, true, rich, sessionLinks, true);
@@ -567,11 +567,36 @@ describe('plugin-card-rich projection', () => {
       { action: sessionLinks ? 'link:2' : 'x:session' }, { text: '末尾' },
     ]);
     expect(items).toMatchObject([
-      { id: 'link:0', label: '打开日志', displayParts: ['日志'] },
+      { id: 'link:0', label: '打开日志', icon: 'file-text', displayParts: ['日志'] },
       { id: 'link:1:1', label: '访问文档', displayParts: ['使用说明'] },
-      { id: sessionLinks ? 'link:2' : 'x:session', label: '打开任务', displayParts: sessionLinks ? ['原任务'] : ['原', '任务'] },
+      { id: sessionLinks ? 'link:2' : 'x:session', label: '打开任务', icon: 'external-link', displayParts: sessionLinks ? ['原任务'] : ['原', '任务'] },
       { id: 'link:1', label: '插件按钮' },
     ]);
+  });
+
+  it('projects managed media independently of structured text cuts, after card visibility filters', async () => {
+    const model = 'cindy-media://blobs/' + 'd'.repeat(64) + '.glb';
+    const closedOnly = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+    const sanitized = sanitizeGhostCardHtml('<h2>结果</h2>'
+      + '<div data-ghost-progress="success">进度<img src="' + image + '"></div>'
+      + '<div data-ghost-callout="">说明<div data-ghost-audio="' + audio + '"></div></div>'
+      + '<div data-ghost-details="">详情<img src="' + image + '" data-ghost-model="' + model + '"></div>'
+      + '<div data-ghost-pr-open-only="o/r#1"><img src="' + closedOnly + '"></div>');
+    if (!sanitized.ok) throw new Error(sanitized.reason);
+    const provider = createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'example', html: sanitized.html, v: 2, height: 80 }),
+      authorize: async () => {}, captureScope: () => () => true,
+      interactions: { externalLinks: () => false, dispatch: async () => true },
+      prStatus: async () => ({ ok: true, status: 'merged' } as never),
+    });
+    for (const structured of [false, true]) {
+      const result = await provider.get!(context, { ...request, client: { protocolVersion: 1,
+        primitives: ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', ...(structured ? ['plugin-card-structured'] : [])] } });
+      expect(result.blocks?.filter(block => block.id.startsWith('asset-')).map(block => [block.primitive, block.data]))
+        .toEqual([['image', { url: image }], ['audio', { url: audio }], ['file', { url: model }]]);
+      const text = result.blocks?.find(block => block.id === 'text')?.fallbackMarkdown;
+      expect(text?.split(/\n+/)).toEqual(structured ? ['结果'] : ['结果', '进度', '说明', '详情']);
+    }
   });
 
   // Rule (2026-11-06): parts that only hold while the PR is open leave the phone card once the title

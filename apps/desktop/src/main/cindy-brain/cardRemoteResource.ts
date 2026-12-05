@@ -94,14 +94,15 @@ function stripStyleAndScript(html: string): string {
 
 /** Project persisted, sanitized cards into inert text and managed media. No HTML,
  * CSS, script, action IDs or host bridge crosses the remote resource boundary. */
-export function projectGhostCardBlocks(html: string, options: { inlineLinks?: boolean } = {}): RemoteResourceBlock[] {
+export function projectGhostCardBlocks(html: string, options: { inlineLinks?: boolean; textHtml?: string; omitFormPreview?: boolean } = {}): RemoteResourceBlock[] {
   // Stored cards have already passed sanitizeGhostCardHtml. Re-sanitizing would
   // escape text entities a second time. This projection never interprets HTML.
-  const source = stripStyleAndScript(html);
+  const prepare = (markup: string) => stripStyleAndScript(options.omitFormPreview ? omitGhostCardFormPreview(markup) : markup);
+  const source = prepare(html);
   const blocks: RemoteResourceBlock[] = [];
   const urls = new Set<string>();
   for (const match of source.matchAll(/(?:src|data-ghost-audio|data-ghost-model)="(cindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+)"/g)) urls.add(match[1]);
-  const text = cardText(source, options.inlineLinks === true);
+  const text = cardText(options.textHtml === undefined ? source : prepare(options.textHtml), options.inlineLinks === true);
   if (text) blocks.push({ id: 'text', primitive: 'markdown', fallbackMarkdown: text.replace(/[\\`*_{}\[\]()<>#+.!|~-]/g, '\\$&') });
   for (const url of urls) {
     const kind = managedToolMediaKind(url) ?? (/\.glb$/.test(url) ? 'file' : null);
@@ -458,7 +459,8 @@ export function projectRichCardParts(html: string, options: { structured?: boole
     if (/^<button\b/i.test(source.slice(el.start)) && label && readAttr(el.attrs, 'data-ghost-toggle') === undefined) {
       const action = readAttr(el.attrs, 'data-ghost-action');
       if (action) {
-        const parts = buttonDisplayParts(source.slice(el.innerStart, el.innerEnd));
+        const inner = source.slice(el.innerStart, el.innerEnd);
+        const parts = buttonDisplayParts(structured ? readControlPresentation(inner).body : inner);
         if (parts.length > 1 || (parts.length === 1 && parts[0] !== label)) displayParts.set(action, parts);
       }
       cuts.push([el.innerStart, el.innerEnd]);
@@ -545,12 +547,10 @@ export interface RemotePluginCardAction {
 }
 
 /** The first app icon slot inside a control, and whether anything besides icon slots is visible. */
-function controlIcon(inner: string): { icon?: GhostCardIconName; iconOnly?: true } {
+function readControlPresentation(inner: string): { body: string; icon?: GhostCardIconName } {
   const slots = markedElements(inner, /(?:^|\s)data-ghost-icon="[^"]+"/);
   const icon = slots.map(el => readAttr(el.attrs, 'data-ghost-icon') ?? '').find(isGhostCardIconName);
-  if (!icon) return {};
-  const text = cardText(cutRanges(inner, slots.map(el => [el.start, el.end] as [number, number])), true).trim();
-  return text ? { icon } : { icon, iconOnly: true };
+  return icon ? { body: cutRanges(inner, slots.map(el => [el.start, el.end])), icon } : { body: inner };
 }
 
 function findDeclaredModelClearAction(html: string, actionId: string): RemotePluginCardAction | undefined {
@@ -608,11 +608,13 @@ export function projectGhostCardActions(
     const read = (name: string) => readAttr(attrs, name);
     const after = source.slice(match.index! + match[0].length);
     const inner = after.slice(0, after.indexOf(`</${match[1]}>`) < 0 ? 256 : after.indexOf(`</${match[1]}>`));
-    const label = read('aria-label') ?? decodeText(inner.replace(/<[^>]+>/g, '')).trim().slice(0, 512);
+    const presentation = structured && rich ? readControlPresentation(inner) : undefined;
+    const visibleText = presentation && (presentation.icon || !action) ? cardText(presentation.body, true) : undefined;
+    const label = read('aria-label') ?? (presentation?.icon ? visibleText ?? '' : decodeText(inner.replace(/<[^>]+>/g, '')).trim()).slice(0, 512);
     const disclosureState = read('data-ghost-disclosure');
     const disclosure = disclosureState === 'open' || disclosureState === 'closed' ? disclosureState : undefined;
     const hints: Partial<RemotePluginCardAction> = structured && rich ? {
-      ...controlIcon(inner),
+      ...(presentation?.icon ? { icon: presentation.icon, ...(!visibleText ? { iconOnly: true as const } : {}) } : {}),
       ...(action && disclosure ? { disclosure } : {}),
       ...(insideAny(match.index!, details) ? { zone: 'details' as const } : {}),
       ...(action && read('data-ghost-model-select') !== undefined ? { modelSelect: true as const } : {}),
@@ -621,7 +623,7 @@ export function projectGhostCardActions(
     } : {};
     const toggleState = read('data-ghost-toggle');
     const toggle = rich && action && (toggleState === 'on' || toggleState === 'off') ? rich.toggles.get(action) : undefined;
-    const linkText = structured && !action && url ? cardText(inner, true).replace(/\s+/g, ' ').slice(0, 200) : undefined;
+    const linkText = !action && url ? visibleText?.replace(/\s+/g, ' ').slice(0, 200) : undefined;
     const parts = rich && action && !toggle ? rich.displayParts?.get(action) : linkText && linkText !== label ? [linkText] : undefined;
     const clearId = rich && action && read('data-ghost-model-select') !== undefined ? read('data-ghost-model-clear-action') : undefined;
     const clearLabel = clearId ? read('data-ghost-model-clear-label') : undefined;
@@ -778,7 +780,11 @@ export function createGhostCardRemoteProvider(deps: {
       const rich = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-rich')
         ? projectRichCardParts(html, { structured: !obsolete && !mail && request.client.primitives.includes(PLUGIN_CARD_STRUCTURED_PRIMITIVE), externalLinks, sessionLinks }) : undefined;
       const textSource = rich?.textHtml ?? html;
-      const blocks = supportsForms && (mail || legacyMail) ? [] : projectGhostCardBlocks(supportsForms ? omitGhostCardFormPreview(textSource) : textSource, { inlineLinks: externalLinks && linksAsActions });
+      const blocks = supportsForms && (mail || legacyMail) ? [] : projectGhostCardBlocks(rich?.structured ? html : textSource, {
+        inlineLinks: externalLinks && linksAsActions,
+        omitFormPreview: supportsForms,
+        ...(rich?.structured ? { textHtml: textSource } : {}),
+      });
       const prStatus = rich && !supersededBy ? await Promise.all(rich.prStatus.map(async (slot) => {
         const status = await readPrStatus?.(slot.key);
         return { ...slot, ...(status?.ok ? { status } : {}) };
