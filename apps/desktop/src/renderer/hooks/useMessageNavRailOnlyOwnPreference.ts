@@ -10,12 +10,15 @@ const STORAGE_KEY = 'chat.messageNavRail.onlyOwn';
 const DEFAULT_ONLY_OWN = false;
 
 let memoryValue: boolean | null = null;
+/** 最近一次本窗口的偏好写入失败；重挂载时保留内存值，直到写入成功或收到跨窗变更。 */
+let memoryHasUnpersistedChange = false;
 const listeners = new Set<() => void>();
 
 function readPreference(refreshStorage = false): boolean {
-  if (memoryValue !== null && !refreshStorage) return memoryValue;
+  if (memoryValue !== null && (!refreshStorage || memoryHasUnpersistedChange)) return memoryValue;
   try {
     memoryValue = localStorage.getItem(STORAGE_KEY) === 'true';
+    memoryHasUnpersistedChange = false;
     return memoryValue;
   } catch {
     // 监听空档可能让缓存过期；存储不可用时保留最后的内存选择，避免开关回跳。
@@ -32,8 +35,10 @@ export function useMessageNavRailOnlyOwnPreference(): [boolean, (next: boolean) 
     try {
       if (next) localStorage.setItem(STORAGE_KEY, 'true');
       else localStorage.removeItem(STORAGE_KEY);
+      memoryHasUnpersistedChange = false;
     } catch {
       // 模块内存已更新；存储不可用时至少保证本窗口的开关可用。
+      memoryHasUnpersistedChange = true;
     }
     listeners.forEach(listener => listener());
   }, []);
@@ -43,6 +48,7 @@ export function useMessageNavRailOnlyOwnPreference(): [boolean, (next: boolean) 
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY && event.key !== null) return;
       memoryValue = event.newValue === 'true';
+      memoryHasUnpersistedChange = false;
       sync();
     };
     window.addEventListener('storage', onStorage);
@@ -63,5 +69,6 @@ export function useMessageNavRailOnlyOwnPreference(): [boolean, (next: boolean) 
 /** 测试专用：清空模块级缓存，下一次挂载从 localStorage 重新读取。 */
 export function _resetMessageNavRailOnlyOwnPreferenceForTests(): void {
   memoryValue = null;
+  memoryHasUnpersistedChange = false;
   listeners.clear();
 }

@@ -298,6 +298,31 @@ describe('MessageNavRail', () => {
     removeItem.mockRestore();
   });
 
+  it('偏好写入失败但存储仍可读时，重挂载不会用旧值覆盖内存选择', async () => {
+    const root = buildScrollContainer(1000, []);
+    const renderRail = () => <MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('read-only'); });
+    try {
+      const first = render(renderRail());
+      const firstToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+      fireEvent.click(firstToggle);
+      expect(firstToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+      first.unmount();
+
+      const remounted = render(renderRail());
+      const remountedToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+      expect(remountedToggle.getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(remountedToggle);
+      expect(remountedToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+      remounted.unmount();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
   // Unit / PR #15435 review：共享视觉预览不再由各个刻度的 Tooltip.Trigger 关联。
   // 最小混合输入含两条不同回答的本人提问；原过滤测试未检查聚焦按钮的读屏描述。
   it('过滤后本人刻度保留各自回答摘要的无障碍描述', async () => {
