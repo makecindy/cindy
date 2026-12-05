@@ -19,7 +19,7 @@ function host(readKey: () => string) {
 
 describe('private MCP App server revisions', () => {
   it('requires a host secret instead of persisting an offline credential verifier', () => {
-    const input = JSON.stringify([config.id, config.url, config.transport, config.headers]);
+    const input = JSON.stringify([config.id, config.url, config.transport, config.headers, config.generation ?? 0]);
     const revision = appServerRevision(config, key);
     expect(revision).toBe(createHmac('sha256', key)
       .update('cindy:mcp-app-server-revision:v1\0').update(input).digest('hex'));
@@ -37,7 +37,9 @@ describe('private MCP App server revisions', () => {
     { ...config, url: config.url + '/changed' },
     { ...config, headers: { ...config.headers, Authorization: 'Bearer invalid-test-only-rotated' } },
     { ...config, headers: { ...config.headers, 'x-api-key': 'fake-test-secret-rotated' } },
-  ])('still revokes a changed endpoint or credential configuration', (changed) => {
+    // #15638: 删除后用同名重建（地址/凭证完全相同）也必须让 Host 的 View 授权失效。
+    { ...config, generation: 2 },
+  ])('still revokes a changed endpoint, credential or registration generation', (changed) => {
     const current = host(() => key);
     expect(current.serverRevision(changed)).not.toBe(current.serverRevision(config));
   });

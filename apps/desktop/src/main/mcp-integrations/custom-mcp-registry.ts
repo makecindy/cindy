@@ -37,6 +37,28 @@ let registryEpoch = 0;
 let refreshRevision = 0;
 let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
 let pendingRefresh: Promise<void> | null = null;
+/**
+ * 每条自定义 MCP 的注册代次：先删掉、再用同名新建时 +1。旧会话的 facade 用代次区分
+ * 「改端点」与「删除后重建」，后者必须吊销（设置页按名字复用已空出的 id）。
+ * 进程重启后旧 facade 已不存在，故不持久化。
+ */
+const serverGenerations = new Map<string, number>();
+/** 已经因为「消失」而 +1 的 id；重新出现时清掉，避免同一次删除被刷两次。 */
+const removedServerIds = new Set<string>();
+let lastPresentServerIds = new Set<string>();
+
+/**
+ * 删除提交时立即给该 id 的代次 +1（幂等）。
+ *
+ * 只靠 refresh 比对「上次出现 / 本次出现」不够：删除与同名重建可能各自触发一次 refresh，
+ * 后者会顶掉前者的 revision，删除那次在比对前就返回了，重建看起来像端点编辑。
+ * 所以删库成功后由 CRUD 入口调用这里落墓碑。
+ */
+function noteCustomMcpRemoval(id: string): void {
+  if (removedServerIds.has(id)) return;
+  removedServerIds.add(id);
+  serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
+}
 
 /**
  * 注册一个 agent 的 mcpProviders 数组,后续 refresh 会原地更新它。
@@ -57,6 +79,7 @@ function resetCustomMcpRegistry(): void {
   readyOwner = null;
   pendingRefresh = null;
   registeredArrays.length = 0;
+  lastPresentServerIds = new Set();
   resetAppServers();
 }
 
@@ -128,6 +151,16 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   try {
     const configs = await listCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    // 只有已提交的读才推进代次：消失的 id 当场 +1，重建时继承该值。
+    const presentIds = new Set(configs.map((config) => config.id));
+    for (const id of lastPresentServerIds) {
+      if (!presentIds.has(id)) noteCustomMcpRemoval(id);
+    }
+    for (const id of presentIds) {
+      removedServerIds.delete(id);
+      if (!serverGenerations.has(id)) serverGenerations.set(id, 1);
+    }
+    lastPresentServerIds = presentIds;
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       const validation = validateCustomMcpConfig(config, reservedIds);
@@ -142,7 +175,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy);
+      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy, serverGenerations.get(config.id));
       return [provider];
     });
   } catch (err) {
@@ -199,5 +232,5 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   });
 }
 
-return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, __resetCustomMcpRegistryForTest };
+return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, noteCustomMcpRemoval, __resetCustomMcpRegistryForTest };
 }

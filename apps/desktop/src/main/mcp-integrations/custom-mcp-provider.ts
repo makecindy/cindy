@@ -31,6 +31,7 @@ import type {
 import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.desktop.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AppServerConfig } from '../mcp-apps/connection.js';
+import type { AppServerProxyOptions } from '../mcp-apps/serverProxy.js';
 
 /**
  * 把 MCP id 规整成合法且**对不同 id 单射**的 env var 名。
@@ -87,19 +88,38 @@ export class CustomMcpProvider implements McpProvider {
   private readonly config: CustomMcpConfig;
   private readonly tokenReader: (id: string) => string | null;
   readonly supportsApps: boolean;
-  private readonly appProxy?: (read: () => AppServerConfig, context: McpProviderContext) => McpServer;
+  private readonly appProxy?: (
+    read: () => AppServerConfig,
+    context: McpProviderContext,
+    options?: AppServerProxyOptions,
+  ) => McpServer;
+  /** Main-only 注册代次；删除后用同名重建时递增，旧会话据此吊销（见 custom-mcp-registry）。 */
+  private readonly generation?: number;
 
-  constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy']) {
+  constructor(
+    config: CustomMcpConfig,
+    tokenReader: (id: string) => string | null,
+    appProxy?: CustomMcpProvider['appProxy'],
+    generation?: number,
+  ) {
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();
     this.tokenReader = tokenReader;
     this.appProxy = appProxy;
+    this.generation = generation;
     this.supportsApps = Boolean(appProxy);
   }
 
   appServerConfig(): AppServerConfig {
-    return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders() };
+    return {
+      id: this.config.id,
+      name: this.displayName,
+      url: this.config.url,
+      transport: this.config.transport,
+      headers: this.buildHeaders(),
+      ...(this.generation === undefined ? {} : { generation: this.generation }),
+    };
   }
 
   /** 合成 Claude 端使用的 headers(用户 headers + 可选 Bearer)。 */
@@ -113,7 +133,14 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   toClaudeSdkConfig(_context: McpProviderContext): unknown {
-    if (this.appProxy) return { type: 'sdk', name: this.name, instance: this.appProxy(() => this.appServerConfig(), _context) };
+    if (this.appProxy) {
+      // 改端点后，已开着的会话继续用创建时的快照（#15638）；新会话由 registry 重建。
+      return {
+        type: 'sdk',
+        name: this.name,
+        instance: this.appProxy(() => this.appServerConfig(), _context, { retainCapturedConfig: true }),
+      };
+    }
     const headers = this.buildHeaders();
     return {
       type: this.config.transport, // 'http' | 'sse'
