@@ -1,4 +1,8 @@
 {
+  "computerActivity": {
+    "acting": "Cindy 正在操作电脑",
+    "paused": "检测到你的操作，Cindy 已暂停"
+  },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
     "note": "请扫码或打开 Google 页面完成验证。Antigravity 确认账号恢复后，任务会自动继续。",

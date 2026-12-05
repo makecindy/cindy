@@ -1,4 +1,8 @@
 {
+  "computerActivity": {
+    "acting": "A Cindy está controlando este computador",
+    "paused": "Detectamos você usando o computador: a Cindy pausou"
+  },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
     "note": "Escaneie o código QR ou abra a página do Google. A tarefa continuará quando o Antigravity confirmar o acesso.",

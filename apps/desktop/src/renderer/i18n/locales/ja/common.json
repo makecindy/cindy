@@ -1,4 +1,8 @@
 {
+  "computerActivity": {
+    "acting": "Cindy がこのコンピューターを操作しています",
+    "paused": "操作を検出したため、Cindy は停止しました"
+  },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
     "note": "QR コードをスキャンするか、Google のページを開いて確認してください。Antigravity がアクセスを確認すると、タスクが再開します。",

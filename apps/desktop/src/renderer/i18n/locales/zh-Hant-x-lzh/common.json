@@ -1,4 +1,8 @@
 {
+  "computerActivity": {
+    "acting": "Cindy 方代君操作此電腦",
+    "paused": "察覺君親手操作，Cindy 已止"
+  },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
     "note": "請掃碼，或啟 Google 頁以驗之。Antigravity 確認可用，則續前事。",
