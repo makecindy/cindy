@@ -4,7 +4,8 @@
  * 汇率由 AI Gateway 每日同步、经 Model Access 目录（`X-Cindy-Model-Capabilities: exchange_rate`）
  * 下发；主进程收到后写进这里并落盘，冷启动先用上次保存的值。从没拿到过时使用兜底值。
  *
- * 只用于展示换算（混合币种合计、模型组按价排序、阈值启发式），不改写账本里的原币金额。
+ * 只用于展示与估算换算（混合币种合计、模型组按价排序、阈值启发式、订阅容量估算把人民币用量折成美元样本），
+ * 不改写账本里的原币金额，也不参与扣费或调用授权。
  * 历史数据里按旧固定汇率换算过的金额要反推回原币时，用 LEGACY_USD_TO_CNY_FIXED_RATE，
  * 不用这里的实时值。
  */
@@ -20,6 +21,12 @@ export interface UsdCnyRate {
 }
 
 const FALLBACK: UsdCnyRate = { rate: FALLBACK_USD_TO_CNY_RATE, publishedAt: null };
+
+/**
+ * 发布时间最多允许领先本机时钟这么久（容忍时区与时钟偏差）。更远的未来时间只可能来自数据错误；
+ * 若接受，它会被落盘并在之后每次启动挡住所有正常汇率。
+ */
+const MAX_PUBLISHED_AHEAD_MS = 2 * 24 * 60 * 60 * 1000;
 
 let current: UsdCnyRate = FALLBACK;
 
@@ -50,7 +57,7 @@ export function currentUsdCnyRate(): UsdCnyRate {
 export function applyUsdCnyRate(next: { rate: unknown; publishedAt: unknown } | null | undefined): boolean {
   if (!next || !isUsableRate(next.rate) || typeof next.publishedAt !== 'string') return false;
   const nextMs = publishedAtMs(next.publishedAt);
-  if (!Number.isFinite(nextMs)) return false;
+  if (!Number.isFinite(nextMs) || nextMs > Date.now() + MAX_PUBLISHED_AHEAD_MS) return false;
   if (nextMs < publishedAtMs(current.publishedAt)) return false;
   if (current.rate === next.rate && current.publishedAt === next.publishedAt) return false;
   current = { rate: next.rate, publishedAt: next.publishedAt };

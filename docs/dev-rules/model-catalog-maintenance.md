@@ -163,7 +163,7 @@ URL 缓存的 V6 快照。
 
 ### 参考汇率
 
-Model Access V5 通过 `X-Cindy-Model-Capabilities: exchange_rate` 协商顶层 `exchangeRate`（美元兑人民币，AI Gateway 每日同步）。只用于展示换算，客户端统一经 `shared/usdCnyRate.ts` 读取，缺字段时沿用上次保存的值或 6.7 兜底。协议细节见 [model-access-exchange-rate](protocol-compatibility/model-access-exchange-rate.md)。
+Model Access V5 通过 `X-Cindy-Model-Capabilities: exchange_rate` 协商顶层 `exchangeRate`（美元兑人民币，AI Gateway 每日同步）。只用于展示与估算换算（不改写账本原币、不参与扣费），客户端统一经 `shared/usdCnyRate.ts` 读取，缺字段时沿用上次保存的值或 6.7 兜底。协议细节见 [model-access-exchange-rate](protocol-compatibility/model-access-exchange-rate.md)。
 
 ### Gateway 复杂价目展示
 

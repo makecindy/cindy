@@ -1841,10 +1841,6 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
-  private displayCurrency(): 'USD' | 'CNY' {
-    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
-  }
-
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
     if (source.capacity.length >= 2) {

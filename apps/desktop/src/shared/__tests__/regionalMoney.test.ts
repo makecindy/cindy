@@ -178,6 +178,9 @@ describe('regional money', () => {
     expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
     // 明显错位的值（反向汇率）不采用。
     expect(applyUsdCnyRate({ rate: 0.14, publishedAt: '2026-12-06T00:00:00Z' })).toBe(false);
+    // 远在未来的发布时间只能是数据错误：采用后会被落盘并挡住之后所有正常汇率。
+    expect(applyUsdCnyRate({ rate: 7.3, publishedAt: '2999-01-01T00:00:00Z' })).toBe(false);
+    expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
   });
 
   // 单测：依据是「海外按美元、混合合计换成美元、单币种保留原币」的产品决定（2026-12-05）。
