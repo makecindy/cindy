@@ -464,15 +464,18 @@ describe('buildMenubarView', () => {
     // One window is the tube itself; a row would only repeat it.
     expect(buildMenubarView(input([codex('beta', 20)])).sources[0].readings).toBeUndefined();
     // A reading from an unreachable computer says how old it is and carries no reset of its own.
+    // A reading from an unreachable computer says how old it is and carries no reset of its own, so
+    // an old window that would have reset unused by now never lights up as a current nudge.
     const offline = codex('gamma', 10, {
       id: 'remote:dev-2:openai', device: { id: 'dev-2', name: 'Studio' }, lastSeenAtMs: NOW - 3 * HOUR,
       windows: [
         { kind: 'session', usedPercent: 20, resetsAtMs: NOW + HOUR, windowMinutes: 300 },
-        { kind: 'week', usedPercent: 10, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'week', usedPercent: 10, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
       ],
     });
     expect(buildMenubarView(input([offline])).sources[0].readings
-      ?.map((reading) => [reading.when, reading.resetsAtMs])).toEqual([['3 hr ago', null], ['3 hr ago', null]]);
+      ?.map((reading) => [reading.level, reading.when, reading.resetsAtMs]))
+      .toEqual([['normal', '3 hr ago', null], ['normal', '3 hr ago', null]]);
   });
 
   it('shows every account by its weekly window, even when the 5-hour one is tighter or not started', () => {

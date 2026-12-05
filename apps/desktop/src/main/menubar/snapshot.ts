@@ -1321,7 +1321,9 @@ class Builder {
       .map(({ entry }, position) => {
         // A subscription can meter several windows of one kind (a plugin engine's model pools), so
         // the row identity is the window itself plus its place, never the kind alone (review 2026-12-05).
-        const unusedAtReset = willLeaveQuotaUnused({
+        // An unreachable computer's reading is history: its countdown becomes an age, so the
+        // reset-time rule (a current "use it before the reset" nudge) must not color it either.
+        const unusedAtReset = seenAtMs === null && willLeaveQuotaUnused({
           usedPercent: 100 - entry.remaining,
           windowMs: entry.window.windowMinutes * 60_000,
           leftMs: entry.leftMs,
