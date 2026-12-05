@@ -9312,6 +9312,40 @@ describe('CodexAgent MCP thread context hooks', () => {
     },
   );
 
+  // 依据：远程 / 独立账号任务的技能目录只在该任务自己的 app-server 上；用全局工具主机解析
+  // 斜杠会找不到技能（原样发文本）或多起一个本机 app-server。
+  // 最小失败输入：远程或 account-b 任务发送 `/release ...`，旧实现第二个 transport 出现且输入为纯文本。tier: unit。
+  it.each(['remote', 'account'] as const)('resolves slash Skills on the active %s host without starting a utility server', async (kind) => {
+    const cwd = '/isolated/project';
+    const skillPath = '/isolated/skills/release/SKILL.md';
+    const agent = new CodexAgent(createDeps({}, {
+      isCodexAccountProvider: id => id === 'account-b',
+      getRemoteCodexTransport: () => {
+        const transport = new MockCodexTransport();
+        createdTransports.push(transport);
+        return transport;
+      },
+    }));
+    try {
+      const handle = await agent.startSession({ sessionId: `slash-${kind}`, model: 'gpt-5.4', workingDir: cwd,
+        ...(kind === 'remote' ? { remoteHostId: 'remote-skills' } : { providerId: 'account-b' }) });
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd, skills: [{
+        name: 'release', description: 'Release this project', path: skillPath, scope: 'user', enabled: true,
+      }], errors: [] }] } });
+      transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'slash-turn' } } });
+      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+      const turn = transport.lines.map(line => JSON.parse(line)).find(item => item.method === Method.TurnStart);
+      expect(turn.params.input).toEqual([
+        { type: 'skill', name: 'release', path: skillPath },
+        { type: 'text', text: 'Prepare release notes' },
+      ]);
+      expect(createdTransports).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
   it('lists remote skills through the target remote app-server host', async () => {
     const remoteWorkingDir = '/srv/project';
     MockCodexTransport.onCreate = (transport) => {

@@ -7741,7 +7741,10 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await this.listSkillsForCwd(opts.workingDir, false);
+        // A running task already owns the correct account / remote / guest home.
+        // The global utility host may have a different catalog and require an
+        // otherwise unnecessary local app-server startup.
+        const { skills } = await this.listSkillsForHost(host, opts.workingDir, false);
         // 受邀者：斜杠只解析它自己带来的技能与 Codex 自带技能，不把本机用户的技能文件交给模型。
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
