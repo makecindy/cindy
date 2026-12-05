@@ -117,10 +117,10 @@ export function resolveMobileLiveActivityFilterScope(
   };
 }
 
-/** True when any mobile Home filter, hide toggle, computer scope, or archived-only view narrows tasks. */
+/** Inbox itself narrows live tasks, even when all of its content filters are off. */
 export function hasActiveMobileLiveActivityFilters(scope: MobileLiveActivityFilterScope): boolean {
   if (scope.selectedDeviceId !== null) return true;
-  if (scope.taskListMode === 'tasks' && scope.statusFilter === 'archived') return true;
+  if (scope.taskListMode === 'inbox' || scope.statusFilter === 'archived') return true;
   const { filters } = scope;
   return activeContentFilterCount({
     hideAutomations: filters.hideAutomations,

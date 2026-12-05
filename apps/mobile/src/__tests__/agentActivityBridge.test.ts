@@ -528,6 +528,8 @@ it('pauses cloud APNs and applies Mobile Home hide/filter changes immediately, t
   });
   const autoRow: RemoteSession = {
     id: 'auto-1', userId: '', title: 'Auto run', source: 'scheduler',
+    snoozedAt: new Date().toISOString(),
+    snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
     workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
     permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
     createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
@@ -550,6 +552,16 @@ it('pauses cloud APNs and applies Mobile Home hide/filter changes immediately, t
   expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
   expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ runningCount: 2, title: 'Auto run' });
   expect(mock.native.setState).not.toHaveBeenCalled();
+
+  // Unit, #15784 r4810555527: Inbox narrows the default view even without
+  // content filters. While snoozed, the automation stays off the island.
+  await act(() => saveHomeViewPreferences({ taskListMode: 'inbox' }));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state).toMatchObject({
+    title: 'Normal task', count: 1, runningCount: 1,
+  });
+  await act(() => saveHomeViewPreferences({ taskListMode: 'tasks' }));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
 
   // Enable hideAutomations in Home preferences: cloud APNs unregisters via DELETE and local
   // filtered sync immediately replaces the Live Activity with only the visible normal task.
