@@ -315,6 +315,28 @@ function isOwnerScopeCurrent(scope: OwnerScope): boolean {
   }
 }
 
+function assertSessionReadOwnerCurrent(scope: OwnerScope): void {
+  if (!isOwnerScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+}
+
+function captureSessionReadOwner(): OwnerScope {
+  const scope = captureOwnerScope();
+  assertSessionReadOwnerCurrent(scope);
+  return scope;
+}
+
+async function settleSessionRead<T>(scope: OwnerScope, result: PromiseLike<T>): Promise<T> {
+  try {
+    return await result;
+  } finally {
+    assertSessionReadOwnerCurrent(scope);
+  }
+}
+
+function scopedSessionFlightKey(scope: OwnerScope, key: string): string {
+  return JSON.stringify([scope?.ownerScopeKey, scope?.ownerStamp?.dataOwnerId, scope?.ownerStamp?.ownerGeneration, key]);
+}
+
 async function withStatusWriteLock<T>(
   db: DbClient['drizzle'],
   sessionId: string,
@@ -1326,7 +1348,7 @@ export function registerSessionIpc(
       // not let an untrusted renderer turn the new branch into a full-table
       // session disclosure.
       if (usageHistory) assertTrustedAppRendererEvent(event);
-      const ownerScope = captureOwnerScope();
+      const ownerScope = captureSessionReadOwner();
       const snapshot = readCurrentDbClientSnapshot();
       const db = snapshot?.client.drizzle ?? getDbClient().drizzle;
       const userId = snapshot?.userId ?? readCurrentDbClientUserId();
@@ -1340,6 +1362,7 @@ export function registerSessionIpc(
       // 同一时机清掉上次运行没来得及删的未发送任务；先等它清完再读列表，残留不会被列出来。
       // 每个账号库只真正清理一次，之后直接返回同一个结果。
       await sweepLeftoverProvisionalSessions().catch(() => undefined);
+      assertSessionReadOwnerCurrent(ownerScope);
       // 同步对账异步 worktree 创建态：上次运行中断的 provisioning 转为 failed 并继续锁队列。
       void import('../../maker-ipc/register.js')
         .then((m) => m.getHandoffProvisioningService()?.reconcileForCurrentOwner())
@@ -1384,8 +1407,7 @@ export function registerSessionIpc(
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
         if (ids?.length === 0) return [];
-        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
-        if (!isOwnerScopeCurrent(ownerScope)) return [];
+        const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1398,28 +1420,27 @@ export function registerSessionIpc(
         const sourceFilter = inArray(sessions.source, DESKTOP_VISIBLE_SESSION_SOURCES);
         const statusWhere = () =>
           statusFilter ? eq(sessions.status, statusFilter) : ne(sessions.status, 'deleted');
-        const rows = await selectSessionUsageRows(db, and(sourceFilter, statusWhere()));
+        const rows = await settleSessionRead(ownerScope, selectSessionUsageRows(db, and(sourceFilter, statusWhere())));
         return rows.map((row) =>
           sessionUsageToCamel(projectSessionContextWindow(row, opts.resolveContextWindow)),
         );
       };
       // key 用同一快照上的 userId + clientEpoch + 归一化参数。
       // forceRefresh / status 重拉带 fresh，不并入写前那次查询。
-      const loaded = usageHistory
-        ? await loadUsageHistoryRows()
+      const loaded = await settleSessionRead(ownerScope, usageHistory
+        ? loadUsageHistoryRows()
         : userId && !fresh && !before && !ids
-          ? await runSessionListSingleFlight(
-              buildSessionListFlightKey({
+          ? runSessionListSingleFlight(
+              scopedSessionFlightKey(ownerScope, buildSessionListFlightKey({
                 userId,
                 clientEpoch,
                 cap,
                 statusFilter,
                 includePinned,
-              }),
+              })),
               loadRows,
             )
-          : await loadRows();
-      if (!isOwnerScopeCurrent(ownerScope)) return [];
+          : loadRows());
       // 未发送任务只出现在本机任务列表里，手机 / 其它电脑在它第一次发送后才看到。
       // 在 single-flight 之外过滤：同一次查询可能同时供本机与控制端使用。
       const result = isDeviceLinkInvoke()
@@ -1469,9 +1490,8 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:interrupted-pending', async () => {
     // Interruptions being continued automatically after restart are shown as waiting, not red;
     // the registry pushes `interruptedTurnStartedAt` back if that continuation fails.
-    const ownerScope = captureOwnerScope();
-    const rows = await listInterruptedPendingRows();
-    if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    const ownerScope = captureSessionReadOwner();
+    const rows = await settleSessionRead(ownerScope, listInterruptedPendingRows());
     return rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId);
   });
 
@@ -1617,7 +1637,8 @@ export function registerSessionIpc(
       const ids = parseSessionStatusIds('ids' in value ? value.ids : undefined);
       if (!ids) throwIpcError('INVALID_PARAMS', 'Invalid session status ids');
       if (!opts.readSessionStatuses) throwIpcError('UNSUPPORTED_CAPABILITY', 'Sidebar status is unavailable');
-      return { sessions: await opts.readSessionStatuses(ids) };
+      const ownerScope = captureSessionReadOwner();
+      return { sessions: await settleSessionRead(ownerScope, opts.readSessionStatuses(ids)) };
     }
     if (!Array.isArray(value) || value.length > SESSION_READ_BATCH_LIMIT) {
       throwIpcError(
@@ -1627,13 +1648,12 @@ export function registerSessionIpc(
     }
     const ids = [...new Set(value.map((id) => requireString(id, 'sessionId')))];
     if (!ids.length) return [];
-    const ownerScope = captureOwnerScope();
+    const ownerScope = captureSessionReadOwner();
     const db = getDbClient().drizzle;
-    const [rows, attachedIds] = await Promise.all([
+    const [rows, attachedIds] = await settleSessionRead(ownerScope, Promise.all([
       selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
-    ]);
-    if (!isOwnerScopeCurrent(ownerScope)) return [];
+    ]));
     return rows.map((row) => {
       const projected = projectSessionReadResult(row, opts.resolveContextWindow);
       return {
@@ -1650,18 +1670,18 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
-    const ownerScope = captureOwnerScope();
+    const ownerScope = captureSessionReadOwner();
     const snapshot = readCurrentDbClientSnapshot();
     const dbClient = snapshot?.client ?? getDbClient();
     const userId = snapshot?.userId ?? readCurrentDbClientUserId();
     const clientEpoch = snapshot?.clientEpoch ?? 0;
     const callerScope = isDeviceLinkInvoke() ? 'remote' : 'local';
     const loadSession = async () => {
-      const [row, imAttached] = await Promise.all([
+      const [row, imAttached] = await settleSessionRead(ownerScope, Promise.all([
         selectSessionWithCount(dbClient.drizzle, sid, true),
         isSessionImAttachedInDb(dbClient.drizzle, sid),
-      ]);
-      if (!row || !isOwnerScopeCurrent(ownerScope)) throwIpcError('NOT_FOUND', 'Session 不存在');
+      ]));
+      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
       const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
       const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
       // A restarted host has no runtime memory. Reuse this single-session read's
@@ -1683,14 +1703,13 @@ export function registerSessionIpc(
         imAttached,
       };
     };
-    const result = userId
-      ? await runSessionGetSingleFlight(
+    const result = await settleSessionRead(ownerScope, userId
+      ? runSessionGetSingleFlight(
           sid,
-          buildSessionGetFlightKey({ userId, clientEpoch, callerScope, sessionId: sid }),
+          scopedSessionFlightKey(ownerScope, buildSessionGetFlightKey({ userId, clientEpoch, callerScope, sessionId: sid })),
           loadSession,
         )
-      : await loadSession();
-    if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('NOT_FOUND', 'Session 不存在');
+      : loadSession());
     return { ...result };
   });
 
