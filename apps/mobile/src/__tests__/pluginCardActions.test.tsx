@@ -679,6 +679,17 @@ describe("rich plugin card hints", () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
+  it('shows and labels the status when a structured card has nothing else in its header', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c', text: '',
+      data: { pluginId: 'any-plugin', revision: '1', items: [], structured: { status: 'success' } },
+    })));
+    const status = container.querySelector('[role="image"][aria-label="plugins.structuredStatusSuccess"]');
++    expect(status?.querySelector('[data-icon="CircleCheck"]')).toBeTruthy();
+  });
+
   // Production entry: PluginCardActions with the host's `structured` hints (plugin-card-structured).
   // Rule (2026-12-05 approved phone design): a run card shows its status, a segmented progress row
   // that opens the details, a callout, job rows, a settings group and one primary action, all as

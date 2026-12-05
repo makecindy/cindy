@@ -642,7 +642,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
 
   return (
     <View style={styles.root}>
-      {lines.length || settings ? (
+      {structured.status || lines.length > 0 || settings ? (
         <View style={styles.header}>
           {structured.status ? (
             <View style={styles.headerStatus}><StatusIcon status={structured.status} size={iconSize.action} label={statusLabel(structured.status)} /></View>
