@@ -42,7 +42,7 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), {
     limit: async () => fixture.localGroupIds.map(id => ({ id })),
   }) }) }),
@@ -492,6 +492,75 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     // An unaddressed message needs no member read.
     expect(plain.routes).toHaveLength(3);
     expect(everyone.routes).toHaveLength(4);
+  });
+
+  // Unit: a server claim must honor this companion's local guest settings
+  // before creating a lane or invoking the model. Silent means no public content.
+  it.each([
+    { scenario: 'an untrusted requester', who: 'trusted', trusted: false, limit: false, count: 0, paused: false, blocked: true },
+    { scenario: 'a trusted requester', who: 'trusted', trusted: true, limit: false, count: 0, paused: false, blocked: false },
+    { scenario: 'a paused guest below the limit', who: 'all', trusted: false, limit: true, count: 0, paused: true, blocked: true },
+    { scenario: 'a guest exactly at the limit without the pause flag', who: 'all', trusted: false, limit: true, count: 3, paused: false, blocked: true },
+    { scenario: 'an unrestricted guest with an old pause', who: 'all', trusted: false, limit: false, count: 3, paused: true, blocked: false },
+  ])('applies the guest admission policy to $scenario', async ({ who, trusted, limit, count, paused, blocked }) => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    const requester = '30000000-0000-4000-8000-000000000001';
+    const otherMember = '30000000-0000-4000-8000-000000000002';
+    const request = { ...message, authorId: requester, author: { kind: 'human', name: 'Guest' }, origin: 'user' };
+    fixture.page = [request];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.companionSettings = JSON.stringify({
+      bots: { 'local-bot': {
+        settings: {
+          whoCanAsk: who, trustedMemberIds: [trusted ? requester : otherMember],
+          idleGuestLimitEnabled: limit, idleGuestLimitMax: 3,
+        },
+        runtime: { consecutiveGuestReplies: count, guestPaused: paused, lastOwnerSeq: request.seq },
+      } },
+    });
+    const execution = {
+      id: '40000000-0000-4000-8000-000000000002', conversation_id: rooms[0],
+      source_message_id: request.id, bot_id: botActor, requester_id: requester,
+      context_seq: request.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1,
+    };
+    const members = [{ id: requester, kind: 'human', name: 'Guest', state: 'joined' },
+      { id: otherMember, kind: 'human', name: 'Other', state: 'joined' }];
+    let queued = true;
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members, messages: [request], cursor: '57' } };
+      if (route.endsWith(`/messages/${request.id}`)) return { body: request };
+      if (route === '/executions/claim' && queued) {
+        queued = false;
+        return { body: { execution } };
+      }
+      return response(route);
+    });
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'guest-lane' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    const updates = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${rooms[0]}/executions/${execution.id}` && method === 'POST');
+    const completions = updates.filter(([, , body]) => body?.action === 'complete');
+    expect(updates.filter(([, , body]) => body?.action === 'fail')).toEqual([]);
+    if (blocked) {
+      expect(ensureLane).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(completions).toHaveLength(1);
+      expect(completions[0]![2]).not.toHaveProperty('content');
+    } else {
+      expect(ensureLane).toHaveBeenCalledOnce();
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(completions).toEqual([]);
+    }
   });
 
   it.each([
