@@ -60,7 +60,19 @@
     "loadFailed": "사이드 채팅을 불러오지 못했습니다. 컴퓨터 연결을 확인하세요. 이전 데스크톱 버전은 업데이트가 필요합니다.",
     "createFailed": "사이드 채팅을 만들지 못했습니다. 원래 세션은 그대로 유지됩니다.",
     "unsupported": "이 컴퓨터는 아직 사이드 채팅을 지원하지 않습니다. 데스크톱 앱을 업데이트하세요.",
-    "waitForReply": "원래 세션의 첫 번째 답변이 완료된 후 사이드 채팅을 만드세요."
+    "waitForReply": "원래 세션의 첫 번째 답변이 완료된 후 사이드 채팅을 만드세요.",
+    "close": "사이드 채팅 닫기",
+    "closeShort": "닫기",
+    "closeItem": "{{item}} 닫기",
+    "closeConfirmTitle": "이 사이드 채팅을 닫을까요?",
+    "closeConfirmBody": "닫으면 이 사이드 채팅이 삭제됩니다. 원래 세션은 변경되지 않습니다.",
+    "closePendingBody": "이 사이드 채팅은 아직 생성이 완료되지 않았습니다. 닫으면 초안이 삭제되며 원래 세션은 변경되지 않습니다.",
+    "closeConfirmAction": "사이드 채팅 닫기",
+    "closePromotedTitle": "이 사이드 채팅을 닫고 보관할까요?",
+    "closePromotedBody": "작업 목록의 해당 작업도 보관됩니다.",
+    "closePromotedRunningBody": "작업 목록의 해당 작업도 보관되며 협업 Worker가 중지됩니다.",
+    "closePromotedAction": "닫고 보관",
+    "closeFailed": "사이드 채팅을 닫지 못했습니다. 다시 시도해 주세요."
   },
   "leaveWhileUploading": {
     "title": "보내기를 취소할까요?",

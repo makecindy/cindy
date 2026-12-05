@@ -582,6 +582,30 @@ function levelWindowsOf(member: LevelMember): readonly QuotaLevelWindow[] {
   return windows;
 }
 
+function shortPercentAt(windows: readonly QuotaLevelWindow[], nowMs: number, cutoff: number): number | null {
+  let remaining: number | null = null;
+  for (const window of windows) {
+    if (window.cycle) continue;
+    const percent = resetsWithin(window, nowMs, cutoff) ? 100 : clampPercent(window.remainingPercent);
+    remaining = remaining === null ? percent : Math.min(remaining, percent);
+  }
+  return remaining;
+}
+
+function quotaQuantityAt(
+  level: MemberLevel,
+  shortPercent: number | null,
+  full: number | null,
+  shortFull: number | null,
+): number | null {
+  const cycleQuantity = full === null ? null : full * (level.cycle / 100);
+  if (shortPercent === null) return cycleQuantity;
+  if (level.usable === 0 || shortPercent === 0) return 0;
+  if (cycleQuantity === null) return null;
+  if (shortFull !== null) return Math.min(cycleQuantity, shortFull * (shortPercent / 100));
+  return shortPercent < level.cycle ? null : cycleQuantity;
+}
+
 /**
  * The levels of one account right after `atMs`: every window that resets by then (plus the
  * 30-minute cluster) is full again, and every other window keeps capping at what it has left. So
@@ -705,11 +729,14 @@ export function computeQuotaRecoveryForecast(
   let running = clampPercent(currentUsablePercent);
   let levels = currentLevels(members);
   let throttled = poolLevelOf(members, levels).throttled;
+  let cutoff = nowMs;
   const waves: QuotaRecoveryWave[] = [];
   for (const cluster of clusters) {
     const atMs = cluster[0]!.atMs;
     const previousLevels = levels;
     const previousThrottled = throttled;
+    const previousCutoff = cutoff;
+    cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
     levels = members.map((member) => memberLevelAt(member, atMs, nowMs));
     throttled = poolLevelOf(members, levels).throttled;
     const projected = Math.max(running, projectedPoolPercent(members, currentUsablePercent, atMs, nowMs));
@@ -724,9 +751,24 @@ export function computeQuotaRecoveryForecast(
     let deltaUsd: number | null = 0;
     const memberIds = new Set<string>();
     const memberNames: string[] = [];
+    const useShortCapacity = members.length === 1 || previousThrottled || throttled;
     members.forEach((member, index) => {
       const level = levels[index]!;
-      const gain = displayed(level, throttled) - displayed(previousLevels[index]!, previousThrottled);
+      const previousLevel = previousLevels[index]!;
+      const gain = displayed(level, throttled) - displayed(previousLevel, previousThrottled);
+      const windows = useShortCapacity ? levelWindowsOf(member) : [];
+      const previousShort = shortPercentAt(windows, nowMs, previousCutoff);
+      const nextShort = shortPercentAt(windows, nowMs, cutoff);
+      const quantityDelta = (full: number | null, shortFull: number | null): number | null => {
+        if (previousLevel.cycle === level.cycle && previousShort === nextShort) return 0;
+        const before = quotaQuantityAt(previousLevel, previousShort, full, shortFull);
+        const after = quotaQuantityAt(level, nextShort, full, shortFull);
+        return before === null || after === null ? null : Math.max(0, after - before);
+      };
+      const tokens = quantityDelta(member.fullTokens, member.shortFullTokens);
+      const usd = quantityDelta(member.fullUsd, member.shortFullUsd);
+      deltaTokens = deltaTokens === null || tokens === null ? null : deltaTokens + Math.round(tokens);
+      deltaUsd = deltaUsd === null || usd === null ? null : deltaUsd + usd;
       if (gain <= 0.5) return;
       contributors += 1;
       const own = cluster.filter((reset) => reset.index === index);
@@ -739,30 +781,6 @@ export function computeQuotaRecoveryForecast(
         if (member.name && !memberNames.includes(member.name)) memberNames.push(member.name);
       }
 
-      const gained = gain / 100;
-      let tokens = member.fullTokens !== null ? Math.round(member.fullTokens * gained) : null;
-      let usd = member.fullUsd !== null ? member.fullUsd * gained : null;
-      if (unlocked && member.shortWindow) {
-        // A fresh 5h window gives back what was used of it, never more than the cycle still holds.
-        const shortUsed = clampPercent(100 - member.shortWindow.remainingPercent) / 100;
-        const cycleLeft = level.cycle / 100;
-        if (member.shortFullTokens !== null) {
-          tokens = Math.round(
-            Math.min(
-              member.shortFullTokens * shortUsed,
-              member.fullTokens !== null ? member.fullTokens * cycleLeft : member.shortFullTokens,
-            ),
-          );
-        }
-        if (member.shortFullUsd !== null) {
-          usd = Math.min(
-            member.shortFullUsd * shortUsed,
-            member.fullUsd !== null ? member.fullUsd * cycleLeft : member.shortFullUsd,
-          );
-        }
-      }
-      deltaTokens = deltaTokens === null || tokens === null ? null : deltaTokens + tokens;
-      deltaUsd = deltaUsd === null || usd === null ? null : deltaUsd + usd;
     });
 
     waves.push({
@@ -955,13 +973,14 @@ export function computeWeightedQuotaPool(
     const fullTokens = resolved.fullTokens;
     const remainingTokens =
       fullTokens !== null ? Math.round(fullTokens * (state.cycleRemainingPercent / 100)) : null;
-    const shortRemaining = state.shortWindow ? clampPercent(state.shortWindow.remainingPercent) : null;
-    const shortTokens = shortRemaining !== null && resolved.shortFullTokens !== null
-      ? Math.round(resolved.shortFullTokens * (shortRemaining / 100)) : null;
-    const usableTokens = state.usableNowPercent === 0 ? 0
-      : remainingTokens === null ? null
-      : shortTokens !== null ? Math.min(remainingTokens, shortTokens)
-      : state.lockedByShortPercent > 0 ? null : remainingTokens;
+    const shortRemaining = shortPercentAt(state.levelWindows, nowMs, nowMs);
+    const usableQuantity = quotaQuantityAt(
+      { cycle: state.cycleRemainingPercent, usable: state.usableNowPercent },
+      shortRemaining,
+      fullTokens,
+      resolved.shortFullTokens,
+    );
+    const usableTokens = usableQuantity === null ? null : Math.round(usableQuantity);
 
     return {
       id: input.id,

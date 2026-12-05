@@ -14,7 +14,8 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
-import { USD_TO_CNY_FIXED_RATE, type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
@@ -72,7 +73,7 @@ const REFERENCE_PROVIDER_SCAN_ORDER = [
 export function resolveTurnCanonicalUsd(signal: SubscriptionCapacityTurnSignal): number {
   if (signal.money && Number.isFinite(signal.money.amount) && signal.money.amount > 0) {
     return signal.money.currency === 'CNY'
-      ? signal.money.amount / USD_TO_CNY_FIXED_RATE
+      ? signal.money.amount / usdToCnyRate()
       : signal.money.amount;
   }
   const totalTokens =
@@ -87,7 +88,7 @@ export function resolveTurnCanonicalUsd(signal: SubscriptionCapacityTurnSignal):
   const computed = computePriceQuoteTurnMoney(signal.tokens, quote);
   if (!computed || !(computed.amount > 0)) return 0;
   return computed.currency === 'CNY'
-    ? computed.amount / USD_TO_CNY_FIXED_RATE
+    ? computed.amount / usdToCnyRate()
     : computed.amount;
 }
 

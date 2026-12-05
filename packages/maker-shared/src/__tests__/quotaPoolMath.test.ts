@@ -159,10 +159,32 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       kind: 'refill',
       deltaPercent: 20,
       projectedPercent: 100,
-      deltaTokens: 500_000_000,
+      deltaTokens: 0,
     });
     expect(pool.recovery.cadence.shortIntervalMinutes).toBe(300);
     expect(pool.recovery.cadence.shortTypicalTokens).toBe(360_000_000);
+  });
+
+  it.each([
+    { shortResetHours: 3, cycle: 0, shortTokens: 100_000_000, expected: [[10_000_000, 5], [90_000_000, 45]] },
+    { shortResetHours: 1.25, cycle: 0, shortTokens: 100_000_000, expected: [[100_000_000, 50]] },
+    { shortResetHours: 1.25, cycle: 80, shortTokens: 100_000_000, expected: [[90_000_000, 45]] },
+    { shortResetHours: 3, cycle: 0, shortTokens: null, expected: [[null, null], [null, null]] },
+  ])('measures recovery between the same usable quantities as the current balance ($shortResetHours, $cycle, $shortTokens)', ({ shortResetHours, cycle, shortTokens, expected }) => {
+    const shortUsd = shortTokens === null ? null : 50;
+    const member = {
+      id: 'solo', name: 'Solo', family: 'claude',
+      windows: [
+        { remainingPercent: 10, resetsAtMs: NOW + shortResetHours * HOUR, windowMinutes: 300, kind: 'session' as const },
+        { remainingPercent: cycle, resetsAtMs: NOW + HOUR, windowMinutes: 10_080, kind: 'week' as const },
+      ],
+      capacity: [
+        readyEst({ fullUsd: 500, fullTokens: 1_000_000_000 }),
+        readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullUsd: shortUsd, fullTokens: shortTokens }),
+      ],
+    };
+    const pool = computeWeightedQuotaPool([member], NOW);
+    expect(pool.recovery.waves.map((wave) => [wave.deltaTokens, wave.deltaUsd])).toEqual(expected);
   });
 
   it.each([

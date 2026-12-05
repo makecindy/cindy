@@ -720,6 +720,12 @@ import {
 
 import { isIpcError } from '../shared/ipc-errors';
 import { readFileBytesForPreview } from './fileReadBytes.js';
+import { readSpreadsheetPreview } from './spreadsheetPreview.js';
+import {
+  READ_SPREADSHEET_PREVIEW_CHANNEL,
+  type ReadSpreadsheetPreviewParams,
+  type SpreadsheetPreviewData,
+} from '../shared/spreadsheetPreview.js';
 import { copyPngToClipboard } from './pngClipboard.js';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
@@ -1243,6 +1249,7 @@ import {
   syncXaiSubscriptionUsageForAuthChange,
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
+import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import { startBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
@@ -9152,6 +9159,31 @@ const registerIpcHandlers = () => {
     },
   );
 
+  ipcMain.handle(
+    READ_SPREADSHEET_PREVIEW_CHANNEL,
+    async (
+      event: Electron.IpcMainInvokeEvent,
+      params: ReadSpreadsheetPreviewParams,
+    ): Promise<SpreadsheetPreviewData> => {
+      assertTrustedAppRendererEvent(event);
+      const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+      return readSpreadsheetPreview(params, {
+        isPathAllowed: (p) => isPathAllowedAgainst(p, getSensitiveMediaBlocklist()),
+        realpath: (p) => fs.promises.realpath(p),
+        stat: (p) => fs.promises.stat(p, { bigint: true }),
+        open: async (p) => {
+          const handle = await fs.promises.open(p, fs.constants.O_RDONLY | noFollow);
+          return {
+            stat: () => handle.stat({ bigint: true }),
+            read: (buffer, offset, length, position) =>
+              handle.read(buffer, offset, length, position),
+            close: () => handle.close(),
+          };
+        },
+      });
+    },
+  );
+
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   // Read at most `bytes` (default 8192, hard-cap 64KB) from the head of a file
   // for the renderer to run magic-bytes + UTF-8 sniffing on. Independent from
@@ -11642,6 +11674,8 @@ app.on('ready', async () => {
       })().catch((err) => {
         dbClientLog.warn('legacy profile override cleanup threw (non-fatal)', err);
       });
+      // 汇率与账号无关，先读回上次保存的值，让目录返回前的金额换算也用最近的汇率。
+      void hydrateUsdCnyRate();
       // 价格表作用域依赖当前 localDb 用户与 provider-secret owner;必须等用户 DB ready 后再预热。
       void prewarmModelPricing().then(() => retryPendingPiUsageReceipts())
         .catch(error => dbClientLog.warn('Pi usage startup recovery failed', { message: String(error) }));

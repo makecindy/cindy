@@ -5544,6 +5544,31 @@
         "description": "Die gespeicherte Bot-ID, das Secret und die Eigentümerverknüpfung werden von diesem Computer entfernt.",
         "confirm": "Verknüpfung aufheben",
         "cancel": "Abbrechen"
+      },
+      "qr": {
+        "description": "Scanne den QR-Code mit WeCom, um mit einem Klick einen Bot zu erstellen. Nach Bestätigung werden Zugangsdaten automatisch gespeichert und verbunden.",
+        "scanned": "Gescannt. Bitte Erstellung in WeCom bestätigen…",
+        "connecting": "Verbinde WeCom-Bot…",
+        "openLink": "QR-Seite im Browser öffnen",
+        "cancel": "Abbrechen",
+        "begin": "QR scannen zum Erstellen & Verbinden",
+        "retry": "Neuen QR-Code erzeugen",
+        "qrAlt": "WeCom-Bot-QR-Code",
+        "expiresIn": "QR-Code läuft in {{seconds}} Sekunden ab",
+        "switchToManual": "Bereits ein Bot vorhanden? Bot ID & Secret manuell eingeben",
+        "switchToQr": "Stattdessen WeCom-QR-Code verwenden",
+        "openConsole": "WeCom-Adminkonsole öffnen ↗"
+      },
+      "saved": {
+        "errorHeading": "WeCom-Bot-Verbindung fehlgeschlagen",
+        "conflictNote": "Zugangsdaten sind gespeichert, aber diese Bot ID wird auf einem anderen Gerät verwendet.",
+        "errorNote": "Die Bot-Verknüpfung bleibt erhalten. Du kannst dich ohne Trennen neu verbinden.",
+        "reconnect": "Neu verbinden"
+      },
+      "lifecycleAnnouncement": {
+        "label": "Online-/Offline-Ankündigung",
+        "cellLabel": "Nachrichtenbenachrichtigung",
+        "hint": "Beim Verbinden/Trennen eine Benachrichtigung an den Bot senden"
       }
     },
     "telegramBot": {
@@ -15204,7 +15229,15 @@
           "imagesUnresolved_other": "⚠️ {{count}} Bilder wurden nicht gesendet (existieren nicht mehr oder sind nicht lesbar).",
           "imagesUnresolved_one": "⚠️ {{count}} Bild wurde nicht gesendet (existiert nicht mehr oder ist nicht lesbar).",
           "attachmentsFailed_other": "⚠️ {{count}} Anhänge konnten nicht gesendet werden. Versuch es später noch einmal.",
-          "attachmentsFailed_one": "⚠️ {{count}} Anhang konnte nicht gesendet werden. Versuch es später noch einmal."
+          "attachmentsFailed_one": "⚠️ {{count}} Anhang konnte nicht gesendet werden. Versuch es später noch einmal.",
+          "cardPrevPage": "Zurück",
+          "cardNextPage": "Weiter",
+          "cardPageDesc": "Seite {{current}}/{{total}}",
+          "thinking": "Denke nach…",
+          "lifecycleOnline": "🟢 Der Cindy-WeCom-Bot ist online. Sende eine Nachricht, um zu starten.",
+          "lifecycleOffline": "⚪ Der Cindy-WeCom-Bot ist offline.",
+          "welcomeBound": "Hallo! Dein Cindy-WeCom-Bot ist bereit. Sende eine Nachricht oder /help für alle Befehle.",
+          "welcomeUnbound": "Hallo! Sende eine Nachricht, um dich als Besitzer dieses Computers zu verknüpfen, oder /help für alle Befehle."
         }
       },
       "telegram": {
@@ -15512,12 +15545,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 Neue Aufgabe gestartet. Der bisherige Kontext wurde gelöscht.",
-          "help": "🤖 Verfügbare Befehle:\n\n/new         Neue Aufgabe starten\n/stop        Aktuelle Aufgabe stoppen\n/exctr       Fernsteuerung beenden\n/help        Hilfe anzeigen\n\nWährend eine Aufgabe läuft, sende `!stop`, um sie zu stoppen und wartende Nachrichten zu verwerfen.",
-          "unknownCommand": "Unbekannter Befehl `{{cmd}}`. Verfügbare Befehle: /new, /stop, /exctr, /help",
+          "help": "🤖 Verfügbare Befehle:\n\n/new         Neue Aufgabe starten\n/project     In einem Projektordner arbeiten (läuft hier im Bot, übernimmt nicht den Desktop)\n/model       Ein anderes Modell einwechseln\n/permission  Berechtigungsmodus ändern (auto / bypass / ask usw.)\n/session     Letzte Desktop-Sitzungen anzeigen; tippe auf eine, um sie zu übernehmen und weiterzumachen\n/ctr         Ein Projekt auf dem Desktop fernsteuern (während der Übernahme erneut senden, um die Sitzung zu wechseln)\n/exctr       Fernsteuerung beenden\n/settings    Aktuelles Projekt, Agent, Modell, Denkintensität und Berechtigungen anzeigen\n/stop        Aktuelle Aufgabe stoppen\n/help        Hilfe anzeigen\n\nWährend eine Aufgabe läuft, sende `!stop`, um sie zu stoppen und wartende Nachrichten zu verwerfen.",
+          "unknownCommand": "Unbekannter Befehl `{{cmd}}`. Verfügbare Befehle: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
           "detachedBySlash": "🚪 Fernsteuerung beendet. Weitere Nachrichten gehen wieder an den WeCom-Chat.",
           "detachedByRevoke": "⚠️ Die Fernsteuerung wurde in Cindy Desktop widerrufen. Weitere Nachrichten gehen wieder an den WeCom-Chat.",
           "notAttached": "Du steuerst gerade keine Aufgabe fern.",
-          "companionManagedCommand": "🧭 Diese Verbindung gehört einem Freund – Modell, Berechtigungen und Arbeitsverzeichnis richten sich nach dessen Einstellungen. Ändere sie in Cindy in den Einstellungen des Freundes."
+          "companionManagedCommand": "🧭 Diese Verbindung gehört einem Freund – Modell, Berechtigungen und Arbeitsverzeichnis richten sich nach dessen Einstellungen. Ändere sie in Cindy in den Einstellungen des Freundes.",
+          "settings": "⚙️ Aktuelle Einstellungen\n\nProjekt: {{workspace}}\nAgent: {{agent}}\nModell: {{model}}\nDenkintensität: {{effort}}\nBerechtigungen: {{permission}}\n\nÄndern kannst du sie mit /project, /model oder /permission.",
+          "settingsCompanion": "⚙️ Aktuelle Einstellungen (Freund)\n\nProjekt: {{workspace}}\nAgent: {{agent}}\nModell: {{model}}\nDenkintensität: {{effort}}\nBerechtigungen: {{permission}}\n\nModell, Berechtigungen und Arbeitsverzeichnis folgen den Einstellungen des Freundes. Ändere sie in Cindy in den Einstellungen des Freundes.",
+          "companionDmNew": "🧭 Das ist die Hauptunterhaltung deines Freundes. Sie läuft einfach weiter, es wird keine neue Sitzung gestartet. Willst du das Thema wechseln, sag es einfach; für separate Aufgaben startet dein Freund selbst eine Hintergrundsitzung.",
+          "companionLaneNew": "🌱 Für diese Gruppe habe ich eine neue Unterhaltung begonnen und den bisherigen Kontext beiseitegelegt. Auf ein Neues!"
         },
         "agent": {
           "completedNoText": "✅ Aufgabe erledigt (keine Textausgabe in dieser Runde)",
@@ -15560,7 +15597,13 @@
           },
           "ask": {
             "noOptionsHint": "_Antworte einfach mit Text._",
-            "resolved": "✅ Ausgewählt: {{option}}"
+            "resolved": "✅ Ausgewählt: {{option}}",
+            "multi": {
+              "title": "❓ Ein paar Dinge zum Bestätigen",
+              "multiSelectHint": " (Mehrfachauswahl möglich)",
+              "submitLabel": "Antworten senden",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 Ausführungsplan",
@@ -15608,7 +15651,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ Diese Aufgabe läuft noch. Versuche es später erneut.",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** läuft gerade. Warte, bis die aktuelle Runde beendet ist.",
             "takeoverLoadingPrompt": "⏳ **{{sessionTitle}}** wird übernommen…",
-            "newSessionWelcomePrompt": "✨ Neue Aufgabe in **{{workspaceName}}** erstellt. Sende deine erste Anweisung."
+            "newSessionWelcomePrompt": "✨ Neue Aufgabe in **{{workspaceName}}** erstellt. Sende deine erste Anweisung.",
+            "recentSessions": {
+              "title": "🕑 Letzte Sitzungen",
+              "hint": "Tippe auf eine, um sie zu übernehmen und weiterzumachen (über alle Projekte nach Zeit sortiert) · Nach Projekt wählen mit /ctr · 🚪 Beenden zum Abbrechen",
+              "emptyBody": "_Am Desktop gibt es noch keine aktive Sitzung. Starte dort zuerst eine und komm dann wieder._"
+            }
+          },
+          "project": {
+            "title": "📂 Projektordner wechseln",
+            "hint": "**Aktuell**: {{name}}\nWähle ein Projekt, dann arbeiten die nächsten Nachrichten in diesem Ordner (der Kontext beginnt neu, Modell- und Berechtigungseinstellungen bleiben erhalten)",
+            "emptyBody": "_Am Desktop gibt es noch keinen aktiven Projektarbeitsbereich. Öffne dort zuerst ein Projekt und komm dann wieder._",
+            "btnDialogue": "💬 Zurück zum Chat",
+            "btnCancel": "🚪 Doch nicht",
+            "resolvedPick": "📂 Zu **{{name}}** gewechselt — der neue Kontext steht bereit, schick einfach eine Anweisung. Zurück zum normalen Chat: /project senden und „Zurück zum Chat“ wählen",
+            "resolvedDialogue": "💬 Zurück im Chat-Ordner, der Kontext beginnt neu.",
+            "resolvedCancel": "🚪 Nicht gewechselt, alles bleibt, wie es ist",
+            "switchFailed": "❌ Wechsel fehlgeschlagen: {{reason}} (der Ordner wurde möglicherweise verschoben oder gelöscht)",
+            "attachedUnsupported": "🎮 Du übernimmst gerade per /ctr eine Desktop-Sitzung — während der Übernahme gehen Nachrichten direkt in diese Sitzung, /project ist also nicht nötig. Um das Projekt zu wechseln, beende die Übernahme zuerst mit `/exctr`",
+            "dialogueName": "Chat (verwalteter Ordner)"
           }
         },
         "interaction": {
@@ -16370,7 +16431,7 @@
         "free": "Für kurze Zeit kostenlos",
         "discount": "{{percent}} % sparen",
         "perMillion": "Standardpreise des Modells",
-        "fixedFx": "Geschätzt zum festen Kurs von 1 USD = 6,7 CNY",
+        "fixedFx": "Geschätzt zum Referenzwechselkurs",
         "subscriptionEstimate": "Geschätzter Wert, keine tatsächliche Rechnung",
         "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis"
       },
@@ -17658,6 +17719,7 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "codexHelperUnavailable": "cindy_helper ist für diese Aufgabe aktiviert, aber nicht verfügbar. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "codexHelperUnverified": "Es konnte nicht geprüft werden, ob cindy_helper für diese Aufgabe verfügbar ist. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
@@ -19820,6 +19882,7 @@
           }
         },
         "snoozeFailed": "Die Zeit konnte nicht gespeichert werden. Prüfe die Verbindung und aktualisiere den Computer mit dieser Aufgabe.",
+        "completeFailed": "„Erledigt“ konnte nicht gespeichert werden. Prüfe die Verbindung und versuche es erneut.",
         "hours": "In {{count}} Stunden",
         "hours_one": "In {{count}} Stunde",
         "hours_other": "In {{count}} Stunden",
@@ -20324,7 +20387,20 @@
         "fetchingRemote": "Download läuft: {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Die Verbindung zum Remote-Gerät wurde getrennt und diese Datei ist noch nicht lokal zwischengespeichert. Versuche es nach dem erneuten Verbinden noch einmal",
         "readErrorRemoteFsUnavailable": "Die Remote-Umgebung ist noch nicht initialisiert — sende zuerst eine Nachricht in dieser Sitzung",
-        "fetchingRemoteUpload": "Vorbereitung auf dem Remote-Gerät (Upload: {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Vorbereitung auf dem Remote-Gerät (Upload: {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Tabellenansichtsmodus",
+          "tableView": "Tabelle",
+          "sourceView": "Quelle",
+          "loading": "Tabellenvorschau wird geladen…",
+          "emptySheet": "Dieses Blatt ist leer",
+          "emptyFile": "Diese Datei ist leer",
+          "sheetListAria": "Arbeitsblätter",
+          "dimensions": "{{rows}} Zeilen · {{cols}} Spalten",
+          "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
+          "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
+          "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        }
       },
       "sessionTabs": {
         "newSession": "Neue Sitzung",
@@ -21909,6 +21985,8 @@
       "catalogEmpty": "Keine Skills in dieser Kategorie",
       "local": "Lokale Skills",
       "localEmpty": "Noch keine lokalen Skills",
+      "scanIncomplete": "Einige Skills konnten nicht geladen werden. Verfügbare Skills werden unten angezeigt.",
+      "scanFailed": "Lokale Skills konnten nicht geladen werden.",
       "installed": "Installiert",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",

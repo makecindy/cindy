@@ -1,4 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -573,6 +574,24 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const separator = t('bots.groupChat.memberSeparator');
 
   const realReplies = useMemo(() => projectBotGroupExecutionFailures(replies, executionFailures), [replies, executionFailures]);
+  const acknowledgeTaskResults = useCallback(() => {
+    const element = scrollRef.current;
+    if (!visible || !hasRead || sharing || !element || !stickToBottomRef.current
+      || !isDataOwnerGenerationCurrent(windowOwner.current)
+      || document.visibilityState !== 'visible' || !document.hasFocus()
+      || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
+    acknowledgeVisibleGroupTaskResults(group, root ? [root, ...realReplies] : realReplies, element);
+  }, [group, root, realReplies, visible, hasRead, sharing]);
+  useEffect(() => {
+    const frame = requestAnimationFrame(acknowledgeTaskResults);
+    window.addEventListener('focus', acknowledgeTaskResults);
+    document.addEventListener('visibilitychange', acknowledgeTaskResults);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('focus', acknowledgeTaskResults);
+      document.removeEventListener('visibilitychange', acknowledgeTaskResults);
+    };
+  }, [acknowledgeTaskResults]);
   const adoptedKeysRef = useRef(new Map<string, string>());
   const pendingMatches = useMemo(() => matchBotGroupPendingSends(pendingSends, realReplies, adoptedKeysRef.current), [pendingSends, realReplies]);
   for (const [clientId, messageId] of pendingMatches) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
@@ -804,6 +823,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     // Wheel/End can resume before a scroll event, or without any displacement.
     // Use the existing coalesced reader once for every return to visible replies.
     if (!wasFollowing && stickToBottomRef.current) refreshRef.current();
+    acknowledgeTaskResults();
   };
 
   const onRootResolvedRef = useRef(onRootResolved);

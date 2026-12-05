@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
   type SubscriptionCapacityEstimate,
@@ -406,7 +407,7 @@ describe('menubar snapshot capacity presentation', () => {
     expect(plans[2]!.valueLabel).toBe('fact.estimating');
   });
 
-  it('adds a next-recovery fact card with calibrated tokens when 5h throttles below weekly', () => {
+  it.each([false, true])('uses only calibrated short-window tokens in the next-recovery fact (5h calibrated: %s)', (calibrated) => {
     const throttled: MenubarSubscriptionInput = {
       kind: 'subscription',
       id: 'anthropic',
@@ -426,6 +427,7 @@ describe('menubar snapshot capacity presentation', () => {
       updatedAtMs: NOW,
       capacity: [
         readyEstimate({ fullUsd: 1000, remainingUsd: 700, remainingPercent: 70, fullTokens: 2_000_000_000 }),
+        ...(calibrated ? [readyEstimate({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 100_000_000 })] : []),
       ],
     };
 
@@ -434,7 +436,7 @@ describe('menubar snapshot capacity presentation', () => {
     const recovery = view.details.anthropic!.facts.find((fact) => fact.label === 'fact.nextRecovery');
     expect(recovery).toBeDefined();
     expect(recovery!.value).toContain('percent=60');
-    expect(recovery!.sub).toContain('tokens=');
+    expect(recovery!.sub).toContain(calibrated ? 'tokens=90M' : 'fact.nextRecoverySubPlain');
   });
 
   it('shows a plan measured on unpriced models in tokens, and keeps per-model limits out of the next-recovery fact', () => {

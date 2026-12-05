@@ -1998,7 +1998,6 @@ export function TodaySpendChip({
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,
-          DEFAULT_USAGE_CURRENCY,
           formatterLocale,
           t,
         );
