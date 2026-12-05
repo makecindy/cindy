@@ -815,5 +815,17 @@ describe('mobile Orca collaboration mutations', () => {
     expect(describeOrcaError(new Error('[PLUGIN_ENGINE_CANNOT_LEAD] old host'), 'session.collab.errors.startFailed'))
       .toBe(i18n.t('session.collab.errors.PLUGIN_ENGINE_CANNOT_LEAD'));
   });
+
+  it('forwards custom route quickEffort on modelGroup when building Worker wire options', () => {
+    const routedWorker = {
+      ...form,
+      model: null,
+      modelGroup: { id: 'route-daily', name: 'Daily Mix', effort: 'high' },
+    };
+    expect(buildOrcaEnableOptions(routedWorker)).toMatchObject({
+      modelGroup: 'route-daily',
+      effort: 'high',
+    });
+  });
 });
 

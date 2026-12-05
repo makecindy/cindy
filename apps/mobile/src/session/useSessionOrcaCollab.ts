@@ -87,7 +87,12 @@ import {
 import { writeGuardFields } from '@/session/swipeRowRegistry';
 import { i18n } from '@/i18n';
 import { useTranslation } from 'react-i18next';
-import { useHostModelGroupPickerOptions, useHostModelGroupsState } from '@/session/hostModelGroups';
+import {
+  buildDraftModelGroupQuickEffort,
+  hostModelGroupRowEffort,
+  useHostModelGroupPickerOptions,
+  useHostModelGroupsState,
+} from '@/session/hostModelGroups';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -1062,7 +1067,8 @@ export function useOrcaWorkerForm(params: {
   const hostGroupsPayload = modelGroupsAllowed ? rawHostGroupsPayload : null;
   const hostGroupsUnsupported = modelGroupsAllowed ? rawHostGroupsUnsupported : false;
   const hostGroups = hostGroupsPayload?.groups ?? null;
-  const selectGroup = useCallback((id: string) => {
+  // effort：在行尾胶囊里给这个 Worker 定的一档(undefined = 跟随路由)。
+  const selectGroup = useCallback((id: string, effort?: string) => {
     const group = hostGroups?.find((item) => item.id === id);
     if (!group) return false;
     touchedRef.current = true;
@@ -1077,7 +1083,7 @@ export function useOrcaWorkerForm(params: {
             modelSelectionExplicit: false,
           }
         : {}),
-      modelGroup: { id, name: group.name },
+      modelGroup: { id, name: group.name, ...(effort ? { effort } : {}) },
     }));
     return true;
   }, [hostGroups]);
@@ -1100,17 +1106,39 @@ export function useOrcaWorkerForm(params: {
       modelGroup: { id: routeId, name: expanded?.name ?? routeId },
     }));
   }, [hostGroupsPayload]);
-  const activeCustomModelGroupId = form.modelGroup && hostGroups?.some((item) => item.id === form.modelGroup!.id)
-    ? form.modelGroup.id
-    : null;
+  const activeCustomModelGroup = useMemo(
+    () => (form.modelGroup ? (hostGroups?.find((item) => item.id === form.modelGroup!.id) ?? null) : null),
+    [form.modelGroup, hostGroups],
+  );
+  const activeCustomModelGroupId = activeCustomModelGroup?.id ?? null;
+  // 与新任务同一口径：胶囊写给 Worker 定的档，否则路由默认档；不写「自定义」。
+  const workerModelGroupQuickEffort = useMemo(() => {
+    if (!activeCustomModelGroup) return null;
+    return buildDraftModelGroupQuickEffort(activeCustomModelGroup, form.modelGroup?.effort ?? null, t, (effort) => {
+      touchedRef.current = true;
+      convergeGenRef.current += 1;
+      setForm((current) => (
+        current.modelGroup
+          ? { ...current, modelGroup: { id: current.modelGroup.id, name: current.modelGroup.name, ...(effort ? { effort } : {}) } }
+          : current
+      ));
+    });
+  }, [activeCustomModelGroup, form.modelGroup?.effort, t]);
+  const workerModelGroupRowEffort = useMemo(
+    () => hostModelGroupRowEffort(hostGroups, t('models.modelGroups.picker.draftEffortHint'), (id, effort) => selectGroup(id, effort)),
+    [hostGroups, selectGroup, t],
+  );
   const modelGroupsExtra = useMemo(() => (modelGroupsAllowed
     ? {
+        quickEffort: workerModelGroupQuickEffort,
+        rowEffort: workerModelGroupRowEffort,
         sourceRoutesPayload: hostGroupsPayload,
         unsupported: hostGroupsUnsupported,
         activeRouteId: form.modelGroup?.id ?? null,
+        memberPinned: !form.modelGroup,
         onAttach: attachSourceRoute,
       }
-    : undefined), [attachSourceRoute, form.modelGroup?.id, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed]);
+    : undefined), [attachSourceRoute, form.modelGroup, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed, workerModelGroupQuickEffort, workerModelGroupRowEffort]);
   const modelGroups = useHostModelGroupPickerOptions(
     hostGroups,
     activeCustomModelGroupId,
