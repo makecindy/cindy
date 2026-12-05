@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { libraryOrphanStateFile, readBoundedSettingsFile, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 
@@ -105,14 +106,18 @@ function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
     (record.libraryReady === undefined || typeof record.libraryReady === 'boolean');
 }
 
+const LIBRARY_META_MAX_BYTES = 64 * 1024;
+
 async function readLibraryMeta(root: string): Promise<Record<string, unknown> | null> {
   const file = path.join(root, '.cindy-library', 'meta.json');
-  let raw: string;
-  try {
-    raw = await fs.promises.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !fs.existsSync(root)) return null;
-    throw error;
+  // 非阻塞有界读：FIFO/超大文件/符号链接都安全失败，不会无限挂起。
+  const raw = await readBoundedSettingsFile(file, LIBRARY_META_MAX_BYTES);
+  if (raw === null) {
+    if (!fs.existsSync(file)) {
+      if (!fs.existsSync(root)) return null;
+      throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
+    }
+    throw new Error('library meta is invalid');
   }
   const meta: unknown = JSON.parse(raw);
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
@@ -130,9 +135,39 @@ export async function assertLibraryMetaOwner(root: string, ownerId: string): Pro
   if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
 }
 
+/** 原子写某代次的孤立状态文件；与 meta.json 共用同一条受保护的发布边界，每次跨 await 后复核原资格。 */
+async function writeLibraryOrphanState(
+  metaDir: string,
+  ghostId: string,
+  metaCreatedAt: number,
+  state: { state: 'orphaned'; at: number; name: string } | { state: 'cleared'; at: number },
+  assertCurrent: () => void,
+): Promise<void> {
+  const file = libraryOrphanStateFile(metaDir, ghostId, metaCreatedAt);
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    assertCurrent();
+    const handle = await fs.promises.open(temporary, 'wx', 0o600);
+    try {
+      assertCurrent();
+      await handle.writeFile(JSON.stringify({ version: 1, ghostId, metaCreatedAt, ...state }), 'utf8');
+      assertCurrent();
+      await handle.sync();
+      assertCurrent();
+    } finally {
+      await handle.close();
+    }
+    assertCurrent();
+    await fs.promises.rename(temporary, file);
+    await syncDirectory(path.dirname(file));
+  } finally {
+    await fs.promises.rm(temporary, { force: true });
+  }
+}
+
 export async function relocateLibraryMetaOwner(
   root: string, fromId: string, toId: string, assertCurrent: () => void = () => {},
-  options: { clearOrphaned?: boolean } = {},
+  options: { clearOrphaned?: boolean; noFollowFlag?: number | null } = {},
 ): Promise<boolean> {
   if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
     throw new Error('library meta relocate ids are invalid');
@@ -140,19 +175,58 @@ export async function relocateLibraryMetaOwner(
   const meta = await readLibraryMeta(root);
   assertCurrent();
   if (!meta) return false;
-  const owner = meta.ghostId;
-  const clearOrphaned = options.clearOrphaned === true && meta.orphaned !== undefined;
-  if (owner === toId && !clearOrphaned) return false;
+  const owner = meta.ghostId as string;
+  const metaCreatedAt = meta.createdAt as number;
+  const clearRequested = options.clearOrphaned === true;
   if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
+  const metaDir = path.join(root, '.cindy-library');
+
+  if (owner === toId) {
+    // owner 已是目标：只有显式清除还有事可做；纯无操作连状态文件都不读。
+    if (!clearRequested) return false;
+    // 迁移决策用严格读取：I/O 失败、畸形或错代都拒绝，绝不当成 cleared。
+    const current = await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+    // 读完状态后跨了 await：发布前复核原资格。
+    assertCurrent();
+    if (!current) return false;
+    await writeLibraryOrphanState(metaDir, toId, metaCreatedAt, { state: 'cleared', at: Date.now() }, assertCurrent);
+    return true;
+  }
+
+  // owner === fromId !== toId：目标代次状态先落盘，再原子提交 meta.json，崩溃重试幂等；全程零 unlink。
+  // 显式迁移清除的结果与来源状态无关，跳过无谓读取。
+  const effective = clearRequested
+    ? undefined
+    : await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+  // 读完状态后跨了 await：任何后续写入前复核原资格。
+  assertCurrent();
   const next: Record<string, unknown> = { ...meta, ghostId: toId };
-  if (clearOrphaned) delete next.orphaned;
-  const file = path.join(root, '.cindy-library', 'meta.json');
+  if (clearRequested || !effective) delete next.orphaned;
+  else next.orphaned = effective;
+  await writeLibraryOrphanState(
+    metaDir,
+    toId,
+    metaCreatedAt,
+    !clearRequested && effective
+      ? { state: 'orphaned', at: effective.at, name: effective.name }
+      : { state: 'cleared', at: Date.now() },
+    assertCurrent,
+  );
+  const file = path.join(metaDir, 'meta.json');
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
+    assertCurrent();
     const handle = await fs.promises.open(temporary, 'wx', 0o600);
     try {
+      assertCurrent();
       await handle.writeFile(JSON.stringify(next), 'utf8');
+      assertCurrent();
       await handle.sync();
+      assertCurrent();
     } finally {
       await handle.close();
     }
