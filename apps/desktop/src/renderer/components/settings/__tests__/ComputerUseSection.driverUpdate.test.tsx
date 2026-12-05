@@ -364,6 +364,128 @@ describe('ComputerUseSection driver update completion', () => {
     expect(screen.queryByRole('button', { name: `${updateKey}.action` })).toBeNull();
   });
 
+  // Background updates start in main without a click. With Settings open, the page
+  // must join that install (never start another) and say the result was automatic.
+  it('joins a background update that starts while Settings is open and labels the result', async () => {
+    const { computer, setEnabled } = installApi(true);
+    const result = installed(true);
+    computer.updateDriver.mockResolvedValue({
+      ...result,
+      updateSource: 'background',
+      status: { ...result.status, permissionState: { ...result.status.permissionState!, status: 'missing' } },
+    });
+    const current = { ...offer, latestVersion: oldVersion, updateAvailable: false };
+    const autoUpdated = {
+      ...upToDate,
+      autoUpdated: { fromVersion: oldVersion, version: newVersion, at: 1, permissionsNeedAttention: false },
+    };
+    computer.checkUpdate.mockReset().mockResolvedValueOnce(current).mockResolvedValue(autoUpdated);
+    const listeners: Array<(progress: unknown) => void> = [];
+    computer.onUpdateProgress.mockImplementation((callback: (progress: unknown) => void) => {
+      listeners.push(callback);
+      return () => {};
+    });
+    render(<ComputerUseSection />);
+    await screen.findByText(`${updateKey}.upToDate`);
+    act(() => listeners.at(-1)!({ phase: 'downloading', downloadedBytes: 1, totalBytes: 10 }));
+    await screen.findByText(`${updateKey}.autoUpdated: ${newVersion}`);
+    expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
+    expect(computer.status).not.toHaveBeenCalledWith({ forcePermissionProbe: true, freshPermissionProbe: true });
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each(['manual', 'background'])('only reports a background failure when the user attempted an update (%s)', async (intent) => {
+    const { computer, setEnabled } = installApi(true);
+    const result = {
+      ...installed(true), ok: false, updateSource: 'background', status: driverStatus(oldVersion, true),
+    };
+    computer.updateDriver.mockResolvedValue(result);
+    computer.checkUpdate.mockReset().mockResolvedValue(offer);
+    render(<ComputerUseSection />);
+    const update = await screen.findByRole('button', { name: `${updateKey}.action` });
+    if (intent === 'manual') {
+      fireEvent.click(update);
+    } else {
+      const progress = computer.onUpdateProgress.mock.calls.at(-1)?.[0];
+      act(() => progress?.({ phase: 'downloading', background: true }));
+    }
+    await waitFor(() => expect(computer.checkUpdate).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: `${updateKey}.action` })).toBeTruthy();
+    expect(vi.mocked(toast.error).mock.calls).toEqual(intent === 'manual' ? [[`${updateKey}.toast.failed`]] : []);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(computer.status).not.toHaveBeenCalledWith({ forcePermissionProbe: true, freshPermissionProbe: true });
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('recovers permissions after a late join only for a manual install (background=%s)', async (background) => {
+    const { computer, setEnabled } = installApi(true);
+    const result = installed(true);
+    const missing = {
+      ...result.status,
+      permissionState: { ...result.status.permissionState!, status: 'missing' as const, accessibility: 'missing' as const },
+    };
+    computer.checkUpdate.mockReset()
+      .mockResolvedValueOnce({ ...offer, updating: true, ...(background ? { updatingInBackground: true } : {}) })
+      .mockResolvedValue(upToDate);
+    computer.updateDriver.mockResolvedValue({ ...result, updateSource: 'status-only' });
+    computer.status.mockResolvedValueOnce(driverStatus(oldVersion, true)).mockResolvedValue(missing);
+    render(<ComputerUseSection />);
+    await screen.findByText(`${updateKey}.upToDate`);
+    expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
+    const fresh = { forcePermissionProbe: true, freshPermissionProbe: true };
+    if (background) {
+      expect(computer.status).not.toHaveBeenCalledWith(fresh);
+      expect(setEnabled).not.toHaveBeenCalled();
+    } else {
+      expect(computer.status).toHaveBeenCalledWith(fresh);
+      expect(setEnabled).toHaveBeenCalledExactlyOnceWith('computer', false);
+    }
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  // Opening Settings mid-install: the opening check and the first broadcast both
+  // report the same install. Each join reprobes permissions (restarting the
+  // daemon), so the page must join once. Minimal input: broadcast before the check returns.
+  it('joins a running install once when the opening check also reports it', async () => {
+    const { computer } = installApi();
+    const opening = deferred<ComputerDriverUpdateCheck>();
+    computer.checkUpdate.mockReset().mockReturnValueOnce(opening.promise).mockResolvedValue(upToDate);
+    const join = deferred<ComputerDriverInstallResult>();
+    computer.updateDriver.mockReturnValue(join.promise);
+    const listeners: Array<(progress: unknown) => void> = [];
+    computer.onUpdateProgress.mockImplementation((callback: (progress: unknown) => void) => {
+      listeners.push(callback);
+      return () => {};
+    });
+    render(<ComputerUseSection />);
+    await waitFor(() => expect(computer.checkUpdate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(listeners).not.toHaveLength(0));
+    act(() => listeners.at(-1)!({ phase: 'downloading', downloadedBytes: null, totalBytes: null }));
+    await act(async () => opening.resolve({ ...offer, updating: true }));
+    await act(async () => join.resolve(installed()));
+    await screen.findByText(`${updateKey}.upToDate`);
+    expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
+  });
+
+  // A fast background install can finish before any progress reaches the page.
+  // The stale offer must go away; clicking it would fail with no update left to install.
+  it('drops a stale offer when a background install finishes unseen', async () => {
+    const { computer } = installApi();
+    const listeners: Array<(progress: unknown) => void> = [];
+    computer.onUpdateProgress.mockImplementation((callback: (progress: unknown) => void) => {
+      listeners.push(callback);
+      return () => {};
+    });
+    render(<ComputerUseSection />);
+    await screen.findByRole('button', { name: `${updateKey}.action` });
+    act(() => listeners.at(-1)!({ phase: 'done', downloadedBytes: null, totalBytes: null }));
+    await screen.findByText(`${updateKey}.upToDate`);
+    expect(screen.queryByRole('button', { name: `${updateKey}.action` })).toBeNull();
+    expect(computer.updateDriver).not.toHaveBeenCalled();
+  });
+
   // Shared download progress replaced the bare 2px edge bar: speed and time left are visible.
   it('shows the shared download meter while the update downloads', async () => {
     const { computer } = installApi(true);

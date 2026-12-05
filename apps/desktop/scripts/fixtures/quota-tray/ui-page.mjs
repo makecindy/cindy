@@ -350,8 +350,8 @@ async function checkDevices(page, ui) {
   await offline.click();
   if (await offline.getAttribute('aria-expanded') !== 'true' || await rows.count() !== 6) throw new Error('Offline devices did not unfold');
   await ui.capture('devices');
-  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesRemoteSettings') }).click();
-  if (await page.locator('html').getAttribute('data-opened-remote-settings') !== 'true') throw new Error('Remote control settings did not open');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesManage') }).click();
+  if (await page.locator('html').getAttribute('data-opened-device-management') !== 'true') throw new Error('Device management did not open');
   await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');

@@ -188,7 +188,7 @@
       "autoBalance": "Assumindo a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Balanceada por folga de cota e carga ({{left}}% de cota restante)",
       "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
-      "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso",
+      "paygFallback": "As fontes principais e de reserva estão indisponíveis. Uma fonte de contingência cobrada por uso será usada.",
       "secondaryFallback": "Fontes principais indisponíveis ou apertadas; usando fonte reserva",
       "tierFallback": "Fontes principais e reservas indisponíveis; usando fonte de contingência"
     },
@@ -202,6 +202,7 @@
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
+      "followRoute": "Seguir a rota",
       "taskEffortHint": "Só esta tarefa",
       "draftEffortHint": "Só esta tarefa",
       "customEffort": "Personalizado"

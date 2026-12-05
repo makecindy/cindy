@@ -183,7 +183,7 @@
       "autoBalance": "Mengambil beban saat sumber lain ketat atau sibuk",
       "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
-      "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
+      "paygFallback": "Sumber utama dan cadangan tidak tersedia, jadi sumber darurat bayar per pemakaian digunakan",
       "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
       "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat"
     },
@@ -197,6 +197,7 @@
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Otomatis",
       "routeDefault": "Pengaturan default rute",
+      "followRoute": "Ikuti rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
       "customEffort": "Kustom"

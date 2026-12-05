@@ -1285,6 +1285,12 @@
       "settings": "操作",
       "sound": "声音",
       "showConnectionInfo": "在画面上显示连接信息",
+      "connectionRoute": "线路选择",
+      "routeAuto": "自动",
+      "routeDirect": "直连",
+      "routeRelay": "中转",
+      "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
+      "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -1870,7 +1876,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙碌",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程控制设置",
+      "devicesManage": "设备管理",
       "gateTitle": "登录后查看余量",
       "gateBody": "在 Cindy 里登录，或选择跳过登录，这里就会显示订阅余量和今天的用量。",
       "settings": "管理",
@@ -3273,17 +3279,21 @@
         "localHint": "未登录状态不使用 Cindy 账号服务；请连接支持实时 ASR 的服务并配置独立语音凭证。",
         "ariaLabel": "语音服务来源选择",
         "options": {
-          "cindy": "Cindy 官方服务",
-          "byok": "自定义语音服务"
+          "cindy": "Cindy 默认",
+          "byok": "自定义"
         },
         "optionDescriptions": {
           "cindy": "使用 Cindy 账号登录态，无需配置任何密钥",
-          "byok": "使用具备 ASR 能力的服务及其独立语音凭证"
+          "byok": "自选 Cindy AI 模型或自配实时 ASR 服务",
+          "cindyWithModel": "当前使用 {{model}} · 无需配置密钥"
         },
         "asr": {
           "label": "识别模型",
           "hint": "语音转文字使用的 ASR 模型。",
-          "ariaLabel": "语音识别模型选择"
+          "ariaLabel": "语音识别模型选择",
+          "byokGroup": "自配服务（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 网关",
+          "cindyModelWithPrice": "{{model}} · 约 {{price}} / 分钟"
         },
         "connectionTest": {
           "action": "测试连接",
@@ -3358,7 +3368,8 @@
           "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
         },
         "manageProviders": "前往模型供应商",
-        "reset": "恢复默认"
+        "reset": "恢复默认",
+        "activeDefaultHint": "当前使用 {{model}} · Cindy 会自动为你更新推荐识别模型，无需配置密钥。"
       },
       "historyToggle": {
         "show": "展开近期历史",
@@ -6601,6 +6612,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "下载完成，正在安装…",
+          "autoUpdated": "已自动更新到 v{{version}}",
+          "permissionNotice": {
+            "title": "自动操作电脑需要重新授权",
+            "body": "cua-driver 已自动更新到 v{{version}}，macOS 要求重新授权后才能继续操作电脑。点此打开设置。"
+          },
           "toast": {
             "success": "cua-driver 已更新到最新版本",
             "failed": "cua-driver 更新失败，请稍后重试"
@@ -9271,6 +9287,10 @@
       "yielded": {
         "shortcut": "默认键位因与既有「{{name}}」绑定冲突已自动让位，点击右侧可重新设置",
         "voice": "默认键位因与语音输入快捷键冲突已自动让位，点击右侧可重新设置"
+      },
+      "openCompanion": {
+        "label": "打开伙伴对话",
+        "description": "打开这位伙伴的主对话，并聚焦消息输入框。"
       },
       "quickSwitchRange": {
         "label": "快速切换到第 1–9 个可见任务",
@@ -13502,7 +13522,10 @@
         "label": "点名伙伴",
         "allBots": "所有伙伴",
         "groupBuddyTag": "群伙伴",
-        "allBotsHint": "仅伙伴"
+        "allBotsHint": "仅伙伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "打开私聊",
+        "copyName": "复制名称"
       },
       "composer": {
         "label": "群聊消息",
@@ -22604,7 +22627,7 @@
       "upstreamResponseIdleTimeout": "模型长时间没有任何响应，本轮已自动中断以免无限等待。已完成的工具调用都保留，可以直接发下一条消息继续。",
       "codexHistoryOversized": "图片历史太大，没能自动恢复。请发送「继续」，Cindy 会接着完成当前任务。",
       "codexHistoryOversizedRemote": "这段历史里有过大的图片，远端压缩无法完成。请在运行 Codex 的那台电脑上打开任务后再发送，Cindy 会自动略去这些图片并继续。",
-      "codexCompactionNotConverging": "Codex 反复压缩上下文，但占用没有降下来，这一轮已停止，避免一直循环。占空间的是固定说明和工具定义，压缩去不掉。请新开一个任务继续。",
+      "codexCompactionNotConverging": "Codex 反复压缩上下文，但上报的占用未能明显降低，这一轮已自动停止，避免一直循环。原因尚未确定。",
       "codexCompactionNotConvergingModelSwitch": "Codex 反复压缩上下文，但占用没有降下来，这一轮已停止。这个任务中途切换过模型，Codex 仍按切换前的上下文上限判断。请切回原模型，或新开一个任务后再继续。",
       "turnNoEventTimeout": "本轮长时间没有任何进展（模型、工具与后台进程都没有动静），已自动中断以免无限等待。可以直接发下一条消息继续。",
       "toolUseLoopDetected": "模型重复调用工具次数过多，Cindy 已停止本轮以避免无限循环。可以发送新消息继续。",
@@ -25619,6 +25642,7 @@
     "failed": "无法读取或更新账号。请检查 CLI 登录和网络连接后重试。",
     "unreachable": "暂时连不上账号服务，无法确认登录状态。请检查网络后重试。",
     "openDirectory": "打开账号目录",
+    "claudeSettingsDirectoryHint": "用户钩子从此目录的 settings.json 读取。Cindy 不会在账号目录之间自动同步钩子，包括 ~/.claude。",
     "openDirectoryFailed": "无法打开账号目录，它可能已被移动或删除。",
     "loginAgain": "重新登录",
     "login": "登录",
@@ -25782,8 +25806,8 @@
       "autoBalance": "其他来源配额偏紧或已有任务，优先用它分担",
       "autoBalanceQuota": "综合余量与负载优先选它（还剩 {{left}}% 配额）",
       "lessBusy": "其他来源正在运行任务，先用空闲的它",
-      "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底",
-      "paygReserve": "按量付费来源，其余来源不可用时再兜底",
+      "paygFallback": "主力和备用都不可用，改用按量付费的兜底来源",
+      "paygReserve": "按量付费的兜底来源，主力和备用都不可用时启用",
       "standbyQuotaNeutral": "还剩 {{left}}% 配额，{{reset}} 重置，这次没轮到",
       "secondaryFallback": "主力来源暂不可用或较紧，改用备用来源",
       "secondaryReserve": "备用层级，主力来源可用时暂不使用",
@@ -25883,8 +25907,7 @@
       "tier": "优先级",
       "tierAria": "「{{name}}」的优先级",
       "tierHint": "按「主力 → 备用 → 兜底」依次选用，同档内按配额与负载自动分配。",
-      "tierDefault": "默认",
-      "tierFollowSource": "跟随来源",
+      "sourceTierHint": "每个来源默认都是主力，可以单独设为备用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "备用",

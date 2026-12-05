@@ -1285,6 +1285,12 @@
       "settings": "操作",
       "sound": "音声",
       "showConnectionInfo": "画面に接続情報を表示",
+      "connectionRoute": "経路の選択",
+      "routeAuto": "自動",
+      "routeDirect": "直接",
+      "routeRelay": "中継",
+      "connectionRouteHint": "自動はネットワーク状況に応じて経路を選びます。地域をまたぐ直接接続が不安定なときは中継に切り替えてください。",
+      "connectionRouteRelayUnavailable": "このネットワークには中継が設定されていないため、直接接続にフォールバックしました。",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -1870,7 +1876,7 @@
       "deviceOnline": "オンライン",
       "deviceBusy": "使用中",
       "deviceSeen": "最終オンライン：{{time}}",
-      "devicesRemoteSettings": "リモート操作の設定",
+      "devicesManage": "デバイスを管理",
       "gateTitle": "ログインすると残りを確認できます",
       "gateBody": "Cindy にログインするか、ログインをスキップすると、ここにサブスクリプションの残りと今日の使用量が表示されます。",
       "settings": "管理",
@@ -3273,17 +3279,21 @@
         "localHint": "未ログイン状態では Cindy アカウントサービスを使用しません。リアルタイム ASR 対応サービスと専用の音声認証情報を設定してください。",
         "ariaLabel": "音声サービスソースの選択",
         "options": {
-          "cindy": "Cindy 公式サービス",
-          "byok": "カスタム音声サービス"
+          "cindy": "Cindy デフォルト",
+          "byok": "カスタム"
         },
         "optionDescriptions": {
           "cindy": "Cindy のログイン情報を使用し、キーの設定は不要です",
-          "byok": "ASR 対応サービスと専用の音声認証情報を使用します"
+          "byok": "Cindy AI のモデルまたは任意のリアルタイム ASR サービスを選択",
+          "cindyWithModel": "現在 {{model}} を使用中 · キー設定不要"
         },
         "asr": {
           "label": "認識モデル",
           "hint": "音声をテキストに変換する ASR モデル。",
-          "ariaLabel": "音声認識モデルの選択"
+          "ariaLabel": "音声認識モデルの選択",
+          "byokGroup": "独自サービス（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI ゲートウェイ",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "接続をテスト",
@@ -3358,7 +3368,8 @@
           "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
         },
         "manageProviders": "モデルプロバイダーを開く",
-        "reset": "既定に戻す"
+        "reset": "既定に戻す",
+        "activeDefaultHint": "現在 {{model}} を使用中 · Cindy が既定の音声認識モデルを自動更新します。キー設定は不要です。"
       },
       "historyToggle": {
         "show": "履歴を表示",
@@ -6601,6 +6612,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "ダウンロード完了、インストール中…",
+          "autoUpdated": "v{{version}} に自動更新しました",
+          "permissionNotice": {
+            "title": "コンピュータ自動操作の再許可が必要です",
+            "body": "cua-driver を v{{version}} に自動更新しました。コンピュータ自動操作を続けるには、macOS で権限を再度許可する必要があります。クリックして設定を開きます。"
+          },
           "toast": {
             "success": "cua-driver を最新バージョンに更新しました",
             "failed": "cua-driver の更新に失敗しました。しばらくしてからもう一度お試しください。"
@@ -9271,6 +9287,10 @@
       "yielded": {
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
+      },
+      "openCompanion": {
+        "label": "仲間との会話を開く",
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -13502,7 +13522,10 @@
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
         "groupBuddyTag": "グループの仲間",
-        "allBotsHint": "仲間のみ"
+        "allBotsHint": "仲間のみ",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "ダイレクトチャットを開く",
+        "copyName": "名前をコピー"
       },
       "composer": {
         "label": "グループチャットのメッセージ",
@@ -22604,7 +22627,7 @@
       "upstreamResponseIdleTimeout": "モデルから長時間応答がなかったため、無限待機を避けるためこのターンを自動中断しました。完了したツール呼び出しは保持されています。次のメッセージを送信して続行できます。",
       "codexHistoryOversized": "画像の履歴が大きすぎて、自動では再開できません。「続けて」と送ると、Cindy が現在のタスクを再開します。",
       "codexHistoryOversizedRemote": "履歴に過大な画像があり、リモート圧縮を完了できません。Codex を実行している端末でこのタスクを開いて再送信してください。Cindy が画像を省略して続けます。",
-      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、無限ループを避けるためにこのターンを停止しました。減らない分は固定の説明とツール定義です。新しいセッションを開始して続けてください。",
+      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返しても報告されたサイズが十分に減らなかったため、ループを防ぐためにこのターンを自動的に停止しました。原因はまだ特定されていません。",
       "codexCompactionNotConvergingModelSwitch": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、このターンを停止しました。このタスクは途中でモデルを切り替えており、Codex は切り替え前の上限で判断しています。元のモデルに戻すか、新しいセッションを開始して続けてください。",
       "turnNoEventTimeout": "このターンは長時間まったく進展がなかったため（モデル・ツール・バックグラウンド処理のすべてが無反応）、無限待機を避けるため自動中断しました。次のメッセージを送信して続行できます。",
       "toolUseLoopDetected": "モデルがツール呼び出しを繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
@@ -25619,6 +25642,7 @@
     "failed": "アカウントの取得または更新ができませんでした。CLI のログインとネットワーク接続を確認して、もう一度お試しください。",
     "unreachable": "アカウントサービスに接続できないため、ログイン状態を確認できません。ネットワークを確認して、もう一度お試しください。",
     "openDirectory": "アカウントフォルダーを開く",
+    "claudeSettingsDirectoryHint": "ユーザーフックはこのディレクトリの settings.json から読み込まれます。Cindy は ~/.claude を含むアカウントディレクトリ間でフックを自動同期しません。",
     "openDirectoryFailed": "アカウントフォルダーを開けませんでした。移動または削除された可能性があります。",
     "loginAgain": "再ログイン",
     "login": "ログイン",
@@ -25783,8 +25807,8 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック",
-      "paygReserve": "従量課金ソース（他のソースが使えないときの予備）",
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "paygReserve": "従量課金のフォールバック。主力と予備が利用できないときに使用",
       "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）",
       "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
       "secondaryReserve": "予備段階。主力ソースが使える間は温存",
@@ -25884,8 +25908,7 @@
       "tier": "優先度",
       "tierAria": "「{{name}}」の優先度",
       "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
-      "tierDefault": "デフォルト",
-      "tierFollowSource": "ソースに従う",
+      "sourceTierHint": "各ソースの初期設定は「主力」です。個別に「予備」または「フォールバック」に変更できます。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "予備",

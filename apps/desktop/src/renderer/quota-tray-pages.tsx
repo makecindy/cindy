@@ -293,10 +293,19 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   </div>;
 }
 
-const deviceIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+const deviceKindIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+
+/** The icon Cindy shows for the device elsewhere (`MenubarView.deviceIcons`), else the kind's symbol. */
+function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDevice }) {
+  const source = device.icon ? view.deviceIcons?.[device.icon] : undefined;
+  if (source?.startsWith('data:image/png;base64,')) return <img className="device-image" src={source} alt=""/>;
+  if (source) return <Logo svg={source}/>;
+  const Icon = deviceKindIcons[device.kind];
+  return <Icon size={16}/>;
+}
 
 /** The devices page, as the Swift panel's `DevicesPage` lays it out: online, then offline folded away. */
-export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now: number; onOpenSettings: () => void }) {
+export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarView; now: number; onOpenDeviceManagement: () => void }) {
   const s = view.strings;
   const [offlineShown, setOfflineShown] = useState(false);
   const devices = view.devices ?? [];
@@ -314,10 +323,9 @@ export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now:
     return { text: [device.system, state].filter(Boolean).join(' · '), controlled: false };
   };
   const row = (device: MenubarDevice) => {
-    const Icon = deviceIcons[device.kind];
     const line = status(device);
     return <div className="device-row" key={device.id} data-online={device.online}>
-      <span className="device-icon" aria-hidden="true"><Icon size={16}/></span>
+      <span className="device-icon" aria-hidden="true"><DeviceRowIcon view={view} device={device}/></span>
       <span className="device-text">
         <span className="device-name"><strong title={device.name}>{device.name}</strong>
           {/* Hide personal information already names this computer "This computer". */}
@@ -335,6 +343,6 @@ export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now:
       </button>
       {offlineShown && offline.map(row)}
     </>}
-    <button type="button" className="tile devices-settings" onClick={onOpenSettings}>{s.devicesRemoteSettings}<ArrowUpRight size={14} aria-hidden="true"/></button>
+    <button type="button" className="tile devices-settings" onClick={onOpenDeviceManagement}>{s.devicesManage}<ArrowUpRight size={14} aria-hidden="true"/></button>
   </div>;
 }

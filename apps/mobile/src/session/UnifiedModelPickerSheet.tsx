@@ -271,6 +271,7 @@ export interface UnifiedMobileModelGroupManagedMeta {
 /** 选中的自定义智能路由行尾快捷思考强度配置（与普通模型 / 插件引擎行尾强度胶囊同构，仅思考强度）。 */
 export interface UnifiedMobileModelGroupQuickEffort {
   efforts: readonly string[];
+  /** 菜单勾选的固定档；空字符串表示勾选 customOption。按钮始终使用 effortLabel。 */
   effort: string;
   effortLabel: string;
   recommendedEffort?: string;
