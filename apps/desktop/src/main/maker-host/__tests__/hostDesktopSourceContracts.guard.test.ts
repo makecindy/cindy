@@ -109,7 +109,7 @@ describe('Host main.ts wiring', () => {
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
     const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting()', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
+    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
       assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
     }
     const server = read(path.join(hostSrc, 'server.mjs'));

@@ -173,17 +173,18 @@ describe('adoptLocalProfileDatabase', () => {
     const source = path.join(root, 'cindy-local-v1.db');
     const target = path.join(root, 'cindy-owner-a.db');
     await fs.writeFile(source, 'local-db');
-    const writeFile = originalFs.writeFileSync;
-    const failReceipt = vi.spyOn(originalFs, 'writeFileSync').mockImplementation((...args) => {
-      if (String(args[0]).includes('.model-visibility-adoption.v1.json')) {
+    const open = originalFs.openSync;
+    const failReceipt = vi.spyOn(originalFs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (String(file).startsWith(`${target}.model-visibility-adoption.v1.json.`)) {
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
       }
-      return writeFile.apply(originalFs, args);
+      return open(file, flags, mode);
     });
-    expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('failed');
-    await expect(fs.access(target)).rejects.toThrow();
-    expect(await fs.readFile(source, 'utf8')).toBe('local-db');
-    failReceipt.mockRestore();
+    try {
+      expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('failed');
+      await expect(fs.access(target)).rejects.toThrow();
+      expect(await fs.readFile(source, 'utf8')).toBe('local-db');
+    } finally { failReceipt.mockRestore(); }
     expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('adopted');
     expect(readModelVisibilityAdoption(target)).toBe('adopted');
   });

@@ -109,6 +109,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     log: event => assert.notEqual(event.outcome, 'result_mismatch', event.detail),
   });
   const server = createHostServer({ token, instanceId, probe: () => ({}), isOwnerReady: () => true, ipcRoute: route,
+    isNativeSkillDraining: () => isDraining(),
     profileHold: reason, setPluginEnabled: (...args) => { pluginCalls++; return plugins.setEnabled(...args); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -450,6 +451,10 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   writeUninstallCleanup({ ...previous, phase: 'prepared', nativeTrash: undefined });
   assert.ok((await scan()).pendingCleanups.some(item => item.token === legacy));
   assert.deepEqual(await retry(legacy), { complete: true, source: skillPath });
+  assert.equal((await runNativeSkillUninstall({ absolutePath: skillPath }, {
+    document: document.id, check() {}, confirm: async () => false, invoke, trashItem,
+  })).success, false);
+  assert.deepEqual(await retry(legacy), { complete: false });
   assert.equal(trashes, 3);
   assert.equal(fs.existsSync(mdPath), true);
 
@@ -673,4 +678,33 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   assert.equal((await setPluginEnabled(true)).status, 200);
   assert.ok(fs.readdirSync(snapshots, { recursive: true }).some(file => file.endsWith('SKILL.md')));
   assert.equal(manager.findInstalledInstance(pluginId).enabled, true);
+
+  skillPath = path.join(root, '.agents', 'skills', 'shutdown-fixture');
+  mdPath = path.join(skillPath, 'SKILL.md');
+  for (const stopping of [false, true]) {
+    seed();
+    await scan();
+    const enteredTrash = Promise.withResolvers();
+    const finishTrash = Promise.withResolvers();
+    const uninstalling = run(invoke, async source => {
+      enteredTrash.resolve();
+      await finishTrash.promise;
+      await trashItem(source);
+    });
+    await Promise.race([enteredTrash.promise, uninstalling.then(() => assert.fail('Expected an active trash lease'))]);
+    if (!stopping) server.freezeOwnerRequests();
+    const boundary = handoff(() => {});
+    const stopped = stopping ? server.stopAccepting(boundary) : boundary;
+    try {
+      const blocked = await fetch(baseUrl + '/sessions', { headers: { authorization: 'Bearer ' + token } });
+      assert.equal(blocked.status, stopping ? 503 : 409);
+      assert.equal((await request(prepareInput(), getActiveDataOwnerPushStamp(), document.id)).status, 409);
+    } finally {
+      finishTrash.resolve();
+    }
+    assert.equal((await uninstalling).success, true);
+    await stopped;
+    assert.equal(server.listening, !stopping);
+    if (!stopping) server.resumeOwnerRequests();
+  }
 });

@@ -130,11 +130,17 @@ export function createHostServer(input) {
     return logoutFlight;
   };
   const server = createServer(async (request, response) => {
-    if (stopping) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
     activeRequests++;
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
+        && isAuthorized(request.headers.authorization, deps.token)
+        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const nativeUninstallDrain = (stopping || ownerPaused || logoutFlight) && deps.isNativeSkillDraining?.()
+        && request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
+        && isTrustedNativeClient();
+      if (stopping && !nativeUninstallDrain) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
       response.setHeader('referrer-policy', 'no-referrer');
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
@@ -165,9 +171,6 @@ export function createHostServer(input) {
         send(response, 200, deps.ipcRoute.manifest());
         return;
       }
-      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
-        && isAuthorized(request.headers.authorization, deps.token)
-        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
       const cleanSignedOutRelaunchIdleBody = (pathname) => {
         if (pathname === '/api/relaunch/blocking-activity') return { busy: false };
         if (pathname === '/api/relaunch/blocking-summary') return { busy: false, categories: [], companionNames: [] };
@@ -176,9 +179,6 @@ export function createHostServer(input) {
         }
         return null;
       };
-      const nativeUninstallDrain = logoutFlight && !ownerPaused && deps.isNativeSkillDraining?.()
-        && request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
-        && isTrustedNativeClient();
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
@@ -574,17 +574,22 @@ export function createHostServer(input) {
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
   // Stop accepting new work first. The caller closes SSE connections after the
   // queue and runtime have drained; they do not keep database requests in flight.
-  const stopAccepting = () => {
+  const stopAccepting = async (nativeHandoff) => {
     stopping = true;
     // Reject queued and in-flight platform calls before HTTP drains them.
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
-    server.close();
-    const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
-    return Promise.all([cancelPendingAuth(), drained]);
+    try {
+      if (nativeHandoff) await nativeHandoff;
+    } finally {
+      server.close();
+      const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
+      await Promise.all([cancelPendingAuth(), drained]);
+    }
   };
+  const freezeOwnerRequests = () => { ownerPaused = true; };
   const pauseOwnerRequests = () => {
-    ownerPaused = true;
+    freezeOwnerRequests();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
     deps.webAuth.clear();
@@ -595,7 +600,7 @@ export function createHostServer(input) {
     authDrain = undefined;
   };
   server.once('close', () => unsubscribeSessions?.());
-  return Object.assign(server, { stopAccepting, pauseOwnerRequests, resumeOwnerRequests });
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */

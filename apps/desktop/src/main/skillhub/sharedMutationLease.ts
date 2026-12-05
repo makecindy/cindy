@@ -12,7 +12,7 @@ const log = createLogger('skillhub:shared-mutation');
 export type SkillMutationRelease = (() => Promise<void>) & {
   run<T>(operation: () => Promise<T>): Promise<T>;
   /** Keep conflicting writers out after releasing the process lease. */
-  retainUntilComplete(token: string): void;
+  retainUntilComplete(token: string, writeReceipt?: () => void): void;
   complete(token: string): void;
 };
 
@@ -151,11 +151,12 @@ export async function acquireSharedSkillMutationLease(
         return releasePromise;
       }, {
         run: context.run,
-        retainUntilComplete(token: string) {
+        retainUntilComplete(token: string, writeReceipt?: () => void) {
           options.beforeAttempt?.();
           assertActive(token);
           const existing = readPending(root, keys, !options.beforeAttempt).filter((record) => record.token === token);
           if (existing.some((record) => !matchesKeys(record))) throw new Error('Skill mutation resources changed');
+          writeReceipt?.();
           for (const key of keys) {
             atomicWriteFileSync(path.join(root, 'pending', key, `${token}.json`), JSON.stringify({ token, keys }));
           }

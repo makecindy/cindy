@@ -114,6 +114,28 @@ describe('shared Skill mutation lease', () => {
     } finally { fs.unlinkSync(file); }
   });
 
+  it('checks admission before writing the receipt and retains its barrier without rechecking afterward', async () => {
+    const names = ['journal-before-barrier'];
+    const token = randomUUID();
+    let writable = true;
+    const lease = (await acquireSharedSkillMutationLease(names, undefined, { beforeAttempt() {
+      if (!writable) throw new Error('Admission revoked');
+    } }))!;
+    const writeReceipt = vi.fn(() => { writable = false; });
+    try {
+      writable = false;
+      expect(() => lease.retainUntilComplete(token, writeReceipt)).toThrow('Admission revoked');
+      expect(writeReceipt).not.toHaveBeenCalled();
+      writable = true;
+      lease.retainUntilComplete(token, writeReceipt);
+      expect(writeReceipt).toHaveBeenCalledOnce();
+    } finally { await lease(); }
+    expect(await acquireSharedSkillMutationLease(names)).toBeNull();
+    const recover = (await acquireSharedSkillMutationLease(names, token))!;
+    try { recover.complete(token); }
+    finally { await recover(); }
+  });
+
   it('retains a durable barrier after release and allows only its full receipt to resume', async () => {
     const token = randomUUID();
     const names = ['durable-source', 'durable-alias'];

@@ -352,7 +352,7 @@ export function createSkillhubUninstall(ports: {
     const binding = native(ctx);
     if (!isSkillMutationToken(token)) throwIpcError('INVALID_PARAMS', 'Invalid Skill uninstall receipt');
     const cleanup = readUninstallCleanup(token, false);
-    if (!cleanup) return { complete: true };
+    if (!cleanup) return { complete: false };
     if (cleanup.ownerId !== ctx.owner.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
     if (ready.has(token) && cleanup.nativeTrash && cleanup.nativeTrash.expiresAt > now()
       && cleanup.nativeTrash.hostInstance === binding.hostInstance
@@ -361,6 +361,7 @@ export function createSkillhubUninstall(ports: {
     const state = !cleanup.nativeTrash && legacyState(cleanup);
     if (state === 'confirm') await authorizeSource(cleanup.operationPath);
     current.check();
+    if (finishing.has(token) || !readUninstallCleanup(token, false)) return { complete: false };
     const { complete } = await finish(token, current);
     return { complete, ...(state === 'confirm' && complete ? { source: cleanup.operationPath } : {}) };
   }

@@ -1036,9 +1036,11 @@ function invalidateHostSession(_reason: string): Promise<void> {
   // the first await below runs before this returns: the boundary is raised synchronously, as before.
   invalidation = runOwnerBoundary(ownerBoundary, {
     beforeDispose: async () => {
+      server.freezeOwnerRequests();
+      authClosed = true;
+      endAuthRefreshes();
       release = await withNativeSkillHandoff(() => beginAppSessionBoundary());
       account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
-      endAuthRefreshes();
       currentSessionToken = null;
       remoteIdentityReady = false;
       // A refresh that called this belongs to an admitted request: let it unwind before the drain.
@@ -3822,6 +3824,9 @@ const accountSwitcher = createHostAccountSwitcher({
     const boundarySteps = {
       ...steps,
       beforeDispose: async () => {
+        server.freezeOwnerRequests();
+        authClosed = true;
+        endAuthRefreshes();
         releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
         return steps.beforeDispose?.();
       },
@@ -3848,10 +3853,6 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
   beforeDispose: async () => {
-    // Close new refresh entry points synchronously BEFORE draining in-flight refresh or tearing down
-    // account A, so a concurrent /api/auth/refresh cannot start mid-switch and overwrite account B.
-    authClosed = true;
-    endAuthRefreshes();
     // Revoke and dispose the outgoing account's Remote Daemon bridge so A's remote
     // edge authorization and active remote-desktop sessions terminate before B opens.
     await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
@@ -5078,13 +5079,8 @@ const stop = () => {
   // synchronously here, in the previous order.
   const boundary = runOwnerBoundary(ownerBoundary, {
     beforeDispose: async () => {
-      releaseOwnerBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
-      const requestsDrained = server.stopAccepting();
-      // As the desktop's quit ('reap-codex-tool-trees', a sync step before the Maker shutdown):
-      // once the app-servers close, the parent chain proving these trees are the Host's is gone.
-      // Only on this exit; an owner change or a window handoff leaves the Host running.
-      try { reapCodexToolTreesSync(); }
-      catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
+      const nativeHandoff = withNativeSkillHandoff(() => { releaseOwnerBoundary = beginAppSessionBoundary(); });
+      const requestsDrained = server.stopAccepting(nativeHandoff);
       // Always drain every in-flight writer before releasing the profile lease,
       // including when another startup/auth operation rejected.
       if (remoteDaemonBridge) {
@@ -5094,6 +5090,9 @@ const stop = () => {
       }
       const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+      // The app-servers still identify this Host's trees, but admitted HTTP work is now drained.
+      try { reapCodexToolTreesSync(); }
+      catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
     },
     // After the reap above (the guard in hostDesktopSourceContracts.guard.test.ts pins the order).
     dispose: async () => { await disposeOwnerRuntime(); },

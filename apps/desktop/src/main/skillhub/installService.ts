@@ -1308,8 +1308,7 @@ async function uninstallLocked(
     // Journal first, then the shared barrier, then side effects. A crash in any
     // gap leaves either no effects or enough information to finish without trashing twice.
     if (!allowed()) throw new Error('Skill mutation context changed');
-    writeUninstallCleanup(cleanup);
-    lease.retainUntilComplete(cleanup.token);
+    lease.retainUntilComplete(cleanup.token, () => writeUninstallCleanup(cleanup));
   } catch (error) {
     return {
       success: false,
