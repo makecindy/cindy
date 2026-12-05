@@ -123,64 +123,27 @@ import {
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { applyHostModelFavorite, getHostModelFavorites } from './agent/model-favorites.js';
+import {
+  CODEX_POOL_RESET_PREFIX,
+  createHostUsageService,
+  resolveHostPooledCodexAuthEnv,
+  resolveHostPooledCodexAuthState,
+  resolveHostPooledCodexResetAccount,
+  type HostCodexRateLimitsPorts,
+  type HostUsagePorts,
+  type HostUsageService,
+} from './agent/usage-service.js';
+
+export {
+  CODEX_POOL_RESET_PREFIX,
+  resolveHostPooledCodexAuthEnv,
+  resolveHostPooledCodexAuthState,
+  resolveHostPooledCodexResetAccount,
+  type HostCodexRateLimitsPorts,
+  type HostUsagePorts,
+};
 
 const log = createLogger('host-device-link-usage-plugins');
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const CODEX_RESET_AUTO_USE_KEYS = new Set(['enabled', 'lowQuota', 'minimumDays', 'expiring', 'expiryMinutes']);
-export const CODEX_POOL_RESET_PREFIX = 'openai-account:';
-
-/**
- * Resolve `openai-account:<accountId>` strictly against the current owner's saved OpenAI
- * subscription pool. Never accepts caller-supplied paths and never falls back to default.
- */
-export function resolveHostPooledCodexResetAccount(
-  providerId: string,
-): { accountId: string; directory: string } | null {
-  if (!providerId.startsWith(CODEX_POOL_RESET_PREFIX)) return null;
-  const accountId = providerId.slice(CODEX_POOL_RESET_PREFIX.length);
-  if (!accountId || accountId === 'default') {
-    throwIpcError('PRECONDITION_FAILED', 'Subscription account unavailable');
-  }
-  if (readLegacyCodexProviderId(accountId)) {
-    throwIpcError('PRECONDITION_FAILED', 'Use the original account connection');
-  }
-  const pool = readPool('openai');
-  const placedProvider = accountProviderId('openai', accountId);
-  const disconnected = placedProvider === 'openai' && Boolean(pool?.disconnected);
-  if (!pool || disconnected || !pool.accounts.some(account => account.id === accountId)) {
-    throwIpcError('PRECONDITION_FAILED', 'Subscription account unavailable');
-  }
-  let directory: string;
-  try {
-    directory = accountDirectory('openai', accountId);
-  } catch {
-    throwIpcError('PRECONDITION_FAILED', 'Subscription account unavailable');
-  }
-  return { accountId, directory };
-}
-
-/**
- * Auth-adapter `getState` helper for `openai-account:<accountId>` (used by Host's
- * `createCodexLocalCliAuth` so Codex preflight checks resolve the exact same pool member
- * directory as `getAuthEnv` and `readHostCodexAccountIdentity`).
- */
-export async function resolveHostPooledCodexAuthState(providerId: string) {
-  try {
-    const resolved = resolveHostPooledCodexResetAccount(providerId);
-    if (!resolved) return { authenticated: false as const, errorReason: 'not_connected' };
-    return await readCodexLocalAuthState(resolved.directory);
-  } catch {
-    return { authenticated: false as const, errorReason: 'not_connected' };
-  }
-}
-
-/** Auth-adapter `getAuthEnv` helper for `openai-account:<accountId>`. */
-export function resolveHostPooledCodexAuthEnv(providerId: string): { CODEX_HOME: string } {
-  const resolved = resolveHostPooledCodexResetAccount(providerId);
-  if (!resolved) throw new Error('PRECONDITION_FAILED: Subscription account unavailable');
-  return { CODEX_HOME: resolved.directory };
-}
 
 const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
   ...pluginLoginErrorKeys.keys(),
@@ -190,26 +153,6 @@ const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
 ]);
-
-export interface HostCodexRateLimitsPorts {
-  readRateLimits(providerId?: string): Promise<AccountRateLimitsResponse>;
-  consumeResetCredit(
-    params: ConsumeAccountRateLimitResetCreditParams,
-    providerId?: string,
-  ): Promise<ConsumeAccountRateLimitResetCreditResponse>;
-  readAccountIdentity(providerId?: string): Promise<CodexRateLimitAccountIdentity>;
-  isOpenAiSubscriptionProviderId?(providerId: string): boolean;
-}
-
-export interface HostUsagePorts {
-  readApiKey?(): string | null;
-  readClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
-  readClaudeAccountQuotaClear?(): ClaudeQuotaClear | null;
-  triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
-  readClaudeSubscriptionUsageSnapshot?(providerId?: string, options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
-  readXaiSubscriptionUsageSnapshot?(providerId?: string, options?: { fresh?: boolean }): Promise<XaiSubscriptionUsageSnapshot | null>;
-  codexRateLimits?: HostCodexRateLimitsPorts;
-}
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
@@ -356,6 +299,7 @@ export interface HostUsageAndPluginsRegisterArgs {
     assertOwner: () => void,
   ): Promise<InvokeResultPayload>;
   usage?: HostUsagePorts;
+  usageService?: HostUsageService;
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
@@ -634,66 +578,6 @@ async function readDefaultSubscriptionSessionAccount(
   };
 }
 
-function maskCodexEmail(email: string | null): string | null {
-  if (!email) return null;
-  const at = email.indexOf('@');
-  if (at <= 0 || at === email.length - 1) return null;
-  const local = email.slice(0, at);
-  return `${local.slice(0, Math.min(2, local.length))}***${email.slice(at)}`;
-}
-
-function maskCodexAccountId(accountId: string | null): string | null {
-  if (!accountId) return null;
-  return `…${accountId.slice(-6)}`;
-}
-
-function buildReadOnlyHeldCodexRateLimits(
-  providerId: string,
-  identity: CodexRateLimitAccountIdentity,
-  cached: unknown,
-): MobileCodexRateLimitsResult {
-  const projected = providerGroupCodexUsageSnapshot(cached);
-  const buckets = projected?.appServerBuckets ?? null;
-  const general = buckets?.codex ?? buckets?.__default__ ?? projected?.webSnapshot ?? null;
-  const rawPlanType = cached && typeof cached === 'object' && typeof (cached as { planType?: unknown }).planType === 'string'
-    ? (cached as { planType: string }).planType
-    : null;
-  const planType = general?.planType ?? rawPlanType ?? null;
-  const account: MobileCodexRateLimitAccount = {
-    email: maskCodexEmail(identity.email),
-    accountId: maskCodexAccountId(identity.accountId),
-    planType,
-  };
-  const toDisplayWindow = (w: { usedPercent?: number | null; windowMinutes?: number | null; resetsAt?: number | null } | null | undefined) => (
-    w
-      ? {
-          usedPercent: typeof w.usedPercent === 'number' ? w.usedPercent : 0,
-          windowMinutes: w.windowMinutes ?? null,
-          resetsAt: w.resetsAt ?? null,
-        }
-      : null
-  );
-  const toDisplaySnapshot = (bucket: NonNullable<typeof general>) => ({
-    limitId: bucket.limitId ?? null,
-    limitName: bucket.limitName ?? null,
-    primary: toDisplayWindow(bucket.primary),
-    secondary: toDisplayWindow(bucket.secondary),
-    planType: bucket.planType ?? null,
-  });
-  return {
-    providerId,
-    account,
-    rateLimits: general
-      ? toDisplaySnapshot(general)
-      : { limitId: null, limitName: null, primary: null, secondary: null, planType },
-    rateLimitsByLimitId: buckets
-      ? Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, toDisplaySnapshot(v)]))
-      : null,
-    rateLimitResetCredits: null,
-    resetOffer: null,
-  };
-}
-
 interface ProjectedPoolUsage {
   claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
   codexUsage?: ProviderGroupCodexUsageSnapshot | null;
@@ -706,7 +590,7 @@ interface ProjectedPoolUsage {
  * Returns `undefined` if `providerId` is not a configured pool, or `null` if the pool is
  * off/has no cached member usage.
  */
-async function readDefaultSubscriptionPoolUsage(
+export async function readDefaultSubscriptionPoolUsage(
   providerId: string,
 ): Promise<ProjectedPoolUsage | null | undefined> {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -898,312 +782,43 @@ async function readDefaultLegacySubscriptionPoolUsage(
  */
 export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegisterArgs): { dispose(): void } {
   const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, emitScoped } = args;
-  const usagePorts = args.usage;
-  const usageTaskDeltaCache = createUsageTaskDeltaCache();
+  const usageService = args.usageService ?? createHostUsageService({
+    current,
+    assertCurrent,
+    refuseWhileHeld,
+    isProfileHeld,
+    emitScoped,
+    usage: args.usage,
+    readSubscriptionPoolUsage: readDefaultSubscriptionPoolUsage,
+  });
 
   // ── 1. Usage reads, Codex reset control plane, session route & API key presence ──
-  registry.register(MAKER_INVOKE.USAGE_TODAY, async ([agentKind]) => {
-    assertCurrent();
-    const kind = requireString(agentKind, 'agentKind') as AgentKind;
-    const result = await readAgentTodayUsage(kind);
-    assertCurrent();
-    return result;
-  });
+  registry.register(MAKER_INVOKE.USAGE_TODAY, async ([agentKind]) => usageService.readToday(agentKind));
 
-  registry.register(MAKER_INVOKE.USAGE_ACCOUNT, async ([agentKind, providerId]) => {
-    assertCurrent();
-    const kind = requireString(agentKind, 'agentKind');
-    if (kind === 'codex') {
-      const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
-      const snapshot = await readCodexAccountUsageSnapshot(id);
-      assertCurrent();
-      return snapshot && id && id !== 'openai' ? { ...snapshot, providerId: id } : snapshot;
-    }
-    if (kind === 'claude-code') {
-      if (usagePorts?.triggerClaudeAccountUsageRefresh) {
-        const cached = usagePorts.readClaudeAccountUsageSnapshot?.() ?? null;
-        const clear = usagePorts.readClaudeAccountQuotaClear?.() ?? null;
-        await usagePorts.triggerClaudeAccountUsageRefresh(cached === null && clear?.quotaState !== 'unlimited');
-        assertCurrent();
-      }
-      const snapshot = usagePorts?.readClaudeAccountUsageSnapshot?.() ?? null;
-      return snapshot ?? (providerId === CLAUDE_QUOTA_STATE_READ ? usagePorts?.readClaudeAccountQuotaClear?.() ?? null : null);
-    }
-    return null;
-  });
+  registry.register(MAKER_INVOKE.USAGE_ACCOUNT, async ([agentKind, providerId]) =>
+    usageService.readAccount(agentKind, providerId),
+  );
 
-  registry.register(MAKER_INVOKE.USAGE_DEVICE_ROWS, async ([request]) => {
-    assertCurrent();
-    const parsed = parseUsageDeviceRowsRequest(request);
-    if (!parsed) throwIpcError('INVALID_PARAMS', 'sinceDay must be YYYY-MM-DD');
-    const result = await readUsageDeviceRows(
-      {
-        getAllSpendDays,
-        getModelUsageSince,
-        getSessionUsageSince,
-        remoteVisibleTaskIds: async (ids) => {
-          const access = await readRemoteBotSessionAccessBatch(ids, 'session');
-          return new Set(ids.filter((id) => (access.get(id) ?? 'hidden') !== 'hidden'));
-        },
-        todayKey: () => localDayKey(),
-        taskDeltaCache: usageTaskDeltaCache,
-        scopeKey: activeOwnerScopeKey,
-      },
-      parsed,
-    );
-    assertCurrent();
-    return result;
-  });
+  registry.register(MAKER_INVOKE.USAGE_DEVICE_ROWS, async ([request]) =>
+    usageService.readDeviceRows(request),
+  );
 
-  const resetServices = new Map<string, ReturnType<typeof createCodexRateLimitResetService>>();
-  let resetServicesOwner = '';
-
-  const normalizeCodexProvider = (providerId?: string): string | undefined => {
-    if (providerId === undefined || providerId === 'openai') return undefined;
-    if (providerId.startsWith(CODEX_POOL_RESET_PREFIX)) {
-      resolveHostPooledCodexResetAccount(providerId);
-      return providerId;
-    }
-    if (usagePorts?.codexRateLimits?.isOpenAiSubscriptionProviderId
-      && !usagePorts.codexRateLimits.isOpenAiSubscriptionProviderId(providerId)) {
-      throwIpcError('INVALID_PARAMS', 'Unknown OpenAI account provider');
-    }
-    return providerId;
-  };
-
-  const getResetService = (rawProviderId?: string) => {
-    const codexPorts = usagePorts?.codexRateLimits;
-    if (!codexPorts) throwIpcError('PRECONDITION_FAILED', 'Codex rate limits are unavailable');
-    const providerId = normalizeCodexProvider(rawProviderId);
-    const isPooledAccount = Boolean(providerId?.startsWith(CODEX_POOL_RESET_PREFIX));
-    const scope = activeOwnerScopeKey();
-    if (scope !== resetServicesOwner) {
-      resetServices.clear();
-      resetServicesOwner = scope;
-    }
-    const key = providerId ?? 'openai';
-    const existing = resetServices.get(key);
-    if (existing) return existing;
-    const assertScope = () => {
-      if (!current() || isAppSessionBoundaryPending() || scope !== activeOwnerScopeKey()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
-      }
-      if (isPooledAccount) {
-        resolveHostPooledCodexResetAccount(providerId!);
-      }
-    };
-    const service = createCodexRateLimitResetService({
-      readRateLimits: async () => {
-        assertScope();
-        const result = await codexPorts.readRateLimits(providerId);
-        assertScope();
-        return result;
-      },
-      consumeResetCredit: async (params) => {
-        assertScope();
-        refuseWhileHeld();
-        const result = await codexPorts.consumeResetCredit(params, providerId);
-        assertScope();
-        return result;
-      },
-      readAccountIdentity: async () => {
-        assertScope();
-        const identity = await codexPorts.readAccountIdentity(providerId);
-        assertScope();
-        return identity;
-      },
-      // Coexistence plan A: never write shared SQLite while a desktop holds this profile
-      // (even if the hold began mid-flight). Pooled accounts keep their own table (Desktop parity).
-      recordRateLimitSnapshot: (snapshot) =>
-        !isPooledAccount && scope === activeOwnerScopeKey() && current() && !isProfileHeld()
-          ? recordCodexAccountUsageSnapshot(snapshot, providerId)
-          : Promise.resolve(),
-    });
-    resetServices.set(key, service);
-    return service;
-  };
-
-  const accountKeyFor = async (providerId?: string): Promise<string> => {
-    const codexPorts = usagePorts?.codexRateLimits;
-    if (!codexPorts) return '';
-    const scope = activeOwnerScopeKey();
-    const id = normalizeCodexProvider(providerId);
-    const identity = await codexPorts.readAccountIdentity(id);
-    if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-      throw new Error('Account scope changed');
-    }
-    return codexResetAccountKey(identity.email, identity.accountId);
-  };
-
-  const readCodexRateLimits = async (providerId?: string): Promise<MobileCodexRateLimitsResult> => {
-    const scope = activeOwnerScopeKey();
-    const normalizedId = normalizeCodexProvider(providerId);
-    // Coexistence plan A: while held, answer strictly from read-only cache without issuing
-    // app-server RPCs or writing account_usage_snapshots to shared SQLite.
-    if (isProfileHeld()) {
-      const codexPorts = usagePorts?.codexRateLimits;
-      const identity: CodexRateLimitAccountIdentity = codexPorts
-        ? await codexPorts.readAccountIdentity(normalizedId)
-        : { email: null, accountId: null };
-      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
-      }
-      const pooled = normalizedId?.startsWith(CODEX_POOL_RESET_PREFIX)
-        ? resolveHostPooledCodexResetAccount(normalizedId)
-        : null;
-      const cached = pooled
-        ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
-        : await readCodexAccountUsageSnapshot(normalizedId);
-      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
-      }
-      return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, cached);
-    }
-    const accountKey = await accountKeyFor(providerId);
-    const service = getResetService(providerId);
-    const result = await service.read(false);
-    if (!current() || scope !== activeOwnerScopeKey()) throw new Error('PRECONDITION_FAILED: Account scope changed');
-    if (accountKey !== await accountKeyFor(providerId)) throw new Error('ChatGPT account changed');
-    return {
-      ...result,
-      providerId: providerId ?? 'openai',
-    };
-  };
-
-  registry.register(MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS, async ([providerId]) => {
-    assertCurrent();
-    const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
-    try {
-      const result = await readCodexRateLimits(id);
-      assertCurrent();
-      return result;
-    } catch (err) {
-      if (err instanceof CodexRateLimitResetRejectedError) {
-        throwIpcError('PRECONDITION_FAILED', `${err.reason}: ${err.message}`);
-      }
-      throw err;
-    }
-  });
+  registry.register(MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS, async ([providerId]) =>
+    usageService.readCodexRateLimits(providerId),
+  );
 
   registry.register(MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET, async ([idempotencyKey, providerId]) => {
     const source = assertSameAccountOwner('Codex rate limit reset requires the owner');
-    const assertResetAuthorized = () => {
-      assertCurrent();
+    return usageService.consumeCodexRateLimitReset(idempotencyKey, providerId, () => {
       if (!args.isControllerAuthorized(source.controllerDeviceId)) {
         throwIpcError('PERMISSION_DENIED', 'Controller access has been revoked');
       }
-      refuseWhileHeld();
-    };
-    assertResetAuthorized();
-    const key = requireString(idempotencyKey, 'idempotencyKey');
-    if (!UUID_RE.test(key)) {
-      throwIpcError('INVALID_PARAMS', 'idempotencyKey must be a UUID');
-    }
-    const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
-    try {
-      const scope = activeOwnerScopeKey();
-      const accountKey = await accountKeyFor(id);
-      assertResetAuthorized();
-      // Pass pre-dispatch guard into service.consume so controller revocation or a profile hold
-      // acquired during the async identity lookup aborts BEFORE offer.attempted=true and BEFORE
-      // dispatching irreversible consumeResetCredit.
-      const result = await getResetService(id).consume(key, () => {
-        if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-          throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-        }
-        assertResetAuthorized();
-        return true;
-      });
-      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-      }
-      if (accountKey !== await accountKeyFor(id)) {
-        throwIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
-      }
-      // Refresh & persist pooled Codex account buckets after reset redemption with accountFingerprint
-      // matching Desktop's restoreUsage verification, and emit resetAccountId so settings cards refresh.
-      if (
-        id?.startsWith(CODEX_POOL_RESET_PREFIX)
-        && (result.outcome === 'reset' || result.outcome === 'alreadyRedeemed')
-        && current()
-        && !isProfileHeld()
-      ) {
-        try {
-          const pooled = resolveHostPooledCodexResetAccount(id);
-          const codexPorts = usagePorts?.codexRateLimits;
-          if (pooled && codexPorts) {
-            const [refreshed, identityAfter] = await Promise.all([
-              codexPorts.readRateLimits(id),
-              codexPorts.readAccountIdentity(id),
-            ]);
-            const stillCurrent = () =>
-              current() && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !isProfileHeld();
-            if (stillCurrent()) {
-              const now = Date.now();
-              const projected = providerGroupCodexUsageFromReads(null, refreshed, now);
-              const accountFingerprint = identityAfter.email && identityAfter.accountId
-                ? codexAccountDisplayKey(identityAfter.email, identityAfter.accountId)
-                : undefined;
-              if (projected) {
-                await writeStoredAccountUsage(
-                  'openai',
-                  pooled.accountId,
-                  {
-                    ...projected,
-                    ...(accountFingerprint ? { accountFingerprint } : {}),
-                    updatedAt: now,
-                  },
-                  stillCurrent,
-                );
-              }
-              if (stillCurrent()) {
-                emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, {
-                  providerId: 'openai',
-                  resetAccountId: pooled.accountId,
-                });
-              }
-            }
-          }
-        } catch (refreshError) {
-          log.warn('pooled Codex post-reset bucket refresh failed', {
-            error: refreshError instanceof Error ? refreshError.message : String(refreshError),
-          });
-        }
-      }
-      return {
-        ...result,
-        providerId: id ?? 'openai',
-        rateLimits: result.rateLimits
-          ? {
-              ...result.rateLimits,
-              providerId: id ?? 'openai',
-            }
-          : null,
-      };
-    } catch (err) {
-      if (err instanceof CodexRateLimitResetRejectedError) {
-        throwIpcError('PRECONDITION_FAILED', `${err.reason}: ${err.message}`);
-      }
-      throw err;
-    }
+    });
   });
 
   registry.register(MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE, async ([patch, accountKey, providerId]) => {
     assertSameAccountOwner('Automatic reset settings require the owner');
-    refuseWhileHeld();
-    assertCurrent();
-    if (
-      patch !== null &&
-      (!patch || typeof patch !== 'object' || Array.isArray(patch)
-        || Object.keys(patch).some(key => !CODEX_RESET_AUTO_USE_KEYS.has(key)))
-    ) {
-      throwIpcError('INVALID_PARAMS', 'Invalid reset settings');
-    }
-    requireString(accountKey, 'accountKey');
-    if (providerId !== undefined) requireString(providerId, 'providerId');
-    // The Node Host does not run Desktop's CodexResetAutoUse background checker, so never persist
-    // rules or claim automatic redemption is enabled without an active executor.
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Automatic reset settings unavailable');
+    return usageService.setCodexResetAutoUse(patch, accountKey, providerId);
   });
 
   registry.register(MAKER_INVOKE.CLAUDE_SESSION_ROUTE_GET, ([sessionId]) => {
@@ -1212,10 +827,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     return readClaudeSessionRoute(sessionId);
   });
 
-  registry.register(MAKER_INVOKE.API_KEY_PRESENT, () => {
-    assertCurrent();
-    return { present: Boolean(usagePorts?.readApiKey?.()) };
-  });
+  registry.register(MAKER_INVOKE.API_KEY_PRESENT, () => usageService.readApiKeyPresent());
 
   const offClaudeSessionRoute = onClaudeSessionRouteChange((sessionId, route) => {
     emitScoped(MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED, { sessionId, route });
@@ -1232,38 +844,8 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   });
 
   args.setRemoteSubscriptionUsageReaders({
-    claude: async (providerId, options) => {
-      assertCurrent();
-      if (!providerId || providerId === 'anthropic') {
-        if (usagePorts?.readClaudeSubscriptionUsageSnapshot) {
-          return usagePorts.readClaudeSubscriptionUsageSnapshot(providerId, options);
-        }
-        // Never pretend a stale cached snapshot is a fresh live read when no live reader is wired.
-        if (options?.fresh === true) return null;
-        return readClaudeSubscriptionUsageSnapshot();
-      }
-      if (usagePorts?.readClaudeSubscriptionUsageSnapshot) {
-        const direct = await usagePorts.readClaudeSubscriptionUsageSnapshot(providerId, options);
-        if (direct !== null) return direct;
-      }
-      if (options?.fresh === true) return null;
-      const ref = resolveSubscriptionPoolProvider(providerId);
-      if (ref?.kind === 'anthropic') {
-        return (await readDefaultSubscriptionPoolUsage(providerId))?.claudeUsage ?? null;
-      }
-      return null;
-    },
-    xai: async (providerId, options) => {
-      assertCurrent();
-      if (usagePorts?.readXaiSubscriptionUsageSnapshot) {
-        return usagePorts.readXaiSubscriptionUsageSnapshot(providerId, options);
-      }
-      if (options?.fresh === true) return null;
-      if (!providerId || providerId === 'xai') {
-        return readXaiSubscriptionUsageSnapshot();
-      }
-      return null;
-    },
+    claude: (providerId, options) => usageService.readClaudeSubscription(providerId, options),
+    xai: (providerId, options) => usageService.readXaiSubscription(providerId, options),
   });
 
   // ── 2. Subscription accounts & pool quota ──
@@ -1496,7 +1078,9 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     refuseWhileHeld();
     assertCurrent();
     if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
-    const result = await (args.modelFavorites?.apply ?? applyHostModelFavorite)(mutation);
+    const result = args.modelFavorites?.apply
+      ? await args.modelFavorites.apply(mutation)
+      : await applyHostModelFavorite(mutation, refuseWhileHeld);
     assertCurrent();
     emitScoped(MODEL_FAVORITES_CHANGED, {});
     return result;

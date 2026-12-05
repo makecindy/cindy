@@ -820,6 +820,7 @@ const fanOutTelegramBotStatusChange = createIpcFanOut('telegramBot:status-change
 const fanOutDingTalkBotStatusChange = createIpcFanOut('dingtalkBot:status-change');
 const fanOutDingTalkBotOwnerChange = createIpcFanOut('dingtalkBot:owner-change');
 const fanOutWecomBotStatusChange = createIpcFanOut('wecomBot:status-changed');
+const fanOutWecomBotRegistrationStatus = createIpcFanOut('wecomBot:registration-status');
 // Personal WeChat: main owns auth/polling and broadcasts a credential-free state snapshot.
 const fanOutWechatBotStateChange = createIpcFanOut('wechatBot:state-changed');
 const fanOutWechatChannelSettingsChange = createIpcFanOut('wechatBot:channel-settings-changed');
@@ -3218,6 +3219,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () =>
         ipcRenderer.removeListener('botImConnection:feishu-registration-status', wrapped);
     },
+    wecomRegistrationBegin: (payload: {
+      botId: string;
+    }): Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult> =>
+      ipcRenderer.invoke('botImConnection:wecom-registration-begin', payload),
+    wecomRegistrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(
+        'botImConnection:wecom-registration-cancel',
+        runId === undefined ? undefined : { runId },
+      ),
+    onWecomRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ): (() => void) => {
+      const wrapped = (
+        _event: unknown,
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => listener(payload);
+      ipcRenderer.on('botImConnection:wecom-registration-status', wrapped);
+      return () =>
+        ipcRenderer.removeListener('botImConnection:wecom-registration-status', wrapped);
+    },
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ): (() => void) => {
@@ -3285,6 +3308,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:get-status'),
     setConfig: (payload: {
       botId: string;
@@ -3304,6 +3328,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:set-config', payload),
     reconnect: (): Promise<{
       status:
@@ -3314,6 +3339,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:reconnect'),
     disconnect: (): Promise<{
       status:
@@ -3324,7 +3350,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:disconnect'),
+    setLifecycleAnnouncement: (enabled: boolean): Promise<{ ok: true; lifecycleAnnouncement: boolean }> =>
+      ipcRenderer.invoke('wecomBot:set-lifecycle-announcement', { enabled }),
+    registrationBegin: (): Promise<{
+      ok: boolean;
+      scode?: string;
+      verificationUrl?: string;
+      qrPageUrl?: string;
+      expiresIn?: number;
+      runId?: number;
+      error?: string;
+    }> => ipcRenderer.invoke('wecomBot:registration-begin'),
+    registrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('wecomBot:registration-cancel', runId === undefined ? undefined : { runId }),
+    onRegistrationStatus: fanOutWecomBotRegistrationStatus,
     onStatusChange: fanOutWecomBotStatusChange,
   },
 
@@ -5397,6 +5438,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     filePath: string;
     maxSize?: number;
   }): Promise<{ bytes: Uint8Array; size: number }> => ipcRenderer.invoke('read-file-bytes', params),
+
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }): Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
   // File header peek IPC (F-FI-8 fallback inference)
   peekFileHeader: (params: {

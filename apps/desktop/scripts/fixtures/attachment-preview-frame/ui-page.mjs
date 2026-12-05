@@ -16,7 +16,7 @@ export default {
       'export function DrawioPreview() { throw new Error("draw.io is outside this fixture"); }',
   },
   cases: {
-    default: { about: 'A spreadsheet that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
+    default: { about: 'An archive that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
     markdown: { about: 'A Markdown document in the same floating panel' },
     image: { about: 'An image opens as a right-docked non-modal floating window with the conversation still visible' },
     'image-narrow': {

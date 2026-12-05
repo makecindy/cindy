@@ -56,16 +56,19 @@ import {
 import {
   MessageStreamPreviewScope,
 } from '@/components/chat/AttachmentCollectionContext';
+import { TextLightbox } from '@/components/chat/TextLightbox';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
+
+const scrollToLine = vi.hoisted(() => vi.fn());
 
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: vi.fn() } }));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     PlaintextEditor: forwardRef(({ initialValue }: { initialValue: string }, ref) => {
-      useImperativeHandle(ref, () => ({ scrollToLine: vi.fn(), search: { clear: vi.fn() } }));
+      useImperativeHandle(ref, () => ({ scrollToLine, search: { clear: vi.fn() } }));
       return <pre>{initialValue}</pre>;
     }),
   };
@@ -244,6 +247,7 @@ beforeEach(() => {
   notifyStore = null;
   imageGuardState.calls = 0;
   imageGuardState.resolve = null;
+  scrollToLine.mockClear();
   readTextFilePreview.mockReset();
   readTextFilePreview.mockResolvedValue({ success: true, data: 'v1', size: 2 });
   chatFetch.mockReset();
@@ -609,4 +613,18 @@ it('applies the newest request after an in-flight file preview guard', async () 
     expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('b.png'),
   );
   expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+
+// PR #15715: the existing host tests cover plain text without a line target.
+// With a CSV line target the editor must be present before it can navigate.
+it('opens a CSV citation at the requested source line', async () => {
+  const csv = 'name,count\nfirst,1\nsecond,2';
+  readTextFilePreview.mockResolvedValue({ success: true, data: csv, size: csv.length });
+  render(<TextLightbox filePath="/repo/report.csv" initialLine={3} onClose={vi.fn()} />);
+  await waitFor(() => expect(scrollToLine).toHaveBeenCalledWith(3));
+  expect(screen.queryByRole('table')).toBeNull();
+
+  const tableLabel = i18n.t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView');
+  fireEvent.click(screen.getByRole('radio', { name: tableLabel }));
+  expect(screen.getByRole('table')).toBeTruthy();
+
 });
