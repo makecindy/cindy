@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EMPTY_PLAYLIST, type WallpaperPlaylist } from '@/../shared/wallpaperPlaylist';
+import { appearanceSettings } from '../AppearanceSection.settings-search';
 import { WallpaperPlaylistCard } from '../WallpaperPlaylistCard';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -31,4 +32,28 @@ it('coalesces playlist changes and exposes the three shared choice controls', as
   expect(screen.getAllByRole('combobox')).toHaveLength(3);
   view.unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+// #15799: conditional settings need a mounted destination even before the first import. Tier: unit.
+it.each(['empty', 'manual', 'interval'] as const)('provides search destinations in %s mode', async mode => {
+  const state: WallpaperPlaylist = {
+    ...EMPTY_PLAYLIST, trigger: mode === 'interval' ? mode : 'manual',
+    entries: mode === 'empty' ? [] : [{ key: 'dune-dawn', name: '' }],
+  };
+  const get = vi.fn(async () => state);
+  vi.stubGlobal('electronAPI', { appearanceSettings: {
+    wallpaperPlaylist: get, onWallpaperPlaylistChanged: () => () => {},
+  } });
+  await act(async () => { render(<WallpaperPlaylistCard />); });
+  for (const [setting, visible] of [
+    [appearanceSettings.playlist, true],
+    [appearanceSettings.playlistOrder, mode !== 'empty'],
+    [appearanceSettings.playlistTrigger, mode !== 'empty'],
+    [appearanceSettings.playlistMinutes, mode === 'interval'],
+  ] as const) {
+    const target = document.getElementById(setting.targetId);
+    expect(Boolean(target)).toBe(visible);
+    expect(document.getElementById(visible ? setting.targetId : setting.fallbackTargetId)).toBeTruthy();
+    expect(Boolean(document.querySelector('[data-setting-id="' + setting.id + '"]'))).toBe(visible);
+  }
 });

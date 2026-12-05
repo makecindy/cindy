@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Trash2 } from 'lucide-react';
+import { appearanceSettings } from './AppearanceSection.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 import { Select } from '@/components/ui/select';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { Button } from '@/components/ui/button';
@@ -11,6 +13,10 @@ import { isPlaylistBuiltin, type PlaylistAction, type WallpaperPlaylist } from '
 
 export function WallpaperPlaylistCard() {
   const { t } = useTranslation();
+  const playlist = useSettingDefinition(appearanceSettings.playlist);
+  const playlistOrder = useSettingDefinition(appearanceSettings.playlistOrder);
+  const playlistTrigger = useSettingDefinition(appearanceSettings.playlistTrigger);
+  const playlistMinutes = useSettingDefinition(appearanceSettings.playlistMinutes);
   const [state, setState] = useState<WallpaperPlaylist>();
   const [busy, setBusy] = useState(false);
   const [minutes, setMinutes] = useState<string | null>(null);
@@ -48,12 +54,12 @@ export function WallpaperPlaylistCard() {
     }
   };
   if (!bridge?.wallpaperPlaylist) return null;
-  return <SettingsCard><SettingsBlock className="flex flex-col gap-3">
-    <h4 className="text-13 font-medium">{label('title')}</h4>
+  return <SettingsCard><SettingsBlock {...playlist.anchorProps} className="flex flex-col gap-3">
+    <h4 className="text-13 font-medium">{playlist.title}</h4>
     <fieldset disabled={busy} className="flex flex-col gap-3 text-13">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" size="sm" onClick={() => void change({ type: 'import' })}>{label('import')}</Button>
-        <Select label={label('add')} value="" size="compact" disabled={busy}
+        <Button {...playlist.controlProps} variant="secondary" size="sm" onClick={() => void change({ type: 'import' })}>{label('import')}</Button>
+        <Select {...playlist.controlProps} label={label('add')} value="" size="compact" disabled={busy}
           options={SELECTABLE_WALLPAPER_IDS.filter(isPlaylistBuiltin).map(id => ({
             value: id, label: title(id), disabled: state?.entries.some(entry => entry.key === id),
           }))} onValueChange={id => { if (isPlaylistBuiltin(id)) void change({ type: 'add', id }); }} />
@@ -63,20 +69,20 @@ export function WallpaperPlaylistCard() {
           <li key={key} className="flex items-center gap-2">
             {key === state.current && <Check size={14} aria-label={label('current')} />}
             <span className="min-w-0 flex-1 truncate" title={name || title(key)}>{name || title(key)}</span>
-            <Button size="sm" variant="secondary" tone="quiet" aria-label={label('remove') + ' ' + (name || title(key))}
+            <Button {...playlist.controlProps} size="sm" variant="secondary" tone="quiet" aria-label={label('remove') + ' ' + (name || title(key))}
               onClick={() => void change({ type: 'remove', key })}><Trash2 size={14} /></Button>
           </li>)}</ul>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => void change({ type: 'next' })}>{label('next')}</Button>
-          {state.current && <Button variant="secondary" tone="quiet" size="sm" onClick={() => void change({ type: 'stop' })}>{label('stop')}</Button>}
-          <Select label={label('order')} value={state.order} size="compact" width="xs" disabled={busy}
-            options={['sequence', 'random'].map(value => ({ value, label: label(value) }))}
+          <Button data-settings-search-action="Advance playback to the next playlist item" variant="secondary" size="sm" onClick={() => void change({ type: 'next' })}>{label('next')}</Button>
+          {state.current && <Button data-settings-search-action="Stop current playback and restore the single wallpaper" variant="secondary" tone="quiet" size="sm" onClick={() => void change({ type: 'stop' })}>{label('stop')}</Button>}
+          <Select {...playlistOrder.anchorProps} {...playlistOrder.controlProps} label={playlistOrder.title} value={state.order} size="compact" width="xs" disabled={busy}
+            options={playlistOrder.options}
             onValueChange={value => { if (value === 'sequence' || value === 'random') void change({ type: 'order', value }); }} />
-          <Select label={label('trigger')} value={state.trigger} size="compact" width="xs" disabled={busy}
-            options={['manual', 'interval', 'startup'].map(value => ({ value, label: label(value) }))}
+          <Select {...playlistTrigger.anchorProps} {...playlistTrigger.controlProps} label={playlistTrigger.title} value={state.trigger} size="compact" width="xs" disabled={busy}
+            options={playlistTrigger.options}
             onValueChange={value => { if (value === 'manual' || value === 'interval' || value === 'startup') void change({ type: 'trigger', value }); }} />
-          {state.trigger === 'interval' && <label className="flex items-center gap-2">{label('minutes')}
-            <Input key={state.minutes} className="w-20" type="number" min={1} max={10080} value={minutes ?? String(state.minutes)} onChange={setMinutes}
+          {state.trigger === 'interval' && <label {...playlistMinutes.anchorProps} className="flex items-center gap-2">{playlistMinutes.title}
+            <Input {...playlistMinutes.controlProps} key={state.minutes} className="w-20" type="number" min={1} max={10080} value={minutes ?? String(state.minutes)} onChange={setMinutes}
               onBlur={event => {
                 const value = event.currentTarget.valueAsNumber;
                 if (event.currentTarget.validity.valid && Number.isInteger(value) && value !== state.minutes)
