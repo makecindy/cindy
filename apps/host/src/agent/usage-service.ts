@@ -451,28 +451,26 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     // Coexistence plan A: while held, answer strictly from read-only cache without issuing
     // app-server RPCs or writing account_usage_snapshots to shared SQLite.
     if (isProfileHeld()) {
-      const codexPorts = usagePorts?.codexRateLimits;
-      const identity: CodexRateLimitAccountIdentity = codexPorts
-        ? await codexPorts.readAccountIdentity(normalizedId)
-        : { email: null, accountId: null };
-      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-      }
       const pooled = normalizedId?.startsWith(CODEX_POOL_RESET_PREFIX)
         ? resolveHostPooledCodexResetAccount(normalizedId)
         : null;
-      const cached = pooled
+      const pooledSnapshot = pooled
         ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
         : null;
+      const defaultSnapshot = pooled ? null : await readCodexAccountUsageSnapshot(normalizedId);
+      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
+      }
+      const identity = await accountIdentityFor(normalizedId);
+      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
+      }
       const accountFingerprint = identity.email && identity.accountId
         ? codexAccountDisplayKey(identity.email, identity.accountId)
         : undefined;
       const snapshot = pooled
-        ? (cached?.accountFingerprint && cached.accountFingerprint !== accountFingerprint ? null : cached)
-        : await readCodexAccountUsageSnapshot(normalizedId);
-      if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-      }
+        ? (accountFingerprint && pooledSnapshot?.accountFingerprint === accountFingerprint ? pooledSnapshot : null)
+        : defaultSnapshot;
       return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, snapshot);
     }
     const accountKey = await accountKeyFor(providerId);
