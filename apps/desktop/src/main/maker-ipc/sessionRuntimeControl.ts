@@ -102,8 +102,17 @@ export interface SessionRuntimeControlSnapshot {
   pending: PendingSessionRuntimeMutation | null;
   fallbackHop: number;
   visitedRoutes: string[];
+  /**
+   * Sources that failed this task within {@link FAILED_ROUTE_COOLDOWN_MS}, kept across turns
+   * (model-groups.md §4.2). A takeover picks another source first and returns to these only
+   * when nothing else can serve.
+   */
+  coolingRoutes: string[];
   lastRouteChange: SessionRuntimeRouteChange | null;
 }
+
+/** How long a source that just failed this task is passed over by later takeovers (model-groups.md §4.2). */
+export const FAILED_ROUTE_COOLDOWN_MS = 10 * 60_000;
 
 function runtimeOverrideForDevice(profile: SessionRuntimeProfile | null, agentDeviceId?: string | null) {
   return profile && (profile.agentDeviceId ?? null) === (agentDeviceId ?? null) ? profile : null;
@@ -176,6 +185,8 @@ interface SessionRuntimeControlState {
   pendingRouteExplicit: boolean;
   fallbackHop: number;
   visitedRoutes: Set<string>;
+  /** Route key → when it last failed this task. Not cleared by a new turn. */
+  failedRoutes: Map<string, number>;
   lastRouteChange: SessionRuntimeRouteChange | null;
 }
 
@@ -196,6 +207,7 @@ function stateFor(sessionId: string): SessionRuntimeControlState {
       pendingRouteExplicit: true,
       fallbackHop: 0,
       visitedRoutes: new Set(),
+      failedRoutes: new Map(),
       lastRouteChange: null,
     };
     states.set(sessionId, state);
@@ -502,7 +514,10 @@ export function acceptSessionRuntimeMutation(params: {
   if (!params.deferred) state.effectiveOverride = accepted?.profile ?? null;
   if (params.source === 'fallback') {
     state.fallbackHop += 1;
-    if (params.previousProfile) state.visitedRoutes.add(routeKey(params.previousProfile));
+    if (params.previousProfile) {
+      state.visitedRoutes.add(routeKey(params.previousProfile));
+      state.failedRoutes.set(routeKey(params.previousProfile), Date.now());
+    }
     state.visitedRoutes.add(routeKey(params.profile));
   } else {
     state.fallbackHop = 0;
@@ -515,6 +530,7 @@ export function acceptSessionRuntimeMutation(params: {
  * 一条新消息(用户发的，或自动化、目标、协同发来的；自动续跑那一条不算)开始了新的一轮：「这一轮已经试过失败的」
  * 清空，之前失败过、现在可能已恢复的来源(例如额度已重置)重新可以接替。不清跳数：它还决定任务是否在接替来源上。
  * 原来只在用户换模型时清空，跑得久的任务每个来源都失败过一次以后就再也不会自动换(2026-11-26 排查)。
+ * 刚失败过的来源另记在 failedRoutes 里，冷却期内接替先选别的(coolingRoutes)，别的都用不了才再试它。
  */
 export function startSessionRuntimeFallbackTurn(sessionId: string): void {
   states.get(sessionId)?.visitedRoutes.clear();
@@ -528,6 +544,7 @@ export function recordFailedSessionRuntimeFallbackCandidate(
   const state = stateFor(sessionId);
   if (state.generation !== expectedGeneration) return false;
   state.visitedRoutes.add(routeKey(profile));
+  state.failedRoutes.set(routeKey(profile), Date.now());
   return true;
 }
 
@@ -606,8 +623,13 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
       pending: null,
       fallbackHop: 0,
       visitedRoutes: [],
+      coolingRoutes: [],
       lastRouteChange: null,
     };
+  }
+  const now = Date.now();
+  for (const [key, at] of state.failedRoutes) {
+    if (now - at >= FAILED_ROUTE_COOLDOWN_MS) state.failedRoutes.delete(key);
   }
   return {
     generation: state.generation,
@@ -615,6 +637,7 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
     pending: state.pending,
     fallbackHop: state.fallbackHop,
     visitedRoutes: [...state.visitedRoutes],
+    coolingRoutes: [...state.failedRoutes.keys()],
     lastRouteChange: state.lastRouteChange,
   };
 }

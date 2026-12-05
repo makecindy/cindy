@@ -9,6 +9,7 @@
  */
 
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
 export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';
@@ -22,6 +23,13 @@ export {
   type SetCurrentSessionTitleDeps,
   type SetCurrentSessionTitleResult,
 } from './set_current_session_title.js';
+export {
+  registerTurnNotificationTools,
+  type SetCurrentTurnNotificationResult,
+  type TurnNotificationCallbacks,
+  type TurnNotificationDeps,
+  type TurnNotificationMode,
+} from './turn_notification.js';
 export {
   registerRenameSessionsTool,
   type RenameSessionChange,
@@ -109,6 +117,10 @@ export {
   type MoveQueuedMessageDeps,
 } from './move_queued_message.js';
 export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -155,6 +167,8 @@ export {
   registerSteerSessionTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,

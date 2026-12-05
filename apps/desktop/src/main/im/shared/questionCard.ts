@@ -3,7 +3,7 @@ import { answerKey, askAnswerError } from '@cindy/maker-shared';
 import type { InteractionRequest } from '@cindy/maker-core';
 import type { InteractiveCardSpec } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
-import { imText } from './imText.desktop';
+import { imText } from './imText';
 import {
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,

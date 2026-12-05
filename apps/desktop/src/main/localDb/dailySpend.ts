@@ -3,6 +3,8 @@ import { sql } from 'drizzle-orm';
 import {
   addCompatibleRegionalMoney,
   addRegionalMoney,
+  aggregateDisplayCurrency,
+  convertMoneyForDisplay,
   legacyUsdMoney,
   normalizeRegionalMoney,
   zeroUsageMoney,
@@ -92,12 +94,19 @@ async function getSpendMoniesForDay(day: string): Promise<RegionalMoney[]> {
 
 /**
  * 今日展示与写入回执共用：调用方须保证账本币种已就绪。
- * 保留选中币种的原始金额。
+ * 单币种日直接保留原币种（与 usageHistory 单币种窗口一致）；
+ * 同日既有美元又有人民币时在读侧按参考汇率统一换成美元，不改写库里的原币种行。
  */
 async function getSpendForDay(day: string): Promise<RegionalMoney> {
   const monies = await getSpendMoniesForDay(day);
-  const ledgerCurrency = currentLedgerCurrency();
-  return collapseDayMonies(monies, ledgerCurrency);
+  const displayCurrency = aggregateDisplayCurrency(
+    monies.map((money) => money.currency),
+    currentLedgerCurrency(),
+  );
+  return collapseDayMonies(
+    monies.map((money) => convertMoneyForDisplay(money, displayCurrency)),
+    displayCurrency,
+  );
 }
 
 export async function incrementDailySpend(

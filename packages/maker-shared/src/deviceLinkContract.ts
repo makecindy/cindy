@@ -85,6 +85,8 @@ export interface MobileUsageWidgetDetail {
 export interface MobileUsageWidgetDay {
   /** Subscription-equivalent value by harness: claude-code, codex, pi. */
   money: [number, number, number];
+  acpEstimate?: number;
+  acpMissingPrice?: boolean;
   paid: number;
   tokens: [number, number, number, ...number[]];
   /** Value per `usage.models` entry, then everything else (one more than the model count). */
@@ -522,16 +524,20 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:session:enable-orca',
   'maker:session:disable-orca',
   'maker:worker:create',
+  'maker:worker:dispatch-ui-assignment',
   // 只读 Lead 所在电脑视角下的运行设备；旧端拒绝时保留本机 Worker 创建。
   'maker:orca:execution-devices',
   'maker:worker:switch-focus',
+  'maker:worker:idle',
   'maker:worker:acknowledge-done',
   'maker:worker:archive',
+  'maker:worker:update',
   'maker:collaboration-settings:get',
   // 创建 Worker 的角色清单与每个角色记的内容：只存在任务所在的电脑上，手机不留副本。
   // 旧端拒绝时只列内置角色，不能增删也不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   'local-db:orca-workflows:list-workers-by-lead',
   'local-db:orca-workflows:get-by-worker-session',
   'maker:schedule:list',
@@ -572,6 +578,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
   'fs:list-dir',
   'fs:stat-path',
@@ -749,6 +756,14 @@ export function describeAgentAuthError(error: string | null | undefined): string
   }
 }
 
+/**
+ * Canonical pre-write refusal message when a task cannot be archived because a
+ * turn, background work, or task creation is still active. Shared across Desktop,
+ * Node Host, and Mobile so clients distinguish it from generic precondition errors.
+ */
+export const TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE =
+  'Task is still running or preparing to run and cannot be archived.';
+
 export function describeRemoteError(error: string | null): string | null {
   if (!error) return null;
   const agentAuth = describeAgentAuthError(error);
@@ -765,6 +780,7 @@ export function describeRemoteError(error: string | null): string | null {
   if (error.includes('PRECONDITION_FAILED')) {
     if (error.includes('ACCOUNT_CHANGED')) return 'Codex 账号或工作区已变化，请刷新额度后重新确认。';
     if (error.includes('OFFER_EXPIRED')) return 'Codex 重置凭证已失效，请刷新额度后重新确认。';
+    if (error.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)) return '当前任务仍在运行或有后台工作未结束，请先停止后再归档。';
     return '操作条件已变化，请刷新后重新确认。';
   }
   if (error.includes('BACKPRESSURE') || error.includes('DEVICE_LINK_BUSY')) {
@@ -811,6 +827,27 @@ export function isDeviceUnresponsiveRemoteError(error: unknown): boolean {
   if (code === 'DEVICE_UNRESPONSIVE') return true;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message.includes('DEVICE_UNRESPONSIVE');
+}
+
+/**
+ * Interpret only a known create refusal within the existing IPC error envelope.
+ * Desktop can supply the code separately after decoding the Electron wrapper.
+ */
+export function remoteCreateEngineFailureReason(error: string, code?: string): 'binary_not_ready' | 'pi_selection_invalid' | null {
+  if (code !== undefined && code !== 'PRECONDITION_FAILED') return null;
+  const envelope = /^(?:\[IPC_ERROR\]\s*)?\[PRECONDITION_FAILED\]\s*/.exec(error);
+  if (!envelope && code === undefined) return null;
+  const message = envelope ? error.slice(envelope[0].length) : error;
+  if (message.startsWith('binary_not_ready:')) return 'binary_not_ready';
+  if (message.startsWith('pi_selection_invalid:')) return 'pi_selection_invalid';
+  return null;
+}
+
+export function isTaskBusyArchiveBlockedError(error: unknown): boolean {
+  const code = readStringField(error, 'code');
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (code === 'PRECONDITION_FAILED') return message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE);
+  return message.includes(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
 }
 
 export function isPreconditionFailedRemoteError(error: unknown): boolean {

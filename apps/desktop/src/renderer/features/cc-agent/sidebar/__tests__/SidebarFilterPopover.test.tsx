@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import type { ProjectNode } from '../../lib/projectGrouping';
 import translations from '@/i18n/locales/zh-CN/common.json';
 
 vi.mock('react-i18next', () => ({
@@ -72,6 +74,7 @@ function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebar
     lastActivity: 'all',
     groupBy: 'project',
     groupDialogue: true,
+    groupPlugin: false,
     groupDevice: true,
     sortBy: 'priority',
     projectOrder: 'activity',
@@ -148,6 +151,48 @@ describe('sidebar display settings menu', () => {
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
+  // #15537 (unit): two empty local projects with the same folder name expose a
+  // mistaken name-based write. Exercise the actual filter rows and confirmation.
+  it('keeps an empty project on cancel and hides only the confirmed directory', async () => {
+    const setProjectHidden = vi.fn().mockResolvedValue(true);
+    Object.assign(window.electronAPI, { sidebarSettings: { setProjectHidden } });
+    const paths = ['/work/demo', '/archive/demo'];
+    const projects: ProjectNode[] = paths.map((workingDir) => ({
+      workingDir, projectKey: `local:${workingDir}`, displayName: 'demo', scope: 'local',
+      sessions: [], segments: 1, latestActivityAt: '2026-10-01', remoteHostId: null,
+      deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null,
+    }));
+    const toggleProject = vi.fn();
+    const filter = makeFilter({ toggleProject });
+    const openConfirmation = async () => {
+      await openSubmenu(/^筛选/);
+      const menu = await openSubmenu(/^项目/);
+      const rows = within(menu).getAllByRole('menuitem', { name: /隐藏.*demo/ });
+      fireEvent.click(rows[1]);
+      return screen.findByRole('alertdialog');
+    };
+    function ProjectMenu() {
+      const [open, setOpen] = useState(true);
+      return <SidebarFilterPopover filter={filter} allKnownProjects={projects} open={open} onOpenChange={setOpen} />;
+    }
+    const mount = () => render(<ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>);
+    const first = mount();
+    const dialog = await openConfirmation();
+    expect(dialog.textContent).toContain('/archive/demo');
+    expect(dialog.textContent).toContain('已归档');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(setProjectHidden).not.toHaveBeenCalled();
+    first.unmount();
+    mount();
+    fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
+    await act(async () => {});
+    expect(setProjectHidden).toHaveBeenCalledTimes(1);
+    expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
+      ownerGeneration: expect.any(Number),
+    }));
+    expect(toggleProject).not.toHaveBeenCalled();
+  });
+
   // 2026-11-28 redesign (sidebar-redesign-plan.md §3): few-option settings are changed in place,
   // the two sort settings share one submenu, and the group summary no longer truncates.
   it('changes status and row style in place, and keeps task and project sorting in one submenu', async () => {
@@ -183,6 +228,21 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
     expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
+  });
+
+  it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
+    const setGroupPlugin = vi.fn();
+    const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
+    const { rerender } = render(<Preview filter={filter} remote={false} />);
+    const submenu = await openSubmenu(/^分组/);
+    const plugin = within(submenu).getByRole('menuitemcheckbox', { name: '插件' });
+    expect(plugin.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(plugin);
+    expect(setGroupPlugin).toHaveBeenCalledWith(false);
+    rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
+    expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
+      row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
+    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
   });
 
   // Harnesses are no longer a fixed list of three: plugins add their own, and several can be chosen.
@@ -275,7 +335,7 @@ describe('sidebar display settings menu', () => {
     render(<Preview filter={filter} remote={false} />);
     expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     // Project order only means something while tasks are grouped by project.
     const sort = await openSubmenu(/^排序/);

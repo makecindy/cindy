@@ -259,7 +259,7 @@ describe('sendToSession ordering', () => {
     expect(acceptedCallbackSource).toContain('export async function runAcceptedRollback');
     expect(orcaInterAgentDispatcherSource).toContain('onAcceptedRollback?: () => void | Promise<void>;');
     expect(dispatchBlock).toContain('let acceptedDidRun = false;');
-    expect(dispatchBlock).toContain('const runAccepted = async (): Promise<void> => {');
+    expect(dispatchBlock).toContain('const runAccepted = async (liveDirect = false): Promise<void> => {');
     expect(dispatchBlock).toContain('acceptedDidRun = true;');
     expect(dispatchBlock).toMatch(
       /const failureResult = async \(\s*dispatchOutcome: CollabDispatchFailureOutcome, reportRejected = false\): Promise<DispatchOrcaInterAgentMessageResult> => \{/,
@@ -267,8 +267,8 @@ describe('sendToSession ordering', () => {
     expect(dispatchBlock).toContain('await runAcceptedRollback(params.onAcceptedRollback, params.targetSessionId, clientId, log);');
     expect(dispatchBlock).toContain('onAccepted: runAccepted,');
     expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
-    expectOrder(dispatchBlock, 'const runAccepted = async (): Promise<void> => {', 'sendPersistedUserMessageToSession(deps, {');
-    expect(dispatchBlock).toContain('onAccepted: runAccepted,');
+    expectOrder(dispatchBlock, 'const runAccepted = async (liveDirect = false): Promise<void> => {', 'sendPersistedUserMessageToSession(deps, {');
+    expect(dispatchBlock).toContain('onAccepted: () => runAccepted(true),');
     expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
     expectOrder(
       dispatchBlock,
@@ -629,7 +629,7 @@ describe('sendToSession ordering', () => {
     );
     expect(setModelBlock).toContain('patch.effort = atomicSelection.effort;');
     expect(setModelBlock).toContain('patch.fastMode = atomicSelection.fastMode;');
-    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch);');
+    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     expect(setModelBlock).toContain('markRemoteSettingPersistedInsideHandler(response);');
     expect(setModelBlock).toContain('return Object.assign(response, {');
     expect(setModelBlock).not.toContain('return {\n          ...response,');
@@ -641,15 +641,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       setModelBlock,
       'applyRuntimeSelectionAxesWithRecovery({',
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
     );
     expectOrder(
       setModelBlock,
       'setSessionFastMode(sessionId, selectionToCommit.fastMode);',
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
     );
     expect(setModelBlock.lastIndexOf('agentSwitchPending.clear(sessionId);')).toBeGreaterThan(
-      setModelBlock.indexOf('await persistSessionFields(sessionId, patch);'),
+      setModelBlock.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'),
     );
     expectOrder(
       setModelBlock,
@@ -675,7 +675,7 @@ describe('sendToSession ordering', () => {
     const preloadSetModel = extractBetween(preloadSource, '    setModel: (', '    switchSessionAgent: (');
     // #5044 在 selection 上加了可选 thinking 载体；上游已把 fastMode 扩成 ultrafast。
     expect(preloadSetModel).toContain(
-      "selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean },",
+      "selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },",
     );
     expectOrder(
       preloadSetModel,

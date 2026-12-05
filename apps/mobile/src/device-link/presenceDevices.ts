@@ -145,6 +145,9 @@ function deviceViewFromPresence(
     online: snapshot.online,
     busy: snapshot.online && snapshot.busy,
     remoteControlEnabled: snapshot.online && snapshot.remoteControlEnabled,
+    ...(snapshot.online && typeof snapshot.remoteDesktopEnabled === 'boolean'
+      ? { remoteDesktopEnabled: snapshot.remoteDesktopEnabled }
+      : {}),
     isSelf: previous?.isSelf ?? (selfDeviceId ? snapshot.deviceId === selfDeviceId : false),
   };
 }
@@ -161,6 +164,7 @@ function shallowDeviceViewEqual(a: DeviceView, b: DeviceView): boolean {
     && a.online === b.online
     && a.busy === b.busy
     && a.remoteControlEnabled === b.remoteControlEnabled
+    && a.remoteDesktopEnabled === b.remoteDesktopEnabled
     && a.isSelf === b.isSelf;
 }
 
@@ -187,6 +191,7 @@ export function presenceSnapshotMateriallyEqual(
     a.deviceId !== b.deviceId
     || a.online !== b.online
     || a.remoteControlEnabled !== b.remoteControlEnabled
+    || a.remoteDesktopEnabled !== b.remoteDesktopEnabled
     || a.busy !== b.busy
     || a.deviceName !== b.deviceName
     || (a.selfName ?? null) !== (b.selfName ?? null)

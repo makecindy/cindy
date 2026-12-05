@@ -161,6 +161,10 @@ Flash 上限按官方 512K 保守记为 512,000，2.5 Pro / Pro Beta 为 1,000,0
 服务端对其余请求剥离此字段，旧客户端拿到的目录不变。客户端升级后离线启动可回退到升级前
 URL 缓存的 V6 快照。
 
+### 参考汇率
+
+Model Access V5 通过 `X-Cindy-Model-Capabilities: exchange_rate` 协商顶层 `exchangeRate`（美元兑人民币，AI Gateway 每日同步）。只用于展示与估算换算（不改写账本原币、不参与扣费），客户端统一经 `shared/usdCnyRate.ts` 读取，缺字段时沿用上次保存的值或 6.7 兜底。协议细节见 [model-access-exchange-rate](protocol-compatibility/model-access-exchange-rate.md)。
+
 ### Gateway 复杂价目展示
 
 Model Access V5 通过 `X-Cindy-Model-Capabilities: display_pricing` 协商可选 `displayPricing`。
@@ -230,6 +234,10 @@ Claude 取 SDK `supportedModels()` 的返回位置。用户本地 addition 按 R
 bridge 共用这一顺序；OpenAI 订阅的 Pi 以公共 Pi 目录为基础，按同一账号的当前发现／恢复
 清单补入新型号并排序，能力按 Pi 协议适配，沿用 Registry 条目的 `defaultEnabled: false`；
 用户本地 `sortOrder` patch 仍最高。
+
+账号清单会随上游上新而变化，很久以前或由更旧 Codex 写下的 `models_cache.json` 可能缺少新型号。
+内置 OpenAI 订阅启动或鉴权变化后，若 cache 缺少版本／时间、版本早于当前 Codex 或超过一天，
+即使已有模型也在后台经 app-server `model/list` 重新读取一次账号清单；失败仍按补拉的封顶计数。
 
 订阅账号池按 owner、账号 ID 和官方 CLI 目录分别发现模型，再按供应商内部 ID 聚合；供应商名称
 仅用于显示，改名、同名或名字包含 Claude/OpenAI 都不改变发现、认证和路由。独立 Claude 供应商

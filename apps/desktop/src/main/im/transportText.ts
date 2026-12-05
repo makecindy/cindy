@@ -10,7 +10,7 @@
 
 import { setTransportTextResolver } from '@cindy/im';
 
-import { imText } from './shared/imText.desktop';
+import { imText } from './shared/imText';
 
 export function resolveTransportText(
   key: string,

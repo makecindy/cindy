@@ -33,10 +33,14 @@ import {
   Layers,
   ListChecks,
   ListOrdered,
+  MessageCircle,
   MessageSquare,
   Monitor,
+  MonitorSmartphone,
+  Puzzle,
   RotateCcw,
   SquareTerminal,
+  Type,
   Bot,
   Check,
   ChevronRight,
@@ -115,6 +119,7 @@ import {
   sidebarContentFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
+import { HideProjectMenuItem } from './HideProjectMenuItem';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { useTaskListModeSwitch } from './TaskInboxIntro';
 
@@ -186,13 +191,16 @@ const PROJECT_ORDER_OPTIONS: ReadonlyArray<Option<FilterProjectOrder>> = [
 ];
 
 /**
- * 任务标识：行上表明「这是谁的、在哪、用什么跑」的三样，只有显示或不显示。
- * 图标对应各自的数据类型。
+ * 任务标识：行上表明「这是谁的、在哪、用什么跑」的各项标识，均独立开关。
+ * 默认仅开启「项目图标」（平铺/置顶/收件箱左锚点），其余默认关闭保持清爽。
  */
 const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
-  { value: 'harness', labelKey: 'ccAgent.sidebar.taskInfo.harness', Icon: SquareTerminal },
   { value: 'project', labelKey: 'ccAgent.sidebar.taskInfo.project', Icon: Folder },
+  { value: 'projectName', labelKey: 'ccAgent.sidebar.taskInfo.projectName', Icon: Type },
+  { value: 'harness', labelKey: 'ccAgent.sidebar.taskInfo.harness', Icon: SquareTerminal },
+  { value: 'automation', labelKey: 'ccAgent.sidebar.taskInfo.automation', Icon: Timer },
   { value: 'teammate', labelKey: 'ccAgent.sidebar.taskInfo.teammate', Icon: Bot },
+  { value: 'remote', labelKey: 'ccAgent.sidebar.taskInfo.remote', Icon: MonitorSmartphone },
 ];
 
 /**
@@ -612,6 +620,9 @@ export function SidebarFilterPopover({
     projectsAsSet,
     creators,
     creatorOptions,
+    pluginSources = 'all',
+    pluginSourceOptions = [],
+    setPluginSources,
     toggleCreator,
     setCreatorsAll,
     setCreatorsNone,
@@ -621,11 +632,14 @@ export function SidebarFilterPopover({
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupIm = false,
+    groupPlugin,
     groupDevice,
     sortBy,
     projectOrder,
     manualProjectOrder,
     hideAutomations,
+    hideIm = false,
     hideTaskCreated,
     setStatus,
     toggleProject,
@@ -637,9 +651,12 @@ export function SidebarFilterPopover({
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupIm,
+    setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setHideAutomations,
+    setHideIm,
     setHideTaskCreated,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
@@ -673,11 +690,21 @@ export function SidebarFilterPopover({
       key: 'automation', Icon: Timer, checked: groupAutomation, onToggle: () => setGroupAutomation(!groupAutomation),
       hintKey: 'ccAgent.sidebar.filterGroupByHint.automation',
     },
+    ...(setGroupIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: groupIm, onToggle: () => setGroupIm(!groupIm),
+          hintKey: 'ccAgent.sidebar.filterGroupByHint.im',
+        }]
+      : []),
+    {
+      key: 'plugin', Icon: Puzzle, checked: groupPlugin, onToggle: () => setGroupPlugin(!groupPlugin),
+      hintKey: undefined,
+    },
   ];
   const activeGroups = groupChoices.filter((choice) => choice.checked);
   const groupByValue =
     activeGroups
-      .map((choice) => t(`ccAgent.sidebar.groupSummary.${choice.key}`))
+      .map((choice) => t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.groupSummary.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
   const MainViewIcon = MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon;
   const sortByValue = optionLabel(SORT_BY_OPTIONS, sortBy, t);
@@ -790,6 +817,12 @@ export function SidebarFilterPopover({
       key: 'automations', Icon: Timer, checked: hideAutomations,
       onToggle: () => setHideAutomations(!hideAutomations),
     },
+    ...(setHideIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: hideIm,
+          onToggle: () => setHideIm(!hideIm),
+        }]
+      : []),
     {
       key: 'taskCreated', Icon: CornerDownRight, checked: hideTaskCreated,
       onToggle: () => setHideTaskCreated(!hideTaskCreated),
@@ -827,7 +860,7 @@ export function SidebarFilterPopover({
       : t('ccAgent.sidebar.taskInfoSummaryNone');
   const taskInfoIsDefault =
     taskInfoFields.length === DEFAULT_TASK_INFO_FIELDS.length &&
-    DEFAULT_TASK_INFO_FIELDS.every((field, index) => taskInfoFields[index] === field);
+    DEFAULT_TASK_INFO_FIELDS.every((field) => taskInfoFields.includes(field));
   // 右侧信息按勾选先后显示：勾了两项以上才标序号，只有一项时序号没有信息量。
   const orderedMetaFields = taskInfoFields.filter((field) =>
     TASK_META_OPTIONS.some((option) => option.value === field),
@@ -955,7 +988,7 @@ export function SidebarFilterPopover({
                     {groupChoices.map((choice) => (
                       <CheckMenuItem
                         key={choice.key}
-                        label={t(`ccAgent.sidebar.filterGroupBy.${choice.key}`)}
+                        label={t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.filterGroupBy.${choice.key}`)}
                         checked={choice.checked}
                         onToggle={choice.onToggle}
                         Icon={choice.Icon}
@@ -1017,6 +1050,25 @@ export function SidebarFilterPopover({
                 Icon={Filter}
                 contentClassName="w-[280px]"
               >
+                {setPluginSources && (pluginSourceOptions.length > 0 || pluginSources !== 'all') && (
+                  <MenuSubRow label={t('mcpApps.sessionSource')} Icon={Filter}
+                    value={Array.isArray(pluginSources) ? pluginSources.map(item => item.name).join(' · ')
+                      : t(`mcpApps.sessionSource_${pluginSources}`)}>
+                    {(['all', 'ordinary', 'plugins'] as const).map(value => <SelectMenuItem
+                      key={value} label={t(`mcpApps.sessionSource_${value}`)}
+                      selected={pluginSources === value} onSelect={() => setPluginSources(value)} />)}
+                    {[...new Map([...(Array.isArray(pluginSources) ? pluginSources : []), ...pluginSourceOptions]
+                      .map(item => [item.instanceId, item])).values()].map(item => <CheckMenuItem
+                      key={item.instanceId} label={item.name}
+                      checked={Array.isArray(pluginSources) && pluginSources.some(source => source.instanceId === item.instanceId)}
+                      onToggle={() => {
+                        const current = Array.isArray(pluginSources) ? pluginSources : [];
+                        const next = current.some(source => source.instanceId === item.instanceId)
+                          ? current.filter(source => source.instanceId !== item.instanceId) : [...current, item];
+                        setPluginSources(next.length ? next : 'all');
+                      }} />)}
+                  </MenuSubRow>
+                )}
                 <MenuSubRow
                   label={t('ccAgent.sidebar.filterProjectsHeading')}
                   value={projectValue}
@@ -1068,43 +1120,45 @@ export function SidebarFilterPopover({
                           projectFilterIncludes(projectsAsSet, project.projectKey, localPlatform));
                       const remoteIdentity = getRemoteProjectMachineIdentity(project);
                       return (
-                        <DropdownMenuItem
-                          key={project.projectKey}
-                          onSelect={(event) => {
-                            event.preventDefault();
-                            toggleProject(project.projectKey);
-                          }}
-                          className={MENU_ITEM_CLASS}
-                        >
-                          {project.scope === 'remote' ? (
-                            <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
-                              <Globe
-                                size={14}
-                                strokeWidth={2}
-                                className="shrink-0 text-[var(--folder-item-icon)]"
+                        <div key={project.projectKey} className="flex items-center">
+                          <DropdownMenuItem
+                            onSelect={(event) => {
+                              event.preventDefault();
+                              toggleProject(project.projectKey);
+                            }}
+                            className={cn(MENU_ITEM_CLASS, 'min-w-0 flex-1')}
+                          >
+                            {project.scope === 'remote' ? (
+                              <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
+                                <Globe
+                                  size={14}
+                                  strokeWidth={2}
+                                  className="shrink-0 text-[var(--folder-item-icon)]"
+                                />
+                              </Tip>
+                            ) : (
+                              <MenuItemIcon Icon={Folder} />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{project.displayName}</span>
+                              {remoteIdentity ? (
+                                <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]">
+                                  {remoteIdentity.displayLabel}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+                              {project.sessions.length}
+                            </span>
+                            {selected && (
+                              <Check
+                                size={15}
+                                className="shrink-0 text-[var(--msg-assistant-text)]"
                               />
-                            </Tip>
-                          ) : (
-                            <MenuItemIcon Icon={Folder} />
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{project.displayName}</span>
-                            {remoteIdentity ? (
-                              <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]">
-                                {remoteIdentity.displayLabel}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
-                            {project.sessions.length}
-                          </span>
-                          {selected && (
-                            <Check
-                              size={15}
-                              className="shrink-0 text-[var(--msg-assistant-text)]"
-                            />
-                          )}
-                        </DropdownMenuItem>
+                            )}
+                          </DropdownMenuItem>
+                          <HideProjectMenuItem project={project} compact />
+                        </div>
                       );
                     })}
                   </div>

@@ -33,7 +33,10 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
   session.setTurnLifecycleObserver({
-    onTurnReserved: usage?.reserve,
+    onTurnReserved: (generation) => {
+      channelTurn.onTurnReserved();
+      return usage?.reserve(generation);
+    },
     onDispatching: () => {
       assertPermissionDispatch?.();
       channelTurn.onDispatching();
@@ -101,6 +104,16 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
           && verdict.reason === 'payment-required'
         ) {
           throwIpcError('PERMISSION_DENIED', `model "${model}" requires paid access`);
+        }
+        if (
+          !chargedToShareHost
+          && verdict.kind === 'reject'
+          && verdict.reason === 'upstream-application-required'
+        ) {
+          throwIpcError(
+            'PERMISSION_DENIED',
+            describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)),
+          );
         }
         if (
           verdict.kind === 'reject'

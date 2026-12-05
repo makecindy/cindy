@@ -26,6 +26,8 @@ import {
 import {
   createSessionQueueControlService,
   type QueuedSteerOutcome,
+  type SessionQueueHoldGate,
+  type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
 } from './sessionQueueControl.js';
@@ -38,6 +40,8 @@ export type SessionQueuedMessageControlResult =
       | 'NOT_FOUND'
       | 'QUEUED_MESSAGE_NOT_FOUND'
       | 'MESSAGE_CONSUMING'
+      | 'MESSAGE_HELD'
+      | 'QUEUE_HELD_BOUNDARY'
       | 'NOT_AUTHORIZED'
       | 'INVALID_ARGS'
       | 'UNSUPPORTED_CAPABILITY'
@@ -70,6 +74,7 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
@@ -95,6 +100,7 @@ export type SessionRuntimeSetResult =
       effectiveProfile: SessionRuntimeProfile;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
 
@@ -148,6 +154,11 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
+  /**
+   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
+   * Required so both launchers (Desktop and Node Host) wire it.
+   */
+  isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -156,10 +167,13 @@ export interface SessionControlServiceDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    /** Host-only: keep/replace model-group binding when switching via a model group. */
+    preserveModelGroupBinding?: boolean;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -195,6 +209,8 @@ export interface SessionControlServiceDeps {
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   createId(): string;
 }
 
@@ -205,6 +221,8 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: deps.steerStoredQueuedMessage,
     moveQueuedMessage: deps.moveQueuedMessage,
+    holdQueuedMessage: deps.holdQueuedMessage,
+    releaseQueueHold: deps.releaseQueueHold,
   });
 
   async function ensureTarget(sessionId: string): Promise<Failure<'NOT_FOUND'> | null> {
@@ -380,6 +398,55 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       });
     },
 
+    /** 把队列停点移到这条消息上；权限口径与插话/排序一致。 */
+    async holdQueuedMessage(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      queuedMessageId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件调用没有自己的队列，与插话/排序一致：停点放到目标队列，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      return queueControl.hold({
+        sessionId: params.targetSessionId,
+        queuedMessageId: params.queuedMessageId,
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
+        authorize: (item) =>
+          plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+      });
+    },
+
+    /** 解掉目标队列的停点；session 调用只解自己的队列，插件调用与设置停点同权限。 */
+    async releaseQueueHold(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件没有自己的队列：与 hold/插话/排序 一致，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      if (!plugin && params.callerSessionId !== params.targetSessionId) {
+        return {
+          ok: false,
+          errorCode: 'NOT_AUTHORIZED',
+          message: 'only the session that owns the queue can release its stop point',
+        };
+      }
+      return queueControl.releaseHold({
+        sessionId: params.targetSessionId,
+        beforeMutation: combineInputGuards(
+          params.beforeMutation,
+          assertTaskActionCurrent,
+          plugin ? async () => plugin.assertCurrent() : undefined,
+        ),
+      });
+    },
+
     async steerSession(params: {
       callerSessionId?: string;
       targetSessionId: string;
@@ -493,11 +560,23 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         deps.getSessionRuntimeDetails(params.targetSessionId),
       ]);
       const control = deps.getLiveSession(params.targetSessionId)?.getTurnControlSnapshot();
+      // Durable turn markers can still describe the previous turn when the
+      // island has no snapshot for this session. Prefer current execution.
+      const runningWithoutSnapshot = control?.active && control.pendingInteractionCount === 0
+        && (activity.source === 'persisted' || activity.source === 'fallback');
       return {
         ok: true,
         runtime: {
           ...details,
           ...activity,
+          ...(runningWithoutSnapshot && {
+            source: 'live',
+            phase: 'running',
+            currentTurnActive: true,
+            currentActionSummary: null,
+            attention: false,
+            lastActivityAtMs: null,
+          }),
           turnGeneration: control?.turnGeneration ?? null,
           gracefulStopState: control?.gracefulStopState ?? 'none',
         },
@@ -508,10 +587,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      preserveModelGroupBinding?: boolean;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
@@ -521,6 +602,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
+      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
+      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      }
       if (params.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',

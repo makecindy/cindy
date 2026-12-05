@@ -12,7 +12,7 @@
 
 import type { IMUnsupportedEntry } from '@cindy/im';
 
-import { imText, type ImTextVars } from '../shared/imText.desktop';
+import { imText, type ImTextVars } from '../shared/imText';
 import type { ImUiTextPack } from '../shared/types';
 
 /** `imBot.text.telegram.<key>` 的当前语言文案。 */

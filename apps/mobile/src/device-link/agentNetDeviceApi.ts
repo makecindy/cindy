@@ -133,10 +133,11 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
           platform: view.platform ?? null, app: view.app, appVersion: view.appVersion ?? null,
           lastSeenAt: view.lastSeenAt ? new Date(view.lastSeenAt).toISOString() : null,
           online: view.online, busy: !!view.busy, remoteControlEnabled: view.remoteControlEnabled,
+          ...(typeof view.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: view.remoteDesktopEnabled } : {}),
           isSelf: view.certificate.deviceId === enrollment.deviceId }));
         return { devices };
       };
-      if (mobileAgentNetRequiresEncryption()) result = await readEncrypted();
+      if (mobileAgentNetRequiresEncryption()) result = { ...await readEncrypted(), encryptedOnly: true };
       else {
         const readMutationSeq = mobileMutationSeq;
         const startedAt = Date.now();
@@ -156,8 +157,8 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
         }
         if (encrypted.status === 'rejected') {
           if (legacy.status === 'rejected') throw encrypted.reason;
-          result = legacy.value;
-        } else if (legacy.status === 'rejected') result = encrypted.value;
+          result = { ...legacy.value, partial: true };
+        } else if (legacy.status === 'rejected') result = { ...encrypted.value, partial: true };
         else {
           const previous = legacy.value as { devices: DeviceView[] };
           const devices = new Map(previous.devices.map(device => [device.deviceId, device]));

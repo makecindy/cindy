@@ -162,6 +162,37 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.stop(); expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(120_000); expect(f.deps.close).toHaveBeenCalledOnce();
   });
+
+  // Regression: unanswered pending async questions previously reset state.since on every scan and
+  // pinned idle CLI subprocesses indefinitely. Pending questions must only extend the idle cap
+  // to Math.max(base * 4, 120)m without resetting state.since, while answer_in_flight stays blocked.
+  // Entry: createClaudeIdleReleaseWatcher; tier: unit.
+  it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
+    const f = fixture();
+    vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-pending', question: 'Still waiting?', status: 'pending' }],
+    });
+    await f.watcher.scanNow();
+    // Repeated scans before 120m must preserve the session AND not reset state.since.
+    f.advance(30); await f.watcher.scanNow();
+    f.advance(60); await f.watcher.scanNow();
+    f.advance(29); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    // At 120m total idle (30 + 60 + 29 + 1), the bounded cap triggers release.
+    f.advance(1); await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.watcher.stop();
+
+    // answer_in_flight actively delivering a user answer must never be reclaimed past 120m.
+    const inFlight = fixture();
+    vi.mocked(inFlight.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-flight', question: 'Answering', status: 'answer_in_flight' }],
+    });
+    await inFlight.watcher.scanNow();
+    inFlight.advance(180); await inFlight.watcher.scanNow();
+    expect(inFlight.deps.close).not.toHaveBeenCalled();
+    inFlight.watcher.stop();
+  });
 });
 
 
@@ -181,10 +212,17 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     `);
     return db;
   }
-  it('releases a Claude runtime using the kind written by Desktop persistence', async () => {
+  it.each([
+    ['active', 'desktop', null],
+    ['active', 'plugin', null],
+    ['active', 'plugin', 1],
+    ['archived', 'desktop', null],
+    ['archived', 'plugin', 1],
+  ] as const)('releases a %s %s Claude runtime (hidden_at=%s)', async (status, source, hiddenAt) => {
     const db = database();
     const f = fixture();
     try {
+      db.prepare('UPDATE sessions SET status = ?, source = ?, hidden_at = ?').run(status, source, hiddenAt);
       const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
       f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
       await aged(f); await f.watcher.scanNow();
@@ -192,7 +230,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     } finally { f.watcher.stop(); db.close(); }
   });
   it.each([
-    "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET status = 'deleted'",
     "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET agent_kind = 'codex'",
@@ -279,7 +316,7 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   it.each([
     "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1",
-  ])('admits the Codex host-owned lane after %s, still refused for Claude', (change) => {
+  ])('admits the Codex host-owned lane after %s', (change) => {
     const db = database();
     try {
       const eligible = db.prepare(ORDINARY_CODEX_TASK_SQL);

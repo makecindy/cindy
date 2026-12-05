@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import scheduleUnsupportedReceipts from "../../../host/src/test-support/schedule-unsupported-receipts.json";
+import zhCnPlugins from "@/i18n/locales/zh-CN/plugins.json";
 
 const h = vi.hoisted(() => ({
   providers: [] as any[],
@@ -15,6 +17,7 @@ const h = vi.hoisted(() => ({
   sheet: null as any,
   capabilities: { supportsScheduleAgentDeviceSelection: true } as any,
   ownerCurrent: true,
+  translate: (key: string): string => key,
 }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
@@ -31,7 +34,7 @@ vi.mock("react-native", () => ({
     createElement("button", { onClick: onPress, disabled }, children),
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: h.translate }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 62, bottom: 34, left: 0, right: 0 }),
@@ -129,6 +132,7 @@ beforeEach(() => {
   h.remotePluginEngines = [];
   h.capabilities = { supportsScheduleAgentDeviceSelection: true };
   h.ownerCurrent = true;
+  h.translate = (key) => key;
   h.catalogs = [
     {
       deviceId: "studio",
@@ -193,6 +197,26 @@ it.each([true, false])("uses the cloud notification default and fences a refused
   const unconfirmed = "plugins.automationUnconfirmed";
   expect(host.textContent).toContain(sameOwner ? refusal : unconfirmed);
   expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
+});
+
+// Replay the actual Host Device Link messages at the same unwrapped error
+// boundary used by the draft, with the controller's Chinese strings.
+it.each([
+  ['desktop-notifications', 'automationDesktopNotificationUnsupported'],
+  ['agent-location', 'automationRemoteAgentLocationUnsupported'],
+  ['bound-model-selection', 'automationBoundModelSelectionUnsupported'],
+] as const)('renders a definite Host %s refusal in the controller language', async (reason, translationKey) => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  const expected = zhCnPlugins[translationKey];
+  h.translate = (key) => key === 'plugins.' + translationKey ? expected : key;
+  h.invoke.mockRejectedValueOnce(new Error(scheduleUnsupportedReceipts[reason]));
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton('plugins.saveConfiguration');
+  expect(host.textContent).toContain(expected);
+  expect(host.textContent).not.toContain('plugins.automationUnconfirmed');
+  await clickButton('plugins.saveConfiguration');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
 });
 
 // The Save action receives uncontrolled peer errors. Empty or unrelated codes

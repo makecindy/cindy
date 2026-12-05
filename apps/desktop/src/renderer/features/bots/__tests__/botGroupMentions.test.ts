@@ -1,10 +1,11 @@
-import { chatGroupMentionRoster } from '@cindy/maker-shared/botGroupPresentation';
+import { canMentionBotGroupMember, chatGroupMentionRoster } from '@cindy/maker-shared/botGroupPresentation';
 import { describe, expect, it } from 'vitest';
-
 import {
   ambiguousBotGroupMentionLabels,
+  botGroupReplyMention,
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
+  insertBotGroupMemberMention,
   insertBotGroupMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
@@ -305,5 +306,69 @@ describe('group presentation', () => {
       [message({ id: 'b2', sequence: 2 }), message({ id: 'c', sequence: 3 })],
     );
     expect(merged.map((item) => item.id)).toEqual(['a', 'b2', 'c']);
+  });
+});
+
+// Unit: desktop avatar/name click-to-mention inserts at caret/end with valid boundaries,
+// dedupes repeat clicks on the same member without blocking namesakes, and stays distinct
+// from automatic quote-reply prefixes.
+describe('insertBotGroupMemberMention and canMentionBotGroupMember', () => {
+  it.each([
+    { label: 'empty draft', text: '', selection: { start: 0, end: 0 }, expected: '@小满 ', caret: 4 },
+    { label: 'append after CJK text', text: '帮我看下', selection: { start: 4, end: 4 }, expected: '帮我看下 @小满 ', caret: 9 },
+    { label: 'append after Latin word', text: 'hello', selection: { start: 5, end: 5 }, expected: 'hello @小满 ', caret: 10 },
+    { label: 'middle of draft before existing space', text: '请 看看', selection: { start: 1, end: 1 }, expected: '请 @小满 看看', caret: 6 },
+    { label: 'middle of draft after existing space', text: '请 看看', selection: { start: 2, end: 2 }, expected: '请 @小满 看看', caret: 6 },
+  ])('inserts with clean spacing for $label', ({ text, selection, expected, caret }) => {
+    const result = insertBotGroupMemberMention(text, [], selection, members[1]);
+    expect(result).toEqual({
+      text: expected,
+      caret,
+      duplicated: false,
+      tracked: [{ botId: 'xiaoman', label: '小满', start: expected.indexOf('@小满') }],
+    });
+  });
+
+  it('dedupes an immediate repeat click on the same member while allowing sequential namesakes', () => {
+    const namesakes = [
+      { botId: 'cindy-1', name: 'Cindy' },
+      { botId: 'cindy-2', name: 'Cindy' },
+    ];
+    const first = insertBotGroupMemberMention('', [], { start: 0, end: 0 }, namesakes[0])!;
+    expect(first.text).toBe('@Cindy ');
+    const repeat = insertBotGroupMemberMention(first.text, first.tracked, { start: first.caret, end: first.caret }, namesakes[0])!;
+    expect(repeat.duplicated).toBe(true);
+    expect(repeat.text).toBe('@Cindy ');
+
+    const second = insertBotGroupMemberMention(first.text, first.tracked, { start: first.caret, end: first.caret }, namesakes[1])!;
+    expect(second.duplicated).toBe(false);
+    expect(second.text).toBe('@Cindy @Cindy ');
+    expect(resolveBotGroupMentions(second.text, { members: namesakes, allLabels: [], tracked: second.tracked }).botIds)
+      .toEqual(['cindy-1', 'cindy-2']);
+    expect(ambiguousBotGroupMentionLabels(second.text, { members: namesakes, allLabels: [], tracked: second.tracked }))
+      .toEqual([]);
+  });
+
+  it('keeps manual click mentions intact when a subsequent quote replaces only its automatic prefix', () => {
+    const reply = botGroupReplyMention('', [], members[0])!;
+    const manual = insertBotGroupMemberMention(reply.text, reply.tracked, { start: reply.caret, end: reply.caret }, members[1])!;
+    expect(manual.text).toBe('@咪咪 @小满 ');
+    const switched = botGroupReplyMention(manual.text, manual.tracked, members[2])!;
+    expect(switched.text).toBe('@阿布 @小满 ');
+    expect(resolveBotGroupMentions(switched.text, { members, allLabels: [], tracked: switched.tracked }).botIds)
+      .toEqual(['abu', 'xiaoman']);
+  });
+
+  it.each([
+    { label: 'active human', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: {}, expected: true },
+    { label: 'active buddy', member: { botId: 'b1', name: '小满', actorKind: 'bot' as const, status: 'active' as const }, opts: {}, expected: true },
+    { label: 'enabled group Cindy', member: { botId: 'cindy', name: 'Cindy', actorKind: 'bot' as const, assistant: true, status: 'active' as const }, opts: { assistantEnabled: true }, expected: true },
+    { label: 'disabled group Cindy', member: { botId: 'cindy', name: 'Cindy', actorKind: 'bot' as const, assistant: true, status: 'active' as const }, opts: { assistantEnabled: false }, expected: false },
+    { label: 'self', member: { botId: 'me', name: 'Me', actorKind: 'human' as const, isSelf: true, status: 'active' as const }, opts: {}, expected: false },
+    { label: 'paused member', member: { botId: 'b2', name: 'Paused', actorKind: 'bot' as const, status: 'paused' as const }, opts: {}, expected: false },
+    { label: 'direct chat', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: { direct: true }, expected: false },
+    { label: 'read-only archived group', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: { readOnly: true }, expected: false },
+  ])('canMentionBotGroupMember returns $expected for $label', ({ member, opts, expected }) => {
+    expect(canMentionBotGroupMember({ avatar: '', avatarColor: '', ...member }, opts)).toBe(expected);
   });
 });

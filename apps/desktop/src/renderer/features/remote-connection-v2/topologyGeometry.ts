@@ -92,7 +92,7 @@ export function layoutTopology(
 ): TopologyLayout {
   const m = metricsFor(w, dense);
   let trunkLabel = false;
-  if (opts.trunkLabelW && opts.trunkLabelW > 0 && groups.some((g) => g.key === 'relay')) {
+  if (opts.trunkLabelW && opts.trunkLabelW > 0 && groups.some((g) => (g.viaRelay ?? g.key === 'relay'))) {
     const need = m.ring + TRUNK_LABEL_LINE * 2 + opts.trunkLabelW + m.relayR + 3;
     const relayPush = Math.max(0, Math.ceil(need - m.relay));
     const fanGive = Math.max(0, Math.min(TRUNK_LABEL_FAN_GIVE, Math.floor(opts.fanGive ?? TRUNK_LABEL_FAN_GIVE)));
@@ -128,7 +128,7 @@ export function layoutTopology(
       }
       const last = y - m.rowH / 2;
       const mid = (first + last) / 2;
-      out.push({ id: g.id, side, caption, relay: g.key === 'relay' ? { x: cx + side * m.relay, y: mid } : null, mid });
+      out.push({ id: g.id, side, caption, relay: (g.viaRelay ?? g.key === 'relay') ? { x: cx + side * m.relay, y: mid } : null, mid });
       y += m.gap;
     }
   }

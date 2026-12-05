@@ -95,6 +95,8 @@ export function createMediaIngest(ports: MediaIngestPorts) {
   async function ingestMedia(
     params: IngestMediaParams,
     db?: LedgerDb,
+    // Rollback removes only this ingest's pre-reserved IDs, even if its caller was revoked.
+    compensationDb = db,
   ): Promise<IngestedMedia> {
     if (params.assertStillValid && !db) {
       throw new Error('cindy-media: guarded ingest requires an explicit database');
@@ -133,7 +135,7 @@ export function createMediaIngest(ports: MediaIngestPorts) {
         scope: params.refCompensationScope,
         refIds,
         perform: addRefs,
-        compensate: (id) => ledger.removeRefById(id, db),
+        compensate: (id) => ledger.removeRefById(id, compensationDb),
       });
     } else {
       try {
@@ -142,7 +144,7 @@ export function createMediaIngest(ports: MediaIngestPorts) {
         // Unguarded legacy callers still get best-effort in-process rollback.
         // Guarded owner/session writers take the durable journal path above.
         const rollbackResults = await Promise.allSettled(
-          refIds.map((id) => ledger.removeRefById(id, db)),
+          refIds.map((id) => ledger.removeRefById(id, compensationDb)),
         );
         rollbackResults.forEach((result, index) => {
           if (result.status === 'rejected') {

@@ -24,8 +24,8 @@ would become the containing block for the composer's fixed palettes. Floating la
 (menus, popovers, dialogs, tooltips, anything positioned over other content), any surface holding
 syntax-highlighted code, such as code blocks and diffs (the fixed syntax palette needs a solid surface, §15.4), and embedded
 web or editor content keep their readable opaque surfaces. Implementation: the in-page
-glass rule in `globals.css`, scoped to page containers and excluding floating roles and
-absolute / fixed / sticky surfaces; the floor comes from `useWallpaperBackground`.
+glass rule in `globals.css`, scoped to page containers and excluding floating roles,
+absolute / fixed / sticky surfaces, and `[data-wallpaper-opaque='true']` floating containers; the floor comes from `useWallpaperBackground`.
 A sticky header filled with its own card's token (`.wallpaper-sticky-header`, such as the
 model list toolbar) stays clear over that glass card until it sticks over scrolled content,
 then takes back its opaque fill; elsewhere, and in browsers without `scroll-state` container
@@ -37,6 +37,9 @@ frost remains independent. Host layout dividers and plugin main-view canvases sh
 the desktop background just as they share artwork; embedded controls retain their surfaces.
 Composer scroll masking must align with the same wallpaper instead of introducing an opaque footer rectangle.
 Built-in SVG wallpapers are decorative assets, not new semantic UI colors.
+While the companion wallpaper picker is open, the shared modal scrim stays transparent and
+unblurred so the rest of the window shows the live preview. The drawer retains outside-click
+dismissal and its modal focus and scroll behavior.
 Verify actual Light/Dark screenshots across host pages and the expanded tool pane.
 
 Data-only v2 theme packages may supply wallpaper defaults through the same
@@ -156,7 +159,13 @@ carrying Acrylic flickers (2026-11-11; see the research document's Windows devic
 finding). `transparent` is fixed at creation, so turning desktop blur off in a regular
 window keeps Acrylic until the next launch, and turning it on in a transparent window
 may flicker until then; the switch hint tells users to restart after turning it off.
-Systems without a system backdrop always create transparent windows. A successful native
+Systems without a system backdrop (Windows 10, Windows 11 before 22H2) follow the same
+rule: a window is created transparent only when the last session ended on a clear
+desktop. Electron removes the caption and thick-frame styles from transparent windows,
+so tiling window managers such as Komorebi stop managing them (Windows 10, 2026-11-26).
+Turning desktop transparency on in such a regular window keeps the opaque theme surface
+until the next launch; on Windows the transparency hint tells users to restart when the
+desktop does not show through. A successful native
 call alone is not visual acceptance; keep the research document's validation limits.
 Selecting artwork restores the image/video controls. Reset removes these overrides.
 While a window's opaque in-app wallpaper canvas is active, disable its covered

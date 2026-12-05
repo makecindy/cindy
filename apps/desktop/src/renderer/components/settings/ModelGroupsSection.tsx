@@ -3,17 +3,21 @@
  * 来源本身仍在「模型供应商」里连接和管理；这里只引用已连接的模型。每次改动立即保存。
  * 产品规则见 docs/product-rules/model-groups.md。
  */
+import { candidateStatus, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Plus, Sparkles, X } from 'lucide-react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
-  ModelSelector, ModelSelectorContent, ModelSelectorPopover, ProviderMark, type ModelSelectorProps,
+  ModelSelector, ProviderMark, type ModelSelectorProps,
 } from '@/components/new-chat/ModelSelector';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
+import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
+import { routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
   SettingsBlock,
   SettingsCard,
@@ -38,15 +42,25 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import {
+  expandMergedSources,
+  DEFAULT_MODEL_GROUP_EFFORT,
+  DEFAULT_MODEL_GROUP_TIER,
+  isMergedRouteSource,
+  MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
+  modelGroupRouteEffort,
+  modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
   type ModelGroupRoute,
+  type ModelGroupSource,
   type ModelGroupsConfig,
+  type ModelGroupSelection,
+  type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
@@ -61,15 +75,17 @@ import {
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
+import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { useSettingsSubpageScroll } from './useSettingsSubpageScroll';
 
 const log = createLogger('ModelGroupsSection');
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const UNSET_EFFORT = '__unset__';
+const EFFORTS = MODEL_GROUP_EFFORTS;
+const FOLLOW_ROUTE_EFFORT = '__follow__';
 
 type View = { kind: 'list' } | { kind: 'route' | 'source'; id: string; focusType?: boolean }
   /** 另一台电脑上的伙伴用哪个模型(id 是那台电脑)。 */
@@ -81,55 +97,97 @@ const RemoteBuddyModelsPage = lazy(() => import('./RemoteBuddyModelsPage').then(
 /** 路由列表里两种路由各自的小标题：与模型供应商页左栏的分组标题同一档字。 */
 const ROUTE_KIND_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
 
-function CandidateModelEditor({ candidate, names, devices, onSelect }: {
-  candidate: ModelGroupCandidate & { agentKind: NonNullable<ModelSelectorProps['vendorKey']> };
-  names: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
+interface CandidateMergedMeta {
+  owner?: ModelGroupSourceRoute;
+  child?: ModelGroupRoute;
+  modelName: string;
+  name: string;
+}
+
+function CandidateSourceEditor({
+  merged,
+  displayMember,
+  displayNames,
+  devices,
+  mergedPickerConfig,
+  pickerPluginEngines,
+  onSelectBuiltIn,
+  onSelectPlugin,
+  onSelectMerged,
+}: {
+  merged: CandidateMergedMeta | null;
+  displayMember: ModelGroupCandidate;
+  displayNames: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
   devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
-  onSelect: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
+  mergedPickerConfig: ModelGroupsConfig;
+  pickerPluginEngines: ReturnType<typeof usePickerPluginEngines>;
+  onSelectBuiltIn: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
+  onSelectPlugin: (selection: PluginEngineSelection) => void | boolean | Promise<boolean>;
+  onSelectMerged: NonNullable<NonNullable<ModelSelectorProps['modelGroups']>['onPickMerged']>;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const isPluginEngine = displayMember.agentKind === 'acp';
+  const agentDeviceId = displayMember.agentDeviceId ?? null;
+  const fallbackModelName = merged ? merged.modelName : displayNames.modelName;
+  const activePluginSelection: PluginEngineSelection | null = isPluginEngine
+    ? {
+        providerId: displayMember.providerId,
+        modelId: displayMember.model,
+        ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
+      }
+    : null;
+  const pluginEnginesProp = pickerPluginEngines.hasSources || isPluginEngine
+    ? {
+        engines: pickerPluginEngines.engines,
+        active: activePluginSelection,
+        readCatalogue: pickerPluginEngines.readCatalogue,
+        onSelect: onSelectPlugin,
+      }
+    : undefined;
+  // 复用路由详情已解析的远端 / 插件 / 合并名称与图标，避免为每个字段另读目录与能力。
+  const resolvedTriggerSource = merged
+    ? {
+        modelName: merged.modelName,
+        sourceName: merged.name,
+        ...(displayNames.provider ? { provider: displayNames.provider } : {}),
+      }
+    : (agentDeviceId || isPluginEngine ? displayNames : undefined);
+  // 与「添加来源」同一种 36px 字段(model-selector-unified §1.1 两种按钮)：支持内置模型、插件引擎与合并的供应商。
   return (
-    <ModelSelectorPopover
-      open={open}
-      onOpenChange={setOpen}
-      side="bottom"
-      trigger={(
-        <Button
-          variant="secondary"
-          size="md"
-          tone="quiet"
-          className="max-w-full justify-start"
-          aria-label={`${t('modelGroups.settings.editSource')}: ${names.modelName}`}
-          title={names.modelName}
-          data-setting-id={modelGroupsSettings.routes.id}
-        >
-          <ProviderMark providerId={candidate.providerId} name={names.provider?.name}
-            routing={names.provider?.routing} logoKind={names.provider?.logoKind} customIcon={names.provider?.customIcon}
-            colorClass="text-[var(--text-primary)]" withMargin={false} />
-          <span className="min-w-0 truncate">{names.modelName}</span>
-          <ChevronDown size={12} aria-hidden className="shrink-0" />
-        </Button>
-      )}
-    >
-      {open && (
-        <ModelSelectorContent
-          remoteAgent={(devices || candidate.agentDeviceId)
-            ? { devices: devices ?? [], selectedDeviceId: candidate.agentDeviceId ?? null }
-            : undefined}
-          vendorKey={candidate.agentKind}
-          modelId={candidate.model}
-          currentProviderId={candidate.providerId}
-          effort=""
-          onModelChange={() => false}
-          onEffortChange={() => undefined}
-          configurationEnabled="harness"
-          unifiedSelectionPolicy="official"
-          onDismiss={() => setOpen(false)}
-          onUnifiedSelect={onSelect}
-        />
-      )}
-    </ModelSelectorPopover>
+    <div className="w-[280px] max-w-full">
+      <ModelSelector
+        purpose="route-source"
+        data-setting-id={modelGroupsSettings.routes.id}
+        remoteAgent={(devices || agentDeviceId)
+          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+          : undefined}
+        resolvedTriggerSource={resolvedTriggerSource}
+        unknownModelLabel={() => fallbackModelName}
+        agentDevice={!merged && agentDeviceId
+          ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
+          : null}
+        vendorKey={displayMember.agentKind === 'acp' ? undefined : displayMember.agentKind}
+        modelId={displayMember.agentKind === 'acp' ? '' : displayMember.model}
+        currentProviderId={displayMember.agentKind === 'acp' ? undefined : displayMember.providerId}
+        effort=""
+        onModelChange={() => false}
+        onEffortChange={() => undefined}
+        configurationEnabled="harness"
+        unifiedSelectionPolicy="official"
+        triggerVariant="field"
+        popoverSide="bottom"
+        ariaContext={t('modelGroups.settings.editSource')}
+        pluginEngines={pluginEnginesProp}
+        modelGroups={{
+          config: mergedPickerConfig,
+          active: merged?.child ? { type: 'route', id: merged.child.id } : null,
+          onSelect: () => undefined,
+          onPickMerged: onSelectMerged,
+          listMembers: true,
+        }}
+        onUnifiedSelect={onSelectBuiltIn}
+      />
+    </div>
   );
 }
 
@@ -147,10 +205,26 @@ function routeTypeRedirects(config: ModelGroupsConfig, id: string) {
   );
 }
 
-export function ModelGroupsSection({ scrollRef, focusProvider }: {
+export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
-  /** 从某个供应商的「调整」过来：落到它的账号或电脑那一行；它在某条合并路由里时先打开那条路由。 */
+  /** 从某个供应商页的「在智能路由里查看」过来：落到它那一行；它在某条合并路由里时先打开那条路由。 */
   focusProvider?: { providerId: string; at: number } | null;
+  /** 从输入框推理强度浮层等入口直达某条具体智能路由的详情页。 */
+  focusRoute?: { routeId: string; at: number } | null;
+  /** 这一页里出现的供应商怎么点进它在「模型供应商」里的详情(ProviderLink.tsx)；不给时名字不可点。 */
+  providerOpener?: ProviderOpener | null;
+}) {
+  return (
+    <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
+    </ProviderOpenerContext.Provider>
+  );
+}
+
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
+  scrollRef?: RefObject<HTMLDivElement | null>;
+  focusProvider?: { providerId: string; at: number } | null;
+  focusRoute?: { routeId: string; at: number } | null;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -160,16 +234,71 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
   const userRoutes = useMemo(() => config.routes.filter((item) => !item.parent), [config]);
   // 路由只有一种，来源分两类：某个模型，或一整个供应商(含其他电脑上的、分享来的)。后一类存在 sourceRoutes 里。
   const sourceRoutes = config.sourceRoutes ?? [];
-  const sourceOptions = useSourceOptions();
+  const rememberedSourceDeviceIds = useMemo(
+    () => sourceRoutes.flatMap((item) => item.sources.flatMap((source) => (source.agentDeviceId ? [source.agentDeviceId] : []))),
+    [sourceRoutes],
+  );
+  const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
+  const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
+  const live = useLiveSourceQuota(probes, null, false, true);
+  // 展开和去重都按路由进行：同一个合并引用在两条路由里可以有不同的启用成员。
+  const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
+    const byReference = new Map<string, ModelGroupCandidate[]>();
+    for (const member of expandMergedSources(route, config).candidates) {
+      if (member.off || !member.via) continue;
+      const members = byReference.get(member.via.key);
+      if (members) members.push(member);
+      else byReference.set(member.via.key, [member]);
+    }
+    return [route.id, byReference] as const;
+  })), [config, userRoutes]);
+  const availability = useMemo(() => ({
+    candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate) => {
+      if (!candidate.merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded);
+      const members = enabledMergedMembers.get(route.id)?.get(modelGroupCandidateKey(candidate));
+      if (!members) return t('modelGroups.settings.mergedUnavailable');
+      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded));
+      if (states.includes(null)) return null;
+      if (states.includes(undefined)) return undefined;
+      return states.every(reason => reason === states[0]) ? states[0] : t('modelGroups.settings.temporarilyUnavailable');
+    },
+    source: (source: ModelGroupSource) => wholeSourceStatus(sourceOptions, source, t, localProvidersLoaded),
+  }), [enabledMergedMembers, sourceOptions, localProvidersLoaded, live.traces, t]);
   // 时段例外可能改走别的路线：「试一下」里会出现别的路线的来源，名字一起备好。
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
   // 「添加来源」与其它设置页一样列出其他电脑与分享来的供应商；选中哪一行，来源就连同运行位置一起存。
   const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  // 「添加来源」里也能选合并的供应商的模型(2026-12-01 用户裁决)：选择器只列合并的供应商，不列别的自定义路由(路由不套路由)；
+  // 合并的供应商的成员照样单列，想钉死某一个连接时选它。
+  const mergedPickerConfig = useMemo(() => ({ ...config, routes: config.routes.filter((item) => !!item.parent) }), [config]);
+
   const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
   const [view, setView] = useState<View>({ kind: 'list' });
-  const route = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
-  const sourceRoute = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
+  const switchingKindRef = useRef(false);
+  const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
+  const switchingKind = switchingRouteId !== null;
+  const modelInView = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
+  const providerInView = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
+  // Saving publishes the converted route before the editor's view kind catches up.
+  // Follow this same user route across the handoff so the overview stays hidden.
+  const route = modelInView ?? (view.kind === 'source' && view.id === switchingRouteId && !providerInView
+    ? userRoutes.find((item) => item.id === view.id) : undefined);
+  const sourceRoute = providerInView ?? (view.kind === 'route' && view.id === switchingRouteId && !modelInView
+    ? sourceRoutes.find((item) => item.id === view.id && !item.auto) : undefined);
+  // 引用合并的供应商的那一行写它的混合余额，与关系图、模型选择器里那一格同一个数。只在打开着的那条路由引用了合并的供应商时读，
+  // 只读被引用的那几条(连同它们展开的路由)，只取手头已有的额度读数；关掉详情就不读了。
+  const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [candidate.merged.id] : [])))].sort().join('\n');
+  const mergedBalanceConfig = useMemo<ModelGroupsConfig | null>(() => {
+    if (!mergedOwnerKey) return null;
+    const ids = new Set(mergedOwnerKey.split('\n'));
+    return {
+      ...config,
+      routes: config.routes.filter((item) => !!item.parent && ids.has(item.parent.id)),
+      sourceRoutes: (config.sourceRoutes ?? []).filter((item) => ids.has(item.id)),
+    };
+  }, [config, mergedOwnerKey]);
+  const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
   const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
   // 打开着的路由在别处被删掉、或自动合成的那条因为断开不见了：回到列表，免得它之后重新出现时又突然跳进去。
   // 只认已经显示过的那一条——刚新建、刚转换的路由要等配置推过来才有，不能当成不见了(2026-11-26 排查)。
@@ -189,34 +318,70 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
   const ownScrollRef = useRef<HTMLDivElement | null>(null);
   useSettingsSectionTarget(entry?.tab === 'model-groups' ? entry.targetId : null, scrollRef ?? ownScrollRef,
     `${entry?.id ?? ''}:${activation}`, entry?.fallbackTargetId);
+  // 这一页隐藏后再显示时(去某个供应商页看了一眼再返回)，效果会重新执行一遍：同一次「过来」只处理一次，
+  // 否则每次返回都被拉回列表，原来打开的那条路由就没了(2026-11-28 排查，下面的 focusProvider 同理)。
+  const handledEntry = useRef<string | null>(null);
   useEffect(() => {
-    if (entry?.tab === 'model-groups') setView({ kind: 'list' });
+    const key = entry?.tab === 'model-groups' ? `${entry.id}:${activation}` : null;
+    if (!key || handledEntry.current === key) return;
+    handledEntry.current = key;
+    setView({ kind: 'list' });
   }, [entry, activation]);
-  // 从某个供应商的「调整」过来：它在某条合并路由里(本机成员)时打开那条路由，否则回到列表；再把它的账号或电脑那一行
-  // 滚到眼前并把焦点放上去(2026-11-26 排查：原来落在页面最上面，还要自己找)。
-  const focusAt = focusProvider?.at;
-  useEffect(() => {
-    if (!focusProvider) return;
+  // 落到某个本机供应商那一行：从供应商页的「在智能路由里查看」过来时走这里(关系图上点供应商则是去它的供应商页)。
+  // 已隐藏的路由、被取消参与的成员不算在路由里：那个供应商在列表里单独占一行(与 ProviderAllocationRows 同一条规则)。
+  const focusFrame = useRef(0);
+  const focusAllocation = useCallback((providerId: string) => {
     const owner = (config.sourceRoutes ?? []).find((item) =>
-      !item.hidden && item.sources.some((source) => !source.off && !source.agentDeviceId && source.providerId === focusProvider.providerId));
+      !item.hidden && item.sources.some((source) => isMergedRouteSource(source) && !source.agentDeviceId && source.providerId === providerId));
     setView(owner ? { kind: 'source', id: owner.id } : { kind: 'list' });
-    const selector = `[data-auto-route="accounts:${CSS.escape(focusProvider.providerId)}"],[data-auto-route="computers:${CSS.escape(focusProvider.providerId)}"],[data-source-route-provider="${CSS.escape(focusProvider.providerId)}"]`;
+    const selector = `[data-route-provider="${CSS.escape(providerId)}"]`;
     let tries = 0;
-    let frame = 0;
     const find = () => {
       const row = (scrollRef?.current ?? document).querySelector<HTMLElement>(selector);
       if (row) {
         row.scrollIntoView({ block: 'center' });
-        row.querySelector<HTMLElement>('button,[role="combobox"],select')?.focus({ preventScroll: true });
+        // 单个供应商那一行整行就是按钮；合并路由里的成员行把焦点放在它的名字上(行里最前面的按钮是拖动手柄)。
+        (row.matches('button') ? row : row.querySelector<HTMLElement>('[data-provider-link],button'))?.focus({ preventScroll: true });
         return;
       }
       // 账号要读一次才列得出来：最多等一秒半。
-      if (++tries < 90) frame = requestAnimationFrame(find);
+      if (++tries < 90) focusFrame.current = requestAnimationFrame(find);
     };
-    frame = requestAnimationFrame(find);
-    return () => cancelAnimationFrame(frame);
-    // 只在又一次点「调整」时执行(依赖只写 focusAt)；配置之后的变化不再把视图拉回来。
+    cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(find);
+  }, [config.sourceRoutes, scrollRef]);
+  useEffect(() => () => cancelAnimationFrame(focusFrame.current), []);
+  // 从某个供应商的「在智能路由里查看」过来：它在某条合并路由里(本机成员)时打开那条路由，否则回到列表；再把它那一行
+  // 滚到眼前并把焦点放上去(2026-11-26 排查：原来落在页面最上面，还要自己找)。
+  const focusAt = focusProvider?.at;
+  const handledFocus = useRef<number | null>(null);
+  useEffect(() => {
+    // 只在又一次点那个入口时执行(依赖只写 focusAt)；配置之后的变化、这一页隐藏后再显示都不再把视图拉回来。
+    if (!focusProvider || handledFocus.current === focusProvider.at) return;
+    handledFocus.current = focusProvider.at;
+    focusAllocation(focusProvider.providerId);
   }, [focusAt]);
+  // 从推理强度浮层「智能路由设置」直达对应路由详情（自定义路由 / 合并供应商路由）。
+  const focusRouteAt = focusRoute?.at;
+  const handledRouteFocus = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusRoute || !loaded || handledRouteFocus.current === focusRoute.at) return;
+    handledRouteFocus.current = focusRoute.at;
+    if (userRoutes.some((item) => item.id === focusRoute.routeId)) {
+      setView({ kind: 'route', id: focusRoute.routeId });
+      return;
+    }
+    if (sourceRoutes.some((item) => item.id === focusRoute.routeId)) {
+      setView({ kind: 'source', id: focusRoute.routeId });
+      return;
+    }
+    const expanded = config.routes.find((item) => item.id === focusRoute.routeId && item.parent);
+    if (expanded?.parent && sourceRoutes.some((item) => item.id === expanded.parent!.id)) {
+      setView({ kind: 'source', id: expanded.parent.id });
+      return;
+    }
+    setView({ kind: 'list' });
+  }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
   const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
@@ -234,16 +399,26 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
 
   const strategyGroups = useMemo(() => routeStrategySelectGroups(MODEL_GROUP_STRATEGIES, t), [t]);
   const effortOptions = useMemo(
-    () => [
-      { value: UNSET_EFFORT, label: t('modelGroups.settings.effortUnset') },
-      ...EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
-    ],
+    () => EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
     [t],
+  );
+  const sourceEffortOptions = useMemo(
+    () => [
+      { value: FOLLOW_ROUTE_EFFORT, label: t('modelGroups.settings.sourceEffortFollow') },
+      ...effortOptions,
+    ],
+    [effortOptions, t],
   );
   const routeSummary = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '',
+    (() => {
+      const uniform = modelGroupUniformEffort(route);
+      return uniform
+        ? t(`effortLevels.${uniform}`, { defaultValue: uniform })
+        : t('modelGroups.picker.customEffort');
+    })(),
+    route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -251,15 +426,19 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
     setView({ kind: 'route', id });
   };
   const addRoute = async () => {
-    const route: ModelGroupRoute = { id: crypto.randomUUID(), name: t('modelGroups.settings.newRouteName'), strategy: 'expiring', candidates: [] };
+    const route: ModelGroupRoute = {
+      id: crypto.randomUUID(),
+      name: t('modelGroups.settings.newRouteName'),
+      strategy: 'expiring',
+      effort: DEFAULT_MODEL_GROUP_EFFORT,
+      candidates: [],
+    };
     if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) openRoute(route.id);
   };
-  const switchingKindRef = useRef(false);
-  const [switchingKind, setSwitchingKind] = useState(false);
   const switchRouteKind = useCallback(async (id: string, fromKind: RouteKind, toKind: RouteKind, fromKeyboard: boolean) => {
     if (fromKind === toKind || switchingKindRef.current) return;
     switchingKindRef.current = true;
-    setSwitchingKind(true);
+    setSwitchingRouteId(id);
     try {
       let approved: string | undefined;
       const fromView = fromKind === 'model' ? 'route' : 'source';
@@ -319,7 +498,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
             routes: [...latest.routes, {
               ...common,
               candidates: [],
-              ...(provider?.effort ? { effort: provider.effort } : {}),
+              effort: provider?.effort ?? DEFAULT_MODEL_GROUP_EFFORT,
             }],
             sourceRoutes: (latest.sourceRoutes ?? []).filter((item) => item.id !== id),
           };
@@ -355,7 +534,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
       }
     } finally {
       switchingKindRef.current = false;
-      setSwitchingKind(false);
+      setSwitchingRouteId(null);
     }
   }, [confirm, save, t]);
   const back = () => setView({ kind: 'list' });
@@ -377,6 +556,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
         route={sourceRoute}
         config={config}
         options={sourceOptions}
+        localProvidersLoaded={localProvidersLoaded}
         save={save}
         onBack={back}
         switchingKind={switchingKind}
@@ -386,6 +566,35 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
     );
   } else if (route) {
     // 按来源本身找、不按界面上的序号：连点或另一处刚改过时，改的仍是点的那一行(2026-11-26 排查)。
+    // 引用合并的供应商的那一行(candidate.merged)：是哪条合并的供应商、它在这个模型上展开的那一条。
+    const mergedOf = (candidate: ModelGroupCandidate) => {
+      const merged = candidate.merged;
+      if (!merged) return null;
+      // 隐藏只是不在选择器里列出来：被隐藏的合并的供应商照样能当来源(选路按 id 找，expandMergedSources)。
+      const owner = sourceRoutes.find((item) => item.id === merged.id);
+      const child = config.routes.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
+      return { owner, child, modelName: child?.name ?? namesOf(candidate).modelName, name: owner?.name ?? child?.parent?.name ?? namesOf(candidate).sourceName };
+    };
+    // 单独列着的来源同时也在这条路由引用的某个合并的供应商里：选路时只算一次(expandMergedSources)，在这一行写明。
+    // 账号不分的本机来源，只要那个供应商有账号在合并的那一行里就算。
+    const coveredBy = (candidate: ModelGroupCandidate): string | null => {
+      if (candidate.merged) return null;
+      for (const row of route.candidates) {
+        const merged = mergedOf(row);
+        if (!merged?.owner || !merged.child) continue;
+        const inside = merged.child.candidates.some((member) => member.agentKind === candidate.agentKind && member.providerId === candidate.providerId
+          && member.model === candidate.model && (member.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null)
+          && (!candidate.accountId || member.accountId === candidate.accountId));
+        if (inside) return merged.name;
+      }
+      return null;
+    };
+    const candidateLabel = (candidate: ModelGroupCandidate) => {
+      const names = namesOf(candidate);
+      const merged = mergedOf(candidate);
+      if (merged) return [merged.modelName, merged.name, t('modelGroups.kinds.byProvider')].join(' · ');
+      return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
+    };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -403,41 +612,80 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
         return next ? [next] : [];
       }),
     }));
-    const selectCandidate = (key?: string): NonNullable<ModelSelectorProps['onUnifiedSelect']> =>
-      async ({ engine, providerId, modelId, agentDevice }) => {
-        const selected: ModelGroupCandidate = {
-          agentKind: engine, providerId, model: modelId,
-          ...(agentDevice ? { agentDeviceId: agentDevice.deviceId } : {}),
-        };
-        const selectedKey = modelGroupCandidateKey(selected);
-        const outcome: { value: 'applied' | 'duplicate' | 'unavailable' } = { value: 'unavailable' };
-        const ok = await save((latest) => {
-          const index = latest.routes.findIndex((item) => item.id === route.id);
-          const current = latest.routes[index];
-          if (!current) return latest;
-          const previous = key === undefined ? undefined
-            : current.candidates.find((candidate) => modelGroupCandidateKey(candidate) === key);
-          if (key !== undefined && !previous) return latest;
-          if (key === selectedKey) {
-            outcome.value = 'applied';
-            return latest;
-          }
-          if (current.candidates.some((item) => modelGroupCandidateKey(item) === selectedKey)) {
-            outcome.value = 'duplicate';
-            return latest;
-          }
-          if (key === undefined && current.candidates.length >= MODEL_GROUP_LIMITS.candidates) return latest;
-          const candidates = previous
-            ? current.candidates.map((item) => item === previous
-              ? { ...selected, ...(item.off ? { off: item.off } : {}), ...(item.weight !== undefined ? { weight: item.weight } : {}) }
-              : item)
-            : [...current.candidates, selected];
+    const commitCandidateSelection = async (key: string | undefined, selected: ModelGroupCandidate) => {
+      const selectedKey = modelGroupCandidateKey(selected);
+      const outcome: { value: 'applied' | 'duplicate' | 'full' | 'unavailable' } = { value: 'unavailable' };
+      const ok = await save((latest) => {
+        const index = latest.routes.findIndex((item) => item.id === route.id);
+        const current = latest.routes[index];
+        if (!current) return latest;
+        const previous = key === undefined ? undefined
+          : current.candidates.find((candidate) => modelGroupCandidateKey(candidate) === key);
+        if (key !== undefined && !previous) return latest;
+        if (key === selectedKey) {
           outcome.value = 'applied';
-          return { ...latest, routes: latest.routes.map((item, i) => i === index ? { ...item, candidates } : item) };
+          return latest;
+        }
+        if (current.candidates.some((item) => modelGroupCandidateKey(item) === selectedKey)) {
+          outcome.value = 'duplicate';
+          return latest;
+        }
+        if (key === undefined && current.candidates.length >= MODEL_GROUP_LIMITS.candidates) {
+          outcome.value = 'full';
+          return latest;
+        }
+        const candidates = previous
+          ? current.candidates.map((item) => {
+              if (item !== previous) return item;
+              const sameTierOwner = selected.merged || item.merged
+                ? !!selected.merged && !!item.merged && selected.merged.id === item.merged.id
+                : selected.providerId === item.providerId
+                  && (selected.agentDeviceId ?? undefined) === (item.agentDeviceId ?? undefined)
+                  && (selected.accountId ?? undefined) === (item.accountId ?? undefined);
+              return {
+                ...selected,
+                ...(item.off ? { off: item.off } : {}),
+                ...(item.weight !== undefined ? { weight: item.weight } : {}),
+                // 只在同一来源（同合并供应商或同单供应商/位置/账号）内换模型时沿用自定义档位；换成新的来源时默认主力。
+                ...(item.tier && sameTierOwner ? { tier: item.tier } : {}),
+                // 换模型或切换合并供应商时保留这个来源行已配的推理强度；目标模型不支持时选路自动就近钳位。
+                ...(item.effort ? { effort: item.effort } : {}),
+              };
+            })
+          : [...current.candidates, selected];
+        outcome.value = 'applied';
+        return { ...latest, routes: latest.routes.map((item, i) => (i === index ? { ...item, candidates } : item)) };
+      });
+      if (ok && outcome.value === 'duplicate') toast.error(t('modelGroups.settings.duplicateSource'));
+      return ok && outcome.value === 'applied';
+    };
+    const selectCandidate = (key?: string): NonNullable<ModelSelectorProps['onUnifiedSelect']> =>
+      ({ engine, providerId, modelId, agentDevice }) =>
+        commitCandidateSelection(key, {
+          agentKind: engine,
+          providerId,
+          model: modelId,
+          ...(agentDevice ? { agentDeviceId: agentDevice.deviceId } : {}),
         });
-        if (ok && outcome.value === 'duplicate') toast.error(t('modelGroups.settings.duplicateSource'));
-        return ok && outcome.value === 'applied';
-      };
+    const selectPlugin = (key?: string) => (selection: PluginEngineSelection) =>
+      commitCandidateSelection(key, {
+        agentKind: 'acp',
+        providerId: selection.providerId,
+        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+        ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
+      });
+    const selectMerged = (key?: string) => (selection: ModelGroupSelection) => {
+      const child = config.routes.find((item) => item.id === selection.id && !!item.parent);
+      const member = child?.candidates.find((item) => !item.off) ?? child?.candidates[0];
+      if (!child?.parent || !member) return false;
+      return commitCandidateSelection(key, {
+        agentKind: member.agentKind,
+        providerId: member.providerId,
+        model: member.model,
+        ...(member.agentDeviceId ? { agentDeviceId: member.agentDeviceId } : {}),
+        merged: { id: child.parent.id, model: child.parent.model ?? child.id },
+      });
+    };
     const removeRoute = async () => {
       if (!await confirm({
         title: t('modelGroups.settings.deleteRouteConfirmTitle', { name: route.name }),
@@ -449,29 +697,57 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
       if (await save((latest) => ({ ...latest, routes: latest.routes.filter((item) => item.id !== route.id) }))) back();
     };
     const full = route.candidates.length >= MODEL_GROUP_LIMITS.candidates;
+    const hasSources = route.candidates.length > 0;
     detail = (
       <SettingsPageScope>
         <section className="flex min-w-0 flex-col" data-testid="model-group-route-detail">
           <SettingsPageHeader
-            title={route.name}
+            title={
+              <EditableRouteTitle
+                key={route.id}
+                value={route.name}
+                label={t('modelGroups.settings.name')}
+                hint={t('modelGroups.settings.nameHint')}
+                onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))}
+              />
+            }
+            action={hasSources ? (
+              <RouteTypeSelect
+                value="model"
+                disabled={switchingKind}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            ) : undefined}
             onBack={back}
             backLabel={t('modelGroups.settings.back')}
             backProps={{ 'data-settings-search-action': 'Return from a route to the model groups list' }}
           />
           <div className="mt-6 flex min-w-0 flex-col gap-9">
-            <RouteTypeSection
-              value="model"
-              disabled={switchingKind}
-              focusSelected={view.kind === 'route' && view.focusType}
-              onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
-            />
+            {!hasSources && (
+              <RouteTypeSection
+                value="model"
+                disabled={switchingKind}
+                focusSelected={view.kind === 'route' && view.focusType}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            )}
             <SettingsSection>
               <SettingsCard>
-                <RouteNameRow key={route.id} value={route.name} label={t('modelGroups.settings.name')} hint={t('modelGroups.settings.nameHint')}
-                  onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))} />
+                <RouteNoteRow
+                  key={`note:${route.id}`}
+                  value={route.note ?? ''}
+                  label={t('modelGroups.settings.note')}
+                  hint={t('modelGroups.settings.noteHint')}
+                  placeholder={t('modelGroups.settings.notePlaceholder')}
+                  onCommit={(note) => updateRoute(route.id, (current) => {
+                    const { note: _previous, ...rest } = current;
+                    void _previous;
+                    return note ? { ...rest, note } : rest;
+                  })}
+                />
                 <SettingsRow
                   title={t('modelGroups.settings.pick')}
-                  hint={t(`modelGroups.strategy.${route.strategy}.hint`)}
+                  hint={t(route.strategy === 'expiring' ? 'modelGroups.settings.tierHint' : `modelGroups.strategy.${route.strategy}.hint`)}
                   wrap
                   trailing={
                     <Select
@@ -492,14 +768,10 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                     <Select
                       data-setting-id={modelGroupsSettings.routes.id}
                       label={t('modelGroups.settings.effort')}
-                      value={route.effort ?? UNSET_EFFORT}
+                      value={modelGroupRouteEffort(route) ?? DEFAULT_MODEL_GROUP_EFFORT}
                       options={effortOptions}
                       width="sm"
-                      onValueChange={(value) => void updateRoute(route.id, (current) => {
-                        const { effort: _previous, ...rest } = current;
-                        void _previous;
-                        return value === UNSET_EFFORT ? rest : { ...rest, effort: value };
-                      })}
+                      onValueChange={(value) => void updateRoute(route.id, (current) => ({ ...current, effort: value }))}
                     />
                   }
                 />
@@ -527,40 +799,116 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
-              description={route.strategy === 'weighted' ? t('modelGroups.settings.weightHint') : undefined}
+              description={route.strategy === 'weighted'
+                ? t('modelGroups.settings.weightHint')
+                : route.strategy === 'expiring'
+                  ? t('modelGroups.settings.sourceTierHint')
+                  : undefined}
             >
               <SettingsCard>
-                {route.candidates.map((candidate, index) => {
+                <SortableSettingsRows<ModelGroupCandidate>
+                  items={route.candidates}
+                  getId={modelGroupCandidateKey}
+                  nameOf={candidateLabel}
+                  // 按「最新配置」排：列表还没跟上上一次改动时，照样按拖出来的先后落到最新的那份上。
+                  onReorder={(keys) => updateRoute(route.id, (current) => ({ ...current, candidates: orderByKeys(current.candidates, modelGroupCandidateKey, keys) }))}
+                  onMove={move}
+                  renderRow={(candidate, index, handle) => {
                   const names = namesOf(candidate);
-                  const sourceLabel = [names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
-                  const label = `${names.modelName} · ${sourceLabel}`;
+                  const harness = modelGroupHarnessLabel(candidate.agentKind);
+                  const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
+                  const merged = mergedOf(candidate);
+                  const displayMember = merged?.child?.candidates.find((item) => !item.off)
+                    ?? merged?.child?.candidates[0]
+                    ?? candidate;
+                  const displayNames = displayMember === candidate ? names : namesOf(displayMember);
+                  const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
+                  const covered = coveredBy(candidate);
+                  const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                  const reason = !candidate.off && availability.candidate(route, candidate);
+                  const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
                     <SettingsRow
-                      key={key}
                       media
+                      // 模型字段在 title 位，最窄 200px(MODEL_FIELD_MIN_WIDTH_PX，与 wrap 的换行点一致)：
+                      // 一行放不下时强度、删除与开关换到下一行，不再把字段压窄。
+                      wrap
                       data-model-group-candidate={index}
+                      data-model-group-candidate-merged={merged ? '' : undefined}
                       lead={
                         <span className="flex items-center gap-3">
-                          <span className="w-4 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
-                          {candidate.agentKind === 'acp' && (
-                            <SettingsRowIcon><PluginEngineIcon iconDataUrl={names.pluginEngine?.iconDataUrl} size={16} /></SettingsRowIcon>
-                          )}
+                          <span className="flex items-center gap-1">
+                            {handle}
+                            <span className="w-5 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
+                          </span>
+                          <SettingsRowIcon>
+                            {displayMember.agentKind === 'acp' ? (
+                              <PluginEngineIcon iconDataUrl={displayNames.pluginEngine?.iconDataUrl} size={16} />
+                            ) : (
+                              <ProviderMark providerId={displayMember.providerId} name={displayNames.provider?.name} routing={displayNames.provider?.routing} logoKind={displayNames.provider?.logoKind} customIcon={displayNames.provider?.customIcon}
+                                colorClass="text-[var(--text-primary)]" withMargin={false} />
+                            )}
+                          </SettingsRowIcon>
                         </span>
                       }
-                      title={candidate.agentKind === 'acp' ? names.modelName : <CandidateModelEditor
-                        candidate={{ ...candidate, agentKind: candidate.agentKind }}
-                        names={names}
+                      title={<CandidateSourceEditor
+                        merged={merged}
+                        displayMember={displayMember}
+                        displayNames={displayNames}
                         devices={routeDevices.devices}
-                        onSelect={selectCandidate(key)}
+                        mergedPickerConfig={mergedPickerConfig}
+                        pickerPluginEngines={pickerPluginEngines}
+                        onSelectBuiltIn={selectCandidate(key)}
+                        onSelectPlugin={selectPlugin(key)}
+                        onSelectMerged={selectMerged(key)}
                       />}
-                      tag={names.connected ? undefined : t('modelGroups.settings.notConnected')}
-                      hint={sourceLabel}
-                      className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
+                      tag={merged ? (!merged.owner || !merged.child) && t('modelGroups.settings.mergedUnavailable')
+                        : !reason && covered && t('modelGroups.settings.coveredByMerged', { name: covered })}
+                      // 来源是哪个供应商：可以点进它在「模型供应商」里的详情；后面写用哪个引擎。
+                      // 引用合并的供应商的那一行：写是哪条合并的供应商、合了几个来源，点名字进它的详情(成员在那里开关、排先后)。
+                      hint={sourceRowHint(merged ? (
+                        <>
+                          {merged.owner ? (
+                            <RowDetailLink name={merged.name} label={t('modelGroups.overview.openRoute', { name: merged.name })}
+                              marker={{ 'data-model-group-merged-link': merged.owner.id }}
+                              onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
+                          ) : merged.name}
+                          {` · ${t('modelGroups.kinds.byProvider')}`}
+                          {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
+                        </>
+                      ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
+                      className={sourceRowClassName(candidate.off, !!reason)}
                       trailing={
-                        <span className="flex shrink-0 items-center gap-1">
+                        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+                          {mergedBalance && mergedBalance.left != null && (
+                            <span className="flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
+                          )}
+                          {route.strategy === 'expiring' && (
+                            <span className="flex items-center" data-model-group-candidate-tier={tier}>
+                              <TierSelect
+                                value={tier}
+                                label={t('modelGroups.settings.tierAria', { name: label })}
+                                onChange={(next) => void patchCandidate(key, (item) => ({ ...item, tier: next }))}
+                              />
+                            </span>
+                          )}
+                          <span className="flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
+                            <Select
+                              data-setting-id={modelGroupsSettings.routes.id}
+                              label={`${t('modelGroups.settings.sourceEffort')} · ${label}`}
+                              value={candidate.effort ?? FOLLOW_ROUTE_EFFORT}
+                              options={sourceEffortOptions}
+                              width="xs"
+                              onValueChange={(value) => void patchCandidate(key, (item) => {
+                                const { effort: _previous, ...rest } = item;
+                                void _previous;
+                                return value === FOLLOW_ROUTE_EFFORT ? rest : { ...rest, effort: value };
+                              })}
+                            />
+                          </span>
                           {route.strategy === 'weighted' && (
-                            <span className="mr-2 flex items-center">
+                            <span className="flex items-center">
                               <WeightInput
                                 key={`${key}:${modelGroupWeight(candidate.weight)}`}
                                 value={modelGroupWeight(candidate.weight)}
@@ -573,28 +921,26 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                               />
                             </span>
                           )}
-                          <RowIconButton label={t('modelGroups.settings.moveUp')} disabled={index === 0} onClick={() => move(key, -1)}
-                            move={{ row: key, direction: 'up' }}><ArrowUp size={15} /></RowIconButton>
-                          <RowIconButton label={t('modelGroups.settings.moveDown')} disabled={index === route.candidates.length - 1} onClick={() => move(key, 1)}
-                            move={{ row: key, direction: 'down' }}><ArrowDown size={15} /></RowIconButton>
-                          <RowIconButton label={t('modelGroups.settings.remove')}
-                            onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                          <Switch
-                            data-setting-id={modelGroupsSettings.routes.id}
-                            className="ml-2"
-                            checked={!candidate.off}
-                            aria-label={t('modelGroups.settings.useSource', { name: label })}
-                            onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                              const { off: _off, ...rest } = item;
-                              void _off;
-                              return on ? rest : { ...rest, off: true };
-                            })}
-                          />
+                          <span className="flex shrink-0 items-center gap-1">
+                            <RowIconButton label={t('modelGroups.settings.remove')}
+                              onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
+                            <Switch
+                              data-setting-id={modelGroupsSettings.routes.id}
+                              checked={!candidate.off}
+                              aria-label={t('modelGroups.settings.useSource', { name: label })}
+                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                const { off: _off, ...rest } = item;
+                                void _off;
+                                return on ? rest : { ...rest, off: true };
+                              })}
+                            />
+                          </span>
                         </span>
                       }
                     />
                   );
-                })}
+                  }}
+                />
                 {route.candidates.length === 0 && (
                   <SettingsBlock className="text-13 leading-[1.5] text-[var(--text-secondary)]">{t('modelGroups.settings.sourcesEmpty')}</SettingsBlock>
                 )}
@@ -605,6 +951,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                   trailing={
                     <div className="w-[280px] max-w-full">
                       <ModelSelector
+                        purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
                         remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
                         pluginEngines={
@@ -613,19 +960,11 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                                 engines: pickerPluginEngines.engines,
                                 active: null,
                                 readCatalogue: pickerPluginEngines.readCatalogue,
-                                onSelect: (selection: PluginEngineSelection) => {
-                                  const added: ModelGroupCandidate = {
-                                    agentKind: 'acp',
-                                    providerId: selection.providerId,
-                                    model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                                    ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
-                                  };
-                                  if (route.candidates.some((item) => modelGroupCandidateKey(item) === modelGroupCandidateKey(added))) return true;
-                                  return updateRoute(route.id, (current) => ({ ...current, candidates: [...current.candidates, added] }));
-                                },
+                                onSelect: selectPlugin(),
                               }
                             : undefined
                         }
+                        modelGroups={{ config: mergedPickerConfig, active: null, onSelect: () => undefined, onPickMerged: selectMerged(), listMembers: true }}
                         disabled={full}
                         modelId=""
                         effort=""
@@ -634,10 +973,10 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                         configurationEnabled="harness"
                         unifiedSelectionPolicy="official"
                         triggerVariant="field"
-                        fieldPanelWidth="content"
                         popoverSide="bottom"
                         ariaContext={t('modelGroups.settings.addSource')}
-                        fallbackOption={{ active: true, label: t('modelGroups.settings.chooseModel'), onSelect: () => undefined }}
+                        // 还没选来源:按钮写占位文字，列表里不再放一行假的「已选中」(§1.2)。
+                        placeholder={t('modelGroups.settings.chooseModel')}
                         onUnifiedSelect={selectCandidate()}
                       />
                     </div>
@@ -672,7 +1011,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
   // ── 列表 ───────────────────────────────────────────────────────────────────
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config}
+      <ModelGroupsOverview config={config} sharedLive={live} availability={availability}
         onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
         onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
       <SettingsSection

@@ -192,6 +192,8 @@ export interface McpAppModelContext {
 
 /** Main-owned authority for a declared resource opened independently of a tool. */
 export interface McpAppResourceBinding {
+  pluginSession?: true;
+  readyWhen?: McpAppDocument['readyWhen'];
   /** Main-owned plugin config; legacy tool-card servers remain in their registry. */
   config?: AppServerConfig;
   id: string;
@@ -200,6 +202,8 @@ export interface McpAppResourceBinding {
   serverRevision: string;
   resourceUri: string;
   assertCurrent(): void | Promise<void>;
+  /** Binding-local check without repeating config.plugin.assertCurrent() in the same sync turn. */
+  assertBindingCurrent?(): void | Promise<void>;
   /** Task lifetime is checked at open/operations, not on each pushed state update. */
   assertOperation?(): Promise<void>;
   projectContext?(context: McpUiHostContext): Record<string, unknown>;
@@ -337,6 +341,7 @@ interface View {
   unlisten: (() => void)[];
   stopContext?: () => void;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
+  parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
   composerAttachmentResources: Set<string>;
   composerAttachmentInFlight: boolean;
@@ -367,7 +372,7 @@ export class McpAppsHost {
   private readonly cancelledOpens = new Map<string, { owner: object; until: number }>();
   private readonly connections = new Map<
     string,
-    { owner: object; connection: AppConnection; retired?: boolean }
+    { owner: object; connection: AppConnection; retired?: boolean; revoking?: Promise<void> }
   >();
   private readonly contexts = new Map<
     string,
@@ -472,8 +477,9 @@ export class McpAppsHost {
     binding: McpAppResourceBinding,
     hostContext: McpUiHostContext,
     openId?: string,
+    resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding);
+    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding, resolveSdkRef);
   }
 
   private async openSource(
@@ -650,6 +656,8 @@ export class McpAppsHost {
         csp: policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
+        ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
+          ? { readyWhen: resourceBinding.readyWhen } : {}),
       };
       // Use bytes already held by the viewer before optional SDK bytes compete
       // with the page budget. The resolver is local, never part of hostContext.
@@ -1029,6 +1037,7 @@ export class McpAppsHost {
           try {
             const result = await withPluginPageTicket({ instance: config.plugin.instance,
               revision: config.plugin.revision, sessionId, clientId, tool: target.name, assertCurrent,
+              ...(resourceBinding?.pluginSession ? { pluginSession: true } : {}),
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);
             const projected = view.files ? await view.files.project(result) : result;
@@ -1275,7 +1284,7 @@ export class McpAppsHost {
         };
         bridge.onopenlink = async (params) => {
           await assertCurrent();
-          const url = safeAppLink(params.url);
+          const url = (config.plugin && view.parseCindyLink?.(params.url)) || safeAppLink(params.url);
           if (view.links.size >= 4) throw new Error('MCP_APP_LINK_LIMIT');
           const id = randomUUID();
           const success = await new Promise<boolean>((resolve) => {
@@ -1415,14 +1424,23 @@ export class McpAppsHost {
   }
 
   async assertViewAuthorized(caller: string, sessionId: string | null, id: string): Promise<void> {
-    await this.assertCurrentView(id, this.view(caller, sessionId, id));
+    await this.assertCurrentView(id, this.ownedView(caller, sessionId, id));
   }
 
-  private async assertCurrentView(id: string, view: View, localComposer?: boolean): Promise<void> {
-    this.view(view.caller, view.sessionId, id);
+  private async assertCurrentView(
+    id: string,
+    view: View,
+    localComposer?: boolean,
+    viewAlreadyChecked = false,
+  ): Promise<void> {
+    if (!viewAlreadyChecked) this.view(view.caller, view.sessionId, id);
     if (view.resourceBinding) {
-      await view.resourceBinding.assertCurrent();
-      this.view(view.caller, view.sessionId, id);
+      const checkBinding = view.resourceBinding.assertBindingCurrent ?? view.resourceBinding.assertCurrent;
+      const pending = checkBinding.call(view.resourceBinding);
+      if (pending && typeof (pending as PromiseLike<void>).then === 'function') {
+        await pending;
+        this.view(view.caller, view.sessionId, id);
+      }
       return;
     }
     if (!view.record || view.sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
@@ -1634,7 +1652,7 @@ export class McpAppsHost {
     await this.waitUntilActive(id, view, true);
     this.view(caller, sessionId, id);
     if (after > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
-    await this.assertCurrentView(id, view);
+    await this.assertCurrentView(id, view, undefined, true);
     const events = await view.transport.poll(after);
     await this.waitUntilActive(id, view, true);
     await this.assertCurrentView(id, view);
@@ -1670,6 +1688,10 @@ export class McpAppsHost {
     if (view.initialized) view.bridge.setHostContext(view.context);
   }
 
+  allowCindyLinks(caller: string, sessionId: string | null, viewId: string, parse: (url: string) => string | undefined): void {
+    this.ownedView(caller, sessionId, viewId).parseCindyLink = parse;
+  }
+
   async authorizeLink(
     caller: string,
     sessionId: string | null,
@@ -1677,7 +1699,7 @@ export class McpAppsHost {
     linkId: string,
     url?: string,
   ): Promise<McpAppLinkAuthorization> {
-    const view = this.view(caller, sessionId, id);
+    const view = this.ownedView(caller, sessionId, id);
     await this.assertCurrentView(id, view);
     const link = view.links.get(linkId);
     if (!link) throw new Error('MCP_APP_LINK_UNAVAILABLE');
@@ -1897,6 +1919,13 @@ export class McpAppsHost {
     };
   }
 
+  hasActivePluginViews(instance: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.connection.config.plugin?.instance === instance) return true;
+    }
+    return false;
+  }
+
   async revokePluginConnections(instance?: string): Promise<void> {
     // A disabled service has already left the registry, but its process may
     // still be stopping. Keep uninstall/account cleanup bound to owned clients.
@@ -1909,10 +1938,19 @@ export class McpAppsHost {
 
   async revokePluginServers(ids: ReadonlySet<string>): Promise<void> {
     pagePermissionGrants.clearServers(ids);
-    const closing: Promise<unknown>[] = [];
-    for (const [id, view] of this.views) if (ids.has(view.serverId)) closing.push(this.disposeView(id, view, 'MCP_PLUGIN_UNAVAILABLE'));
-    for (const [id, entry] of this.connections) if (ids.has(entry.connection.config.id)) {
-      closing.push(entry.connection.close().then(() => { this.connections.delete(id); }));
+    const closing: Promise<void>[] = [];
+    for (const [id, entry] of this.connections) {
+      if (!ids.has(entry.connection.config.id)) continue;
+      if (!entry.revoking) {
+        const views = [...this.views].filter(([, view]) => view.connection === entry.connection);
+        // Keep the registry and explicit stop on the same cleanup until both
+        // the connection and its Views are gone.
+        entry.revoking = Promise.all([
+          ...views.map(([viewId, view]) => this.disposeView(viewId, view, 'MCP_PLUGIN_UNAVAILABLE')),
+          entry.connection.close(),
+        ]).then(() => { this.connections.delete(id); }).finally(() => { delete entry.revoking; });
+      }
+      closing.push(entry.revoking);
     }
     // Package replacement must observe a failed stop; allSettled would let an
     // old process keep executing files while the installation is replaced.

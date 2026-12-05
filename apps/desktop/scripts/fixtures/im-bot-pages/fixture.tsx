@@ -36,7 +36,8 @@ void mountPage({
     });
     const settings = {
       ...resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, [provider])!,
-      automaticModel: true,
+      // data.fixedModel: 机器人默认固定了模型(不是自动选择), 模型格下出现「使用自动选择」。
+      automaticModel: !ctx.data.fixedModel,
       isCustomized: false,
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,
@@ -58,6 +59,11 @@ void mountPage({
       members: false, membersPaused: false, ...extra,
     });
     let chats = [
+      // 私聊固定第一行(主进程总会带上), 单独设了模型。
+      chat('@dm', '', {
+        kind: 'dm', name: null,
+        route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'medium' },
+      }),
       chat('-1001', '产品讨论组', {
         project: { token: projectToken, name: 'demo-shop', available: true, config: { route: null, permissionMode: 'auto' } },
         members: true,
@@ -135,8 +141,31 @@ void mountPage({
         onRegistrationStatus: subscription('feishu-registration'),
       },
       wecomBot: {
-        getStatus: async () => ({ status: idle, botId: null, ownerUserId: null }),
+        getStatus: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
         onStatusChange: subscription('wecom-status'),
+        setLifecycleAnnouncement: async () => ({ ok: true }),
+        reconnect: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
+        registrationBegin: async () => ({
+          ok: true,
+          runId: 1,
+          verificationUrl: 'https://work.weixin.qq.com/ai/qc/c?s=fixture-demo-scode',
+          qrPageUrl: 'https://work.weixin.qq.com/ai/qc/gen?source=cindy&scode=fixture-demo-scode',
+          expiresIn: 300,
+        }),
+        registrationCancel: async () => undefined,
+        onRegistrationStatus: subscription('wecom-registration'),
       },
       wecomGroupNotification: { getState: async () => ({ configured: false, enabled: false }) },
       dingtalkBot: {

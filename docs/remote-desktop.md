@@ -26,22 +26,42 @@ The away cover, the in-session privacy screen and the cover after a remote exit 
 [docs/product-rules/privacy-screen.md](product-rules/privacy-screen.md). Where the
 older sections below differ, this section wins.
 
+> 2026-12-05 (user decision): only a person at this computer leaving the privacy screen
+> locks. Every protected remote end, including `hostIdle` expiry, covers wherever a
+> privacy screen exists, whatever 「用隐私屏代替锁屏」 says; that setting only decides
+> whether the display stays awake behind the cover (off: the system's own sleep and lock
+> apply). `exitProtection` is always `'privacy-screen'` on such hosts. Turning the setting
+> off while covered keeps the cover (`AwayGuardController` `persistent`). Problems are
+> repaired before anything locks: `PrivacyScreen.extend()` covers added displays, a dead
+> mask page reloads or the mask is replaced before the old one goes (`maskFailed`), an input
+> guard gone without acting restarts once per `PRIVACY_REARM_INTERVAL_MS` (`rearm`), and
+> macOS taps disabled by the system are re-enabled. What cannot be repaired ends through
+> `options.failed`: the session ends as `privacy-failed` (protected like lost contact,
+> resumable over the cover); the away guard still locks. The away helper no longer locks
+> on a missed heartbeat (only a gone Main), and an unconfirmed requested lock is reported
+> as `unconfirmed`. Viewers send `stop.lockScreen` on local lock/suspend or Mobile
+> backgrounding only when their 「退出后保护电脑」 is on. The bullets below are updated.
+
 - **One local switch decides how to protect.** Settings → General → When You're Away
   (`AwayFromComputerSection`) holds 「保持电脑唤醒」 and 「用隐私屏代替锁屏」 (the stored
   `awayGuard` setting). `privacyScreenEnabled()` (awayGuardService) gates the away cover
-  and every protected remote end: off means `protectOnExit` really locks. While on,
+  and keeping a remote-exit cover awake; protected remote ends cover either way
+  (2026-12-05; before, off meant `protectOnExit` really locked). While on,
   `keepAwakeController.setPrivacyScreen(true)` also keeps the system awake; the user's own
   keep-awake choice returns when it is turned off.
-- **Display only when work needs it.** `DisplayDemand` (displayDemand.ts) is true while an
-  Agent task runs (`AgentIslandService` task overview, phase `running`) or an active
-  schedule fires within 3 minutes (schedule storage read at most once a minute). Without
-  it the guard releases the display assertion and does not cover; an existing cover stays
-  until the system locks. Remote exit covers follow the same rule.
+- **Always stay awake while enabled (updated 2026-12-01).** Whenever 「用隐私屏代替锁屏」 is
+  on, the away guard holds the display assertion and covers after the away time even with no
+  running task so the OS does not auto-lock; remote exit covers stay awake until a lock too
+  (only lock-failure hold releases the display so the OS can lock). `DisplayDemand`
+  (displayDemand.ts) still tracks whether an Agent task is executing (`AgentIslandService`
+  local running turns, including pending-interaction turns) or an active schedule fires within
+  3 minutes, used by remote desktop idle keep-alive (`keepWhileWorking`).
 - **Idle viewers follow the host.** Hosts with the rule advertise `hostIdle` and
   `exitProtection` (`'privacy-screen' | 'lock'`, only where a privacy screen exists) and
   ignore `idleTimeoutMinutes`. Remote input renews the lease's absence clock; at the
-  host's away time the lease ends with a real `lockScreen` (never the cover) and blocks
-  automatic recovery, unless the privacy screen is on and work needs the screen
+  host's away time the lease ends under the persistent privacy screen (2026-12-05; before,
+  a real `lockScreen`) and blocks automatic recovery, unless the privacy screen is on and
+  work needs the screen
   (`keepWhileWorking`), which keeps the lease and restarts absence when work ends.
   Involuntary ends of `hostIdle` leases are always protected. Viewers hide their idle
   setting for such hosts and keep sending the old default to older hosts.
@@ -131,7 +151,7 @@ persistent cover with the lock-failed note instead of uncovering an unlocked des
 (user decision 2026-11-14), and drops it once the OS locks; the in-session local exit
 keeps its "Disconnect?" confirmation, because the phone may still be in use. Quitting
 cannot outlive the app and relies on the helper's EOF lock. Existing fail-safe locks (mask/helper failure and newly attached
-displays) remain. Failed cover startup or an unsupported platform falls back to the
+displays) remain (2026-12-05: only once repair fails; see "Privacy screen" above). Failed cover startup or an unsupported platform falls back to the
 existing native lock where available. No path unlocks an already locked computer. The wire fields
 `lockOnExit` and `stop.lockScreen` stay compatible: old hosts still lock immediately.
 
@@ -715,9 +735,11 @@ keeps it, and its disconnect confirmation, out of the viewer's picture:
   capture and in the two previous frames, covering a compositor still showing
   a dragged notice at its old place. Anything unreadable stays black, never the
   notice. A helper built without `xcomposite`, a server without Composite, an
-  older viewer (Chromium capture), mixed monitor scaling or a relay screenshot
-  fallback keeps the overlay off; the screenshot fallback removes a visible
-  overlay and skips that frame first.
+  older viewer (Chromium capture), ambiguous/unresolvable mixed monitor scaling
+  (when RandR is unavailable or cannot uniquely match the monitor by physical
+  size, connector name and primary flag) or a relay screenshot fallback keeps
+  the overlay off; the screenshot fallback removes a visible overlay and skips
+  that frame first.
 - Elsewhere there is no Cindy notice: GNOME and portal desktops show the
   system's own screen-sharing/remote-control indicators; Hyprland, older macOS
   and Windows, privacy masks, plugin screens and an overlay that failed to open
@@ -1697,9 +1719,22 @@ Viewers that do not request the overlay keep the previous capture unchanged.
 **X11** (Ubuntu on Xorg, the managed XFCE desktop). With a negotiating viewer,
 `cindy-linux-desktop-capture` reads the selected monitor's root-window rectangle
 (MIT-SHM when available, otherwise GetImage). The rectangle is the same one the
-XTest input helper uses (`x11InputGeometry`), so pointer and clicks share one
-mapping; mixed monitor scaling, and monitors beyond the helper's buffer bound
-(8192 per side, 16777216 pixels, e.g. an 8K monitor), keep Chromium capture. GetImage never contains
+XTest input helper uses (`resolveX11InputGeometry`), so pointer and clicks share
+one mapping. Uniform-scale layouts derive the rectangle directly from Electron's
+bounds; mixed monitor scaling queries RandR CRTC physical bounds via the fixed
+`/usr/bin/xrandr` binary and succeeds only when the target display maps uniquely
+by physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
+connector name equality, and primary flag. Capture resolution caches the parsed
+RandR result keyed by Electron's display layout signature (re-querying on cold
+start or layout/session changes, while never caching transient RandR read
+failures so subsequent frames can recover) so screenshot fallback polling does
+not spawn `xrandr` per frame. Display-mode reads convert RandR physical sizes to Electron
+DIP logical sizes so mode waiting and lease geometry share one coordinate space,
+and temporary mode switches pin their pre-switch RandR output identity only for
+restorable changes (permanent switches clear any saved identity). Ambiguous
+mixed-scaling layouts, missing RandR output, and monitors beyond the helper's
+buffer bound (8192 per side, 16777216 pixels, e.g. an 8K monitor) reject XTest
+input and keep Chromium capture. GetImage never contains
 the pointer. XFIXES supplies the cursor raster, hotspot, position and theme name;
 names map to shape keywords in `linux-capture/cursor_shape.h` (CSS names from
 GTK/Chromium and legacy cursor-font names from Qt/Xt). A fully transparent raster

@@ -1,4 +1,41 @@
 /** Optional payload extension of maker:input:get-projection; old hosts omit it. */
+export const CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1 = 'unsent-inputs-v1';
+
+export interface UnsentInput<T> {
+  generation: string;
+  item: T;
+  /** Host acceptance time, used to keep the unsent row before later turns. */
+  receivedAt?: number;
+}
+
+export interface UnsentInputMutation {
+  clientId: string;
+  generation: string;
+  action: 'retry' | 'delete';
+}
+
+/** Reuse the existing authenticated queue mutation channel. An old receiver
+ * sees a missing positional ID, so it cannot cancel a live input by mistake. */
+export function readUnsentInputMutation(clientId: unknown, options: unknown): UnsentInputMutation | undefined {
+  if (!options || typeof options !== 'object' || !('unsentInput' in options)) return;
+  const value = options.unsentInput as Partial<UnsentInputMutation> | null;
+  if (clientId !== null || !value || typeof value !== 'object'
+    || typeof value.clientId !== 'string' || !value.clientId.trim() || value.clientId.length > 256
+    || typeof value.generation !== 'string' || !value.generation || value.generation.length > 64
+    || (value.action !== 'retry' && value.action !== 'delete')) {
+    throw new Error('Invalid unsent input mutation');
+  }
+  return { clientId: value.clientId, generation: value.generation, action: value.action };
+}
+
+/** This field contains message bodies. Strip it before projecting to legacy
+ * and scoped controllers (including replayed offline pushes). */
+export function withoutUnsentInputs<T>(projection: T): T {
+  if (!projection || typeof projection !== 'object' || !('unsentInputs' in projection)) return projection;
+  const { unsentInputs: _unsent, ...legacy } = projection as T & { unsentInputs?: unknown };
+  return legacy as T;
+}
+
 export type InputDeliveryState = "pending" | "accepted" | "removed" | "unknown";
 export interface InputDeliveryReceipt {
   clientId: string;
@@ -13,6 +50,7 @@ export interface InputDeliveryProjection {
 
 export function projectionContainsInput(projection: InputDeliveryProjection & {
   pendingQueue: readonly { clientId: string }[];
+  unsentInputs?: readonly UnsentInput<{ clientId: string }>[];
   steeringQueueClientIds?: readonly string[];
   queueSnapshot?: { dispatchClientId?: string | null; pendingSteerClientIds?: readonly string[] };
   withdrawnQueueClientIds?: readonly string[];
@@ -22,6 +60,7 @@ export function projectionContainsInput(projection: InputDeliveryProjection & {
 }, clientId: string): boolean {
   const recovery = projection.recovery as { clientId?: string; item?: { clientId?: string } } | null | undefined;
   return Boolean(projection.pendingQueue.some((item) => item.clientId === clientId)
+    || projection.unsentInputs?.some(({ item }) => item.clientId === clientId)
     || projection.steeringQueueClientIds?.includes(clientId)
     || projection.queueSnapshot?.pendingSteerClientIds?.includes(clientId)
     || projection.queueSnapshot?.dispatchClientId === clientId

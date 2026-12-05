@@ -12,6 +12,7 @@ import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/qu
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
+import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import {
   registerStatusBarCard,
@@ -22,6 +23,8 @@ import {
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
+import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { QuotaHoverCard } from './QuotaHoverCard';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
@@ -93,7 +96,10 @@ export function PluginEngineUsageChip({
   hosted = false,
   modelId,
   modelName,
+  mixedBalance = null,
 }: {
+  /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
+  mixedBalance?: RouteBalance | null;
   engineKey: string;
   name?: string;
   deviceId: string | null;
@@ -107,6 +113,7 @@ export function PluginEngineUsageChip({
   modelName?: string | null;
 }) {
   const { t, i18n } = useTranslation();
+  const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const [usage, setUsage] = useState<GhostHarnessUsage | null>(null);
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
@@ -351,6 +358,12 @@ export function PluginEngineUsageChip({
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
+  const capacityEstimates = useSubscriptionCapacity({
+    providerId: `acp-plugin:${engineKey}`,
+    sessionId,
+    enabled: popoverOpen && !deviceId && !hosted && !mixed,
+  });
+
   // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -429,21 +442,28 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
-  const chipSegments =
-    windowSegments.length > 0
+  // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
+  const chipSegments = mixed
+    ? mixedBalanceSegments(mixed, t)
+    : windowSegments.length > 0
       ? windowSegments
       : balanceSegments.length > 0
         ? balanceSegments
         : [t('quotaCard.resetPending')];
 
   const title = name || t('quotaCard.usageTitle');
-  const account = pluginEngineUsageAccount(usage, {
-    title,
+  // 混合余额时卡片最上面是路由一共剩多少，下面仍是正在用的这个引擎账号各窗口的余额。
+  const baseAccount = pluginEngineUsageAccount(usage, {
+    title: mixed ? t('modelGroups.balance.current') : title,
     now,
     language: i18n.language,
     t,
     model: modelRef,
+    ...(mixed ? { identity: title } : {}),
   });
+  const account = !deviceId && !hosted && !mixed
+    ? attachCapacityNotesToCard(baseAccount, capacityEstimates, i18n.language, t)
+    : baseAccount;
 
   const buttonClass = cn(
     'inline-flex h-5 shrink-0 items-center',
@@ -553,7 +573,9 @@ export function PluginEngineUsageChip({
           }}
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
-          <QuotaHoverCard account={account} nowMs={now} />
+          <QuotaHoverCard account={account} nowMs={now}
+            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={now} /> : undefined}
+            sections={mixed ? mixedBalanceSections(mixed, t) : undefined} />
         </PopoverContent>
       </Popover>
       {confettiBurst && (

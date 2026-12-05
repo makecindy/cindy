@@ -42,6 +42,8 @@ import {
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
 import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -53,11 +55,20 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
 }
 
 export const {
+  dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
+  setRemoteDesktopDelegatedCheck,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
+  invalidateSharedProviderCatalogCache,
+  invalidateRemoteTerminalAuthorization,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
@@ -69,6 +80,8 @@ export const {
   setSetupTransferRemoteHandler,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
@@ -86,6 +99,7 @@ export const {
   getControllerDisplayName,
   clearControllerDisplayNames,
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   publishHostTaskActivity,
@@ -164,7 +178,7 @@ export const {
   admitSharedTaskFsWatchTopics: (...args) => admitSharedTaskFsWatchTopics(...args),
   transcribeRemoteVoiceInput: (...args) => transcribeRemoteVoiceInput(...args),
   readTelegramRemoteStatus: (...args) => readTelegramRemoteStatus(...args),
-  setTelegramRemoteOnline: (...args) => setTelegramRemoteOnline(...args),
+  setTelegramRemoteOnline: request => setTelegramRemoteOnline(request),
   adviseAndRecordVoiceInputDictionaryLearning: (...args) => adviseAndRecordVoiceInputDictionaryLearning(...args),
   buildMobileDictionarySnapshot: (...args) => buildMobileDictionarySnapshot(...args),
   mutateMobileDictionary: (...args) => mutateMobileDictionary(...args),
@@ -177,4 +191,6 @@ export const {
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
+  remoteVoiceCall: () => getRemoteVoiceCallBridge(),
+  remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

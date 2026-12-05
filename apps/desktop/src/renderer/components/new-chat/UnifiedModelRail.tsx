@@ -1,19 +1,26 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { isDarkBackground } from '../../../shared/theme-import/color';
-import { themeService } from '@/themes/theme-service';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useProviderShareWeeklyQuota } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { History, LayoutGrid, Share2, Sparkles, Star } from 'lucide-react';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { pickPluginEngineQuotaPools, pickPluginEngineWeeklyQuota } from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  clampPluginQuotaPercent,
+  pickPluginEngineQuotaPools,
+  pickPluginEngineWeeklyQuota,
+  type PluginEngineQuotaPool,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
+import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
+import { expiringLeft, QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { useModelSourceNow } from './ModelSourceDetails';
 import { formatPluginUsageCardWindowTitle, pluginEngineUsageBalances } from '../status/pluginEngineUsageAccount';
 
@@ -102,6 +109,8 @@ export function UnifiedModelRail({
   };
 }) {
   const { t } = useTranslation();
+  // 一条路由、或一个有几个账号的本机供应商：这一格写成员的平均余额(MixedBalance.tsx)，不再只写其中一个账号的。
+  const mixedOf = useMixedBalanceLookup();
   // rail 常驻,不做「项数少就整条隐藏」——设计稿的分类栏在单来源时也在(★/全部/来源),
   // 隐藏会让收藏与快速切换不可发现(Chris 2026-08-13 实测反馈)。
   const activeKey = railItemKey(active);
@@ -128,7 +137,7 @@ export function UnifiedModelRail({
           (candidate.kind === 'model-groups' && !candidate.deviceId)
           || (candidate.kind === 'provider' && isSourceRouteProviderId(candidate.providerId)));
         const separatorBefore =
-          item.kind === 'all' ||
+          (item.kind === 'all' && previous !== undefined) ||
           (itemDeviceId !== null && (!previous || railItemDeviceId(previous) !== itemDeviceId)) ||
           (itemDeviceId === null && routeItem(previous) && !routeItem(item));
         const engineTab = item.kind === 'plugin-engine'
@@ -192,6 +201,9 @@ export function UnifiedModelRail({
         const routeMember = item.kind === 'provider' && isSourceRouteProviderId(item.providerId)
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
+        // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
+        const mixed = providerUsage !== null && (item.kind === 'provider' || (item.kind === 'plugin-engine' && !item.deviceId))
+          ? mixedOf(item.providerId) : null;
         const routeMemberName = routeMember
           ? (routeMember.agentDeviceId ? remoteSources?.labelOf(routeMember.agentDeviceId, routeMember.provider.id) : undefined)
             ?? routeMember.provider.name
@@ -218,44 +230,7 @@ export function UnifiedModelRail({
                   : item.kind === 'remote-provider'
                     ? (remoteSources?.labelOf(item.deviceId, item.providerId) ?? item.providerId)
                     : (remoteSources?.localProviderLabel ?? providerLabel)(item.providerId);
-        return (
-          <div key={key} className="contents">
-            {separatorBefore && (
-              <div
-                aria-hidden
-                className="my-[3px] w-[22px] border-t border-[var(--model-dropdown-border)]"
-              />
-            )}
-            <RailButton
-              shareDeviceId={
-                routeMember
-                  ? routeMemberShare
-                  : (item.kind === 'provider' || item.kind === 'remote-provider') &&
-                      isProviderShareAgentDeviceId(usageDeviceId)
-                    ? usageDeviceId
-                    : null
-              }
-              label={label}
-              accountIdentity={routeMember ? undefined : accountIdentity}
-              {...(routeMemberName
-                ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
-                : groupNote ? { groupNote } : {})}
-              selectedUpload={isActive && !!provider?.customIcon}
-              isActive={isActive}
-              itemKey={key}
-              onClick={() => onSelect(item)}
-              disabled={interactionDisabled}
-              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
-              pluginEngine={pluginEngineQuotaTarget}
-              usageDeviceId={
-                routeMember
-                  ? routeMember.agentDeviceId ?? usageDeviceId
-                  : groupUsage?.kind === 'running' && groupUsage.usage
-                    ? groupUsage.usage.scope.deviceId
-                    : usageDeviceId
-              }
-            >
-              {item.kind === 'recent' ? (
+        const railMark = item.kind === 'recent' ? (
                 // 最近格用 History(时钟 + 回拨箭头)表达「用过的时间序」,与 ★ 的「钉住」
                 // 语义区分;与其它非激活格同灰,hover 提亮,不抢视线。
                 <History size={16} />
@@ -309,8 +284,62 @@ export function UnifiedModelRail({
                     <ProviderRailMark providerId={item.providerId} providers={railProviders} />
                   </RemoteSourceMark>
                 )
-              ) : null}
+              ) : null;
+        return (
+          <div key={key} className="contents">
+            {separatorBefore && (
+              <div
+                aria-hidden
+                className="my-[3px] w-[22px] border-t border-[var(--model-dropdown-border)]"
+              />
+            )}
+            {mixed ? (
+              <RailButtonView
+                label={label}
+                selectedUpload={isActive && !!provider?.customIcon}
+                isActive={isActive}
+                itemKey={key}
+                onClick={() => onSelect(item)}
+                disabled={interactionDisabled}
+                usageDeviceId={usageDeviceId}
+                mixed={mixed}
+              >
+                {railMark}
+              </RailButtonView>
+            ) : (
+            <RailButton
+              shareDeviceId={
+                routeMember
+                  ? routeMemberShare
+                  : (item.kind === 'provider' || item.kind === 'remote-provider') &&
+                      isProviderShareAgentDeviceId(usageDeviceId)
+                    ? usageDeviceId
+                    : null
+              }
+              label={label}
+              customProviderName={provider?.customName}
+              accountIdentity={routeMember ? undefined : accountIdentity}
+              {...(routeMemberName
+                ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
+                : groupNote ? { groupNote } : {})}
+              selectedUpload={isActive && !!provider?.customIcon}
+              isActive={isActive}
+              itemKey={key}
+              onClick={() => onSelect(item)}
+              disabled={interactionDisabled}
+              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
+              pluginEngine={pluginEngineQuotaTarget}
+              usageDeviceId={
+                routeMember
+                  ? routeMember.agentDeviceId ?? usageDeviceId
+                  : groupUsage?.kind === 'running' && groupUsage.usage
+                    ? groupUsage.usage.scope.deviceId
+                    : usageDeviceId
+              }
+            >
+              {railMark}
             </RailButton>
+            )}
           </div>
         );
       })}
@@ -320,6 +349,7 @@ export function UnifiedModelRail({
 
 interface RailButtonProps {
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   /** 供应商组那一格:用量读的是哪台(或还没分到电脑),账号名跟在这一句后面。 */
   groupNote?: string;
@@ -383,15 +413,22 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
   }, [usageDeviceId, props.pluginEngine.key, targetKey]);
   const usage = reading?.targetKey === targetKey ? reading.usage : null;
   // Engines with separate model pools (Antigravity: Gemini vs Claude & GPT) keep one rail bar for
-  // the tightest pool, but a warning names its pool and never claims the whole engine is exhausted.
+  // the tightest still-available pool (falling back to all pools only if every pool is exhausted),
+  // so an unactionable exhausted pool never hides another pool's low weekly quota or lights a red dot.
   const pools = pickPluginEngineQuotaPools(usage, now);
-  const worstPool = pools?.reduce((worst, pool) => {
-    const rank = (candidate: typeof pool) => (candidate.overview.limited ? 2 : candidate.overview.shortLow ? 1 : 0);
-    if (rank(pool) !== rank(worst)) return rank(pool) > rank(worst) ? pool : worst;
-    return pool.remaining < worst.remaining ? pool : worst;
-  }) ?? null;
-  const overview = worstPool ? worstPool.overview : pickPluginEngineWeeklyQuota(usage, now);
-  const poolPrefix = worstPool ? `${worstPool.label} · ` : '';
+  const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
+  const barPool = pools
+    ? (availablePools && availablePools.length > 0 ? availablePools : pools).reduce((lowest, pool) =>
+        pool.remaining < lowest.remaining ? pool : lowest,
+      )
+    : null;
+  const shortLowPool = availablePools
+    ?.filter((pool) => pool.overview.shortLow && pool.overview.shortWindow)
+    .reduce<PluginEngineQuotaPool | null>(
+      (lowest, pool) => (!lowest || pool.remaining < lowest.remaining ? pool : lowest),
+      null,
+    ) ?? null;
+  const overview = barPool ? barPool.overview : pickPluginEngineWeeklyQuota(usage, now);
   const balances = usage ? pluginEngineUsageBalances(usage, i18n.language, t) : [];
   const primaryResetsAtSec =
     overview.primary && typeof overview.primary.resetsAt === 'number' && overview.primary.resetsAt > 0
@@ -404,26 +441,47 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview([{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }], now)
     : null;
-  const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
-  const pluginWarning = overview.limited
+  const allPoolsLimited = pools ? availablePools?.length === 0 : overview.limited;
+  const earliestPoolRecoveryMs = pools && allPoolsLimited
+    ? pools.reduce<number | null>((earliest, pool) => {
+        const candidate = pool.overview.recoveryResetsAt;
+        if (typeof candidate !== 'number' || !Number.isFinite(candidate) || candidate <= now) {
+          return earliest;
+        }
+        return earliest === null || candidate < earliest ? candidate : earliest;
+      }, null)
+    : null;
+  const earliestRecoveryPool = pools && allPoolsLimited && earliestPoolRecoveryMs !== null
+    ? pools.find((pool) => pool.overview.recoveryResetsAt === earliestPoolRecoveryMs) ?? barPool
+    : null;
+  const recoveryMs = pools && allPoolsLimited ? earliestPoolRecoveryMs : overview.recoveryResetsAt;
+  const recoverySec = recoveryMs !== null ? recoveryMs / 1000 : null;
+  const pluginWarning = allPoolsLimited
     ? {
         kind: 'limited' as const,
-        label: poolPrefix + (recoverySec
+        label: (earliestRecoveryPool ? `${earliestRecoveryPool.label} · ` : '') + (recoverySec
           ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
           : t('subscriptionAccounts.quotaExhausted')),
       }
-    : overview.shortLow && overview.shortWindow
+    : shortLowPool && shortLowPool.overview.shortWindow
       ? {
           kind: 'low' as const,
-          label: poolPrefix + t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) }),
+          label: `${shortLowPool.label} · ${t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(shortLowPool.overview.shortWindow.remainingPercent) })}`,
         }
-      : null;
+      : !pools && overview.shortLow && overview.shortWindow
+        ? {
+            kind: 'low' as const,
+            label: t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) }),
+          }
+        : null;
   const tooltipWindows = pools ? pools.flatMap((pool) => pool.overview.liveWindows) : overview.liveWindows;
   const pluginTooltipLines = [
     ...tooltipWindows.map((row) =>
       [
         formatPluginUsageCardWindowTitle(row, t),
-        t('quotaCard.remainingPercent', { percent: Math.round(row.remainingPercent) }),
+        row.remainingPercent <= 0
+          ? t('quotaCard.exhausted')
+          : t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
         row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null,
       ]
         .filter(Boolean)
@@ -474,6 +532,7 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
 
 function RailButtonView({
   label,
+  customProviderName,
   accountIdentity,
   groupNote,
   isActive,
@@ -482,68 +541,34 @@ function RailButtonView({
   disabled,
   children,
   selectedUpload,
-  quota,
+  quota: ownQuota,
   pool,
   pluginWarning,
   pluginResetSoon = false,
   pluginTooltipLines,
+  mixed,
 }: RailButtonProps & {
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
   pool?: ModelPoolQuota | null;
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
   pluginTooltipLines?: string[];
+  /** 这一格写成员的平均余额：条、悬停内容和提醒都按它来，不看单个账号。 */
+  mixed?: RouteBalance;
 }) {
   const { t } = useTranslation();
-  const mark = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = mark.current;
-    if (!el || !selectedUpload) return;
-    const applyPalette = () => {
-      // Read the destination token, not an intermediate frame of the button transition.
-      // Chromium resolves CSS color expressions and composites translucent theme colors.
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      canvas.hidden = true;
-      canvas.style.backgroundColor = 'var(--accent-cta-bg)';
-      const button = el.parentElement!;
-      button.append(canvas);
-      const layers = [getComputedStyle(canvas).backgroundColor];
-      // A translucent button shows the rail and panel surfaces underneath.
-      for (let parent = button.parentElement; parent && !layers[0].startsWith('rgb('); parent = parent.parentElement) {
-        layers.unshift(getComputedStyle(parent).backgroundColor);
-      }
-      if (!layers[0].startsWith('rgb(')) {
-        canvas.style.backgroundColor = 'Canvas';
-        layers.unshift(getComputedStyle(canvas).backgroundColor);
-      }
-      canvas.remove();
-      for (const color of layers) {
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 1, 1);
-      }
-      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-      el.style.colorScheme = isDarkBackground({ r, g, b }) ? 'dark' : 'light';
-    };
-    applyPalette();
-    const unsubscribe = themeService.onDidChangeTheme(applyPalette);
-    return () => {
-      unsubscribe();
-      el.style.removeProperty('color-scheme');
-    };
-  }, [selectedUpload]);
+  const mark = useSelectedSourceIconScheme(selectedUpload);
+  const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
-      : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+      : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
-  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity);
-  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity) : null;
+  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
+  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,
@@ -558,11 +583,18 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  const warning = pool?.warning ?? pluginWarning ?? null;
-  const resetSoonCount = pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
+  // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
+  const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
+  const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
+  const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
-  const description = [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
-  const tooltip = pool && (pool.hasAccountDetails || pool.warning) ? (
+  const description = mixed
+    ? mixedBalanceDescription(mixed, t)
+    : [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
+  const tooltip = mixed ? (
+    <MixedBalanceDetails balance={mixed} title={displayLabel} />
+  ) : pool && (pool.hasAccountDetails || pool.warning) ? (
     <>
       <div>{displayLabel}</div>
       {/* 标题已含完整账号时明细不再重复；供应商组标题不带账号、生成名截断到 50 字时只有半个账号，照常列出。 */}
@@ -610,19 +642,23 @@ function RailButtonView({
         )}
       >
         <span ref={mark} className="flex h-[24px] items-center justify-center">{children}</span>
-        {(warning || !!resetSoonCount) && (
+        {mixedExpiringLeft !== null ? (
+          <span aria-hidden data-pool-reset-soon="" className="pointer-events-none absolute right-0.5 top-0.5 flex">
+            <QuotaLeftPie percent={mixedExpiringLeft} size={QUOTA_PIE_SIZE.corner} />
+          </span>
+        ) : (warning?.kind === 'low' || !!resetSoonCount) && (
           <span
             aria-hidden
             data-pool-reset-soon={resetSoonCount ? '' : undefined}
-            data-quota-warning={warning?.kind}
-            className={cn('pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
-              warning?.kind === 'limited' ? 'bg-[var(--quota-bar-crit)]' : 'bg-[var(--warning-fg)]')}
+            data-quota-warning={warning?.kind === 'low' ? warning.kind : undefined}
+            className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--warning-fg)]"
           />
         )}
         {quota && (
           <span
             aria-hidden="true"
             data-weekly-remaining={remaining}
+            data-mixed-remaining={mixed ? remaining : undefined}
             className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
             style={{
               color: isActive

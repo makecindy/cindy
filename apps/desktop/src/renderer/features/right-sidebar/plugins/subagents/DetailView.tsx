@@ -44,6 +44,7 @@ import {
   resolveComposerEnterIntent,
   useComposerSendShortcutPreference,
 } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import { cn } from '@/lib/utils';
 import { ConversationStream } from './ConversationStream';
 import {
@@ -62,6 +63,7 @@ import {
 import {
   childMetadata,
   childStatusLabel,
+  reportedActivityLabel,
   metadata,
   providerLabel,
   runTitle,
@@ -263,7 +265,7 @@ function ChildChip({
   );
 }
 
-function PiDurableDetailView({
+function TranscriptDetailView({
   detail,
   loading,
   workdir,
@@ -323,8 +325,8 @@ function PiDurableDetailView({
   const visibleTranscript = useMemo(
     () => (selectedChildIds
       ? transcript.filter((entry) => !entry.childId || selectedChildIds.has(entry.childId))
-      : transcript),
-    [selectedChildIds, transcript],
+      : hasMultipleChildren && detail?.provider !== 'pi' ? [] : transcript),
+    [detail?.provider, hasMultipleChildren, selectedChildIds, transcript],
   );
   const conversation = useMemo(
     () => buildSubagentConversation(visibleTranscript),
@@ -401,6 +403,9 @@ function PiDurableDetailView({
   const sendShortcutLabel = getComposerSendShortcutLabel(
     sendShortcutPreference,
     window.electronAPI?.platform,
+    sendShortcutPreference === 'smart'
+      ? { multiline: isMultilineComposerText(controlVoice.displayText) }
+      : undefined,
   );
   const controlActionBusy = controlBusy || stoppingVoice;
   const submitControl = async (action: SubagentControlIntent | undefined): Promise<void> => {
@@ -427,9 +432,10 @@ function PiDurableDetailView({
       else setControlError(result);
     }).finally(() => setControlBusy(false));
   };
+  const reportedStatus = reportedActivityLabel(detail.capabilities.reportedActivity, t);
   const displayedStatus = selectedChild
     ? childStatusLabel(selectedChild, t)
-    : t(`chat.agentTask.status.${detail.status}`);
+    : reportedStatus ?? t(`chat.agentTask.status.${detail.status}`);
   const displayedMetadata = selectedChild ? childMetadata(selectedChild, t) : metadata(detail, t);
   const selectedOutputTruncated = selectedChild?.outputTruncated ?? detail.returnedResultTruncated;
   const showStop = detail.status === 'running'
@@ -463,9 +469,10 @@ function PiDurableDetailView({
   const hasAssistantItem = useMemo(
     () => visibleTranscript.some((entry) => (
       entry.role === 'subagent'
-      && (!entry.childId || currentGenerationChildIds.has(entry.childId))
+      && (detail.provider === 'pi' ? !entry.childId || currentGenerationChildIds.has(entry.childId)
+        : entry.content.trim() === visibleResult?.trim())
     )),
-    [currentGenerationChildIds, visibleTranscript],
+    [detail.provider, visibleResult, currentGenerationChildIds, visibleTranscript],
   );
   // Old or truncated records can start mid-run. The assignment is still the
   // first thing the user needs, so it is prepended when the transcript itself
@@ -508,7 +515,8 @@ function PiDurableDetailView({
   // failure than not seeing it at all.
   const showDurableResultFallback =
     (!hasAssistantItem || !transcriptTailComplete) && Boolean(visibleResult);
-  const hasAssistantReply = hasAssistantItem || showDurableResultFallback;
+  const hasAssistantReply = hasAssistantItem || showDurableResultFallback ||
+    (detail.provider !== 'pi' && visibleTranscript.some(entry => entry.role === 'subagent'));
   // A parallel run stays `running` until its last child settles, so the run
   // status alone would keep a waiting spinner under a child that already
   // finished — contradicting that child's own terminal label and its disabled
@@ -516,10 +524,10 @@ function PiDurableDetailView({
   // that child; `selectedChildActive` is already true with no child selected,
   // so the overview and single-child aggregate keep their existing behaviour.
   const activeNoticeKey = selectedChild?.awaitingApproval
-    ? 'awaitingApprovalDetail'
+    || detail.capabilities.reportedActivity === 'requires_action' ? 'awaitingApprovalDetail'
     : selectedChild?.status === 'queued'
       ? 'queuedDetail'
-      : detail.status === 'running' && selectedChildActive
+      : detail.status === 'running' && !reportedStatus && selectedChildActive
         ? 'waitingForReply'
         : null;
   const actionBarItemId = detail.status === 'running'
@@ -528,11 +536,11 @@ function PiDurableDetailView({
   const showTechnical = detail.capabilities.viewActivity || detail.capabilities.viewFullTranscript;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-subagent-detail-mode="pi-durable">
+    <div className="flex min-h-0 flex-1 flex-col" data-subagent-detail-mode={detail.provider === 'pi' ? 'pi-durable' : 'conversation'}>
       <HeaderBack
         onBack={onBack}
         title={title}
-        status={detail.status}
+        status={reportedStatus ? undefined : detail.status}
         action={showStop ? (
           <Tip text={t('chat.agentTask.stop')} side="bottom">
             <button
@@ -603,6 +611,7 @@ function PiDurableDetailView({
 
           {hasConversation ? (
             <ConversationStream
+              agentKind={detail.provider === 'claude-code' ? 'cc' : detail.provider}
               items={conversation.items}
               workdir={workdir}
               allowPrivilegedLinks={allowPrivilegedLinks}
@@ -620,7 +629,7 @@ function PiDurableDetailView({
               allowPrivilegedLinks={allowPrivilegedLinks}
               content={visibleResult}
               createdAt={new Date(detail.updatedAt).toISOString()}
-              agentKind="pi"
+              agentKind={detail.provider === 'claude-code' ? 'cc' : detail.provider}
               showActionBar
             />
           ) : null}
@@ -742,6 +751,10 @@ function PiDurableDetailView({
                     {
                       turnRunning: detail.status === 'running',
                       platform: window.electronAPI?.platform,
+                      multiline:
+                        event.key === 'Enter' &&
+                        sendShortcutPreference === 'smart' &&
+                        isMultilineComposerText(controlVoice.displayText),
                     },
                   );
                   if (intent === 'native' || intent === null) return;
@@ -811,9 +824,7 @@ function PiDurableDetailView({
 }
 
 export function DetailView(props: SubagentDetailViewProps) {
-  const isPiDurableDetail = props.detail?.provider === 'pi'
-    && props.detail.capabilities.viewFullTranscript;
-  return isPiDurableDetail
-    ? <PiDurableDetailView key={props.detail?.id} {...props} />
+  return props.detail?.capabilities.viewFullTranscript
+    ? <TranscriptDetailView key={props.detail?.id} {...props} />
     : <LegacyDetailView {...props} />;
 }

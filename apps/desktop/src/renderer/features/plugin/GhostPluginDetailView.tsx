@@ -1,6 +1,5 @@
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
-import { getPluginToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { PreparedPluginContribution } from '../../../shared/pluginContributions';
 import { PluginShareButton } from './PluginShareButton';
 import { PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
@@ -38,9 +37,10 @@ import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
-import { PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
+import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
 import { pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
+import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
 import { GhostHandoffFilesSection } from './GhostHandoffFilesSection';
 import { GhostAccountReuseSection } from './GhostAccountReuseSection';
@@ -90,7 +90,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
-import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
   usePluginDetailChoice, usePluginDetailLayout, usePluginDetailRelaxed,
@@ -116,6 +116,7 @@ interface GhostPluginDetailViewProps {
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
   onOpenRelated?: (item: PluginMarketItem) => void;
@@ -153,6 +154,8 @@ interface GhostPluginDetailViewProps {
 }
 
 const DETAIL_SURFACE_CLASS =
+  'border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]';
+const TOOL_SURFACE_CLASS =
   'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 const DETAIL_SURFACE_INTERACTIVE_CLASS =
   'transition-[background-color,border-color,transform] duration-150 hover:border-[var(--border-default)] hover:bg-[color-mix(in_srgb,var(--surface-elevated)_96%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.99]';
@@ -168,6 +171,7 @@ export function GhostPluginDetailView({
   panelStatus,
   enabledOverride,
   onBack,
+  onReviewChanged,
   backLabel,
   relatedCatalog,
   onOpenRelated,
@@ -212,7 +216,6 @@ export function GhostPluginDetailView({
   const targetReleaseNotes = updateVersion ? updateNotes?.trim() : undefined;
   const noteVersion = targetReleaseNotes && updateVersion ? updateVersion : detail.version;
   const fallbackNotes = targetReleaseNotes || detail.releaseNotes?.trim();
-  const enableSwitchId = useId();
   const publicationBlocked = publishingPreview?.preflight?.actions.canSubmit === false;
   const [githubConnectionVersion, setGithubConnectionVersion] = useState(0);
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
@@ -255,7 +258,7 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'));
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',
@@ -299,11 +302,22 @@ export function GhostPluginDetailView({
   }
 
   return (
+    <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
+      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
+    {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
       label={backLabel ?? t('settings.ghosts.detail.backToList')}
-      onBack={() => { layout.rememberBack(); onBack(); }}
+      onBack={() => {
+        layout.rememberBack();
+        if (leaveDetail) leaveDetail(onBack);
+        else onBack();
+      }}
       layout={layout}
       actions={<>
+          {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
+            <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
+          </span> : null}
           {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -353,6 +367,7 @@ export function GhostPluginDetailView({
         </>}
     >
         <PluginDetailHeader
+          renderDetails={renderDetails}
           id={detail.id}
           name={detail.name}
           description={summary}
@@ -365,6 +380,7 @@ export function GhostPluginDetailView({
           author={detail.author}
           version={detail.version}
           marketItem={marketItem}
+          showAuthorUsage={!remote}
           origin={presentationOrigin}
           publisherKind={publisherKind}
           installationPending={installationPending}
@@ -457,38 +473,9 @@ export function GhostPluginDetailView({
               ) : null}
             </>
           }
-          enableControl={
-            <label
-              htmlFor={enableSwitchId}
-              className={cn(
-                'flex items-center gap-2 rounded-full py-1 pl-2 transition-colors duration-[var(--motion-fast)]',
-                'hover:bg-[var(--surface-hover-soft)]',
-                toggleDisabled || needsReapproval ? 'cursor-not-allowed' : 'cursor-pointer',
-              )}
-            >
-              <span
-                className={cn(
-                  'min-w-0 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]',
-                  (toggleDisabled || needsReapproval) && 'opacity-60',
-                )}
-              >
-                {t(
-                  enabled
-                    ? 'settings.ghosts.detail.enabledLabel'
-                    : 'settings.ghosts.detail.disabledLabel',
-                )}
-              </span>
-              <Switch
-                id={enableSwitchId}
-                checked={enabled}
-                disabled={toggleDisabled || needsReapproval}
-                onCheckedChange={onToggle}
-                aria-label={t('settings.ghosts.enableAria', { name: detail.name })}
-              />
-            </label>
-          }
-        >
-
+          enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
+            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+          notices={<>
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -511,15 +498,15 @@ export function GhostPluginDetailView({
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
           ) : null}
-        </PluginDetailHeader>
-
+          </>}
+          sections={<>
         <PluginRecentUpdates key={`updates:${detail.id}`} updates={releaseUpdates} fallback={fallbackNotes ? {
           version: noteVersion, releaseNotes: fallbackNotes,
           publishedAt: marketItem?.sourceType === 'server' && marketItem.version === noteVersion ? marketItem.publishedAt : undefined,
         } : undefined} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (
-          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')}>
+          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')} titleId="ghost-configuration-title">
             <div className="min-w-0 space-y-3">
               {ghost?.manifest.browserExtension ? (
                 <div className="flex flex-wrap items-center gap-3">
@@ -650,23 +637,15 @@ export function GhostPluginDetailView({
           />
         ) : null}
 
-        {ghost && toolUiDeclared && <section className="mt-4 space-y-3">
-          {!remote && <PluginUiMenu ghostId={detail.id} />}
-          <h3 className="text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.perm.mcpUi')}</h3>
-          <PluginLimitedList items={(ghost.manifest.tools ?? []).filter(tool => getPluginToolUi(ghost.manifest)?.tools[tool.name])}
-            className="space-y-3" choiceKey="interactiveTools" renderItem={tool => (
-              <li key={tool.name} className="text-13 text-[var(--text-secondary)]">
-                <p>{tool.name}</p>
-                <p className="break-all text-12">{getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility && !getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility!.includes('model') ? t('settings.ghosts.perm.mcpAppOnly') : `ghost_call: ${tool.name}`}</p>
-              </li>
-            )} />
-          {!remote && enabled && ghost.uiCapabilityApproved !== true && <Button variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
+        {ghost && toolUiDeclared && !remote ? <PluginUiMenu ghostId={detail.id} /> : null}
+        {ghost && toolUiDeclared && !remote && enabled && ghost.uiCapabilityApproved !== true ? (
+          <Button className="mt-4" variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
             setTaskApprovalPending(true);
             try { await window.electronAPI.ghosts.requestUiApproval(detail.id); }
             catch { toast.error(t('settings.ghosts.errors.generic')); }
             finally { setTaskApprovalPending(false); }
-          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>}
-        </section>}
+          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>
+        ) : null}
 
         {!remote && enabled && ghost?.manifest.agent?.tasks === true && ghost.taskCapabilityApproved !== true ? (
           <Button variant="secondary" size="sm" className="mt-4" disabled={taskApprovalPending} onClick={async () => {
@@ -726,7 +705,6 @@ export function GhostPluginDetailView({
         ) : null}
 
         {!remote ? <GhostAccountReuseSection key={`${detail.id}:${ghostInstallApprovalToken(ghost?.approval)}`} ghostId={detail.id} enabled={enabled} declared={accountReuseDeclared} /> : null}
-        {!remote ? <GhostLibrarySection ghostId={detail.id} enabled={libraryDeclared} /> : null}
         {!remote ? (
           <GhostHandoffFilesSection
             ghostId={detail.id}
@@ -738,6 +716,7 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
@@ -750,7 +729,11 @@ export function GhostPluginDetailView({
           <PluginMoreDetails detailId={marketItem?.pluginId ?? `installed:${detail.id}`} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
         ) : null}
+          </>}
+        />
     </PluginInstalledDetailFrame>
+    )}
+    </PluginDetailReviewNavigation>
   );
 }
 
@@ -772,22 +755,35 @@ export function PluginDetailHeader({
   description,
   readme,
   sourceNotice,
+  notices,
+  sections,
+  renderDetails,
   children,
   ...hero
 }: PluginDetailHeroProps & {
   description: string;
   readme?: GhostReadmeContent | null;
   sourceNotice?: ReactNode;
+  notices?: ReactNode;
+  sections?: ReactNode;
+  renderDetails?: (details: ReactNode) => ReactNode;
   children?: ReactNode;
 }) {
-  return (
+  const descriptionBlock = <>
+    <PluginDetailDescription key={hero.id} description={description} readme={readme} />
+    {sourceNotice}
+    {notices}
+    {children}
+  </>;
+  return renderDetails ? (
+    <PluginDetailHero {...hero} renderAfterIdentity={facts => renderDetails(<>{facts}<header>{descriptionBlock}</header>{sections}</>)} />
+  ) : <>
     <header>
       <PluginDetailHero {...hero} />
-      <PluginDetailDescription key={hero.id} description={description} readme={readme} />
-      {sourceNotice}
-      {children}
+      {descriptionBlock}
     </header>
-  );
+    {sections}
+  </>;
 }
 
 export function PluginDetailDescription({ description, readme }: {
@@ -890,7 +886,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
           type="button"
           aria-label={t('settings.ghosts.detail.openTool', { name: tool.name })}
           className={cn(
-            DETAIL_SURFACE_CLASS,
+            TOOL_SURFACE_CLASS,
             DETAIL_SURFACE_INTERACTIVE_CLASS,
             'inline-flex h-8 max-w-full items-center rounded-full px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
           )}
@@ -902,7 +898,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
         align="start"
         sideOffset={8}
         className={cn(
-          DETAIL_SURFACE_CLASS,
+          TOOL_SURFACE_CLASS,
           'w-[320px] rounded-xl p-4 text-[var(--text-primary)] shadow-[shadow:var(--shadow-menu)] data-[state=open]:animate-none data-[state=closed]:animate-none',
         )}
       >

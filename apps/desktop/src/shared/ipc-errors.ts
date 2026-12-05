@@ -1,5 +1,6 @@
 import { CLOUD_CLIENT_ERRORS, type CloudClientErrorCode } from './cloudSettingsErrors';
 import { CONTRIBUTION_ERROR_CODES } from './pluginContributionContract';
+import { PLUGIN_AUTHOR_IPC_ERROR_CODES } from './pluginAuthor';
 import { WRITABLE_DIRECTORY_GRANT_ERROR_CODES, type WritableDirectoryGrantErrorCode } from './writableDirectoryGrantError';
 import type { BrowserOpenForLoginErrorCode } from './browserBackend';
 
@@ -56,6 +57,8 @@ export const COMPANION_IMPORT_ERROR_CODES = [
   'SOURCE_DATABASE_DRIVER_UNAVAILABLE',
   'SOURCE_DATABASE_TOO_LARGE',
   'SOURCE_DATABASE_INVALID',
+  'SOURCE_EXPORT_CONTAINS_SECRETS',
+  'SOURCE_EXPORT_INVALID',
   'SOURCE_FILE_TOO_LARGE',
   'SOURCE_HANDOVER_COMMAND_FAILED',
   'SOURCE_HANDOVER_NOT_CONFIRMED',
@@ -91,9 +94,11 @@ export type IpcErrorCode =
   | WritableDirectoryGrantErrorCode
   | CloudClientErrorCode
   | (typeof CONTRIBUTION_ERROR_CODES)[number]
+  | (typeof PLUGIN_AUTHOR_IPC_ERROR_CODES)[number]
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
+  | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
   | 'INTERNAL'
   | 'ALREADY_EXISTS'
@@ -101,6 +106,7 @@ export type IpcErrorCode =
   | 'OFFICIAL_PLUGIN_GITHUB_REQUIRED' // 客户端提审限制，不扩展服务端 wire 错误
   | 'VOICE_SPEECH_TIMEOUT' // 本机语音合成等待响应或音频读取超时
   | 'VOICE_CONVERSATION_BUSY' // 本机已有语音通话、朗读、试听或听写占用麦克风
+  | 'VOICE_QUOTA_EXCEEDED' // 语音模型配额或余额耗尽
   | 'PROVIDER_GROUP_CHANGED' // 编辑期间组设置已变化，拒绝覆盖，需重新读取
   | 'SHARE_NOT_CONFIGURED'
   | 'SHARE_UNAVAILABLE'
@@ -129,6 +135,7 @@ export type IpcErrorCode =
   | 'SCHEDULER_NOT_READY'
   | 'PERMISSION_DENIED'
   | 'UNSUPPORTED_CAPABILITY'
+  | 'HOOK_ENDPOINT_UNAVAILABLE'
   | 'SSH_HARNESS_SWITCH_UNSUPPORTED'
   | 'MODEL_SELECTION_UNAVAILABLE'
   | 'MODEL_CATALOG_UNCONFIRMED'
@@ -187,6 +194,9 @@ export type IpcErrorCode =
   | 'REGION_MISMATCH'
   | 'CREDENTIAL_STORE_UNAVAILABLE'
   | 'AUTH_FLOW_SUPERSEDED'
+  | 'RUNNING_TURNS_CONFIRMATION_REQUIRED'
+  | 'ACCOUNT_SWITCH_IN_PROGRESS'
+  | 'CLIENT_MODE_AUTH_DELEGATED'
   // 新电脑设置(docs/product-rules/new-device-setup-migration.md):那台电脑版本过旧 / 现在读不到 /
   // 回包不合法 / 预览已过期(换号、超时或另一次预览)。
   | 'SETUP_SOURCE_OUTDATED'
@@ -267,6 +277,7 @@ export type IpcErrorCode =
   | 'FS_BROWSE_FAILED'
   // device-link(跨设备远程控制)
   | 'DEVICE_LINK_UNAVAILABLE' // relay 不可达 / server 未启用该功能
+  | 'REMOTE_RESULT_UNKNOWN'
   | 'DEVICE_LINK_NOT_CONNECTED' // 本机尚未连上 relay(未登录 / 断线中)
   | 'DEVICE_LINK_BUSY' // 请求队列繁忙，连接仍可能正常
   | 'DEVICE_LINK_STANDBY' // 本实例处于单持有者仲裁的被动态(同机另一实例持有 relay 连接)
@@ -306,6 +317,7 @@ export type IpcErrorCode =
   | 'GHOST_DOWNLOAD_FAILED' // 市场包下载网络失败
   | 'GHOST_HOST_UNSUPPORTED' // 插件包使用了当前 Cindy 不认识的未来 schema
   | 'GHOST_REINSTALL_CLEANUP_PENDING' // 插件上次卸载未完成，可再次尝试安装
+  | 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING' // 等待下次启动续跑插件卸载
   | 'GHOST_COMMAND_CONFLICT' // 显式指令与已装意识撞名(装入拒绝)
   | 'GHOST_ID_RESERVED' // id 属 shared/ghost.ts 登记的官方保留前缀,用户通道拒装(防抢注蹭凭证别名)
   | 'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED' // 本地 .cindy 来源无权使用授权 broker
@@ -371,7 +383,8 @@ export type IpcErrorCode =
   | 'PRIVACY_CONSENT_REQUIRED' // 未明示同意《隐私政策》
   | 'LOG_UPLOAD_EMPTY' // 采集后没有任何可上报的记录
   | 'LOG_UPLOAD_FAILED' // 上传失败(离线 / 被拒 / 超时)
-  | 'LOG_UPLOAD_BUSY'; // 已有一次上报在进行中
+  | 'LOG_UPLOAD_BUSY' // 已有一次上报在进行中
+  | 'LOG_UPLOAD_PREVIEW_EXPIRED'; // 预览快照已过期或账号已变更，需要重新预览确认
 
 export interface IpcError {
   code: IpcErrorCode;
@@ -393,7 +406,9 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...COMPANION_IMPORT_ERROR_CODES,
   ...CLOUD_CLIENT_ERRORS,
   ...CONTRIBUTION_ERROR_CODES,
+  ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
+  'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
   'INTERNAL',
   'ALREADY_EXISTS',
@@ -401,6 +416,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'OFFICIAL_PLUGIN_GITHUB_REQUIRED',
   'VOICE_SPEECH_TIMEOUT',
   'VOICE_CONVERSATION_BUSY',
+  'VOICE_QUOTA_EXCEEDED',
   'PROVIDER_GROUP_CHANGED',
   'SHARE_NOT_CONFIGURED',
   'SHARE_UNAVAILABLE',
@@ -425,6 +441,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SCHEDULER_NOT_READY',
   'PERMISSION_DENIED',
   'UNSUPPORTED_CAPABILITY',
+  'HOOK_ENDPOINT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
   'MODEL_CATALOG_UNCONFIRMED',
@@ -466,6 +483,9 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'REGION_MISMATCH',
   'CREDENTIAL_STORE_UNAVAILABLE',
   'AUTH_FLOW_SUPERSEDED',
+  'RUNNING_TURNS_CONFIRMATION_REQUIRED',
+  'ACCOUNT_SWITCH_IN_PROGRESS',
+  'CLIENT_MODE_AUTH_DELEGATED',
   'SETUP_SOURCE_OUTDATED',
   'SETUP_SOURCE_UNAVAILABLE',
   'SETUP_SNAPSHOT_INVALID',
@@ -523,6 +543,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'HOOK_MULTI_TEAM_UNSUPPORTED',
   'FS_BROWSE_FAILED',
   'DEVICE_LINK_UNAVAILABLE',
+  'REMOTE_RESULT_UNKNOWN',
   'DEVICE_LINK_NOT_CONNECTED',
   'DEVICE_LINK_BUSY',
   'DEVICE_LINK_STANDBY',
@@ -560,6 +581,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'GHOST_DOWNLOAD_FAILED',
   'GHOST_HOST_UNSUPPORTED',
   'GHOST_REINSTALL_CLEANUP_PENDING',
+  'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING',
   'GHOST_COMMAND_CONFLICT',
   'GHOST_ID_RESERVED',
   'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED',
@@ -624,6 +646,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'LOG_UPLOAD_EMPTY',
   'LOG_UPLOAD_FAILED',
   'LOG_UPLOAD_BUSY',
+  'LOG_UPLOAD_PREVIEW_EXPIRED',
 ]);
 
 export function isIpcErrorCode(code: unknown): code is IpcErrorCode {

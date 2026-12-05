@@ -1,4 +1,4 @@
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { useSyncExternalStore } from 'react';
 
 export interface ChatInviteIntent {
@@ -20,11 +20,15 @@ const notify = () => { for (const listener of listeners) listener(); };
 /** Includes malformed invitations, so even a truncated token never reaches a 404 route. */
 export function isChatInviteLinkPath(path: string): boolean {
   const beforePayload = path.split(/[?#]/, 1)[0];
-  return /(?:^|\/)chat-invite(?:\/|$)/i.test(beforePayload);
+  // A group's public address: `cindy://public-group/<address>` or a pasted `https://<share site>/g/<address>`.
+  return /(?:^|\/)(?:chat-invite|public-group)(?:\/|$)/i.test(beforePayload) || /^https?:\/\/[^/\s]+\/g\//i.test(beforePayload.trim());
 }
 
 function invitationLink(path: string): string | null {
-  const token = parseChatInvitationToken(path.startsWith('/') ? `cindy:/${path}` : path);
+  const native = path.startsWith('/') ? `cindy:/${path}` : path;
+  const address = parseGroupPublicAddress(native);
+  if (address) return `cindy://public-group/${address}`;
+  const token = parseChatInvitationToken(native);
   if (token) return `cindy://chat-invite/${token}`;
   return parseChatInvitationShareId(path) ? path.trim() : null;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { resolveChatInviteShare } from './chatInviteShare';
 import { parseChatInviteLink } from './chatInviteIntent';
 import { useChatClient } from './useChatServer';
@@ -24,7 +24,7 @@ type State = { owner: string; phase: Phase; preview?: MobileChatInvitePreview; e
 function failure(error: unknown): Failure {
   const code = (error as { code?: string })?.code ?? (error instanceof Error ? error.message : '');
   if (code === 'INVALID_INVITATION_LINK') return 'format';
-  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
+  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
   if (['FORBIDDEN', 'ROLE_REQUIRED', 'OWNER_REQUIRED', 'ACTOR_NOT_OWNED', 'IDENTITY_DOMAIN_MISMATCH'].includes(code)) return 'forbidden';
   if (['AUTH_REQUIRED', 'OWNER_CHANGED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(code)) return 'auth';
   return 'network';
@@ -52,10 +52,12 @@ export function useChatInvite(props: ChatInviteSheetProps) {
   const run = async (accept: boolean) => {
     if (request.current || !interactive()) return;
     if (!api.enabled) { setState({ owner: api.owner, phase: 'error', error: 'auth' }); return; }
-    let token = parseChatInvitationToken(target.current);
-    const shareId = parseChatInvitationShareId(target.current);
+    // A group's public address needs no token: the address itself is previewed and joined.
+    const address = parseGroupPublicAddress(target.current);
+    let token = address ? `cindy://public-group/${address}` : parseChatInvitationToken(target.current);
+    const shareId = address ? null : parseChatInvitationShareId(target.current);
     if (!token && !shareId) { setState({ owner: api.owner, phase: 'error', error: 'format' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(shareId ? target.current : `cindy://chat-invite/${token}`);
+    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
     // Existing members see their status first; opening never accepts the invitation again.
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };
