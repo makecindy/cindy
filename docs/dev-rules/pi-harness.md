@@ -96,7 +96,7 @@ Cindy 以 `pi --mode rpc` spawn pi 二进制(JSONL/stdio),`translator.ts` 把 pi
   启动校正失败且没有显式计划意图时，发送前重新读取原生状态；仍未知则拒绝发送及包变更，
   读回后沿用原生档位并按正常接受边界消耗一次性计划意图，不默认关闭计划模式。
 
-> Cindy 自有子代理的委派、控制、结果收口与测试边界见 [Pi 子代理设计](../research/pi-subagent-delegation.md)。与 Orca 协作模式分别维护。
+> Cindy 自有子代理的委派、控制、结果收口与测试边界见 Pi 子代理设计。与 Orca 协作模式分别维护。
 
 ### Chat 网关工具 ID 与子代理兼容配置
 
@@ -106,7 +106,7 @@ bridge 才在 `openai-completions` 请求投影中缩短超长 ID，调用与结
 并避开已有短 ID；不写回会话历史。这是 Cindy bridge 消费的兼容选项，经过原生
 `models.json` 的模型 `compat` 传递，不作为 HTTP 请求字段发送；生产投影为官方
 OpenAI Chat 端点默认声明此约束。自定义网关通过持久 `perAgent.pi.maxToolCallIdLength`
-覆盖声明（见 [配置规则](configuration-and-overrides.md#pi-chat-工具-id-上限)），不编辑临时
+覆盖声明（见 配置规则），不编辑临时
 `models.json`。只给已确认允许重写
 ID 且要求 64 字符上限的目标线路配置，不给依赖签名 ID 的 Gemini 线路配置。
 未声明该选项的线路保留原 ID，包括 `production-flash`、`gemini` 等部署别名；
@@ -290,7 +290,7 @@ Pi 内存，不进入 prompt、聊天历史、日志或明文配置文件。交�
 版本；不修改凭据、不重载扩展。旧版没有该 API 时使用启动时读取的私有设置快照。
 Pi action API 不能在扩展加载期间调用。查询命令的归属与 nonce 必须验证，避免未知 slash
 命令变成实际模型输入；设置回执确认后才继续切模。官方接口与恢复边界见
-[`../research/pi-native-model-refresh.md`](../research/pi-native-model-refresh.md)。
+`../research/pi-native-model-refresh.md`。
 
 
 Skill 停用适配同时保存物理身份与管理页已扫描的词法发现入口；启动前只采用仍指向该
@@ -360,13 +360,13 @@ Cindy 是 Pi 的上游 GUI，不是 Pi 的二次安全产品。Cindy 的 Pi 集�
 会话指向控制端本地路径、保护 Cindy 内部凭证不被写入包目录）。这类边界也不能被描述成
 Cindy 对 Pi 的产品安全升级，更不能拿来扩大阻断范围。
 
-Full access 读/搜/bash 与原生对齐的需求正本见 [`pi-full-access-native-parity.md`](pi-full-access-native-parity.md)。
+Full access 读/搜/bash 与原生对齐的需求正本见 `pi-full-access-native-parity.md`。
 
 Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
-[`pi-managed-commands.md`](pi-managed-commands.md)。
+`pi-managed-commands.md`。
 
 扩展 UI 能力清单、RPC 静默过滤与设置兼容提示的统一合同见
-[`pi-extension-ui.md`](pi-extension-ui.md)。
+`pi-extension-ui.md`。
 
 ## 4. 维护不变量(改动时不得破坏)
 
@@ -699,7 +699,7 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
 
 ## 7. 上线后路线图(已与 Chris 对齐)
 
-项目 trust 的输入/输出契约见 [`pi-project-trust.md`](pi-project-trust.md)。PR4 已按该契约
+项目 trust 的输入/输出契约见 `pi-project-trust.md`。PR4 已按该契约
 收缩为 skills-only 显式装配；它不授权 `--approve`、trust.json、项目原始 settings 或用户
 Pi home 复用。settings/packages/extensions 仍属于后续独立安全评审范围。
 

@@ -287,7 +287,7 @@ Cindy 保底压缩是**一套**交接重建流程。装得进当前约束就不�
 （可剥的超大内联图）或 token 预算破了，都直接交接重建。Codex 索引历史归原生运行时
 所有，不再先尝试改写历史／剥图。决定函数见 `cindyContextCompression.ts`。
 字节预算目前只有 Codex 能测量。图片恢复的交接保留带调用关联的可读结果，省略图片数据。普通跨引擎交接及同引擎重建按
-[2026-11-18 对话重放规则](protocol-compatibility/same-harness-cross-computer-native-resume.md)使用目标窗口预算，
+同引擎跨电脑恢复沿用目标窗口预算，
 先保留较新的完整记录。检索指引与结束标记预留空间，重建不额外调用模型。
 可剥图不足一半的混合大尾巴有意不救。打开会话不触发；只在终态错误或下次发送时
 由 main 侧 claim。SSH 不承诺。不确定 fail closed。救援摘要不得依赖额外模型调用。
@@ -469,7 +469,7 @@ Codex 的 120 秒 reconnect watchdog 只确认模型连接未在时限内恢复�
 中断时仍登记为未完成的工具调用数，以及已知的上游网关状态码。工具仍在等待不能证明工具引起了断线。
 stderr 仍只作诊断日志
 （唯一例外：每次响应的计时 trace 行只读来显示 tok/s，不驱动任何行为，见
-[实时生成速度](protocol-compatibility/live-generation-speed.md)），
+实时生成速度），
 不得用 `remote compaction v2` 文案驱动恢复动作，也不得根据图片历史大小把重连超时
 改写为历史故障（包括读取已保存消息时）。收到当前 turn 的原生 `contextCompaction`
 开始事件后，取消短重连计时，压缩期间交给既有 upstream-idle 长超时保护；完成后恢复
@@ -479,7 +479,7 @@ stderr 仍只作诊断日志
 ChatGPT 订阅 WebSocket 单条消息上限约 16 MiB（超限回 1009）。Codex 的附件外置已从旧的
 15 MiB 触发改为对缺少 `previous_response_id` 的整段重发帧按 12 MiB→8 MiB 重放，增量帧不挪图；
 成功恢复保持在 15 MiB 安全边界内。不可恢复帧仍沿原有 1009／HTTPS 回退路径处理，具体规则见
-[模型请求超限时的附件恢复](media-storage-and-protocols.md#模型请求超限时的附件恢复)。
+模型请求超限时的附件恢复。
 这仍按实际出站字节判定，不是按历史体积推断断连原因。
 普通 timeout、纯文本大历史和网络失败
 不得进入这套压缩，也不得进入自动续跑死循环。`status` / `account_usage` 是传输层或用量
@@ -541,7 +541,7 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 | Codex 侧对应实现 | `packages/maker-core/src/agents/codex/`（对应 index／translator） |
 | vendor 事件到 `AgentEvent` 的映射 | `packages/maker-core/src/agents/*/translator.ts` |
 | 缓存率／token 计量 | `packages/maker-core/src/agents/shared/usage-tracker.ts` |
-| 实时生成速度（tok/s） | `packages/maker-core/src/agents/shared/calibrated-token-speed.ts`，Claude Code、Codex、Pi 的 translator 各自接入。口径见[协议兼容](protocol-compatibility/live-generation-speed.md)；读数用 `scripts/token-speed-replay.ts` 对照真实录制 |
+| 实时生成速度（tok/s） | `packages/maker-core/src/agents/shared/calibrated-token-speed.ts`，Claude Code、Codex、Pi 的 translator 各自接入。口径见协议兼容；读数用 `scripts/token-speed-replay.ts` 对照真实录制 |
 | Agent 抽象与共用逻辑 | `packages/maker-core` 的 `BaseAgent` 及子类 |
 
 文档与实现冲突时以代码为准，但必须在同一改动内同步修正本文。
@@ -863,7 +863,7 @@ Orca 的 `verifiedOrcaWorkerRoute` 由宿主基于同账号、同一个 Lead 的
 Lead 通过既有 Device Link 的 `onFrame` 接收供应商、Agent 名册、受控模型目录和供应商组变化。
 执行端沿已接受的同账号后台链路发送空对象失效通知，Lead 无需订阅任务列表。模型回包只有在本次
 查询链路支持完整通知时才提供查证所需的声明。旧端、未协商的链路和越过连接或账号代次的回包
-只走普通审批。详细兼容规则见 [协同远端 Worker](protocol-compatibility/orca-remote-worker.md#auto-审批的模型目录查证)。
+只走普通审批。详细兼容规则见 协同远端 Worker。
 准备审批无需额外网络读取，执行端在实际创建时仍复核准入。
 
 审阅证据只算**一份**。MCP 工具调用的证据取原始调用（server、tool name、原始参数、工具标题
