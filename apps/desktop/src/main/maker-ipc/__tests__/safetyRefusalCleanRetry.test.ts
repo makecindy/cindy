@@ -67,12 +67,14 @@ describe('safetyRefusalCleanRetry', () => {
       expect(plan.cleanHistory.map((m) => m.role)).toEqual(['user', 'tool_use', 'tool_result']);
     });
 
-    it('never requests replay-original over non-empty history when sourceUserClientId is missing or outside the window', () => {
+    it('strips trailing refused assistant/unexecuted tool_use fragments even when sourceUserClientId is missing or outside the window', () => {
       const history: HandoffSourceMessage[] = [
         msg('user', 'Deploy build', { clientId: 'u-1', createdAt: 1 }),
         msg('tool_use', { name: 'Bash', input: { command: 'deploy' } }, { createdAt: 2 }),
         msg('tool_result', { content: 'deployed' }, { createdAt: 3 }),
-        msg('error', 'safety refusal', { createdAt: 4 }),
+        msg('assistant', '<invoke name="ToolSearch"></invoke> leaked fragment', { createdAt: 4 }),
+        msg('tool_use', { name: 'ToolSearch', input: {} }, { createdAt: 5 }),
+        msg('error', 'safety refusal', { createdAt: 6 }),
       ];
 
       expect(planCleanSafetyRefusalHistory([], '').mode).toBe('replay-original');
@@ -83,6 +85,18 @@ describe('safetyRefusalCleanRetry', () => {
       const outsideWindow = planCleanSafetyRefusalHistory(history, 'u-older-than-2000');
       expect(outsideWindow.mode).toBe('continue');
       expect(outsideWindow.cleanHistory.map((m) => m.role)).toEqual(['user', 'tool_use', 'tool_result']);
+
+      // Even when no user message remains in the 2000-message window, keep through the last completed side effect.
+      const noUserWindow: HandoffSourceMessage[] = [
+        msg('tool_use', { name: 'Bash', input: { command: 'step-99' } }, { createdAt: 10 }),
+        msg('tool_result', { content: 'done' }, { createdAt: 11 }),
+        msg('assistant', 'corrupted fragment before block', { createdAt: 12 }),
+        msg('tool_use', { name: 'Read', input: { path: 'x' } }, { createdAt: 13 }),
+        msg('error', 'safety refusal', { createdAt: 14 }),
+      ];
+      const noUserPlan = planCleanSafetyRefusalHistory(noUserWindow, 'u-scrolled-out');
+      expect(noUserPlan.mode).toBe('continue');
+      expect(noUserPlan.cleanHistory.map((m) => m.role)).toEqual(['tool_use', 'tool_result']);
     });
 
     it('trims trailing refused assistant/unexecuted tool_use fragments when preserveLatestUserOnFallback is set', () => {

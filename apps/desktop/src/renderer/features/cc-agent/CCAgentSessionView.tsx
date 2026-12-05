@@ -150,6 +150,7 @@ import {
 } from '@/features/model-groups/modelGroupsClient';
 import { TaskMixedBalanceScope } from '@/features/model-groups/TaskMixedBalance';
 import {
+  applyDeviceModelGroupSwitchOffer,
   bindDeviceModelGroupSession,
   stageDeviceSessionModelGroup,
   resolveDeviceModelGroup,
@@ -3218,23 +3219,25 @@ function CCAgentSessionContent({
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
     const switchToOffer = async (): Promise<boolean> => {
-      // 本机任务(§6.1)：交给 main 用自动接替同一条切换立即换过去(含跨位置与账号槽位)，再走横幅原有的重试。
-      // 选择器路径在任务停在启动前的错误上时只登记「下一条消息再换」，重试又回到原来撞了上限的来源
-      // (2026-11-29 用户报告「点了没反应」)。
-      if (!modelGroupsTaskDeviceId) {
-        const result = await window.electronAPI.modelGroups.applySwitchOffer({
-          sessionId,
-          offer,
-          ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-          ...(isLiveSafetyRefusalError ? { excludeCurrentModel: true } : {}),
-        }).catch((err: unknown) => {
-          // 接到无界面服务(Host Client Mode)时没有这个本机通道：退回选择器同一条换模型路径。
-          log.warn('model group switch offer apply unavailable; using the picker path', err);
-          return null;
-        });
-        if (result !== null) return result === 'switched';
-      }
-      // 远程控制的任务：由被控端选路，照旧走选择器同一条换模型路径。
+      // 本机与远程控制任务(§6.1)：优先交给被控宿主用自动接替同一条切换立即换过去(含跨位置、账号槽位与
+      // 安全拒答干净重建)，再走横幅原有的重试；仅旧宿主未开放 apply-switch-offer 通道时退回选择器路径。
+      const hint = {
+        ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        ...(isLiveSafetyRefusalError ? { excludeCurrentModel: true } : {}),
+      };
+      const directResult = modelGroupsTaskDeviceId
+        ? await applyDeviceModelGroupSwitchOffer(modelGroupsTaskDeviceId, sessionId, offer, hint)
+        : await window.electronAPI.modelGroups.applySwitchOffer({
+            sessionId,
+            offer,
+            ...hint,
+          }).catch((err: unknown) => {
+            // 接到旧无界面服务(Host Client Mode)时没有这个通道：退回选择器同一条换模型路径。
+            log.warn('model group switch offer apply unavailable; using the picker path', err);
+            return null;
+          });
+      if (directResult !== null) return directResult === 'switched';
+      // 旧被控端无 apply-switch-offer 通道：退回选择器同一条换模型路径。
       if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted, isLiveSafetyRefusalError)) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {

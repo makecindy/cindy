@@ -255,6 +255,8 @@ export interface ModelGroupRecovery {
   providerGroupExhausted?: true;
   /** Skip candidates using the same model ID (even on other accounts/computers), e.g. after a model safeguard refusal. */
   excludeCurrentModel?: true;
+  /** Explicit model ID to exclude across fallback hops (keeps blocking the refused model without blocking a bootstrap-quota candidate's sibling accounts). */
+  excludedModel?: string;
   /** Force a clean native session rebuild even when switching models within the same engine/location. */
   forceCleanSession?: true;
   /**

@@ -415,6 +415,9 @@ export function createHostService(deps) {
     if (url.pathname === '/api/model-groups/switch-offer') {
         return { status: 200, body: await deps.modelGroups.switchOffer(body) };
     }
+    if (url.pathname === '/api/model-groups/apply-switch-offer') {
+        return { status: 200, body: await deps.modelGroups.applySwitchOffer(body) };
+    }
     if (url.pathname === '/api/model-groups/route-note') {
         return { status: 200, body: (await deps.modelGroups.routeNote(body)) ?? null };
     }

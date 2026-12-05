@@ -253,6 +253,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
         ...(maxConsecutiveAttempts !== undefined ? { maxConsecutiveAttempts } : {}),
+        ...(isSafetyRefusal ? { countAsSafetyRefusal: true } : {}),
       });
       if (decision.action !== 'resume') {
         // 不接管 → coordinator 走常规错误呈现(落 error 行 + 红横幅 + 「继续任务」)。

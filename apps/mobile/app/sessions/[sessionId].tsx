@@ -10899,6 +10899,35 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
     const capturedRecoveryClientId = readCurrentRecoveryClientId();
+    // 优先走被控端 `model-groups:apply-switch-offer` 立即换源（含安全拒答强制干净重建原生会话与路由绑定）；
+    // 仅旧电脑未开放该通道时退回普通选择器路径。
+    let directOutcome: 'switched' | 'stale' | 'failed' | 'unsupported' | 'error' = 'unsupported';
+    await runControlAction(async () => {
+      try {
+        const result = await maker.applyModelGroupSwitchOffer({
+          sessionId,
+          offer: { ...offer },
+          ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          ...(safetyRefusalError ? { excludeCurrentModel: true } : {}),
+        });
+        directOutcome = result ?? 'unsupported';
+        return directOutcome === 'switched';
+      } catch (err) {
+        directOutcome = 'error';
+        throw err;
+      }
+    });
+    if (directOutcome !== 'unsupported') {
+      if (directOutcome !== 'switched') return;
+      if (source === 'tail') {
+        await continueTailBanner();
+      } else if (inputProjection.errorRetryText) {
+        retryQueueErrorWithRecovery(capturedRecoveryClientId);
+      } else if (canContinueError) {
+        continueQueueError();
+      }
+      return;
+    }
     const applied = offer.agentKind === 'acp'
       ? await selectComposerPluginEngine({
           providerId: offer.providerId,
@@ -10935,7 +10964,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } else if (canContinueError) {
       continueQueueError();
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, runControlAction, providerGroupExhausted, safetyRefusalError,
+    selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
   const switchOfferKeepDeviceIds = useMemo(

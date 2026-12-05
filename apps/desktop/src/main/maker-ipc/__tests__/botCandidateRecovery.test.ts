@@ -789,6 +789,39 @@ describe('model group failure handling', () => {
     expect(h.resume).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps safety-refusal retry budget across partial output so single-model stops at 1 and smart routing still switches on attempt 2', async () => {
+    const signals = { reason: 'provider-safety-refusal', message: 'API Error: Opus 5.5 safeguards flagged this message' };
+
+    // Single-model: partial text/tool_use during retry #1 must not grant extra retries.
+    const singleClean = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
+    const single = groupHarness('disabled', true, false, singleClean);
+    expect(await single.fail(signals)).toEqual({ requireRouteChange: false, recovery: undefined });
+    expect(single.noteProgress()).toBe(true);
+    expect(await single.fail(signals)).toBeNull();
+    expect(single.resume).toHaveBeenCalledTimes(1);
+
+    // Smart routing: partial output during retry #1 must still advance to attempt 2 and switch models.
+    const routedClean = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
+    const routed = groupHarness('enabled', true, false, routedClean);
+    expect(await routed.fail(signals)).toEqual({ requireRouteChange: false, recovery: undefined });
+    expect(routed.noteProgress()).toBe(true);
+    routed.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI' },
+      cleanReplayOriginal: true,
+    });
+    expect(await routed.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      recovery: {
+        retrySameSource: false,
+        excludeCurrentModel: true,
+        forceCleanSession: true,
+      },
+    });
+    expect(routed.delays).toEqual([500, 0]);
+  });
+
   it('never replays a synthetic continue item as replay-original when a continuation hits safety refusal', async () => {
     const cleanRetry = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
     const h = groupHarness('enabled', true, false, cleanRetry);

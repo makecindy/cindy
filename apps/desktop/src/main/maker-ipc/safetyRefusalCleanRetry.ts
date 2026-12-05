@@ -68,7 +68,7 @@ export function planCleanSafetyRefusalHistory<T extends HandoffSourceMessage>(
         cleanHistory: [],
       };
     }
-    if (options?.preserveLatestUserOnFallback) {
+    if (options?.preserveLatestUserOnFallback !== false) {
       let latestUserIndex = -1;
       for (let i = history.length - 1; i >= 0; i -= 1) {
         if (history[i].role === 'user') {
@@ -87,6 +87,19 @@ export function planCleanSafetyRefusalHistory<T extends HandoffSourceMessage>(
         return {
           mode: 'continue',
           cleanHistory: history.slice(0, keepThrough + 1).filter((entry) => entry.role !== 'error'),
+        };
+      }
+      let lastSideEffectIndex = -1;
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (isCompletedSideEffectRole(history[i].role)) {
+          lastSideEffectIndex = i;
+          break;
+        }
+      }
+      if (lastSideEffectIndex >= 0) {
+        return {
+          mode: 'continue',
+          cleanHistory: history.slice(0, lastSideEffectIndex + 1).filter((entry) => entry.role !== 'error'),
         };
       }
     }

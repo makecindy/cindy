@@ -176,13 +176,14 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
       const forceCleanSession = groupRecovery?.forceCleanSession === true || fallbackReason === PROVIDER_SAFETY_REFUSAL_REASON;
       const excludeCurrentModel = groupRecovery?.excludeCurrentModel === true || forceCleanSession;
+      const excludedModel = excludeCurrentModel ? (groupRecovery?.excludedModel ?? profiles.effective.model) : undefined;
       // Bot routes are explicit and ordered. They switch on the first recoverable
       // failure and never depend on the generic Session fallback toggle/catalog
       // guesser. Ordinary Sessions keep their existing second-attempt behavior.
       const botFallback = await readBotFallbackCandidate(
         sessionId,
         profiles.effective,
-        excludeCurrentModel ? { excludeModel: profiles.effective.model } : undefined,
+        excludedModel ? { excludeModel: excludedModel } : undefined,
       );
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       let expectedGeneration = profiles.control.generation;
@@ -326,7 +327,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         const next = await readBotFallbackCandidate(
           sessionId,
           currentForFallback,
-          excludeCurrentModel ? { excludeModel: currentForFallback.model } : undefined,
+          excludedModel ? { excludeModel: excludedModel } : undefined,
         );
         candidate = next.candidate;
         return candidate !== null;
@@ -455,7 +456,13 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               expectedGeneration = committedGeneration;
               currentForFallback = selected;
               if (groupRecovery) {
-                groupRecovery = { ...groupRecovery, accountUnavailable: true, providerGroupExhausted: poolLimited || undefined };
+                const { excludeCurrentModel: _cleared, ...restRecovery } = groupRecovery;
+                groupRecovery = {
+                  ...restRecovery,
+                  ...(excludedModel ? { excludedModel } : {}),
+                  accountUnavailable: true,
+                  providerGroupExhausted: poolLimited || undefined,
+                };
               }
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) {

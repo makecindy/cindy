@@ -76,6 +76,8 @@ export interface ModelGroupRecoveryRequest {
   providerGroupExhausted?: true;
   /** 跳过与当前模型同名(model ID 相同)的所有账号/电脑副本，例如模型安全策略拦截时优先换其他模型。 */
   excludeCurrentModel?: true;
+  /** 明确要跳过的指定模型 ID（例如首跳安全拒答后，后续引导配额失败再跳时仍只排除原被拒模型，不误拦新候选的其他健康账号）。 */
+  excludedModel?: string;
   /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -151,12 +153,14 @@ export async function computeModelGroupSwitchOffer(
   const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
-  const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
+  const excludedModel = recovery?.excludedModel
+    ?? ((recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true) ? current.model : undefined);
+  const excludeCurrentModel = excludedModel !== undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
-  // 模型安全策略拦截(excludeCurrentModel)时跳过同模型的所有账号/电脑副本，但保留同连接下的其他模型。
+  // 模型安全策略拦截(excludeCurrentModel/excludedModel)时跳过被拒模型的所有账号/电脑副本，但保留同连接下的其他模型。
   // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
   const eligible: ModelGroupRoute = {
     ...route,
@@ -166,7 +170,7 @@ export async function computeModelGroupSwitchOffer(
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameGroup = groupExhausted && candidate.providerId === current.providerId
         && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
-      const sameModel = excludeCurrentModel && candidate.model === current.model;
+      const sameModel = excludedModel !== undefined && candidate.model === excludedModel;
       const failed = key === currentKey || sameGroup || sameModel
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);

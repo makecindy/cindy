@@ -16,10 +16,12 @@ import {
   normalizeModelGroupsConfig,
   sanitizeModelGroupRouteNote,
   sanitizeModelGroupSelection,
+  type ModelGroupApplySwitchOfferResult,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
+  type ModelGroupSwitchOffer,
 } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -52,7 +54,38 @@ export interface ModelGroupHandlersPorts {
   cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  /** 立即应用换源提议（含跨位置、账号槽位与安全拒答干净重建），Desktop 与 Node Host 共用。 */
+  applySwitchOffer?(
+    sessionId: string,
+    expected: ModelGroupSwitchOffer,
+    hint: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
+  ): Promise<ModelGroupApplySwitchOfferResult>;
   routeNotePorts: ModelGroupRouteNotePorts;
+}
+
+function readExpectedSwitchOffer(raw: unknown): {
+  sessionId: string;
+  expected: ModelGroupSwitchOffer;
+  hint: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean };
+} {
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const offer = value.offer && typeof value.offer === 'object' ? value.offer as Record<string, unknown> : null;
+  const text = (input: unknown) => typeof input === 'string' && input.length > 0 && input.length <= 512 ? input : undefined;
+  const sessionId = text(value.sessionId);
+  const selection = offer?.selection && typeof offer.selection === 'object' ? offer.selection as Record<string, unknown> : null;
+  const agentKind = offer?.agentKind;
+  if (!sessionId || !offer || !selection || !text(selection.type) || !text(selection.id) || !text(offer.providerId) || !text(offer.model)
+    || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')) {
+    throwIpcError('INVALID_PARAMS', 'model group switch offer is invalid');
+  }
+  return {
+    sessionId,
+    expected: offer as unknown as ModelGroupSwitchOffer,
+    hint: {
+      ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+      ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+    },
+  };
 }
 
 function sessionIdOf(value: Record<string, unknown>): string {
@@ -284,6 +317,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         undefined,
         Object.keys(hint).length > 0 ? hint : undefined,
       );
+    },
+
+    async applySwitchOffer(raw: unknown, assertLocal?: () => void): Promise<ModelGroupApplySwitchOfferResult> {
+      assertCaller(assertLocal);
+      const { sessionId, expected, hint } = readExpectedSwitchOffer(raw);
+      return ports.applySwitchOffer ? ports.applySwitchOffer(sessionId, expected, hint) : 'failed';
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

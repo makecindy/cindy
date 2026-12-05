@@ -21380,7 +21380,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // model-groups.md §6.1：用户点了横幅「换到 X 继续」。与自动接替同一条切换(立即换、跨位置交接、钉账号槽位)，
   // 不登记「下一条消息再换」：任务停在启动前的错误上时，登记的换引擎/换位置意图与重试之间容易对不上，
   // 重试又回到原来撞了上限的来源(2026-11-29 用户报告「点了没反应」)。
-  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
+  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => runOutsideDeviceLinkInvokeContext(async () => {
     const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
     const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
       && offer.providerId === expected.providerId && offer.model === expected.model
@@ -21405,7 +21405,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return 'failed';
     }
     return 'switched';
-  });
+  }));
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
     const row = await getSessionRowSnapshot(sessionId);

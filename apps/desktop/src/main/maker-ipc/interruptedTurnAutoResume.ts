@@ -620,6 +620,13 @@ interface GuardLogger {
 interface SessionGuardState {
   /** 本轮连续重连次数（模型有产出 / 人工介入 / 新一轮自动任务即归零）。 */
   consecutiveAttempts: number;
+  /**
+   * 本轮当前模型的安全护栏拒答重试次数。
+   * 刻意不随被拒轮次中的部分文本 / tool_use 产出归零，避免「先泄漏部分内容再被拒」
+   * 绕过单模型 1 次干净重试上限或让智能路由/伙伴永不触发换模型；仅在切到新来源、
+   * 真实用户发送、新一轮自动任务或会话重置时归零。
+   */
+  safetyRefusalAttempts: number;
   /** 当前滑动时间窗内的自动重连时间戳；模型有产出不归零，过期自然滑出，人工介入立即清空。 */
   episodeAttemptTimestamps: number[];
   /** 会话累计自动重连次数（只增，仅展示）。 */
@@ -745,6 +752,7 @@ export class InterruptedTurnAutoResumeGuard {
     now: number,
     maxEpisodeAttempts = INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
     maxConsecutiveAttempts = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+    currentConsecutive = s.consecutiveAttempts,
   ): number {
     if (s.episodeAttemptTimestamps.length > 0) {
       const cutoff = now - INTERRUPTED_TURN_EPISODE_WINDOW_MS;
@@ -753,7 +761,7 @@ export class InterruptedTurnAutoResumeGuard {
     if (
       s.exhaustedWarned &&
       s.episodeAttemptTimestamps.length < maxEpisodeAttempts &&
-      s.consecutiveAttempts < maxConsecutiveAttempts
+      currentConsecutive < maxConsecutiveAttempts
     ) {
       s.exhaustedWarned = false;
     }
@@ -765,6 +773,7 @@ export class InterruptedTurnAutoResumeGuard {
     if (!s) {
       s = {
         consecutiveAttempts: 0,
+        safetyRefusalAttempts: 0,
         episodeAttemptTimestamps: [],
         sessionTotalResumes: 0,
         lastTurnStartAt: 0,
@@ -816,7 +825,10 @@ export class InterruptedTurnAutoResumeGuard {
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
     if (this.noteProgress(sessionId, attemptToken)) {
       const s = this.sessions.get(sessionId);
-      if (s) s.sourceSwitched = true;
+      if (s) {
+        s.sourceSwitched = true;
+        s.safetyRefusalAttempts = 0;
+      }
     }
   }
 
@@ -828,6 +840,7 @@ export class InterruptedTurnAutoResumeGuard {
   noteUserSend(sessionId: string): void {
     const s = this.state(sessionId);
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.episodeAttemptTimestamps = [];
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
@@ -847,6 +860,7 @@ export class InterruptedTurnAutoResumeGuard {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.sourceSwitched = false;
@@ -932,6 +946,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.episodeAttemptTimestamps = [];
     s.sourceSwitched = false;
     s.exhaustedWarned = false;
@@ -955,7 +970,12 @@ export class InterruptedTurnAutoResumeGuard {
   onInterruptedTurn(
     sessionId: string,
     erroredAt: number,
-    options?: { enabled?: boolean; maxConsecutiveAttempts?: number; maxEpisodeAttempts?: number },
+    options?: {
+      enabled?: boolean;
+      maxConsecutiveAttempts?: number;
+      maxEpisodeAttempts?: number;
+      countAsSafetyRefusal?: boolean;
+    },
   ): InterruptedTurnResumeDecision {
     const s = this.state(sessionId);
     if (!(options?.enabled ?? this.deps.isEnabled(sessionId))) {
@@ -978,11 +998,19 @@ export class InterruptedTurnAutoResumeGuard {
     const now = this.now();
     const maxEpisodeAttempts = options?.maxEpisodeAttempts ?? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS;
     const maxConsecutiveAttempts = options?.maxConsecutiveAttempts ?? INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS;
-    const episodeAttempts = this.pruneEpisodeWindow(s, now, maxEpisodeAttempts, maxConsecutiveAttempts);
+    const isSafetyRefusal = options?.countAsSafetyRefusal === true;
+    const currentConsecutive = isSafetyRefusal ? s.safetyRefusalAttempts : s.consecutiveAttempts;
+    const episodeAttempts = this.pruneEpisodeWindow(
+      s,
+      now,
+      maxEpisodeAttempts,
+      maxConsecutiveAttempts,
+      currentConsecutive,
+    );
     const exhaustedReason =
       episodeAttempts >= maxEpisodeAttempts
         ? 'episode'
-        : s.consecutiveAttempts >= maxConsecutiveAttempts
+        : currentConsecutive >= maxConsecutiveAttempts
           ? 'consecutive'
           : null;
     if (exhaustedReason) {
@@ -993,7 +1021,7 @@ export class InterruptedTurnAutoResumeGuard {
           {
             sessionId,
             reason: exhaustedReason,
-            consecutiveAttempts: s.consecutiveAttempts,
+            consecutiveAttempts: currentConsecutive,
             episodeAttempts,
           },
         );
@@ -1001,9 +1029,12 @@ export class InterruptedTurnAutoResumeGuard {
       return {
         action: 'exhausted',
         reason: exhaustedReason,
-        consecutiveAttempts: s.consecutiveAttempts,
+        consecutiveAttempts: currentConsecutive,
         episodeAttempts,
       };
+    }
+    if (isSafetyRefusal) {
+      s.safetyRefusalAttempts += 1;
     }
     s.consecutiveAttempts += 1;
     s.episodeAttemptTimestamps.push(now);
@@ -1012,7 +1043,7 @@ export class InterruptedTurnAutoResumeGuard {
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
     s.pendingAttemptToken = attemptToken;
-    const attempt = s.consecutiveAttempts;
+    const attempt = isSafetyRefusal ? s.safetyRefusalAttempts : s.consecutiveAttempts;
     const delayMs = interruptedTurnResumeDelayMs(attempt, this.deps.random);
     this.deps.log.debug('interrupted-turn auto-resume granted', {
       sessionId,

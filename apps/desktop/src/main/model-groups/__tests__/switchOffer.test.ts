@@ -1586,4 +1586,44 @@ describe('evaluateModelGroupBeforeSend', () => {
       crossEngine: false,
     });
   });
+
+  it('honors explicit excludedModel so a bootstrap quota hop does not block healthy sibling accounts of the new model', async () => {
+    const route: ModelGroupRoute = {
+      id: 'safety-hop',
+      name: 'Safety Hop',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-1', model: 'claude-opus-5-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-2', model: 'claude-opus-5-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-1', model: 'claude-sonnet-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-2', model: 'claude-sonnet-5' },
+      ],
+    };
+    const pickedSonnetAcct1 = modelGroupCandidateKey(route.candidates[2]!);
+    const offer = await computeModelGroupSwitchOffer({
+      readBinding: () => ({ selection: { type: 'route', id: 'safety-hop' }, pickedKey: pickedSonnetAcct1, at: NOW }),
+      readSession: async () => ({ source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5' }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [route] }),
+      candidateFacts: async () => [
+        { available: true, modelName: 'Opus 5.5', sourceName: 'Anthropic #1', windows: null },
+        { available: true, modelName: 'Opus 5.5', sourceName: 'Anthropic #2', windows: null },
+        { available: true, modelName: 'Sonnet 5', sourceName: 'Anthropic #1', windows: null },
+        { available: true, modelName: 'Sonnet 5', sourceName: 'Anthropic #2', windows: null },
+      ],
+      now: () => NOW,
+    }, 's-safety-hop', {
+      visited: new Set([modelGroupCandidateKey(route.candidates[0]!), pickedSonnetAcct1]),
+      accountUnavailable: true,
+      excludedModel: 'claude-opus-5-5',
+      recordUnavailable: () => {},
+      current: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5' },
+    });
+    expect(offer).toMatchObject({
+      providerId: 'anthropic',
+      accountId: 'acct-2',
+      model: 'claude-sonnet-5',
+    });
+  });
 });

@@ -717,6 +717,12 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([request]) => (typeof request === 'string' ? { sessionId: request } : request ?? {}),
   },
   {
+    desktopChannel: 'model-groups:apply-switch-offer',
+    webPath: 'modelGroups.applySwitchOffer',
+    hostPath: '/api/model-groups/apply-switch-offer',
+    body: ([request]) => request ?? {},
+  },
+  {
     desktopChannel: 'model-groups:decisions',
     webPath: 'modelGroups.decisions',
     hostPath: '/api/model-groups/decisions',

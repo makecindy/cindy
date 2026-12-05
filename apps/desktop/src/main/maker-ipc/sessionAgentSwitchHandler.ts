@@ -1653,7 +1653,6 @@ export async function performSessionAgentSwitch(
     ? planCleanSafetyRefusalHistory(
         rawSourceMessages,
         params.retryClientId,
-        params.retryClientId ? undefined : { preserveLatestUserOnFallback: true },
       )
     : null;
   const fullSourceMessages = cleanPlan ? cleanPlan.cleanHistory : rawSourceMessages;

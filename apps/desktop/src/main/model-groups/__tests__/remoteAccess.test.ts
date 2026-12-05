@@ -15,6 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 
 import { sanitizeModelGroupRouteNote, type ModelGroupRouteNote } from '../../../shared/modelGroups.js';
+import { createModelGroupHandlers } from '../handlersCore.js';
 import { assertModelGroupsCaller } from '../remoteAccess.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from '../routeNote.js';
 
@@ -93,5 +94,46 @@ describe('sanitizeModelGroupRouteNote', () => {
     const result = sanitizeModelGroupRouteNote({ pluginName: 'g'.repeat(100), outcome: 'routed', modelName: 'm', reason: 'r'.repeat(2_000) });
     expect(result?.pluginName).toHaveLength(40);
     expect(result?.reason).toHaveLength(512);
+  });
+});
+
+describe('createModelGroupHandlers.applySwitchOffer remote access', () => {
+  const sampleOffer = {
+    selection: { type: 'route' as const, id: 'daily' },
+    groupName: 'Daily',
+    agentKind: 'cc' as const,
+    providerId: 'anthropic',
+    model: 'claude-sonnet-5',
+    modelName: 'Sonnet 5',
+    sourceName: 'Anthropic',
+    crossEngine: false,
+  };
+
+  it('allows owner remote controllers to apply a switch offer with excludeCurrentModel while rejecting scoped guests', async () => {
+    const applySwitchOffer = vi.fn(async () => 'switched' as const);
+    let origin: 'owner' | 'scoped' | undefined = 'owner';
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({}) as never,
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => origin,
+      readSessionTarget: async () => null,
+      applySwitchOffer,
+      routeNotePorts: ports().value,
+    });
+
+    await expect(handlers.applySwitchOffer({
+      sessionId: 'sess-1',
+      offer: sampleOffer,
+      excludeCurrentModel: true,
+    })).resolves.toBe('switched');
+    expect(applySwitchOffer).toHaveBeenCalledWith('sess-1', sampleOffer, { excludeCurrentModel: true });
+
+    origin = 'scoped';
+    await expect(handlers.applySwitchOffer({
+      sessionId: 'sess-1',
+      offer: sampleOffer,
+      excludeCurrentModel: true,
+    })).rejects.toThrow();
+    expect(applySwitchOffer).toHaveBeenCalledTimes(1);
   });
 });
