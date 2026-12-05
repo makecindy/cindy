@@ -1,3 +1,4 @@
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -74,6 +75,7 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
@@ -99,6 +101,7 @@ export type SessionRuntimeSetResult =
       effectiveProfile: SessionRuntimeProfile;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
 
@@ -133,6 +136,7 @@ export type SessionControlRemoteSteerSender =
       kind: 'session';
       senderSessionId: string;
       senderSessionTitle?: string;
+      senderMessageClientId?: string;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -152,6 +156,11 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
+  /**
+   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
+   * Required so both launchers (Desktop and Node Host) wire it.
+   */
+  isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -166,6 +175,7 @@ export interface SessionControlServiceDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -584,6 +594,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
@@ -593,6 +604,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
+      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
+      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      }
       if (params.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -716,6 +732,8 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionId?: string;
   /** 来源会话当前标题快照；缺失时接收方 renderer 回退实时查询或通用文案。 */
   dispatcherSessionTitle?: string | null;
+  /** 来源会话发出这条消息所在对话的锚点消息 clientId（仅用于点击定位）。 */
+  dispatcherMessageClientId?: string | null;
   /** 来源会话所属伙伴；有则接收方标签显示「由伙伴「X」发送」。 */
   dispatcherBot?: { id: string; name: string } | null;
   message: string;
@@ -726,9 +744,11 @@ export function sessionQueueOriginForDispatcher(params: {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
   const senderSessionTitle = params.dispatcherSessionTitle?.trim();
+  const senderMessageClientId = sanitizeSourceMessageClientId(params.dispatcherMessageClientId);
   return {
     kind: 'session',
     senderSessionId: params.dispatcherSessionId,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
     displayText: params.message,
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
     ...(params.dispatcherBot

@@ -21,7 +21,12 @@ import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { goalApiFor } from '@/lib/makerTransport';
-import { GOAL_OVERLOAD_LAST_REASON, isGoalCapacityBackoff } from '@/utils/overloadError';
+import {
+  GOAL_NETWORK_OUTAGE_LAST_REASON,
+  GOAL_OVERLOAD_LAST_REASON,
+  isGoalCapacityBackoff,
+  isGoalNetworkWaiting,
+} from '@/utils/overloadError';
 import { GoalAdvancedLimits, type GoalLimitValues } from './GoalAdvancedLimits';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -283,9 +288,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   // 账号从没被限流时说「用量受限 / X 点恢复」是假信息 —— 那个时刻只是"现在 + 60s 后
   // 重试", 不是任何额度重置点(review #844 codex P1)。
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
+  const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
   const statusLabel = isCapacityBackoff
     ? t('goal.status.capacityLimited')
-    : t(`goal.status.${goal.status}`);
+    : isNetworkWaiting
+      ? t('goal.status.networkWaiting')
+      : t(`goal.status.${goal.status}`);
   // 只算一次: formatResetTime 内部会取 new Date()(判"是否今天"), 条件与插值各算一次不仅
   // 多余, 跨午夜那一刻两次结果还可能不一致(copilot 低置信提示; 双取是既有写法)。
   const resetTimeText = formatResetTime(goal.usageResetAt);
@@ -304,7 +312,9 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
       ? t('logic.errors.toolUseLoopDetected')
       : reason === GOAL_OVERLOAD_LAST_REASON
         ? t('goal.status.capacityLimited')
-        : failedTurn
+        : reason === GOAL_NETWORK_OUTAGE_LAST_REASON
+          ? t('goal.status.networkWaiting')
+          : failedTurn
           ? t('goal.blockedTurnFailed')
           : redactSensitiveText(reason);
 
@@ -335,9 +345,14 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         {/* usageLimited:显示恢复 / 重试时刻(知道才显示)。过载那条是重试时刻, 不是额度重置。 */}
         {goal.status === 'usageLimited' && resetTimeText && (
           <span className="shrink-0" style={{ color: 'var(--error-fg)' }}>
-            {t(isCapacityBackoff ? 'goal.capacityRetryAt' : 'goal.usageLimitedUntil', {
-              time: resetTimeText,
-            })}
+            {t(
+              isCapacityBackoff || isNetworkWaiting
+                ? 'goal.capacityRetryAt'
+                : 'goal.usageLimitedUntil',
+              {
+                time: resetTimeText,
+              },
+            )}
           </span>
         )}
         {/* 目标文本(截断) */}

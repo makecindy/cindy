@@ -258,6 +258,14 @@ describe('computeModelGroupSwitchOffer', () => {
     });
   });
 
+  it('uses the configured recovery route for a local Worker after account exhaustion', async () => {
+    const d = deps({ row: { orcaRole: 'worker' } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({ providerId: 'acct-b' });
+  });
+
   it('gives the same answer when asked again (no rotate cursor or decision is advanced)', async () => {
     const d = deps({ config: { routes: [route('rotate')] } });
     const first = await computeModelGroupSwitchOffer(d, 's1');
@@ -1212,6 +1220,140 @@ describe('model group session bindings', () => {
     }, 'sched-s1', { scheduled: true });
     expect(skipped).toEqual({ switched: false });
     expect(evaluateTurnRouting).not.toHaveBeenCalled();
+  });
+
+  // 测试价值：覆盖失效路由切入新智能路由时的三类主进程回归（tier: unit）：
+  // 1) 旧会话 row.model 为空时，已登记的延迟路由仍应落定；
+  // 2) 同引擎落定继承旧会话 effort/fastMode 时不得标为 effortExplicit/fastExplicit，避免目标模型不支持时抛 INVALID_PARAMS；
+  // 3) handlersCore.resolve 与 bindSession(deferSelection) 遇到展开/远程路由未刷新时主动 waitRemote 刷新再判。
+  it('applies deferred smart route with empty old model and marks inherited effort/fastMode non-explicit', async () => {
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const commitDeferredSelection = vi.fn();
+    const settleAppliedChoice = vi.fn(async () => {});
+    const choiceRaw = JSON.stringify({ kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} });
+
+    const inherited = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'codex',
+        providerId: 'dead-acct',
+        model: '',
+        effort: 'xhigh',
+        fastMode: true,
+      }),
+      evaluateTurnRouting: vi.fn(),
+      readDeferredChoice: async () => ({
+        raw: choiceRaw,
+        revision: '1',
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '备用路由',
+        modelName: 'GPT',
+        sourceName: 'B',
+        why: 'order',
+        quota: null,
+        decisionId: 'dec-1',
+        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
+        trace: [],
+      }),
+      commitDeferredSelection,
+      settleAppliedChoice,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'dead-empty-model-s1');
+
+    expect(inherited.switched).toBe(true);
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acct-b',
+      model: 'gpt',
+      effort: 'xhigh',
+      fastMode: true,
+      effortExplicit: false,
+      fastExplicit: false,
+    }));
+    expect(commitDeferredSelection).toHaveBeenCalledWith('dec-1');
+    expect(settleAppliedChoice).toHaveBeenCalledWith('dead-empty-model-s1');
+
+    // When the target route explicitly specifies effort and fastMode, keep explicit flags true.
+    applySameEngineRoute.mockClear();
+    const explicit = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'codex',
+        providerId: 'acct-a',
+        model: 'gpt',
+        effort: 'low',
+        fastMode: false,
+      }),
+      evaluateTurnRouting: vi.fn(),
+      readDeferredChoice: async () => ({
+        raw: choiceRaw,
+        revision: '1',
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { effort: 'high', fastMode: true } },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '备用路由',
+        modelName: 'GPT',
+        sourceName: 'B',
+        why: 'order',
+        quota: null,
+        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: true },
+        trace: [],
+      }),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'explicit-axes-s1');
+
+    expect(explicit.switched).toBe(true);
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      effort: 'high',
+      fastMode: true,
+      effortExplicit: true,
+      fastExplicit: true,
+    }));
+  });
+
+  it('refreshes remote/auto routes when resolve or deferred bindSession initially misses a route', async () => {
+    const sampleRoute = route('order');
+    let refreshed = false;
+    const refreshAutoModelGroupRoutes = vi.fn(async () => {
+      refreshed = true;
+      modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    });
+    const resolve = vi.fn(async () => (refreshed
+      ? { outcome: 'routed' as const, groupName: sampleRoute.name, modelName: 'GPT', sourceName: 'B', why: 'order' as const, quota: null, route: CANDIDATES[3], trace: [] }
+      : { outcome: 'missing' as const, groupName: '', trace: [] }));
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    modelGroupStore.writeModelGroupsConfig({ routes: [] });
+
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ resolver: { resolve }, refreshAutoModelGroupRoutes }) as never,
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => ({ status: 'active', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      saveDeferredRouteChoice,
+      routeNotePorts: {} as never,
+    });
+
+    const resolved = await handlers.resolve({ selection: { type: 'route', id: sampleRoute.id }, existingSession: true });
+    expect(resolved).toMatchObject({ outcome: 'routed', supportsDeferredSessionSelection: true });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+
+    // Deferred bindSession on a cold/stale route config refreshes once before saving.
+    modelGroupStore.writeModelGroupsConfig({ routes: [] });
+    refreshAutoModelGroupRoutes.mockClear();
+    const bound = await handlers.bindSession({
+      sessionId: 'cold-bind-s1',
+      selection: { type: 'route', id: sampleRoute.id },
+      deferSelection: {},
+    });
+    expect(bound).toEqual({ deferred: true });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -11,6 +11,7 @@
  * overrides) — 编排逻辑全部在 im/shared/, 本文件只组装 feishu adapter。
  */
 
+import { attachPersonalCards } from './personalCards.js';
 import type { FeishuIM } from '@cindy/im';
 
 import { createImOrchestrator, type ImOrchestrator } from '../shared/orchestrator';
@@ -34,7 +35,7 @@ export function wireFeishuOrchestrator(
   config: ImOrchestratorConfig,
   options: WireFeishuOrchestratorOptions,
 ): ImOrchestrator {
-  return createImOrchestrator(
+  const orchestrator = createImOrchestrator(
     buildFeishuAdapterCore(feishuIm, config, options.adapterPorts, {
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     }),
@@ -43,4 +44,7 @@ export function wireFeishuOrchestrator(
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     },
   );
+  const detach = attachPersonalCards(feishuIm, options.instanceKey, options.companionBotId,
+    id => orchestrator.turnRunner.scheduledOutputTarget?.(id));
+  return { ...orchestrator, unregister() { detach(); orchestrator.unregister(); } };
 }

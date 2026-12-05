@@ -115,22 +115,31 @@
     "quotaUpdating": "Quota a aguardar atualização",
     "quotaResetSoon": "Reposição em breve",
     "quotaResetIn": "Reposição dentro de {{duration}}",
-    "quotaAverageHint": "Quota semanal · Peso igual por conta",
-    "quotaResetHint": "Ao ritmo atual, pode restar quota na reposição: amarelo até 24 horas, vermelho até 6 horas.",
+    "quotaAverageHint": "Quota semanal · Ponderada pelo tamanho do plano",
+    "quotaResetHint": "Ao ritmo atual, vai sobrar quota na reposição: utilize à vontade.",
     "mixed": {
       "current": "Em utilização",
       "sources": "Todas as fontes",
-      "expiringShort": "A expirar",
-      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
-      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringShort": "Uso livre",
+      "expiringTitle_one": "{{count}} quota será reposta em breve: utilize à vontade",
+      "expiringTitle_many": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiringTitle_other": "{{count}} quotas serão repostas em breve: utilize à vontade",
       "expiringMore_one": "mais {{count}}",
       "expiringMore_many": "mais {{count}}",
       "expiringMore_other": "mais {{count}}",
-      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Fora de uso",
-      "unreadable": "Não é possível ler a quota"
+      "unreadable": "Não é possível ler a quota",
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperação",
+      "recoveryKindUnlock": "desbloqueia",
+      "recoveryKindRefill": "repõe",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% do total",
+      "expiringTotal": "{{percent}}% do total",
+      "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     },
     "brandTabs": "Filtrar por fabricante"
   },
@@ -179,7 +188,9 @@
       "autoBalance": "Assume a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Equilibrada por folga de quota e carga ({{left}}% de quota restante)",
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
-      "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização"
+      "paygFallback": "As fontes principais e de reserva estão indisponíveis. É utilizada uma fonte de contingência com pagamento por utilização.",
+      "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
+      "tierFallback": "Fontes principais e de reserva indisponíveis; a usar fonte de contingência"
     },
     "picker": {
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",
@@ -191,8 +202,10 @@
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Aplica-se apenas a esta tarefa; o padrão da rota «{{name}}» mantém-se",
-      "draftEffortHint": "Aplica-se apenas a esta nova tarefa; o padrão da rota «{{name}}» mantém-se"
+      "followRoute": "Seguir a rota",
+      "taskEffortHint": "Apenas esta tarefa",
+      "draftEffortHint": "Apenas esta tarefa",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

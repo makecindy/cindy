@@ -1,6 +1,6 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -78,7 +78,7 @@ function TurnChangeFileRow({
         <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
           {file.path}
         </span>
-        <span className="shrink-0 whitespace-nowrap font-mono text-12 tabular-nums">
+        <span className="shrink-0 whitespace-nowrap text-12 tabular-nums">
           {file.additions > 0 && (
             <span className="text-[var(--diff-add-fg)]">+{file.additions}</span>
           )}{' '}
@@ -100,7 +100,7 @@ function TurnChangeFileRow({
   );
 }
 
-export function TurnChangesCard({
+export const TurnChangesCard = memo(function TurnChangesCard({
   renderItemKey,
   sessionId,
   changeSet,
@@ -231,7 +231,7 @@ export function TurnChangesCard({
           {files.length > 0 && (
             // 零文件卡的语义是「发生了变更但没录下内容」,+0 −0 会被误读成
             // 「没有变化」,所以增删统计只在录到文件时显示。
-            <div className="mt-0.5 font-mono text-12 tabular-nums">
+            <div className="mt-0.5 text-12 tabular-nums">
               <span className="text-[var(--diff-add-fg)]">+{changeSet.additions}</span>{' '}
               <span className="text-[var(--diff-del-fg)]">-{changeSet.deletions}</span>
             </div>
@@ -272,7 +272,9 @@ export function TurnChangesCard({
               onClick={() => void applyTurnChange()}
             >
               {applying ? (
-                <LoaderCircle size={15} className="animate-spin" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <LoaderCircle size={15} />
+                </span>
               ) : workspaceState === 'undone' ? (
                 <Redo2 size={15} />
               ) : (
@@ -344,4 +346,4 @@ export function TurnChangesCard({
       )}
     </section>
   );
-}
+});

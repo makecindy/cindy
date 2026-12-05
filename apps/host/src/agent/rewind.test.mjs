@@ -191,6 +191,7 @@ test('Host rewind through real inputQueue commits tail soft-delete and broadcast
   assert.deepEqual(f.clearedHandoffs, ['s1']);
   assert.deepEqual(f.recoveredImages, ['s1']);
   assert.ok(f.events.some(e => e.type === 'message_deleted' && e.sessionId === 's1' && e.clientId === 'u2'));
+  assert.ok(f.events.some(e => e.type === 'session_changed' && e.sessionId === 's1' && e.patch?.lastUserTurnFromAutomation === false));
   assert.ok(f.events.some(e => e.type === 'subagent_runs_changed' && e.sessionId === 's1'));
 
   const rows = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 's1'));
@@ -224,12 +225,15 @@ test('Cold rewind uses bootstrapSession(nativeHistoryResume=true), extraDirs, ch
 test('Rewind refuses when failed history writes exist, when profile hold arrives mid-orchestrator, or when stop abort times out', async t => {
   let persistShouldFail = false;
   let failedPersistHits = 0;
+  let markFailedPersist;
+  const failedPersistHit = new Promise(resolve => { markFailedPersist = resolve; });
   const f = await fixture(t, {
     allowFailedDispose: true,
     queueDeps: {
       persistMessage: async (_id, msg) => {
         if (persistShouldFail && msg?.role !== 'user') {
           failedPersistHits += 1;
+          markFailedPersist();
           throw new Error('disk busy');
         }
       },
@@ -256,7 +260,7 @@ test('Rewind refuses when failed history writes exist, when profile hold arrives
   persistShouldFail = true;
   for (const fn of [...failListeners]) fn({ type: 'text', data: { text: 'Reply', isFinal: true } });
   for (const fn of [...failListeners]) fn({ type: 'done', data: {} });
-  await new Promise(r => setTimeout(r, 40));
+  await failedPersistHit;
   assert.ok(failedPersistHits >= 1);
   await assert.rejects(f.rewind.commit('s-fail', 'u2'), { code: 'PRECONDITION_FAILED' });
   const rowsAfterFail = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 's-fail'));
@@ -320,4 +324,40 @@ test('Rewind refuses when failed history writes exist, when profile hold arrives
   releaseLock();
   await holder;
   await assert.rejects(blocked, /desktop owns profile/);
+});
+
+// Real entry createHostRewind.{preview,commit}; verifies Host forwards confirmedBatchClientIds to rewindCore for queued batch turns; minimal failing input: omitting confirmedBatchClientIds; tier: unit.
+test('Host rewind previews queued batch members and requires confirmedBatchClientIds on commit', async t => {
+  const f = await fixture(t);
+  await f.seed('s-batch', [['u1', 'uu1', 'a1', 'aa1']]);
+  await f.database.drizzle.insert(messages).values([
+    {
+      id: 's-batch-b1', clientId: 'b1', sessionId: 's-batch', role: 'user', content: 'first queued',
+      agentKind: 'cc', agentMeta: JSON.stringify({ uuid: 'ub1', origin: { kind: 'session' }, queuedBatchHeadClientId: 'b1' }), createdAt: 3000,
+    },
+    {
+      id: 's-batch-b2', clientId: 'b2', sessionId: 's-batch', role: 'user', content: 'second queued',
+      agentKind: 'cc', agentMeta: JSON.stringify({ uuid: 'ub2', origin: { kind: 'session' }, queuedBatchHeadClientId: 'b1' }), createdAt: 3001,
+    },
+    {
+      id: 's-batch-ab', clientId: 'ab', sessionId: 's-batch', role: 'assistant', content: 'batch reply',
+      agentKind: 'cc', agentMeta: JSON.stringify({ uuid: 'aab' }), createdAt: 3002,
+    },
+  ]);
+
+  const preview = await f.rewind.preview('s-batch', 'b2');
+  assert.deepEqual(preview.queuedBatchMessages, [
+    { clientId: 'b1', content: 'first queued' },
+    { clientId: 'b2', content: 'second queued' },
+  ]);
+
+  await assert.rejects(f.rewind.commit('s-batch', 'b2'), { code: 'REWIND_UNSUPPORTED_HISTORY' });
+  const session = await f.rewind.commit('s-batch', 'b2', { confirmedBatchClientIds: ['b1', 'b2'] });
+  assert.equal(session.id, 's-batch');
+  const rows = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 's-batch'));
+  const byClient = new Map(rows.map(r => [r.clientId, r]));
+  assert.equal(byClient.get('u1').rewindAt, null);
+  assert.notEqual(byClient.get('b1').rewindAt, null);
+  assert.notEqual(byClient.get('b2').rewindAt, null);
+  assert.notEqual(byClient.get('ab').rewindAt, null);
 });

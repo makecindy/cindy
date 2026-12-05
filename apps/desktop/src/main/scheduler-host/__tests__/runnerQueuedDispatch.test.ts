@@ -38,6 +38,7 @@ import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
+import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
   resolveScheduledModelSelection,
   ScheduledModelSelectionBusyError,
@@ -558,6 +559,42 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  // Unit: a terminal agent event alone used to mark the automation successful even when delivery failed.
+  it.each(['refusal', 'silent-completion', 'silent-run', 'prepare-error', 'desktop'] as const)(
+    'settles the queued model turn separately from Feishu delivery: %s', async mode => {
+    const delivery = await import('../feishuDelivery.js');
+    const match = vi.spyOn(delivery, 'scheduledFeishuTarget').mockReturnValue(mode === 'desktop' ? undefined : 'official');
+    const finish = vi.fn(async () => mode === 'refusal' ? 'Feishu delivery refused' : undefined);
+    const release = vi.fn();
+    const begin = vi.spyOn(delivery, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish, release });
+    if (mode === 'prepare-error') begin.mockRejectedValueOnce(new Error('offline'));
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule();
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => mode === 'silent-run' } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: 'final', isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code',
+        agentMeta: { silentCompletion: mode === 'silent-completion' } });
+      if (mode === 'refusal' || mode === 'prepare-error') {
+        const error = mode === 'refusal' ? 'Feishu delivery refused' : expect.stringMatching(/连接|connect|CONNECTION/i);
+        await expect(fire).rejects.toMatchObject({ message: error });
+        expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: error });
+      } else await expect(fire).resolves.toBeDefined();
+      if (mode === 'desktop' || mode === 'prepare-error') expect(finish).not.toHaveBeenCalled();
+      else {
+        const silent = mode !== 'refusal';
+        expect(finish).toHaveBeenCalledExactlyOnceWith(silent ? '' : 'final', silent);
+        expect(release).toHaveBeenCalledOnce();
+      }
+      if (mode === 'desktop') expect(begin).not.toHaveBeenCalled();
+    } finally { begin.mockRestore(); match.mockRestore(); }
+  });
+
   // #10802 / unit: before accept there is no Session event listener. The
   // scheduler must settle from the queued failure callback, not its later poll.
   // Only the real typed snapshot deadline is handed to #10834's backoff recovery;
@@ -1152,9 +1189,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
   // Standard regression for PR #11549: exercise fire and the real dispatch callbacks.
   // The direct-send fixture bypassed both queue admission points for a fresh ACP task.
-  it.each([true, false])('dispatches a fresh ACP run only if its engine is still enabled (%s)', async (enabled) => {
+  // #15587: an admitted explicit model may be missing from a fresh session.
+  // Assert the run's failure reason and lack of dispatch through runner.fire (unit).
+  it.each(['enabled', 'disabled', 'model not applied'] as const)('checks a fresh ACP run before dispatch (%s)', async (scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
-    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    Object.assign(h.session, { agentKind: 'acp', model: scenario === 'model not applied' ? undefined : 'plugin-model' });
     mocks.setSessionProvider.mockImplementation((_id, providerId) => {
       mocks.getSessionProvider.mockReturnValue(providerId);
     });
@@ -1169,16 +1208,18 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }), ctx);
     const outcome = fire.then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
-    if (!enabled) admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
+    if (scenario === 'disabled') admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
     await queue.accept();
-    if (enabled) {
+    if (scenario === 'enabled') {
       await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
       h.emit({ type: 'done', data: {} });
       expect(await outcome).toMatchObject({ result: { sessionId: SESSION_ID } });
       expect(ctx.onTurnActive).toHaveBeenCalledOnce();
     } else {
-      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining('plugin disabled') } });
+      const message = scenario === 'disabled' ? 'plugin disabled' : 'the plugin engine did not apply the scheduled model';
+      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining(message) } });
       expect(ctx.onTurnActive).not.toHaveBeenCalled();
+      expect(h.session.send).not.toHaveBeenCalled();
     }
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
@@ -1657,6 +1698,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       SESSION_ID,
       expect.any(AbortSignal),
       expect.objectContaining({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+      undefined,
+      expect.any(Function),
     );
     await overrideQueue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
@@ -2522,8 +2565,14 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   // Unit regression: runner.fire + the registered terminal handler. The old
   // reconnect test never exercised a usage-limit from a still-live direct run.
   // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
-  it.each(['switch', 'exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)(
-    'tries the selected provider group before scheduled quota waiting: %s', async outcome => {
+  it.each([
+    { outcome: 'switch', target: 'bound-busy' },
+    { outcome: 'switch', target: 'bound-idle' },
+    { outcome: 'switch', target: 'fresh' },
+    ...(['exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)
+      .map(outcome => ({ outcome, target: 'bound-busy' as const })),
+  ] as const)(
+    'tries the selected provider group before scheduled quota waiting: $outcome ($target)', async ({ outcome, target }) => {
     const budgetLimit = outcome === 'consecutive-budget'
       ? 5
       : outcome === 'episode-budget'
@@ -2556,12 +2605,17 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       log: createLogger(),
     });
     const session = createSessionHarness(async () => ({ accepted: true }));
-    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending.has(SESSION_ID) });
-    const { runner } = createRunnerHarness(session.session, queue.deps);
+    const queue = createQueueHarness({ busy: target === 'bound-busy', autoResumePending: () => pending.has(SESSION_ID) });
+    const { runner, maker } = createRunnerHarness(session.session, queue.deps);
     const context = createFireContext();
-    const fire = runner.fire(heartbeatSchedule(), context);
+    if (target === 'fresh') vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    const fire = runner.fire(target === 'fresh'
+      ? heartbeatSchedule({ targetSessionId: undefined, workingDir: '/work', model: 'claude-opus-4-6', providerId: 'anthropic' })
+      : heartbeatSchedule(), context);
+    const settled = fire.then(result => result.resultText, () => 'failed');
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
+    expect(maker.createSession).toHaveBeenCalledTimes(target === 'bound-busy' ? 0 : 1);
     const signals = { codexErrorInfo: 'usageLimitExceeded', message: 'usage limit' };
     const item: AgentInputQueuedMessage = {
       clientId: 'scheduled', text: 'original work', persistedContent: 'original work', model: 'gpt-6.2-astra',
@@ -2575,7 +2629,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupStarted = onTurnError.mock.calls.length;
     const resetStarted = waitForReset.mock.calls.length;
     const waiting = session.listenerCount();
-    const settled = fire.then(result => result.resultText, () => 'failed');
     if (outcome === 'cancelled') { context.abortController.abort(); pending.clear(); }
     releaseGroup();
     await vi.waitFor(() => expect(onTurnError.mock.settledResults[0]?.type).toBe('fulfilled'));
@@ -4334,23 +4387,40 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  it.each([true, false])('skips an ordinary accepted Stop (fresh=%s)', async (fresh) => {
+  it.each([true, false])('skips a Stop before vendor dispatch and only discards a fresh unused task (fresh=%s)', async (fresh) => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
-    const fire = runner.fire(
+    const archiveIfUntouched = vi.fn(async () => {});
+    const deleteUnusedIfUntouched = vi.fn(async () => {});
+    const wrapped = withQuietRunArchive(runner, {
+      targetStatus: async () => 'archived',
+      isRunSilenced: () => false,
+      archiveIfUntouched,
+      deleteUnusedIfUntouched,
+      warn: vi.fn(),
+    });
+    const ctx = createFireContext();
+    const fire = wrapped.fire(
       heartbeatSchedule({
         targetSessionId: fresh ? undefined : SESSION_ID,
         workingDir: '/work',
         // 新建会话的任务没接默认模型解析;显式给模型,本用例只关心 Stop 收口。
         ...(fresh ? { model: 'claude-opus-5-5' } : {}),
       }),
-      createFireContext(),
+      ctx,
     );
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
+    if (fresh) {
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(archiveIfUntouched).not.toHaveBeenCalled();
+    } else {
+      expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+    }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
   });
@@ -4745,6 +4815,35 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     expect(ends).toEqual([true, false]);
     // turn 在 vendor dispatch 之前就被掐掉
     expect(harness.session.abort).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-04 线上回归：每轮新建的独立会话与空闲绑定会话刚走入 coordinator 异步 drain 时
+  // 若误调 onQueueWaitStart 让出槽位，并发打满瞬间会被其它任务抢走槽位并在几十毫秒后因
+  // slot unavailable 被取消顺延，留下 0 消息孤儿会话进收件箱「待处理」。
+  it.each([
+    { label: '新建独立每轮会话', schedule: () => heartbeatSchedule({ targetSessionId: undefined, persistentSession: false, workingDir: '/work', model: 'claude-opus-4-6' }) },
+    { label: '空闲绑定心跳会话', schedule: () => heartbeatSchedule() },
+  ] as const)('$label 走 coordinator 立即派发时不释放执行槽，并发打满也不会误顺延', async ({ schedule }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const ctx = createFireContext();
+    const onQueueWaitStart = vi.fn();
+    const endQueueWait = vi.fn(() => false); // 模拟并发槽已满，若错放槽位将无法抢回
+    (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = onQueueWaitStart;
+    (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = endQueueWait;
+
+    const firePromise = runner.fire(schedule(), ctx);
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+
+    await queue.accept();
+    harness.emit({ type: 'text', data: { text: 'ok', isFinal: true }, source: 'claude-code' });
+    harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({ resultText: 'ok' });
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+    expect(endQueueWait).not.toHaveBeenCalled();
   });
 
   it('排队超时后迟到的 onAccepted 被补杀,不产生未跟踪的执行', async () => {
@@ -5527,6 +5626,103 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       sessionId: SESSION_ID,
       deferred: true,
       deferReason: 'already-queued',
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+    expect(queue.enqueueCalls).toHaveLength(0);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定目标会话正在运行 turn、或 pr-status watch / 显式模型选择撞忙时，
+  //   在执行 preRunHook 之前直接返回 deferred(session-running / user-active / queue-restore-pending)，executePreRunHook 0 次调用。
+  // - Bug／规则依据：修复 prFollowWatch 忙态顺延每 60s 重复执行 pr-heartbeat-gate.mjs 全量快照打爆 GitHub GraphQL 配额；
+  //   docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：既有测试仅覆盖 already-queued 在 preRunHook 之前短路，未覆盖目标会话 running turn 与 pr-status/显式模型撞忙路径。
+  // - 最小失败输入与 tier：unit，isSessionInTurn=true / pr-status trigger + busy queue / explicit model + busy queue，断言 deferred=true 且 preRunHook 0 次调用。
+  it.each([
+    {
+      label: 'bound session in active turn (timed cron)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'bound session with recent human turn (user-active)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: true,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'user-active',
+    },
+    {
+      label: 'pr-status watch hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'explicit model override hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: { modelAgentKind: 'claude-code' as const, model: 'claude-opus-4-6' },
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'pr-status watch while queue snapshot restore is still pending',
+      inTurn: false,
+      busy: true,
+      restored: false,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'queue-restore-pending',
+    },
+  ])('skips preRunHook and defers before running gate: $label', async ({
+    inTurn,
+    busy,
+    restored,
+    recentUser,
+    scheduleOverrides,
+    ctxOverrides,
+    expectedReason,
+  }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    queue.deps.ensureQueueRestored = vi.fn(async () => restored);
+    if (recentUser) queue.deps.getLastUserActionAt = () => Date.now();
+    mocks.isSessionInTurn.mockReturnValue(inTurn);
+    const f = createRunnerHarness(harness.session, queue.deps);
+
+    const result = await f.runner.fire(
+      heartbeatSchedule({
+        preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/o/r/pull/1' },
+        ...scheduleOverrides,
+      }),
+      { ...createFireContext(), ...ctxOverrides },
+    );
+
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: expectedReason,
     });
     expect(mocks.executePreRunHook).not.toHaveBeenCalled();
     expect(queue.enqueueCalls).toHaveLength(0);

@@ -44,7 +44,9 @@ import { setSessionEffort } from '../../../desktop/src/main/maker-host/session-e
 import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './session-settings.mjs';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
-import { isQuietScheduledOutput, isSilencedSchedulerTurn } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
 import { uiText } from '../../../desktop/src/main/uiText.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
@@ -447,7 +449,7 @@ export function createTurnExecutor(deps) {
   // desktop leaves out the planned close of a remote daemon; the Host runs no remote tasks.
   // Whether the terminal is this input's and current is the coordinator's own decision
   // (shouldIgnoreUnownedTerminal, isFencedStaleTerminal).
-  function handTerminalToCoordinator(sessionId, event) {
+  function handTerminalToCoordinator(sessionId, event, session) {
     if (!deps.handTerminal) return false;
     const meta = { sessionTurnGeneration: event.sessionTurnGeneration, sessionInstanceId: event.sessionInstanceId };
     if (event.type === 'done') {
@@ -456,7 +458,12 @@ export function createTurnExecutor(deps) {
       return true;
     }
     if (!isTerminalTurnErrorEvent(event)) return false;
-    const { message, signals } = readTerminalTurnErrorSignals(event, redactEventForRenderer(event));
+    const { message, signals } = readTerminalTurnErrorSignals(event, redactEventForRenderer(event), {
+      providerId: getSessionProvider(sessionId),
+      hasRecoverableSessionContext:
+        session?.resumedFromNativeSession === true ||
+        autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true,
+    });
     deps.handTerminal(sessionId, 'error', message, signals, meta);
     return true;
   }
@@ -537,7 +544,7 @@ export function createTurnExecutor(deps) {
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
     if (event.turnOrigin?.kind !== 'goal') {
-      if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedSchedulerTurn(event.turnOrigin)) {
+      if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
         productTurn.listActivity.deleteSession(sessionId);
       } else {
         // The desktop also holds a silent-stop done's end (sessionEventTerminal.ts): the continuation drops
@@ -625,7 +632,7 @@ export function createTurnExecutor(deps) {
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
-      const handedOver = prepared && handTerminalToCoordinator(sessionId, event);
+      const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
         if (event.type === 'image' && event.source === 'codex' && deps.deliverCodexGeneratedImage) {
@@ -664,6 +671,21 @@ export function createTurnExecutor(deps) {
             deps.productTurn.listActivity.start(sessionId, activityIdentity(session, event));
           }
           listActivityInTurn.add(sessionId);
+        }
+        if (event.type === 'status' && event.data?.isRunning === true
+          && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          deps.turnNotificationRegistry?.bindProjectKey?.(
+            sessionId,
+            sessionHostProjectKey({
+              workingDir: session.workDir,
+              projectDir: session.projectDir,
+              workspaceKind: session.workspaceKind,
+              remoteHostId: session.remoteHostId,
+            }),
+          );
+          if (typeof event.sessionTurnGeneration === 'number') {
+            deps.turnNotificationRegistry?.bindTurnGeneration(sessionId, event.sessionTurnGeneration);
+          }
         }
         if (turn.terminal) {
           recordContextSnapshot();
@@ -739,12 +761,23 @@ export function createTurnExecutor(deps) {
             }
           } }
         : null;
+      const isSuccessfulForegroundDoneForSilence =
+        event.type === 'done' &&
+        event.turnScope !== 'background' &&
+        !isTurnContinuationBoundaryEvent(event) &&
+        !isTerminalTurnErrorEvent(event) &&
+        !silentStop?.isScheduled(event) &&
+        isSuccessfulAssistantReplyDoneData(event.data) &&
+        (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
+      if (isSuccessfulForegroundDoneForSilence) {
+        event = stampTurnCompletionPolicy(deps.turnNotificationRegistry, sessionId, event);
+      }
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);
       recordContextSnapshot();
       if (deps.productTurn && event.type === 'status' && event.data?.isRunning === false && event.turnScope !== 'background'
         && !isTurnContinuationBoundaryEvent(event) && listActivityInTurn.delete(sessionId)
-        && event.turnOrigin?.kind !== 'goal' && !isSilencedSchedulerTurn(event.turnOrigin)) {
+        && event.turnOrigin?.kind !== 'goal' && !isSilencedTurnEvent(sessionId, event)) {
         deps.productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event), statusOnly: true,
           hold: deps.isAutoResumeHeld?.(sessionId) === true });
       }
@@ -776,6 +809,30 @@ export function createTurnExecutor(deps) {
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
         void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
+        if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
+          const settled = deps.turnNotificationRegistry.settleTurn(
+            sessionId,
+            isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
+            event.sessionTurnGeneration,
+          );
+          if (settled.silenced && settled.quietArchive && settled.turnToken) {
+            const quietArchive = settled.quietArchive;
+            const turnToken = settled.turnToken;
+            void turn.settlement.then(() => {
+              if (!deps.isCurrent()) return;
+              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken);
+            }, () => {
+              deps.onSilentTurnSettled?.(sessionId, turnToken);
+            });
+          } else {
+            if (!settled.silenced && settled.presetSilent) {
+              deps.onPresetSilentTurnNotified?.(sessionId);
+            }
+            if (settled.turnToken) {
+              deps.onSilentTurnSettled?.(sessionId, settled.turnToken);
+            }
+          }
+        }
         if (claim !== 'idle') recovery.settle(recoveryTerminal, claim, () => turn.settlement);
       }
       recordTurnUsage(session, event, history, usageSlot.consumed);

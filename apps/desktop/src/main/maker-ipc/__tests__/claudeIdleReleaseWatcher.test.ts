@@ -212,10 +212,17 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     `);
     return db;
   }
-  it('releases a Claude runtime using the kind written by Desktop persistence', async () => {
+  it.each([
+    ['active', 'desktop', null],
+    ['active', 'plugin', null],
+    ['active', 'plugin', 1],
+    ['archived', 'desktop', null],
+    ['archived', 'plugin', 1],
+  ] as const)('releases a %s %s Claude runtime (hidden_at=%s)', async (status, source, hiddenAt) => {
     const db = database();
     const f = fixture();
     try {
+      db.prepare('UPDATE sessions SET status = ?, source = ?, hidden_at = ?').run(status, source, hiddenAt);
       const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
       f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
       await aged(f); await f.watcher.scanNow();
@@ -223,7 +230,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     } finally { f.watcher.stop(); db.close(); }
   });
   it.each([
-    "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET status = 'deleted'",
     "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET agent_kind = 'codex'",
@@ -310,7 +316,7 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   it.each([
     "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1",
-  ])('admits the Codex host-owned lane after %s, still refused for Claude', (change) => {
+  ])('admits the Codex host-owned lane after %s', (change) => {
     const db = database();
     try {
       const eligible = db.prepare(ORDINARY_CODEX_TASK_SQL);

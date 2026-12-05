@@ -11,15 +11,24 @@
  * tasks never reach this function.
  */
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import {
+  isModelDisabled,
+  isProviderDisabled,
+  type ModelDisableOverrides,
+} from '@cindy/model-providers';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  parseOfferedPluginEngines,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -35,6 +44,36 @@ function pluginEngineSuspendedMessage(name: string): string {
 /** The user turned this model of the engine off in Settings → Model providers. */
 function pluginEngineModelOffMessage(name: string): string {
   return `${name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`;
+}
+
+/**
+ * Re-checks disable overrides on the underlying Cindy provider and target model for
+ * host-routed plugin harness launches (`acp-plugin:<key>@<hostProviderId>`).
+ * Existing sessions continue running undisturbed; only new opens/switches/dispatches pass here.
+ */
+function assertHostRoutedModelEnabled(
+  hostProviderId: string,
+  modelId: string,
+  hostModelAccess?: ModelDisableOverrides,
+): void {
+  if (!hostModelAccess) return;
+  if (isProviderDisabled(hostModelAccess, hostProviderId)) {
+    throw new SessionModelUnavailableError('所选模型供应商已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。');
+  }
+  const modelIds = [modelId];
+  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
+    modelIds.push(modelId.slice('xai/'.length));
+  } else if (
+    !modelId.includes('/')
+    && (hostProviderId === 'xai' || hostProviderId.startsWith('xai-') || hostProviderId.startsWith('xai~'))
+  ) {
+    modelIds.push(`xai/${modelId}`);
+  }
+  for (const mid of modelIds) {
+    if (isModelDisabled(hostModelAccess, hostProviderId, mid)) {
+      throw new SessionModelUnavailableError('所选模型已在「设置 → 模型供应商」中关闭。请重新选择模型。');
+    }
+  }
 }
 
 /**
@@ -57,6 +96,7 @@ export function admitPluginEngineSession(
     modelEfforts?: PluginEngineView['modelEfforts'];
   },
   isRemoteDisabled?: (deviceId: string, providerId: string) => boolean,
+  hostModelAccess?: ModelDisableOverrides,
 ): SessionOpenBody {
   const key = pluginEngineKeyFromProviderId(body.providerId);
   if (!key) throw new Error('插件引擎任务缺少引擎标识。请在新建任务时重新选择插件引擎。');
@@ -78,6 +118,19 @@ export function admitPluginEngineSession(
   if (harness.availability.state === 'unavailable') {
     const hint = harness.availability.message?.trim();
     throw new SessionModelUnavailableError(hint ? `${harness.name} 当前不可用：${hint}` : `${harness.name} 当前不可用。`);
+  }
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(body.providerId);
+  if (hostProviderId) {
+    if (!harness.hostModelRouting?.protocols.length) {
+      throw new SessionModelUnavailableError(`${harness.name} 不支持绑定 Cindy 模型供应商，请重新选择模型或引擎。`);
+    }
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : '';
+    if (!model || model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new SessionModelUnavailableError(`${harness.name} 需要指定具体模型才能使用 Cindy 供应商。`);
+    }
+    assertHostRoutedModelEnabled(hostProviderId, model, hostModelAccess);
+    const effort = isPluginEngineEffort(body.effort) ? body.effort : '';
+    return { ...body, model, effort, fastMode: false };
   }
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   if (isPluginEngineModelDisabled(model, settings?.disabledModels)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(harness.name));
@@ -134,13 +187,22 @@ export interface PluginEngineSwitchTarget {
 export function admitDispatchedPluginEngineTarget(
   target: { providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
+  hostModelAccess?: ModelDisableOverrides,
 ): PluginEngineSwitchTarget {
   const model = target.model?.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
   const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
-  if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
+  if (hostProviderId) {
+    if (!engine?.hostModelRouting?.protocols.length) {
+      throw new Error('The selected plugin engine does not support host model routing');
+    }
+    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new Error('Host-routed plugin engine requires a concrete model');
+    }
+  } else if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
     throw new Error('The selected plugin engine does not offer this model');
   }
-  return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines);
+  return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines, hostModelAccess);
 }
 
 /**
@@ -151,9 +213,43 @@ export function admitDispatchedPluginEngineTarget(
  * that engine starts in. Full access is offered by every engine, so it is kept only when the task
  * already had it.
  */
+/**
+ * Admit a plugin-engine target on another computer of the account. Not reaching that computer
+ * (Device Link circuit open, offline, timeout) is a network failure, never an unavailable model:
+ * callers keep the saved choice instead of treating it as gone (#15218).
+ */
+export async function admitRemotePluginEngineSwitchTarget(
+  deps: {
+    /** Reads the plugin engines the other computer offers. */
+    listEngines(deviceId: string): Promise<{ ok: boolean; result?: unknown }>;
+    /** Device Link controllers keep the older wire code. */
+    unreachableCode: 'PRECONDITION_FAILED' | 'REMOTE_AGENT_DEVICE_UNREACHABLE';
+    /**
+     * Reads which remote engines the user turned off here. Called after the other computer
+     * answers, so a setting saved while waiting still applies.
+     */
+    readSuspended?(): (engine: PluginEngineView) => boolean;
+  },
+  deviceId: string,
+  target: Parameters<typeof admitPluginEngineSwitchTarget>[0],
+): Promise<PluginEngineSwitchTarget> {
+  let reply: { ok: boolean; result?: unknown };
+  try {
+    reply = await deps.listEngines(deviceId);
+  } catch {
+    reply = { ok: false };
+  }
+  if (!reply.ok) throwIpcError(deps.unreachableCode, 'could not check the plugin engines on the selected computer');
+  const suspended = deps.readSuspended?.();
+  const engines = parseOfferedPluginEngines(reply.result)
+    .map((engine) => suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
+  return admitPluginEngineSwitchTarget(target, engines);
+}
+
 export function admitPluginEngineSwitchTarget(
   target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
+  hostModelAccess?: ModelDisableOverrides,
 ): PluginEngineSwitchTarget {
   const key = pluginEngineKeyFromProviderId(target.providerId);
   if (!key) throw new Error('缺少插件引擎标识。请重新选择插件引擎。');
@@ -165,6 +261,27 @@ export function admitPluginEngineSwitchTarget(
     throw new SessionModelUnavailableError(hint ? `${engine.name} 当前不可用：${hint}` : `${engine.name} 当前不可用。`);
   }
   const model = target.model.trim() ? target.model : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
+  if (hostProviderId) {
+    if (!engine.hostModelRouting?.protocols.length) {
+      throw new SessionModelUnavailableError(`${engine.name} 不支持通过 Cindy 宿主模型供应商运行。请重新选择执行引擎。`);
+    }
+    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new SessionModelUnavailableError(`使用 ${engine.name} 搭配宿主模型时必须指定具体模型。请重新选择模型。`);
+    }
+    assertHostRoutedModelEnabled(hostProviderId, model.trim(), hostModelAccess);
+    const permissionMode = resolvePermissionModeForOptions(
+      target.permissionMode,
+      engine.permissionModes.map((mode) => mode.id),
+      engine.defaultPermissionMode,
+    ) as PluginEnginePermissionModeId;
+    return {
+      model: model.trim(),
+      effort: isPluginEngineEffort(target.effort) ? target.effort : '',
+      permissionMode,
+      engineName: engine.name,
+    };
+  }
   if (engine.disabledModels?.some((item) => item.id === model)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(engine.name));
   if (engine.defaultModelAllowed === false
     && (model === PLUGIN_ENGINE_DEFAULT_MODEL || !engine.models.some((item) => item.id === model))) {
@@ -179,5 +296,5 @@ export function admitPluginEngineSwitchTarget(
     engine.permissionModes.map((mode) => mode.id),
     engine.defaultPermissionMode,
   ) as PluginEnginePermissionModeId;
-  return { model, effort, permissionMode, engineName: engine.name };
+  return { model, effort, permissionMode, engineName: pluginEngineHarnessName(engine) };
 }

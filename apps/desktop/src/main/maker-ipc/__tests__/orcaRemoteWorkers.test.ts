@@ -841,20 +841,23 @@ describe('wrapTeamDeps', () => {
 
   // #9346 P1, unit: real terminal → TeamService → wrapped send handoff. The old
   // settlement-only tests missed the crash after queue ownership transferred.
-  it('reconciles an automatic handoff without sending twice after retirement fails', async () => {
+  it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
     try {
       await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
       let deliveryId: string | undefined;
+      let sourceAnchor: unknown;
       h.deps.sendAutoBridgeToLead.mockImplementation(async (...args: unknown[]) => {
         const saved = store.saveWorkerRemoteReport.mock.calls.at(-1)?.[1];
         deliveryId = saved?.delivery?.clientId;
         expect(deliveryId).toBeTruthy();
         expect(args[4]).toBe(deliveryId);
+        sourceAnchor = args[5];
         store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('crash after Lead queue commit'));
         return { accepted: true };
       });
+      if (!visibleInput) report.history[0].content = '[UI_ACTION_TRIGGER] hidden input';
       report.history.push({ id: 'reply-a', role: 'assistant', content: 'A completed' });
       await h.workers.runtime.pollNow();
       expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(true);
@@ -862,6 +865,7 @@ describe('wrapTeamDeps', () => {
       await h.workers.runtime.pollNow();
       expect(store.readInputDeliveryReceipts).toHaveBeenCalledWith('lead-1', [deliveryId]);
       expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledOnce();
+      expect(sourceAnchor).toBe(visibleInput ? report.history[0].clientId : undefined);
       expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(false);
       expect(h.service.hasPendingWorkerReports('lead-1')).toBe(false);
       expect(h.getWorker().status).toBe('done');

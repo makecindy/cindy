@@ -8,6 +8,7 @@
  */
 
 import type { ChildProcess } from 'node:child_process';
+import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
 import { filterDisabledSkillEntries } from './shared/skill-activation.js';
@@ -150,10 +151,11 @@ export interface PiMcpServerRef {
   };
 }
 
-/** One Host MCP `tools/call` output recorded for ACP empty-result backfill. */
+/** One Host MCP `tools/call` output recorded for ACP empty-result / media backfill. */
 export interface McpToolResultReceipt {
   fullText: string;
   isError: boolean;
+  processMedia?: NativeToolMedia[];
 }
 
 export interface McpToolResultQuery {
@@ -564,6 +566,14 @@ export interface ClaudeSubagentTaskRegistration {
 }
 
 export interface ClaudeSubagentTaskUsage {
+  billing?: {
+    sdkSessionId: string;
+    /** Local monotonic reservation time and the invocation known when the request started. */
+    segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
+      reservedAt: number;
+      parentToolUseId?: string;
+    })[];
+  };
   totalTokens: number;
 }
 
@@ -1604,7 +1614,7 @@ export interface AgentDeps {
 
   /** Host bridge for repairing Claude Code subagent usage when provider usage is zero. */
   registerClaudeSubagentTask?: (task: ClaudeSubagentTaskRegistration) => void;
-  getClaudeSubagentTaskUsage?: (taskId: string) => ClaudeSubagentTaskUsage | undefined;
+  getClaudeSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => ClaudeSubagentTaskUsage | undefined;
 
   /**
    * Claude Code 专用:为远端机器构造一个 SDK `Query` (实际是 cc-mgr daemon 端
@@ -2106,6 +2116,8 @@ export interface DeviceHostedLinkActivity {
    * 执行环境主动推的通知(后台命令输出等)不算。还没有往来时为 null。
    */
   lastActivityAt: number | null;
+  /** 最近一次由本机审批续期、且隧道核对过的时间。 */
+  lastWalkApprovalAt?: number;
   /** Agent 发给执行环境(Codex exec-server)的请求数，与其中已收到回复的数量。 */
   execRequests: number;
   execResponses: number;
@@ -2355,6 +2367,12 @@ export interface StartSessionOptions {
    * read-only even if a later control request tries to widen permissions.
    */
   reviewMode?: true;
+  /**
+   * Host-owned read-only project mode (e.g. group companion guest read-only access):
+   * keeps the companion's profile prompt and read-only project directories while
+   * enforcing hard read-only tool/sandbox boundaries and refusing permission widening.
+   */
+  readOnlyTools?: true;
   /**
    * Exact local files or directories that a host-owned Review may inspect in
    * addition to workingDir. Adapters must treat files as exact grants and
@@ -2796,6 +2814,7 @@ export interface AgentSessionHandle {
   ): () => void;
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
   readonly codexProxyActive?: boolean;
+  readonly appliedClaudeToolSearch?: string;
   /** Local runtime identity, never serialized to the remote wire protocol. */
   readonly codexHostKey?: string;
   /**
@@ -2978,6 +2997,8 @@ export interface AgentSessionHandle {
       effort?: Effort;
       remoteRuntimeAxes?: RemoteRuntimeAxes;
       remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限

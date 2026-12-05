@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "Einfach lossprechen",
-      "muted": "Stumm – zum Sprechen Mikrofon antippen"
+      "muted": "Stumm – zum Sprechen Mikrofon antippen",
+      "tapForMore": "Einfach sprechen · Tippen für Verlauf & Einstellungen"
     },
     "actions": {
       "mute": "Stumm",
       "unmute": "Stummschaltung aufheben",
       "interrupt": "Unterbrechen",
+      "stopTask": "Aktuelle Aufgabe stoppen",
       "end": "Auflegen",
       "reconnect": "Neu verbinden",
       "dismiss": "Schließen",
       "showTranscript": "Transkript anzeigen",
       "hideTranscript": "Transkript schließen",
-      "openConversation": "Unterhaltung öffnen"
+      "openConversation": "Unterhaltung öffnen",
+      "collapse": "Anrufleiste einklappen",
+      "expand": "Anrufleiste ausklappen",
+      "sendUtterance": "Aussage jetzt senden",
+      "more": "Mehr"
     },
     "notice": {
       "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",
@@ -66,10 +75,11 @@
       "permission": "Mikrofonberechtigung erforderlich. Aktiviere sie in den Systemeinstellungen und versuche es erneut.",
       "microphone": "Mikrofon konnte nicht gestartet werden. Prüfe dein Audiogerät und versuche es erneut.",
       "busy": "Es läuft bereits ein anderer Sprachanruf. Beende ihn zuerst.",
-      "modelUnavailable": "Auf deinem Computer ist kein Echtzeit-Sprachmodell verfügbar. Prüfe die Spracheinstellungen auf dem Desktop.",
+      "modelUnavailable": "Auf dem Computer ist kein Sprachmodell verfügbar. Prüfe Einstellungen → Sprache.",
       "hostOffline": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut.",
       "invalidCompanion": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar.",
-      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“."
+      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“.",
+      "invalidSession": "Diese Aufgabe ist nicht verfügbar oder unterstützt keinen Sprachanruf."
     },
     "settings": {
       "title": "Sprachanruf-Einstellungen",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Echtzeit-Sprache · Cindy AI",
       "cindyPro": "Echtzeit-Sprache Pro · Cindy AI",
-      "cindyStandardHint": "Standardstufe · schnelle Antwort und geringere Kosten",
-      "cindyProHint": "Pro-Stufe · besseres Verständnis zu höherem Nutzungstarif auf eigene Kosten",
+      "cindyStandardHint": "Standard-Stufe · ca. {{price}}/Min. (schnelle Antwort, nutzungsbasiert)",
+      "cindyProHint": "Pro-Stufe · ca. {{price}}/Min. (besseres Verständnis, höherer Nutzungstarif)",
       "byokBadge": "Eigener API-Schlüssel (BYOK)",
       "modelSection": "Echtzeit-Sprachmodell",
       "protocolSection": "Echtzeit-API-Protokoll",
@@ -101,7 +111,20 @@
       "hostUpgrade": "Cindy auf „{{device}}“ unterstützt noch keine Spracheinstellungen vom Mobilgerät. Aktualisiere die Desktop-App.",
       "loadFailed": "Spracheinstellungen konnten nicht geladen werden. Bitte erneut versuchen.",
       "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
-      "retry": "Erneut versuchen"
+      "retry": "Erneut versuchen",
+      "globalCurrentSection": "Aktuelle globale Spracheinstellungen",
+      "editGlobalVoice": "Globale Spracheinstellungen bearbeiten",
+      "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum globalen Modell und nutzt vorübergehend die globale Stimme.",
+      "companionModeSection": "Gesprächsmodus des Freundes",
+      "companionVoiceSection": "Stimme des Freundes",
+      "followGlobal": "Global folgen",
+      "modeRealtime": "Echtzeit-Sprache",
+      "modeRealtimeShort": "Vollduplex-Audio mit geringer Latenz",
+      "modeSpeech": "Sprachsynthese",
+      "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
+      "restoreFollowGlobal": "Global folgen wiederherstellen",
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
   },
   "piSubagentControl": {
@@ -293,6 +316,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
@@ -307,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
@@ -357,6 +384,8 @@
     "clearError": "Fehler zurücksetzen",
     "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
+    "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+    "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
@@ -420,7 +449,7 @@
       "handoffTitleEnglishSource": "Übergabe — die Kontextzusammenfassung für den nächsten Abschnitt dieser Unterhaltung (nicht Teil des Chatverlaufs; nur hier angezeigt)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} Tokens gespart",
+      "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
       "manual": "Manuelle Komprimierung",
       "auto": "Automatische Komprimierung",
       "aria": "Chat komprimiert"
@@ -434,6 +463,7 @@
       "failed": "Erneute Verbindung fehlgeschlagen",
       "neutral": "Erneut verbinden",
       "usageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+      "networkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
       "pending": "Verbindung wird wiederhergestellt…",
       "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}…",
@@ -470,7 +500,8 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "queuePresentation": {
     "panel": {

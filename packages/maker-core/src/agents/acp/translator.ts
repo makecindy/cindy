@@ -26,11 +26,17 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import {
+  collectNativeToolMedia,
+  type NativeToolMedia,
+} from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
+  isPortableAcpToolMedia,
   parseAcpMcpToolName,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import {
@@ -46,6 +52,7 @@ import {
 } from './protocol.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
+const MAX_RECENT_PERMISSION_REJECTIONS = 256;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
@@ -95,23 +102,51 @@ function contentBlockText(block: AcpRecord): string {
       const resource = asRecord(block.resource);
       return typeof resource.text === 'string' ? resource.text : asNonEmptyString(resource.uri) ?? '';
     }
-    case 'image':
-      return '[image]';
-    case 'audio':
-      return '[audio]';
     default:
       return '';
   }
 }
 
+function contentBlockMediaPlaceholder(block: AcpRecord): string {
+  if (block.type === 'image') return '[image]';
+  if (block.type === 'audio') return '[audio]';
+  return '';
+}
+
+/** Extracts native image/video attachments from ACP `tool_call_update` content or `rawOutput`. */
+export function collectAcpToolProcessMedia(
+  content: readonly unknown[] | undefined,
+  rawOutput: unknown,
+): NativeToolMedia[] {
+  const blocks: unknown[] = [];
+  for (const entry of content ?? []) {
+    const item = asRecord(entry);
+    if (item.type === 'content' && item.content && typeof item.content === 'object') {
+      blocks.push(item.content);
+    } else if (item.type !== 'diff' && item.type !== 'terminal') {
+      blocks.push(item);
+    }
+  }
+  const fromContent = collectNativeToolMedia(blocks).filter(isPortableAcpToolMedia);
+  if (fromContent.length > 0) return fromContent;
+  const rawBlocks = Array.isArray(rawOutput) ? rawOutput : asRecord(rawOutput).content;
+  return collectNativeToolMedia(rawBlocks).filter(isPortableAcpToolMedia);
+}
+
 /** Renders ACP tool call content (text, diffs, terminal refs) as the detail-panel text. */
 export function renderAcpToolContent(content: readonly unknown[] | undefined, rawOutput: unknown): string {
   const parts: string[] = [];
+  const mediaPlaceholders: string[] = [];
   for (const entry of content ?? []) {
     const item = asRecord(entry);
     if (item.type === 'content') {
-      const text = contentBlockText(asRecord(item.content));
+      const block = asRecord(item.content);
+      const text = contentBlockText(block);
       if (text) parts.push(text);
+      else {
+        const placeholder = contentBlockMediaPlaceholder(block);
+        if (placeholder) mediaPlaceholders.push(placeholder);
+      }
     } else if (item.type === 'diff') {
       const path = asNonEmptyString(item.path) ?? 'file';
       const oldText = typeof item.oldText === 'string' ? item.oldText : '';
@@ -121,6 +156,9 @@ export function renderAcpToolContent(content: readonly unknown[] | undefined, ra
       const terminalId = asNonEmptyString(item.terminalId);
       if (terminalId) parts.push(`[terminal ${terminalId}]`);
     }
+  }
+  if (parts.length === 0 && mediaPlaceholders.length > 0) {
+    return clip(mediaPlaceholders.join('\n'));
   }
   if (parts.length === 0 && rawOutput !== undefined && rawOutput !== null) {
     const text = stringify(rawOutput);
@@ -162,6 +200,8 @@ export class AcpUpdateTranslator {
   private thinkingSeq = 0;
   private planTurnSeq = 1;
   private readonly tools = new Map<string, ToolState>();
+  // A peer may acknowledge a host denial after finish() or settleOpenTools() discards its tool state.
+  private readonly recentPermissionRejections = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -202,6 +242,12 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
+  isRejectedToolUpdate(update: AcpRecord): boolean {
+    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
+    const id = asNonEmptyString(update.toolCallId);
+    return id !== undefined && this.recentPermissionRejections.has(id);
+  }
+
   handleUpdate(update: AcpRecord): AgentEvent[] {
     const events: AgentEvent[] = [];
     switch (update.sessionUpdate) {
@@ -232,6 +278,7 @@ export class AcpUpdateTranslator {
       case 'tool_call_update': {
         // Agents use the two interchangeably (ACP v2 RFD "tool-call-updates"):
         // treat both as an upsert keyed by toolCallId.
+        if (this.isRejectedToolUpdate(update)) return events;
         const fields = normalizeToolCallFields(update);
         if (fields) this.upsertTool(fields, events);
         return events;
@@ -285,6 +332,36 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     const tool = this.upsertTool(fields, events);
     return { events, toolCall: { ...tool, ...fields } };
+  }
+
+  /**
+   * Settles a tracked tool call as failed when Cindy rejects its permission request,
+   * preserving an explainable failure even when the ACP agent ends the turn without
+   * emitting a `tool_call_update(failed)` or flattens `reject_once` into "user denied".
+   */
+  rejectToolCall(toolCallId: string, message: string): AgentEvent[] {
+    const tool = this.tools.get(toolCallId);
+    if (!tool || tool.settled) return [];
+    tool.settled = true;
+    tool.status = 'failed';
+    this.recentPermissionRejections.add(toolCallId);
+    if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
+      this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
+    }
+    return [
+      {
+        type: 'tool_result_full',
+        data: {
+          toolUseId: tool.toolCallId,
+          fullText: clip(message),
+          isError: true,
+        },
+      },
+      {
+        type: 'tool_result',
+        data: { summary: 'failed', toolUseIds: [tool.toolCallId] },
+      },
+    ];
   }
 
   /** Closes open text / thinking segments without ending the turn (used before a new turn starts). */
@@ -448,6 +525,7 @@ export class AcpUpdateTranslator {
     tool.settled = true;
     let isError = result !== 'done';
     let rendered = renderAcpToolContent(tool.content, tool.rawOutput);
+    let processMedia = collectAcpToolProcessMedia(tool.content, tool.rawOutput);
     if (this.options.takeMcpToolResult) {
       const parsed = (tool.name ? parseAcpMcpToolName(tool.name, this.options.mcpServerNames) : null)
         ?? (tool.title ? parseAcpMcpToolName(tool.title, this.options.mcpServerNames) : null);
@@ -460,14 +538,27 @@ export class AcpUpdateTranslator {
           input: tool.rawInput,
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result)) {
-          rendered = clip(receipt.fullText);
-          if (receipt.isError) isError = true;
+        if (receipt) {
+          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
+            rendered = clip(receipt.fullText);
+            if (receipt.isError) isError = true;
+          }
+          if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
+            processMedia = receipt.processMedia!;
+          }
         }
       }
     }
     const fullText = result === 'interrupted' && !rendered ? 'Interrupted before the tool finished.' : rendered;
-    events.push({ type: 'tool_result_full', data: { toolUseId: tool.toolCallId, fullText, isError } });
+    events.push({
+      type: 'tool_result_full',
+      data: {
+        toolUseId: tool.toolCallId,
+        fullText,
+        isError,
+        ...(processMedia.length ? { processMedia } : {}),
+      },
+    });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
   }
 

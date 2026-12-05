@@ -11,7 +11,10 @@ import {
   messageSourceSenderFromMeta,
   readMessageSourceDevice,
   readMessageSourceGroup,
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
   sanitizeSourceName,
   shouldShowSourceDevice,
   splitPluginMessage,
@@ -418,5 +421,45 @@ describe('parseSourceSessionTarget', () => {
     expect(parseSourceSessionTarget('dev-A::task-1')).toEqual({ deviceId: 'dev-A', sessionId: 'task-1' });
     expect(parseSourceSessionTarget('task-1')).toEqual({ sessionId: 'task-1' });
     for (const id of [undefined, '', '::task-1', 'dev-A::']) expect(parseSourceSessionTarget(id)).toBeNull();
+  });
+});
+
+// Unit regression (message-source.md「来源对话段定位」2026-12-05):
+// - Production entry: sanitizeSourceMessageClientId + group source readers.
+// - Observable: valid anchor ids survive trimming; control chars/whitespace/oversized ids are dropped
+//   without discarding group attribution.
+describe('message source conversation anchors', () => {
+  it('sanitizes message anchor ids and rejects control characters, inner spaces, and oversized values', () => {
+    expect(sanitizeSourceMessageClientId('  msg-42  ')).toBe('msg-42');
+    for (const invalid of [
+      undefined,
+      null,
+      123,
+      '',
+      '   ',
+      'msg with space',
+      'msg\nid',
+      'msg\u2028id',
+      'a'.repeat(257),
+    ]) {
+      expect(sanitizeSourceMessageClientId(invalid)).toBeUndefined();
+    }
+  });
+
+  it('preserves valid optional messageId and threadRootId on group source payloads', () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    expect(readMessageSourceGroup({
+      sourceGroup: { groupId: 'g-1', name: 'Design', messageId: ` ${messageId} `, threadRootId },
+    })).toEqual({ groupId: 'g-1', name: 'Design', messageId, threadRootId });
+    expect(readMessageSourceGroup({
+      sourceGroup: { groupId: 'g-1', messageId: 'bad id', threadRootId: '\n' },
+    })).toEqual({ groupId: 'g-1' });
+    expect(readMessageSourceGroupRequest({
+      groupRequest: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
   });
 });

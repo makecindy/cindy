@@ -407,6 +407,8 @@ export const MAKER_INVOKE = {
   // 本机原始用量行 (daily_spend + daily_model_usage) — 仅供同账号其它电脑经 device-link
   // 拉取后合并进它们的用量历史; 本机 renderer 不调用。wire 契约见 usage/usageDeviceRows.ts
   USAGE_DEVICE_ROWS: 'maker:usage:device-rows',
+  // 本机订阅套餐容量估算（按 provider/session 返回非敏感本地估算值，只读）。
+  USAGE_SUBSCRIPTION_CAPACITY: 'maker:usage:subscription-capacity',
   // Memory 控制 — 走 Maker.{getAgentMemoryStatus/setAgentMemory/resetAgentMemory},
   // 各 agent 子类落地 (Claude 改 SDK Settings.autoMemoryEnabled, Codex 调 app-server
   // experimentalFeature/enablement/set + memory/reset RPC)。
@@ -619,6 +621,7 @@ export const MAKER_INVOKE = {
    * 例外条款:renderer 需要 error 渲染分类文案与重试入口）。快照不含密钥材料;虽只读,
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
+  PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET
@@ -693,6 +696,7 @@ export const MAKER_INVOKE = {
   /** script 任务能力选择器的运行时可用性探测(意识装入/唤醒态);只做提示,不过滤清单。 */
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
+  SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
   /** 这台电脑现在能不能接收 Webhook：决定是否显示开关。 */
   SCHEDULE_WEBHOOK_RECEIVER: 'maker:schedule:webhook-receiver',
   SCHEDULE_WEBHOOK_SET_SECRET: 'maker:schedule:webhook-set-secret',
@@ -833,6 +837,10 @@ export const MAKER_INVOKE = {
   BOT_DIRECT_MESSAGE_THREAD_GET: 'maker:bot-direct-message-thread:get',
   /** 伙伴群聊：列表、详情、创建、修改、成员、删除、发言、继续讨论与停止。 */
   CHAT_SERVER_MANAGE: 'maker:chat-server:manage',
+  GROUP_BOT_SETTINGS_GET: 'maker:group-bot-settings:get',
+  GROUP_BOT_SETTINGS_LIST: 'maker:group-bot-settings:list',
+  GROUP_BOT_SETTINGS_SET: 'maker:group-bot-settings:set',
+  GROUP_BOT_SETTINGS_RESUME_GUESTS: 'maker:group-bot-settings:resume-guests',
   CHAT_SERVER_MASK: 'maker:chat-server:mask',
   CHAT_SERVER_MENTIONS: 'maker:chat-server:mentions',
   CHAT_SERVER_OWNEDBOTS: 'maker:chat-server:ownedBots',

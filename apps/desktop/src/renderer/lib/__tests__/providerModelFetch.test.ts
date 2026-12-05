@@ -225,6 +225,37 @@ describe('resolveProviderConnectionProbeRoute', () => {
       wireProtocol: 'openai-responses',
     });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：设置页「测试连接」的 resolveProviderConnectionProbeRoute；返回 null 时
+  //   用户看到「测试连接暂不支持该模型协议」且不发出任何探测请求。
+  // - Bug／规则依据：自定义 Pi 连接选 Gemini 协议、模型行未写 api/piApi 时被 HTTP 桥的 fail-closed
+  //   误判为不可探测；docs/dev-rules/provider-interface-audit.md「Pi 的 HTTP-only helper 不再阻断 SDK 探测」。
+  // - 现有覆盖缺口：相邻用例只覆盖模型行显式带 piApi/api 或绑定预设的投影，没有覆盖「连接级协议为 Gemini」。
+  // - 最小失败输入：agent 'pi' + wireProtocol 'google-generative-ai' + models [{ id }]，无 catalogPresetId。
+  // - tier：unit（纯函数，无网络）。
+  it.each([
+    { label: 'connection-level Gemini protocol', fields: { wireProtocol: 'google-generative-ai' as const,
+      models: [{ id: 'gemini-3.8-flash' }] }, baseUrl: 'https://llm-hub.example' },
+    { label: 'model route declaring Gemini', fields: { wireProtocol: 'openai-chat' as const,
+      models: [{ id: 'gemini-3.8-flash', route: { baseUrl: 'https://gemini.example/v1beta',
+        wireProtocol: 'google-generative-ai' as const } }] }, baseUrl: 'https://gemini.example/v1beta' },
+  ])('probes Pi natively for a $label without a per-model API', ({ fields: input, baseUrl }) => {
+    expect(
+      resolveProviderConnectionProbeRoute('pi', { baseUrl: 'https://llm-hub.example', requestPath: '', ...input }),
+    ).toEqual({ api: 'google-generative-ai', baseUrl, wireProtocol: 'google-generative-ai' });
+  });
+
+  it('keeps an explicit per-model API on a Gemini connection on its own bridge route', () => {
+    expect(
+      resolveProviderConnectionProbeRoute('pi', {
+        baseUrl: 'https://llm-hub.example',
+        requestPath: '',
+        wireProtocol: 'google-generative-ai',
+        models: [{ id: 'chat-model', piApi: 'openai-completions' }],
+      }),
+    ).toEqual({ baseUrl: 'https://llm-hub.example', wireProtocol: 'openai-chat' });
+  });
 });
 
 describe('areProviderRequestUrlsAllowed', () => {

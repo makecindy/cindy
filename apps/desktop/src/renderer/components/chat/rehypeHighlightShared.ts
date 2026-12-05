@@ -12,6 +12,8 @@ type HighlightTransformer = ReturnType<typeof rehypeHighlight>;
 interface HighlightEntry {
   children: string;
   classes: string[];
+  classesKey: string;
+  codeText: string;
   bytes: number;
 }
 
@@ -22,16 +24,33 @@ const cache = new Map<string, HighlightEntry>();
 let cacheBytes = 0;
 let sharedTransformer: HighlightTransformer | undefined;
 
-function remember(key: string, node: Element): void {
+function remember(key: string, classesKey: string, codeText: string, node: Element): void {
   const children = JSON.stringify(node.children);
   const classes = node.properties.className;
   if (!Array.isArray(classes)) return;
   const bytes = 2 * (key.length + children.length + JSON.stringify(classes).length);
   if (bytes > MAX_CACHE_BYTES) return;
   const previous = cache.get(key);
-  if (previous) cacheBytes -= previous.bytes;
-  cache.delete(key);
-  cache.set(key, { children, classes: [...classes], bytes });
+  if (previous) {
+    cacheBytes -= previous.bytes;
+    cache.delete(key);
+  } else {
+    // Replace an earlier streaming prefix of the same growing code block in-place
+    // so unfinished blocks occupy at most one LRU slot instead of evicting
+    // completed code blocks from earlier in the same reply.
+    for (const [existingKey, existing] of cache) {
+      if (
+        existing.classesKey === classesKey &&
+        existing.codeText.length < codeText.length &&
+        codeText.startsWith(existing.codeText)
+      ) {
+        cacheBytes -= existing.bytes;
+        cache.delete(existingKey);
+        break;
+      }
+    }
+  }
+  cache.set(key, { children, classes: [...classes], classesKey, codeText, bytes });
   cacheBytes += bytes;
   while (cacheBytes > MAX_CACHE_BYTES || cache.size > MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value!;
@@ -49,7 +68,7 @@ export function rehypeHighlightShared(): HighlightTransformer {
   if (sharedTransformer) return sharedTransformer;
   const highlight = rehypeHighlight({ languages: { ...common, protobuf, powershell, fsharp, http, solidity } });
   sharedTransformer = (tree, file) => {
-    const misses: Array<{ key: string; node: Element }> = [];
+    const misses: Array<{ key: string; classesKey: string; codeText: string; node: Element }> = [];
     const hits: Array<{ node: Element; entry: HighlightEntry }> = [];
     visit(tree, 'element', (node, _index, parent) => {
       if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
@@ -69,10 +88,12 @@ export function rehypeHighlightShared(): HighlightTransformer {
         node.children[0].value.length > 64 * 1024
       )
         return;
-      const key = JSON.stringify([classes, node.children[0].value]);
+      const codeText = node.children[0].value;
+      const classesKey = JSON.stringify(classes);
+      const key = `${classesKey}\0${codeText}`;
       const entry = cache.get(key);
       if (!entry) {
-        misses.push({ key, node });
+        misses.push({ key, classesKey, codeText, node });
         return;
       }
       cache.delete(key);
@@ -94,7 +115,7 @@ export function rehypeHighlightShared(): HighlightTransformer {
     }
     // Preserve upstream diagnostics (e.g. unknown languages) on every document.
     if (file.messages.length === messagesBefore) {
-      for (const { key, node } of misses) remember(key, node);
+      for (const { key, classesKey, codeText, node } of misses) remember(key, classesKey, codeText, node);
     }
   };
   return sharedTransformer;

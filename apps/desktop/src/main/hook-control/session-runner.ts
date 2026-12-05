@@ -1,3 +1,5 @@
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -33,12 +35,13 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -120,7 +123,7 @@ import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
@@ -162,7 +165,7 @@ import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
-  prepareBotSessionForImSend?(sessionId: string): Promise<string | null>;
+  prepareBotSessionForImSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   prepareNewSession?(options: Parameters<ImRuntimePorts['createSession']>[0]): Promise<void>;
   createDraft: typeof import('../maker-host/session-storage.js').desktopSessionStorage.create;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
@@ -170,6 +173,7 @@ export interface HookSessionRunnerPorts {
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   setSessionProviderIdInDb: typeof import('../localDb/ipc/sessions.js').setSessionProviderIdInDb;
   setSessionSourceInDb: typeof import('../localDb/ipc/sessions.js').setSessionSourceInDb;
+  setSessionImChannelInDb?: typeof import('../localDb/ipc/sessions.js').setSessionImChannelInDb;
   setWorktreePathInDb: typeof import('../localDb/ipc/sessions.js').setWorktreePathInDb;
   getWorktree: typeof import('../worktree/worktreeStoreCore.js').get;
   removeWorktree: typeof import('../worktree/WorktreeManager.js').removeWorktreeForSession;
@@ -1315,8 +1319,14 @@ export function createMakerHookSessionRunner(
           if (createOnlySessionSource !== null) {
             assertAccount?.();
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
+          } else if (req.source?.im?.trim()) {
+            assertAccount?.();
+            await ports.setSessionImChannelInDb?.(req.sessionId, req.source.im.trim());
           }
           assertAccount?.();
+          if (resolved?.modelGroupStart && accountStillCurrent()) {
+            getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+          }
           await recordNewTaskDefaultRoute(req.sessionId);
           assertAccount?.();
           await ports.touchUserSendInDb(req.sessionId).catch((err) => {
@@ -1370,6 +1380,13 @@ export function createMakerHookSessionRunner(
               createOpts.model = admitted.model;
               if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
               if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              // 须在 startSession 前按 req.sessionId 绑定智能路由（与引擎类型无关，含 acp）：
+              // 1) 让 withPluginEngineAccounts / withSubscriptionAccounts 在首轮启动时读到展开账号槽位；
+              // 2) 避免被下方仅面向内置 session-provider-store 的 `agentKind !== 'acp'` 守卫跳过，
+              //    导致首轮 ACP 撞配额时查不到路由绑定而无法换源。
+              if (resolved?.modelGroupStart && accountStillCurrent()) {
+                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+              }
               return startSession({
                 ...createOpts,
                 model: admitted.model,
@@ -1436,9 +1453,6 @@ export function createMakerHookSessionRunner(
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {
             setSessionProvider(session.id, sessionProviderId);
-          }
-          if (resolved?.modelGroupStart && accountStillCurrent()) {
-            getModelGroupStartBridge()?.attach(session.id, resolved.modelGroupStart);
           }
         } else {
           hydrateSessionProvider(session.id, rowProviderId);
@@ -1583,10 +1597,13 @@ export function createMakerHookSessionRunner(
         };
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
+      let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
       let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
+        releaseFeishuCards?.();
+        releaseFeishuCards = undefined;
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
         activeHookTurnScope = undefined;
@@ -1631,6 +1648,8 @@ export function createMakerHookSessionRunner(
         const newSessionSource = hookSessionSource(req.source?.im);
         if (newSessionSource !== null && accountStillCurrent()) {
           await ports.setSessionSourceInDb(session.id, newSessionSource);
+        } else if (req.source?.im?.trim() && accountStillCurrent()) {
+          await ports.setSessionImChannelInDb?.(session.id, req.source.im.trim());
         }
         if (accountStillCurrent()) await recordNewTaskDefaultRoute(session.id);
         if (accountStillCurrent()) ports.emitSessionCreated(session.id);
@@ -1953,6 +1972,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);
@@ -2016,7 +2036,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({
@@ -2327,6 +2360,10 @@ export function createMakerHookSessionRunner(
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
           let recoveryMaxAttempts: number;
+          if (setActivityNotice(sharedPresenter.activity, formatChannelRecoveryNotice(recovery, errData))) {
+            sharedPresenter.ensureProgressTicker();
+            sharedPresenter.scheduleProgress();
+          }
           if (recovery.action === 'switch-model-group') {
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxTotalAttempts;
@@ -2365,7 +2402,7 @@ export function createMakerHookSessionRunner(
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
-            if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
+            if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
               sharedPresenter.ensureProgressTicker();
               sharedPresenter.scheduleProgress();
             }
@@ -2377,10 +2414,6 @@ export function createMakerHookSessionRunner(
             log.warn(
               `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
             );
-            if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
-              sharedPresenter.ensureProgressTicker();
-              sharedPresenter.scheduleProgress();
-            }
             await new Promise<void>((resolve) => {
               const shouldStop = (): boolean =>
                 Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
@@ -2422,12 +2455,16 @@ export function createMakerHookSessionRunner(
           let releaseRetryLock = (): void => {};
           let retryTurnChangeSetStarted = false;
           try {
+            const directSendLockOptions = {
+              ...(hasImages ? { hasImages: true } : {}),
+              ...(recovery.action === 'retry-same-source' ? { skipPrepareUnhealthySession: true } : {}),
+            };
             releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
               req.sessionId,
               undefined,
               undefined,
               undefined,
-              hasImages ? { hasImages: true } : undefined,
+              Object.keys(directSendLockOptions).length > 0 ? directSendLockOptions : undefined,
             );
               let retryHandoff: string | undefined;
               const retryOption = !useContinuationPrompt
@@ -2436,8 +2473,18 @@ export function createMakerHookSessionRunner(
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
                   }
                 : undefined;
-              const needsRouteRefresh = recovery.action === 'switch-model-group'
-                || await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption);
+              const preparedUnhealthy = recovery.action === 'retry-same-source'
+                ? await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption)
+                : false;
+              if (recovery.action === 'retry-same-source' && recovery.requireAccountSwitch && !preparedUnhealthy) {
+                log.warn(
+                  `hook account-switch retry aborted: replacement account no longer available (session=${session.id.slice(-8)})`,
+                );
+                releaseRetryLock();
+                releaseRetryLock = (): void => {};
+                return await failTerminally();
+              }
+              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
               if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);
@@ -2482,7 +2529,7 @@ export function createMakerHookSessionRunner(
                   if (runtimeOverride.model || recovered.effort !== undefined) {
                     setSessionEffort(req.sessionId, nextEffort);
                   }
-                  if (recovery.action === 'switch-model-group') {
+                  if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                     setSessionProvider(req.sessionId, nextProviderId);
                   }
                 }
@@ -2495,7 +2542,7 @@ export function createMakerHookSessionRunner(
               }
               session = await startSession(createOpts);
               if (session.agentKind !== 'acp') {
-                if (recovery.action === 'switch-model-group') {
+                if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                   setSessionProvider(session.id, sessionProviderId);
                 } else {
                   hydrateSessionProvider(session.id, sessionProviderId);
@@ -2711,7 +2758,7 @@ export function createMakerHookSessionRunner(
     async run(req) {
       if (req.isNew) return runner.run(req);
       if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId);
+        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。

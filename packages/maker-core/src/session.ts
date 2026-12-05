@@ -1,4 +1,8 @@
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  matchSupportedPermissionMode,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -225,11 +229,15 @@ export interface SessionOptions {
   sessionInstanceId?: string;
   agentKind: EngineKind;
   workDir: string;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
   handle: AgentSessionHandle;
   capabilities: Capabilities;
   logger: Logger;
   /** Runtime permission mode used to create/resume the underlying handle. */
   permissionMode?: PermissionMode;
+  /** True when this runtime opened by resuming/loading an existing native session ID. */
+  resumedFromNativeSession?: boolean;
   /**
    * 远端 SSH 主机的 alias (来自 `@cindy/maker-remote-ssh` ConnectionPool)。
    * 非空 → 这个 session 实际跑在远端机器上, workDir 是远端机器上的路径。
@@ -568,6 +576,8 @@ export class Session {
     return this.agentKind === 'acp' ? undefined : this.agentKind;
   }
   readonly workDir: string;
+  readonly projectDir?: string | null;
+  readonly workspaceKind?: 'project' | 'dialogue';
   private readonly initialCapabilities: Capabilities;
   get capabilities(): Capabilities {
     const base = this.agentKind === 'acp'
@@ -584,6 +594,8 @@ export class Session {
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
   readonly agentDeviceId: string | null;
+  /** 见 SessionOptions.resumedFromNativeSession。 */
+  readonly resumedFromNativeSession: boolean;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
@@ -719,6 +731,8 @@ export class Session {
   private currentTurnAttemptToken: number | null = null;
   // ── turn 零事件看门狗（见 DEFAULT_TURN_STALL_MS）────────────────────────
   private readonly turnStallMs: number;
+  private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
+  private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
   private turnStallDiagnosticState = 'idle';
   private turnStallLastDiagnosticAt = 0;
@@ -766,10 +780,13 @@ export class Session {
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
+    this.projectDir = opts.projectDir;
+    this.workspaceKind = opts.workspaceKind;
     this.handle = opts.handle;
     this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;
     this.agentDeviceId = opts.agentDeviceId ?? null;
+    this.resumedFromNativeSession = opts.resumedFromNativeSession === true;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,
@@ -787,24 +804,32 @@ export class Session {
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments, channelReply) => {
         if (this.asyncQuestionAnswerDispatcher) {
+          const answerOrigin = channelReply?.origin ?? origin;
           return attachments?.length
-            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
-            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin, attachments)
+            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin);
         }
-        const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
-        const payload: UserMessage | string = attachments?.length
+        const imageBlocks = (attachments ?? []).map((img) => ({
+          type: 'image' as const,
+          path: img.url || img.path,
+          mimeType: img.mimeType,
+          ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+        }));
+        const options = {
+          signal,
+          [ASYNC_QUESTION_ANSWER]: true as const,
+          [AUTO_REVIEW_SOURCE_CONTENT]: imageBlocks.length
+            ? [...(autoReviewText ? [{ type: 'text' as const, text: autoReviewText }] : []), ...imageBlocks]
+            : autoReviewText,
+        };
+        const payload: UserMessage | string = imageBlocks.length
           ? {
               type: 'user',
               content: [
                 ...(text ? [{ type: 'text' as const, text }] : []),
-                ...attachments.map((img) => ({
-                  type: 'image' as const,
-                  path: img.url || img.path,
-                  mimeType: img.mimeType,
-                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
-                })),
+                ...imageBlocks,
               ],
             }
           : text;
@@ -815,8 +840,13 @@ export class Session {
           }
         }
         if (signal.aborted) return;
-        const result = await this.send(payload, options);
-        if (!result.accepted) throw new Error('Async question answer was not accepted');
+        let cancel: (() => void) | undefined;
+        try {
+          const result = await this.send(payload, channelReply ? {
+            ...options, origin: channelReply.origin, onDispatching: () => { cancel = channelReply.onDispatching(); },
+          } : options);
+          if (!result.accepted) throw new Error('Async question answer was not accepted');
+        } catch (error) { cancel?.(); throw error; }
       },
       dismiss: (requestId, reason, withdrawalReason) => this.fanOutEvent({
         type: 'interaction_dismissed', data: { requestId, reason, resolvedAs: 'deny', ...(withdrawalReason ? { withdrawalReason } : {}) }, source: this.eventSource,
@@ -1493,7 +1523,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(msg, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -2193,6 +2223,10 @@ export class Session {
     return this.handle.codexCindyRemoteCompactionCompatible;
   }
 
+  get appliedClaudeToolSearch(): string | undefined {
+    return this.handle.appliedClaudeToolSearch;
+  }
+
   /** Snapshot used by temporary host overrides to avoid undoing a newer user change. */
   get permissionModeState(): PermissionModeState {
     return { ...this.permissionModeStateValue };
@@ -2329,7 +2363,7 @@ export class Session {
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
-    this.assertPermissionModeSupported(mode);
+    this.resolveSupportedPermissionMode(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
       // The owner's live permission choice applies equally to IM and Desktop
@@ -2347,14 +2381,16 @@ export class Session {
   }
 
   async setPermissionModeTracked(mode: PermissionMode): Promise<PermissionModeState> {
-    this.assertPermissionModeSupported(mode);
+    const resolvedMode = this.resolveSupportedPermissionMode(mode);
     this.permissionModeChangesInFlight += 1;
     const operation = this.permissionModeChangeChain.catch(() => undefined).then(async () => {
       // The request may have queued before close() but reached the transport only after
       // shutdown started. Re-check at the serialized side-effect boundary.
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
-      await this.handle.setPermissionMode!(mode);
+      await this.handle.setPermissionMode!(resolvedMode);
+      // Host consumers compare this snapshot with the persisted, requested mode.
+      // Only the engine call needs its advertised alias.
       this.permissionModeStateValue = {
         mode,
         generation: this.permissionModeStateValue.generation + 1,
@@ -2386,7 +2422,7 @@ export class Session {
     expected: PermissionModeState,
     mode: PermissionMode,
   ): Promise<boolean> {
-    this.assertPermissionModeSupported(mode);
+    const resolvedMode = this.resolveSupportedPermissionMode(mode);
     // An external request is newer user intent, including while its runtime
     // update is still in flight. Never restore over it.
     if (this.externalPermissionModeChangesInFlight > 0) return false;
@@ -2399,7 +2435,7 @@ export class Session {
       if (current.mode !== expected.mode || current.generation !== expected.generation) {
         return false;
       }
-      await this.handle.setPermissionMode!(mode);
+      await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;
     });
@@ -2413,9 +2449,13 @@ export class Session {
     return tracked;
   }
 
-  private assertPermissionModeSupported(mode: PermissionMode): void {
+  private resolveSupportedPermissionMode(mode: PermissionMode): PermissionMode {
     this.ensureActive();
-    if (!this.capabilities.permissionModes.some((m) => m.id === mode)) {
+    const matched = matchSupportedPermissionMode(
+      mode,
+      this.capabilities.permissionModes.map((m) => m.id),
+    );
+    if (matched === null) {
       throw new NotSupportedError(
         `permissionMode='${mode}'`,
         {
@@ -2431,6 +2471,7 @@ export class Session {
     if (!this.handle.setPermissionMode) {
       throw new NotSupportedError('setPermissionMode', { supported: false, reason: 'not-implemented' });
     }
+    return matched;
   }
 
   async setFastMode(enabled: boolean | 'ultrafast'): Promise<void> {
@@ -3659,6 +3700,18 @@ export class Session {
     });
   }
 
+  /** Called by the host only while an authorized create_project repository import is in flight. */
+  beginProjectImportWait(): () => void {
+    const wait = { generation: this.turnGeneration, deadline: Date.now() + 62 * 60_000 };
+    this.projectImportWaits.add(wait);
+    this.armTurnStallWatchdog();
+    return () => {
+      if (this.projectImportWaits.delete(wait) && wait.generation === this.turnGeneration) {
+        this.armTurnStallWatchdog();
+      }
+    };
+  }
+
   private clearTurnStallWatchdog(refresh = false): void {
     if (this.turnStallTimer) {
       clearTimeout(this.turnStallTimer);
@@ -3722,15 +3775,20 @@ export class Session {
       }
       return;
     }
-    this.turnStallRemainingMs = this.turnStallMs;
     const now = Date.now();
+    this.armedTurnStallMs = this.turnStallMs;
+    for (const wait of this.projectImportWaits) {
+      if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
+      else this.armedTurnStallMs = Math.max(this.armedTurnStallMs, wait.deadline - now);
+    }
+    this.turnStallRemainingMs = this.armedTurnStallMs;
     // Bound refresh diagnostics to once per minute, independent of token volume.
     if (this.turnStallDiagnosticState !== 'armed' || now - this.turnStallLastDiagnosticAt >= 60_000) {
       this.logger.info(this.turnStallDiagnosticState !== 'armed'
         ? 'turn stall watchdog armed' : 'turn stall watchdog refreshed', {
-        timeoutMs: this.turnStallMs,
+        timeoutMs: this.armedTurnStallMs,
         lastActivityAt: now,
-        deadlineWithoutSuspendAt: now + this.turnStallMs,
+        deadlineWithoutSuspendAt: now + this.armedTurnStallMs,
       });
       this.turnStallLastDiagnosticAt = now;
     }
@@ -3824,13 +3882,13 @@ export class Session {
         })
       : [];
     this.logger.warn('turn stall watchdog tripped — no product activity, interrupting turn', {
-      turnStallMs: this.turnStallMs,
+      turnStallMs: this.armedTurnStallMs,
       lastEventType: this.lastEventType,
       msSinceLastEvent,
       ...(activeToolCount > 0 ? { activeToolCount } : {}),
       ...(activeTools.length > 0 ? { activeTools } : {}),
     });
-    const minutes = Math.round(this.turnStallMs / 60_000);
+    const minutes = Math.round(this.armedTurnStallMs / 60_000);
     const activeToolDetail = activeTools.length > 0
       ? `: ${activeTools.join(', ')}${activeToolCount > activeTools.length ? `, +${activeToolCount - activeTools.length} more` : ''}`
       : '';
@@ -3850,7 +3908,7 @@ export class Session {
         reason: this.handle.isPreparingUserTurn?.()
           ? 'bridge_turn_no_event_timeout'
           : 'turn_no_event_timeout',
-        turnStallMs: this.turnStallMs,
+        turnStallMs: this.armedTurnStallMs,
         lastEventType: this.lastEventType,
         msSinceLastEvent,
         ...(activeToolCount > 0 ? { activeToolCount } : {}),
@@ -4302,6 +4360,44 @@ export class Session {
  */
 export function generateSessionId(): string {
   return randomUUID();
+}
+
+// Fixed, host-authored per-input context, not part of any system prompt or user intent.
+const STEER_CONTEXT_NOTE =
+  '(Steer note: This message arrived during the current turn. In your final response, account for both the original request and this input. '
+  + 'If it changes or replaces earlier instructions, follow the updated request and explain what changed. '
+  + 'If it adds separate information or work, cover both with an appropriate level of detail. Do not silently omit either.)';
+
+function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
+  const { content } = message;
+  const firstText = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').find((block) => block.text.trim())?.text;
+  const slashName = firstText?.trimStart().match(/^\/([^\s]*)(?:\s|$)/)?.[1];
+  // Keep ambiguous single-component slash tokens and native Skill invocations
+  // intact. A multi-component absolute path is ordinary input unless the
+  // runtime explicitly advertises that exact command name.
+  if (slashName !== undefined && (
+    !slashName.includes('/') || slashName.startsWith('skill:')
+    || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
+    || handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`)
+  )) return message;
+  // Do not turn an empty input into a valid non-empty message.
+  if (typeof content === 'string' ? !content.trim()
+    : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
+
+  // The note is constant; never interpolate sender data into it. Neutralize
+  // a reserved line-leading note prefix (including indented headers), while
+  // preserving literal inline references to the marker in ordinary user text.
+  const escapeNote = (text: string) => text.replace(/^([^\S\r\n]*)\((Steer note:)/gim, '$1（$2');
+  const suffix = `\n\n---\n${STEER_CONTEXT_NOTE}`;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? escapeNote(content) + suffix
+      : [
+          ...content.map((block) => block.type === 'text' ? { ...block, text: escapeNote(block.text) } : block),
+          { type: 'text', text: suffix },
+        ],
+  };
 }
 
 /**

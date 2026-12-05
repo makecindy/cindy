@@ -83,6 +83,6 @@ export function createImCompanionRouteDeps(ownerBotId: string | ((chatId?: strin
 
     archiveLane: (routeKey, botId) => archiveBotChannelLanes({ routeKey, botId }),
 
-    prepareSend: (sessionId) => prepareBotSessionForImSend(sessionId),
+    prepareSend: (sessionId, signal) => prepareBotSessionForImSend(sessionId, signal),
   };
 }

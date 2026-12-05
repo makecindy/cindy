@@ -74,6 +74,26 @@ export function myDevicesFocusPath(deviceId: string): string {
   return `/settings?tab=remote-control&section=devices&device=${encodeURIComponent(deviceId)}`;
 }
 
+const GROUP_MESSAGE_UUID_RE = /^[0-9a-f-]{36}$/i;
+
+/** 来源群聊的桌面路由；空值或含路径穿越字符的异常 id 返回 null（仅展示、不跳转）。 */
+export function botGroupSourcePath(
+  groupId: string | undefined,
+  anchor?: { messageId?: string; threadRootId?: string },
+): string | null {
+  const id = groupId?.trim();
+  if (!id || id === '.' || id === '..' || id.includes('\\')) return null;
+  const base = `/bots/groups/${encodeURIComponent(id)}`;
+  const messageId = anchor?.messageId?.trim();
+  if (!messageId || !GROUP_MESSAGE_UUID_RE.test(messageId)) return base;
+  const params = new URLSearchParams({ messageId });
+  const threadRootId = anchor?.threadRootId?.trim();
+  if (threadRootId && GROUP_MESSAGE_UUID_RE.test(threadRootId)) {
+    params.set('threadRootId', threadRootId);
+  }
+  return `${base}?${params.toString()}`;
+}
+
 /** 来源标签悬停提示：首行动作说明（可选），其后每行一个 id。 */
 export function joinSourceTooltip(
   lines: ReadonlyArray<string | null | undefined | false>,

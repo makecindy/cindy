@@ -98,6 +98,11 @@ export function createHostRewind(ports: HostRewindPorts) {
         ports.publish({ type: 'message_deleted', ...payload });
       }
     },
+    broadcastSessionPatched: (sessionId, patch, ownerScope) => {
+      if (isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+        ports.publish({ type: 'session_changed', sessionId, patch });
+      }
+    },
   });
 
   const actionRuntime = createSessionActionRuntime({
@@ -215,12 +220,16 @@ export function createHostRewind(ports: HostRewindPorts) {
       const requireLatestUser = !!opts && typeof opts === 'object' && (opts as { requireLatestUser?: unknown }).requireLatestUser === true;
       const stopIfRunning = !!opts && typeof opts === 'object' && (opts as { stopIfRunning?: unknown }).stopIfRunning === true;
       const allowFileRestore = !!opts && typeof opts === 'object' && (opts as { allowFileRestore?: unknown }).allowFileRestore === false ? false : undefined;
+      const confirmedBatchClientIds = opts && typeof opts === 'object'
+        ? (opts as { confirmedBatchClientIds?: unknown }).confirmedBatchClientIds : undefined;
       const assertWriteAllowed = () => {
         assertNotHeld(holdGeneration);
         assertOwner(ownerScope);
       };
       const commitOpts: RewindCommitOptions = {
         requireLatestUser,
+        ...(Array.isArray(confirmedBatchClientIds) && confirmedBatchClientIds.length <= 8 &&
+          confirmedBatchClientIds.every(id => typeof id === 'string') ? { confirmedBatchClientIds } : {}),
         ownerScope,
         assertWriteAllowed,
         ...(allowFileRestore === false ? { allowFileRestore: false as const } : {}),

@@ -35,7 +35,7 @@ import {
 
 interface WorkBuddyLocator { file: string }
 
-const ROOTS = ['.workbuddy', '.workbuddy-ai'];
+const ROOTS = ['.workbuddy', '.workbuddy-ai', '.codebuddy'];
 
 function lineMessages(obj: Record<string, unknown>, lineNo: number): NormalizedMessage[] {
   const type = str(obj.type);
