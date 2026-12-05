@@ -90,6 +90,33 @@ function warmingEstimate(overrides: Partial<SubscriptionCapacityEstimate> = {}):
 }
 
 describe('menubar snapshot capacity presentation', () => {
+  it('weights a routed model with its capacity group instead of the first calibrated group', () => {
+    const plugin: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [
+        { kind: 'week', label: 'Claude · Weekly', models: ['claude'], usedPercent: 10, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Gemini · Weekly', models: ['gemini'], usedPercent: 80, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+      ],
+      capacity: [readyEstimate({ poolKey: capacityGroupPoolKey('Claude'), fullUsd: 100 }), readyEstimate({ poolKey: capacityGroupPoolKey('Gemini'), fullUsd: 400 })],
+    };
+    const other: MenubarSubscriptionInput = {
+      ...plugin, id: 'other', providerId: 'other', family: 'claude',
+      windows: [{ kind: 'week', usedPercent: 0, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
+      capacity: [readyEstimate({ fullUsd: 100 })],
+    };
+    const gemini = { id: 'gemini', name: 'Gemini' };
+    const view = buildMenubarView({ ...makeInput([plugin, other]), routes: [{
+      kind: 'custom', id: 'daily', name: 'Daily', sources: [{
+        model: gemini, name: 'Gemini', logoSvg: '', members: [
+          { providerId: 'engine', name: 'Engine', logoSvg: '', models: [gemini] },
+          { providerId: 'other', name: 'Other', logoSvg: '' },
+        ],
+      }],
+    }] });
+    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('36');
+  });
+
   it('adds weekly capacity FactCard with provenance detail on single-pool subscription detail', () => {
     const claude: MenubarSubscriptionInput = {
       kind: 'subscription',

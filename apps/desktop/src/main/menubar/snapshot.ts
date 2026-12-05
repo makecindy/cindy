@@ -15,6 +15,7 @@ import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
+  parsePluginQuotaWindowLabel,
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
@@ -1070,23 +1071,32 @@ class Builder {
   private poolMemberOf(
     source: MenubarSubscriptionInput,
     models?: readonly MenubarRouteModelRef[],
+    state = models === undefined ? this.state(source) : this.narrowedState(source, models),
   ): QuotaPoolMemberInput | undefined {
     if (source.lastSeenAtMs != null) return undefined;
-    let rawWindows: MenubarWindowInput[];
-    if (models !== undefined) {
-      rawWindows = this.windowsFor(source, models);
-    } else {
-      const state = this.state(source);
-      const limits = state.windows.filter((item) => item.window.kind !== 'scoped');
-      rawWindows = focusedPluginLimits(source, limits, this.input.nowMs).map((item) => item.window);
-    }
-    const liveWindows = rawWindows.filter(
+    const liveWindows = state.counted.map((item) => item.window).filter(
       (w) => w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs,
     );
     if (liveWindows.length === 0) return undefined;
+    const accountKey = source.accountKeys?.[0] ?? source.id;
+    const separateBuckets = Object.entries(source.codexBuckets ?? {}).filter(([, bucket]) =>
+      bucket.windows?.some((window) => liveWindows.includes(window)),
+    ).map(([key]) => key);
+    const pluginGroups = source.family === 'plugin'
+      ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey({
+          label: window.displayLabel ?? window.label, models: window.models,
+        })).filter(Boolean))]
+      : [];
+    const capacityGroups = source.family === 'plugin'
+      ? [...new Set(liveWindows.map((window) => parsePluginQuotaWindowLabel(window.displayLabel ?? window.label ?? '').groupName).filter(Boolean))]
+      : [];
+    const capacityWindow = state.cycleLimit?.window;
+    const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0] : capacityGroups.length > 1
+      ? parsePluginQuotaWindowLabel(capacityWindow?.displayLabel ?? capacityWindow?.label ?? '').groupName : null;
     return {
       id: source.id,
-      dedupeKey: source.accountKeys?.[0] ?? source.id,
+      dedupeKey: separateBuckets.length > 0 ? JSON.stringify([accountKey, 'codex', separateBuckets.sort()])
+        : pluginGroups.length > 0 ? JSON.stringify([accountKey, 'plugin', pluginGroups.sort()]) : accountKey,
       name: this.who(source),
       family: this.capacityFamily(source),
       plan: source.plan,
@@ -1096,9 +1106,11 @@ class Builder {
         windowMinutes: w.windowMinutes,
         kind: w.kind,
         label: w.displayLabel ?? w.label,
-        groupKey: quotaWindowGroupKey({ label: w.displayLabel ?? w.label, models: w.models }),
+        groupKey: models !== undefined && pluginGroups.length === 1
+          ? '' : quotaWindowGroupKey({ label: w.displayLabel ?? w.label, models: w.models }),
       })),
       capacity: source.capacity ?? null,
+      capacityGroupName,
       hasCreditsBackup: source.creditsUnlimited || (source.credits ?? 0) > 0 || (source.prepaidUsd ?? 0) > 0,
     };
   }
@@ -1134,21 +1146,34 @@ class Builder {
     remaining: number | null;
     backed: boolean;
     poolMember?: QuotaPoolMemberInput;
-    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
     const cell = this.withLow(this.cell(source, false, roomy, narrowed), source);
-    const cycleLimit = narrowed === undefined ? this.state(source).cycleLimit : narrowed.cycleLimit;
-    const poolMember = this.poolMemberOf(source, models);
-    const cycleExpiring = this.cycleExpiringOf(source, cycleLimit);
+    const state = narrowed ?? this.state(source);
+    const poolMember = this.poolMemberOf(source, models, state);
+    const remaining = state.limit?.remaining ?? null;
+    const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
     return {
       cell,
       remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
       backed: this.keptWorking(cell, source),
       ...(poolMember ? { poolMember } : {}),
-      ...(cycleExpiring ? { cycleExpiring } : {}),
+      ...(cycleExpiring && remaining !== null ? { cycleExpiring: {
+        ...cycleExpiring, cycleFill: this.recoveryFillAt(state.counted, remaining, cycleExpiring.resetsAtMs),
+      } } : {}),
     };
+  }
+
+  private recoveryFillAt(counted: readonly WindowState[], remaining: number, resetsAtMs: number | null): number | undefined {
+    if (resetsAtMs === null || !isImminentRecoveryWindow(resetsAtMs, this.input.nowMs)) return undefined;
+    const projected = quotaLevelAfterResets(
+      counted.map((item) => ({ remainingPercent: item.remaining, resetsAtMs: item.window.resetsAtMs, cycle: true })),
+      resetsAtMs,
+      this.input.nowMs,
+    ).usable;
+    return projected > remaining + 0.5 ? clamp(projected / 100, 0, 1) : undefined;
   }
 
   /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
@@ -1418,19 +1443,7 @@ class Builder {
     // The hatched level is what can be used right after the countdown shown, drawn only when that
     // is within five hours: every window that has reset by then is full again, every other one
     // still caps (a weekly reset lifts neither the 5h window nor a monthly limit).
-    let projectedRemaining: number | null = null;
-    if (!reserve && resetsAtMs !== null && isImminentRecoveryWindow(resetsAtMs, this.input.nowMs)) {
-      const counted = modelOverride === undefined ? state.counted : modelOverride.counted;
-      projectedRemaining = quotaLevelAfterResets(
-        counted.map((item) => ({ remainingPercent: item.remaining, resetsAtMs: item.window.resetsAtMs, cycle: true })),
-        resetsAtMs,
-        this.input.nowMs,
-      ).usable;
-    }
-    const cycleFill =
-      projectedRemaining !== null && projectedRemaining > remaining + 0.5
-        ? clamp(projectedRemaining / 100, clamp(remaining / 100, 0, 1), 1)
-        : undefined;
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, remaining, resetsAtMs);
     return {
       ...base,
       name,
@@ -1912,9 +1925,9 @@ class Builder {
           at: this.at(entry.state.window.resetsAtMs!),
         }))
         .join(this.t('headline.joiner'));
-      const groupCycle = entries.reduce((longest, entry) =>
-        entry.state.window.windowMinutes > longest.state.window.windowMinutes ? entry : longest,
-      );
+      const groupCycle = entries.filter((entry) => !isShortQuotaWindow(entry.state.window))
+        .reduce<typeof groupLimit | null>((tightest, entry) =>
+          !tightest || entry.state.remaining < tightest.state.remaining ? entry : tightest, null) ?? groupLimit;
       const say = this.subscriptionSay(
         source, groupLimit.state, limitPeriod, refreshList, resets,
         this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
@@ -2447,13 +2460,14 @@ class Builder {
       const member = this.poolMemberOf(source);
       if (member) ownPoolMembers.push(member);
     }
+    const memberKeyById = new Map(ownPoolMembers.map((member) => [member.id, member.dedupeKey]));
     const items = sources.flatMap((cell) => {
       const source = byId.get(cell.id);
       if (source?.kind === 'subscription' && source.shared) return [];
       if (cell.stale) return [];
-      const cycleExpiring = source?.kind === 'subscription'
-        ? this.cycleExpiringOf(source, this.state(source).cycleLimit)
-        : undefined;
+      const state = source?.kind === 'subscription' ? this.state(source) : null;
+      if (state && !(state.remaining !== null && state.remaining > 0)) return [];
+      const cycleExpiring = source?.kind === 'subscription' && state ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
       const remaining = cycleExpiring?.remaining
         ?? (cell.unusedAtReset === true && cell.whenLevel !== 'normal' && typeof cell.expiringPercent === 'number'
           ? cell.expiringPercent
@@ -2462,9 +2476,10 @@ class Builder {
         ?? (typeof cell.resetsAtMs === 'number' ? cell.resetsAtMs : null);
       if (remaining === null || resetsAtMs === null || resetsAtMs <= this.input.nowMs) return [];
       const meta = source ? this.expiringMeta(source) : { title: cell.name };
-      const key = source?.kind === 'subscription' ? (source.accountKeys?.[0] ?? source.id) : cell.id;
+      const key = memberKeyById.get(cell.id) ?? cell.id;
       const itemCell: MenubarSourceCell = {
         ...cell,
+        cycleFill: state && state.remaining !== null ? this.recoveryFillAt(state.counted, state.remaining, resetsAtMs) : cell.cycleFill,
         id: `exp:${cell.id}`,
         emphasized: false,
         when: this.shortDuration(resetsAtMs - this.input.nowMs),

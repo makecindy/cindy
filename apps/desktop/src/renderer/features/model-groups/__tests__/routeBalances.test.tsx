@@ -796,7 +796,7 @@ it.each([
         updatedAt: now - 1000,
         windows: [
           { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
-          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
+          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
         ],
       },
     },
@@ -804,15 +804,15 @@ it.each([
 
   const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
   if (localReading === 'older but more complete') {
-    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] });
+    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] });
   }
   const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
   const remoteShared = {
     ...agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 20),
     usage: { plugin: { updatedAt: now - 500, windows: [
-      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
+      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
       ...(localReading === 'older with a distinct remote window'
-        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5'] }]
+        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] }]
         : []),
     ] } },
   };
@@ -883,7 +883,11 @@ it.each([
   const graph = buildRelationGraph({
     userRoutes: [],
     providerRoutes: [
-      { route: anthropicRoute, children: [opusChild] },
+      { route: anthropicRoute, children: [opusChild, {
+        ...opusChild, id: 'auto:anthropic:sonnet', name: 'Sonnet 5',
+        parent: { ...opusChild.parent!, model: 'claude-sonnet-5' },
+        candidates: opusChild.candidates.map((candidate) => ({ ...candidate, model: 'claude-sonnet-5' })),
+      }] },
       { route: agyRoute, children: [geminiChild] },
     ],
     standalone: [],

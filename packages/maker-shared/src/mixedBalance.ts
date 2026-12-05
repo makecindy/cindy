@@ -253,6 +253,7 @@ export function accountResetSoon(
 /** 一份快过期、还没用完的额度：是谁的(成员或账号的名字)，连同 AccountResetSoon。`key` 让同一个账号经几条路连过来只算一次。 */
 export interface ExpiringQuota extends AccountResetSoon {
   key: string;
+  poolKey?: string;
   name: string;
 }
 

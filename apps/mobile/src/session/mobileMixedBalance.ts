@@ -22,6 +22,7 @@ import {
 } from '@cindy/maker-shared/mixed-balance';
 import {
   computeWeightedQuotaPool,
+  quotaUsageBucketKey,
   type QuotaPoolMemberInput,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
@@ -205,9 +206,10 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       const off = !single && (!!account.paused || picked?.get(account.id ?? '') === true);
       const key = account.accountKey ?? `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`;
       const soon = off ? null : accountResetSoon(account.usage, nowMs, model, onRefreshAt);
+      const bucketKey = quotaUsageBucketKey(account.usage, model, nowMs);
       const memberInput: QuotaPoolMemberInput = {
         id: `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`,
-        dedupeKey: key,
+        dedupeKey: bucketKey ? JSON.stringify([key, bucketKey]) : key,
         name,
         family: providerId,
         plan: account.plan ?? null,
@@ -224,7 +226,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
     const useFallback = weighted.usableNowPercent === null;
     return {
       left: useFallback ? fallback() : weighted.usableNowPercent,
-      expiring: rows.flatMap((row) => (row.soon ? [{ key: row.key, name: row.name, ...row.soon }] : [])),
+      expiring: rows.flatMap((row) => (row.soon ? [{ key: row.key, poolKey: row.memberInput.dedupeKey ?? row.key, name: row.name, ...row.soon }] : [])),
       accounts: rows.map(({ key, name, off, left }) => ({ key, name, off, left })),
       poolMembers: useFallback ? fallbackMembers() : rowMembers,
     };

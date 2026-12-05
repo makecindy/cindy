@@ -996,6 +996,20 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
 
+  it('uses the tightest long limit for each plugin group invitation', () => {
+    const source = pluginEngineSource(
+      { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 75, resetsAt: NOW + 5 * HOUR, windowMinutes: 10_080 },
+        { label: 'Gemini Models · monthly', remainingPercent: 90, resetsAt: NOW + 10 * DAY, windowMinutes: 43_200 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id].groups?.find((group) => group.label === 'Gemini')?.expiringPercent).toBe(75);
+  });
+
   // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within
   // 24h), the widget source must carry `cycleFill` (weekly) and `fill` (5h) while NEVER attaching
   // `unusedAtReset: true` to the 5h `resetsAtMs` (otherwise widgets paint the 5h countdown red).
@@ -1214,11 +1228,41 @@ describe('buildMenubarView routing tree', () => {
   it('keeps the whole share of an account read by two rows of a route when its quota is about to refill', () => {
     const account = codex('solo', 20, { windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 }] });
     const models = [{ id: 'gpt-6-astra', name: 'GPT-6 Astra' }, { id: 'gpt-6-nova', name: 'GPT-6 Nova' }];
-    const routing = routed([account], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: models.map((model) => (
-      { model, name: 'OpenAI', logoSvg: '', members: [member('codex-solo', undefined, { models: [model] })] })) }]).routing!;
-    // Both rows are the one account at 80%: the route has 80% left, all of it refills in 14h, and it is named once.
-    expect(routing.nodes['r:daily']).toMatchObject({ cell: { value: '80', expiringPercent: 80 }, headlineExpiringPercent: 80 });
+    const other = codex('other', 80);
+    const routing = routed([account, other], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: models.map((model, index) => (
+      { model, name: 'OpenAI', logoSvg: '', members: [member('codex-solo', undefined, { models: [model] }), ...(index === 0 ? [member('codex-other')] : [])] })) }]).routing!;
+    expect(routing.nodes['r:daily']).toMatchObject({ cell: { value: '50', expiringPercent: 40 }, headlineExpiringPercent: 40 });
     expect(routing.nodes['r:daily'].expiringItems).toHaveLength(1);
+  });
+
+  it('counts down to the first reset that makes a throttled merged pool runnable', () => {
+    const account = (id: string, usedPercent: number, hours: number) => pooled(id, 'openai', usedPercent, { windows: [
+      { kind: 'week', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', usedPercent: 100, resetsAtMs: NOW + hours * HOUR, windowMinutes: 300 },
+    ] });
+    const view = routed([account('openai', 100, 1), account('openai:account:b', 20, 4)], [
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai')] },
+    ]);
+    expect(view.routing!.nodes['m:auto:openai'].cell).toMatchObject({ value: '0', resetsAtMs: NOW + 4 * HOUR, cycleFill: 0.4 });
+  });
+
+  it.each([[2, 1], [0, undefined]])('aligns the invitation with usable quota and its own reset waterline (%s)', (shortUsedHeadroom, projected) => {
+    const session = { kind: 'session' as const, usedPercent: 100 - shortUsedHeadroom, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 };
+    const week = { kind: 'week' as const, usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 };
+    const source = codex('solo', 25, { windows: [session, week] });
+    const view = routed([source], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: [
+      { model: fable, name: 'Codex', logoSvg: '', members: [member('codex-solo')] },
+    ] }]);
+    const flatItem = view.expiringItems?.[0];
+    const routeItem = view.routing!.nodes['r:daily'].expiringItems?.[0];
+    if (projected === undefined) {
+      expect(flatItem).toBeUndefined();
+      expect(routeItem).toBeUndefined();
+    } else {
+      expect(view.sources[0]?.cycleFill).toBe(0.75);
+      expect(flatItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, cycleFill: projected });
+      expect(routeItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, cycleFill: projected });
+    }
   });
 
   it('draws no merged tube of one: a provider read as a single account keeps that account\'s tube', () => {

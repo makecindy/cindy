@@ -101,6 +101,26 @@ export function quotaWindowGroupKey(window: { label?: string | null; models?: re
   return parts.length >= 2 ? parts[0]!.trim().toLowerCase() : '';
 }
 
+export function quotaUsageBucketKey(
+  usage: BalanceAccountUsage | null | undefined,
+  model: PluginQuotaModelRef | null | undefined,
+  nowMs: number,
+): string | null {
+  const buckets = usage?.codex?.buckets;
+  if (buckets && model?.id) {
+    const bucket = matchCodexBucketForModel(buckets, model.id.startsWith('chatgpt/') ? model.id.slice('chatgpt/'.length) : model.id, nowMs);
+    if (bucket && bucket !== matchCodexBucketForModel(buckets, undefined, nowMs)) {
+      const key = Object.keys(buckets).find((key) => buckets[key] === bucket);
+      return key === undefined ? null : JSON.stringify(['codex', [key]]);
+    }
+  }
+  const windows = usage?.plugin?.windows;
+  if (!windows?.length) return null;
+  const selected = model ? selectPluginWindowsForModel(windows, model, nowMs, { includeExpired: false }).windows : windows;
+  const groups = [...new Set(selected.map(quotaWindowGroupKey).filter(Boolean))];
+  return groups.length > 0 ? JSON.stringify(['plugin', groups.sort()]) : null;
+}
+
 /** One limit of an account as the projection reads it. */
 export interface QuotaLevelWindow {
   remainingPercent: number;
@@ -149,6 +169,7 @@ export interface QuotaPoolMemberInput {
   windowMinutes?: number | null;
   /** Local or synced capacity estimates for this account. */
   capacity?: readonly SubscriptionCapacityEstimate[] | null;
+  capacityGroupName?: string | null;
   /** Model filter when evaluating a model-scoped route or model row. */
   model?: PluginQuotaModelRef | null;
   /** Paused or disabled in route -> excluded from pool totals and recovery forecast. */
@@ -376,7 +397,7 @@ function selectAccountCapacityPair(
     const groupShortKey = capacityShortPoolKey(groupKey);
     const primary = estimates.find((e) => e.poolKey === groupKey) ?? null;
     const shortEst = estimates.find((e) => e.poolKey === groupShortKey) ?? null;
-    if (primary || shortEst) return { primaryEstimate: primary, shortEstimate: shortEst };
+    return { primaryEstimate: primary, shortEstimate: shortEst };
   }
 
   const primaries = primaryCapacityEstimates(estimates);
@@ -398,11 +419,11 @@ function selectAccountCapacityPair(
  * `usableNowPercent` (constrained by 5h + cycle) and `cycleRemainingPercent` (long cycle).
  */
 export function extractAccountQuotaState(
-  input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'model'>,
+  input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'model'>,
   nowMs: number,
 ): ExtractedAccountQuotaState | null {
   let rawWindows: QuotaPoolWindow[] = [];
-  let pluginGroupName: string | null = null;
+  let pluginGroupName = input.capacityGroupName ?? null;
 
   if (input.windows && input.windows.length > 0) {
     rawWindows = input.windows.filter(
@@ -1119,7 +1140,7 @@ export interface PoolExpiringSummary {
  * when no pool breakdown is available.
  */
 export function summarizePoolExpiring(
-  items: readonly { key: string; name?: string; remaining: number }[],
+  items: readonly { key: string; poolKey?: string; name?: string; remaining: number }[],
   pool?: WeightedQuotaPoolResult | null,
 ): PoolExpiringSummary | null {
   if (items.length === 0) return null;
@@ -1143,7 +1164,7 @@ export function summarizePoolExpiring(
     for (const item of items) {
       const rem = clampPercent(item.remaining);
       const matched =
-        byDedupeKey.get(item.key) ??
+        byDedupeKey.get(item.poolKey ?? item.key) ??
         byId.get(item.key) ??
         (item.name ? byName.get(item.name) : undefined);
       const share = matched ? matched.share : fallbackShare;

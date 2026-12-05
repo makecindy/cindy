@@ -649,6 +649,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           : providerId;
     const accountPlanOf = (account: SubscriptionAccountView): string | null =>
       account.planDisplayName?.trim() || account.planTier?.trim() || account.planType?.trim() || account.plan?.trim() || null;
+    const tightestModelOf = (account: SubscriptionAccountView, models: readonly PluginQuotaModelRef[]) => {
+      let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
+      for (const model of models) {
+        const left = accountLeftPercent(account, t, now, model);
+        if (left !== null && (!tightest || left < tightest.left)) tightest = { model, left };
+      }
+      return tightest;
+    };
     const poolMemberForAccount = (
       id: string,
       providerId: string,
@@ -1281,14 +1289,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
             const key = nodeId('account', (account.accountKey ? sameLogin.get(account.accountKey)?.key : undefined)
               ?? `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000${account.id}`);
-            const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
+            const tightest = tightestModelOf(account, models);
+            const left = tightest?.left ?? null;
             const soon = account.paused
               ? null
               : models
                 .map((model) => accountResetSoon(account, now, model))
                 .filter((item): item is NonNullable<typeof item> => item !== null)
                 .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
-            return { account, key, name, left, soon };
+            return { account, key, name, left, soon, quotaModel: tightest?.model };
           })
           .filter((row) => row.left != null);
         if (remote.length === 0) continue;
@@ -1301,10 +1310,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
           node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? row.key, row.left!]));
         }
-        const uniqueRemoteModels = [...new Map(models.map((m) => [m.id ?? '', m])).values()];
-        const scopedRemoteModel = uniqueRemoteModels.length === 1 ? uniqueRemoteModels[0] : null;
         const scopedMembers = rows.map((row) =>
-          poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, scopedRemoteModel),
+          poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, row.quotaModel),
         );
         const scopedPool = computeWeightedQuotaPool(scopedMembers, now);
         settledMembers.set(node.id, scopedMembers);
@@ -1325,14 +1332,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         .flatMap((account, index) => {
           if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
           const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
+          const tightest = tightestModelOf(account, models);
+          const left = tightest?.left ?? null;
           const soon = account.paused
             ? null
             : models
               .map((model) => accountResetSoon(account, now, model))
               .filter((item): item is NonNullable<typeof item> => item !== null)
               .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
-          return left == null ? [] : [{ account, name, left, soon }];
+          return left == null ? [] : [{ account, name, left, soon, quotaModel: tightest?.model }];
         });
       // 和连线用同一组账号：关闭的账号仍可悬停看数，但不计入平均余额和临期提醒。
       node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
@@ -1341,15 +1349,13 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
         node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       }
-      const uniqueLocalModels = [...new Map(models.map((m) => [m.id ?? '', m])).values()];
-      const scopedLocalModel = uniqueLocalModels.length === 1 ? uniqueLocalModels[0] : null;
       const scopedLocalMembers = rows.map((row) =>
         poolMemberForAccount(
           nodeId('account', `${candidate.providerId}\u0000${row.account.id}`),
           candidate.providerId,
           row.account,
           row.name,
-          scopedLocalModel,
+          row.quotaModel,
         ),
       );
       const scopedLocalPool = computeWeightedQuotaPool(scopedLocalMembers, now);
