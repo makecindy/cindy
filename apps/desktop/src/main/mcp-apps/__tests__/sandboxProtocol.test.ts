@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, writeFile, symlink, rm, realpath, truncate } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, protocol, session, type WebContents } from 'electron';
 import { runInNewContext } from 'node:vm';
@@ -88,6 +92,58 @@ describe('MCP App local protocol isolation', () => {
     unmountRemoteAppDocument(id, 'renderer:1');
     clearMcpAppDocuments();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+  // Unit: exercise the protocol handler and the Chromium frame gate with an actual package.
+  // The single-document tests do not cover a nested asset, a revoked request, or a page with no declaration.
+  it('serves only bounded files from a declared directory to its current resource frame', async () => {
+    const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-assets-'));
+    try {
+      await mkdir(path.join(dir, 'web'));
+      await writeFile(path.join(dir, 'web', 'data.json'), '[1]');
+      await writeFile(path.join(dir, 'web', 'main.js'), 'private fixture');
+      await writeFile(path.join(dir, 'web', 'ghost.json'), '{}');
+      await writeFile(path.join(dir, 'web', '.cindy-trust.json'), '{}');
+      await writeFile(path.join(dir, 'outside.json'), 'private fixture');
+      await symlink(path.join(dir, 'outside.json'), path.join(dir, 'web', 'link.json'));
+      await writeFile(path.join(dir, 'web', 'oversize.json'), '');
+      await truncate(path.join(dir, 'web', 'oversize.json'), 4 * 1024 * 1024 + 1);
+      let current = true;
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 32 * 1024 * 1024 - 3, async () => {
+        if (!current) throw new Error('View closed');
+      });
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const url = origin + '/__cindy/assets/data.json';
+      supplyMcpAppDocument(document, 'renderer:1');
+      expect((await handler(new Request(url))).status).toBe(404);
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      expect((await handler(new Request(url))).status).toBe(404);
+      const callback = vi.fn();
+      state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + assets.entryPath }, requestHeaders: {} } as never, callback);
+      const read = (file: string) => handler(new Request(origin + '/__cindy/assets/' + file, { headers: callback.mock.calls[0][0].requestHeaders }));
+      for (const forbidden of ['link.json', 'main.js', 'ghost.json', '.cindy-trust.json', '%252e%252e/outside.json', '../outside.json']) {
+        expect((await read(forbidden)).status).toBe(404);
+      }
+      expect(await (await read('data.json')).json()).toEqual([1]);
+      expect((await read('data.json')).status).toBe(413);
+      let pauseOnRead = false;
+      const fresh = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {
+        if (!current) throw new Error('View closed');
+        if (pauseOnRead) fresh.invalidatePending();
+      });
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, fresh);
+      callback.mockClear();
+      state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + fresh.entryPath }, requestHeaders: {} } as never, callback);
+      expect((await read('oversize.json')).status).toBe(413);
+      pauseOnRead = true;
+      expect((await read('data.json')).status).toBe(404);
+      pauseOnRead = false;
+      expect((await read('data.json')).status).toBe(200);
+      current = false;
+      expect((await read('data.json')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('authenticates the real sandbox frame, never the top Renderer or a forged channel key', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;

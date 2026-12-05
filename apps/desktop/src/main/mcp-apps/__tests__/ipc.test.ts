@@ -74,6 +74,7 @@ vi.mock('../host.js', () => ({
     redeemComposerAttachmentDrag = state.redeem;
     open = state.open;
     openResource = state.openResource;
+    localPackageAssets = () => undefined;
     serverRevision = () => 'rev';
     allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
