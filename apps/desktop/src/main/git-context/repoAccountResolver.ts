@@ -145,6 +145,24 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       missing.delete(k);
       return { ok: true, token };
     }
+    // 回退凭证(GitHub App / 插件 PAT)不是 gh 登录,不在 listed.logins 里,上面的循环覆盖不到它。
+    // 刚被拒的是另一份凭证时,这份回退凭证对这个仓库的读权限还没查过:直接收口会把「本机
+    // 有一份能读这个仓库的凭证」记成 10 分钟读不到,并让调用方把 404 缓存成 not-found。
+    if (
+      active.ok &&
+      active.source !== undefined &&
+      active.source !== 'gh-cli' &&
+      active.token !== failedToken
+    ) {
+      const access = await deps.repoAccess(active.token, pr);
+      if (access === 'unknown') unknown = true;
+      else if (access) {
+        // 回退凭证没有 gh 登录名,不写进 chosen(那会让 tokenFor 去 spawn 一个不存在的登录),
+        // 只清掉这次失败记忆。
+        if (gen === generation) missing.delete(k);
+        return { ok: true, token: active.token };
+      }
+    }
     // 没查成、列表不完整,或者登录态刚变过:不留下失败记忆,下一次刷新重新探测。
     if (unknown || !listed.complete || gen !== generation) return UNKNOWN_RECOVERY;
     remember(missing, k, now() + missTtl);

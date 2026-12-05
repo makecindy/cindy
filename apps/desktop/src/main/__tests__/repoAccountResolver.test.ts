@@ -43,6 +43,22 @@ describe('repoAccountResolver', () => {
     expect(repoAccess).toHaveBeenCalledTimes(1);
   });
 
+  it('列表里的账号都读不到时,仍会探测能读仓库的回退凭证', async () => {
+    // 最小失败输入:gh 主凭证临时失败,`readToken` 回退成一份能读这个仓库的 GitHub App
+    // token;gh 列表里的账号都读不到。循环只走 listed.logins,覆盖不到回退凭证,于是
+    // recover 空手而归,仓库被记成 10 分钟读不到、404 被缓存成 not-found。
+    const repoAccess = vi.fn(async (token: string) => token === 'app-token');
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true, token: 'app-token', source: 'github-app' }),
+        repoAccess,
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'stale-gh-token')).toEqual({ ok: true, token: 'app-token' });
+    expect(repoAccess).toHaveBeenCalledWith('app-token', PR);
+  });
+
   it('回退凭证被拒时不认领 gh 活跃账号,该账号仍会被探测', async () => {
     // 最小失败输入:gh CLI 主凭证临时失败,`readToken` 回退成插件 PAT(`source: 'plugin-pat'`),
     // 而这份 PAT 正是刚被拒的 token;gh 列表里 activeLogin='me' 的凭证才读得到这个私有仓库。

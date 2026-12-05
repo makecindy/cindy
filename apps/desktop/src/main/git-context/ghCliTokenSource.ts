@@ -268,6 +268,11 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           if (list?.complete) {
             const live = new Set(list.logins);
             for (const login of loginTokens.keys()) if (!live.has(login)) loginTokens.delete(login);
+          } else {
+            // 列表没读准(某个账号在 gh auth status 里报 error/timeout)时不能按「不在列表里」
+            // 清:那可能只是这次没读到。但已经过期的条目留着只是让 map 随账号增删无界增长,
+            // 按 TTL 收掉不会丢掉任何可用 token。
+            for (const [login, entry] of loginTokens) if (entry.expiresAt <= now()) loginTokens.delete(login);
           }
           loginsCache = {
             list,
