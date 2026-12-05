@@ -327,9 +327,16 @@ if (companionViolations.length > 0) {
 
 const sqlFilesWithText = sqlFiles.map(({ file }) => ({
   file,
+  kind: 'sql',
   text: fs.readFileSync(path.join(DRIZZLE_DIR, file), 'utf-8'),
 }));
-const udfViolations = findPersistentUdfViolations(sqlFilesWithText);
+const companionFilesWithText = companionScriptFiles.map((file) => ({
+  file: `scripts/${file}`,
+  kind: 'ts',
+  text: fs.readFileSync(path.join(SCRIPTS_DIR, file), 'utf-8'),
+}));
+const migrationFiles = [...sqlFilesWithText, ...companionFilesWithText];
+const udfViolations = findPersistentUdfViolations(migrationFiles);
 if (udfViolations.length > 0) {
   fail(udfViolations.map((v) => `${v.file} (${v.udf}): ${v.reason}`).join('; '));
 }
@@ -357,18 +364,11 @@ if (freezeResult.baseline?.commit) {
   }
 }
 
-const policyCommentEntries = [
-  ...sqlFilesWithText.map(({ file, text }) => ({
-    gitPath: `apps/desktop/drizzle/${file}`,
-    kind: 'sql',
-    text,
-  })),
-  ...companionScriptFiles.map((file) => ({
-    gitPath: `apps/desktop/drizzle/scripts/${file}`,
-    kind: 'ts',
-    text: fs.readFileSync(path.join(SCRIPTS_DIR, file), 'utf-8'),
-  })),
-];
+const policyCommentEntries = migrationFiles.map(({ file, kind, text }) => ({
+  gitPath: `apps/desktop/drizzle/${file}`,
+  kind,
+  text,
+}));
 const commentViolations = findNewMigrationCommentViolations(policyCommentEntries, frozenPaths);
 if (commentViolations.length > 0) {
   fail(commentViolations.map((v) => `${v.file}: ${v.reason}`).join('; '));

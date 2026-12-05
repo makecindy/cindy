@@ -164,8 +164,40 @@ test('hasSqlComment handles quotes, comments with apostrophes, and Drizzle state
   assert.equal(hasSqlComment(`CREATE TABLE b(id INT);\n--> statement-breakpoint\nINSERT INTO b VALUES ('-- not a comment', '/* also not */');`), false);
   assert.equal(hasSqlComment(`SELECT "col--name" FROM b;`), false);
   assert.equal(hasSqlComment(`-- don't allow\nSELECT 1;`), true);
-  assert.equal(hasSqlComment(`SELECT 1; --> statement-breakpoint`), true);
+  assert.equal(hasSqlComment('SELECT 1;--> statement-breakpoint\r\nSELECT 2;'), false);
+  assert.equal(hasSqlComment('SELECT 1; --> statement-breakpoint'), false);
+  assert.equal(hasSqlComment('SELECT 1;--> statement-breakpoint extra text'), true);
   assert.equal(hasSqlComment(`/* block */ SELECT 1;`), true);
+});
+
+test('persistent UDF validation shares SQL rules across files and companion database calls', () => {
+  const trigger = `CREATE TRIGGER t AFTER INSERT ON messages BEGIN
+    INSERT INTO fts VALUES (new.id);
+    INSERT INTO fts VALUES (cjk_seg(new.content));
+  END;`;
+  const violations = findPersistentUdfViolations([
+    { file: '0172_placeholder.sql', text: 'SELECT 1;' },
+    { file: '0173_split.sql', text: 'SELECT 1\n--> statement-breakpoint\nCREATE VIEW v AS SELECT cjk_seg(content) FROM messages;' },
+    {
+      file: 'scripts/0172_placeholder.ts',
+      kind: 'ts',
+      text: [
+        'function run(db) {',
+        '  db.exec(`' + trigger.replace('ON messages BEGIN', 'ON messages WHEN new.role IN ${roles} BEGIN') + '`);',
+        `  db.prepare('CREATE VIEW v AS SELECT "cindy_compact_tool_result"(content) FROM messages').run();`,
+        '  db.exec(`' + trigger.replace('CREATE TRIGGER', 'CREATE TEMP TRIGGER') + '`);',
+        "  db.prepare('UPDATE messages SET content = cjk_seg(content)').run();",
+        '  console.log(`' + trigger + '`);',
+        '}',
+      ].join('\n'),
+    },
+  ]);
+
+  assert.deepEqual(violations.map(({ file, udf }) => [file, udf]), [
+    ['drizzle/0173_split.sql', 'cjk_seg'],
+    ['drizzle/scripts/0172_placeholder.ts', 'cjk_seg'],
+    ['drizzle/scripts/0172_placeholder.ts', 'cindy_compact_tool_result'],
+  ]);
 });
 
 test('findNewMigrationCommentViolations blocks comments in unfrozen migrations and allows frozen history, statement-breakpoint, and regexes', () => {

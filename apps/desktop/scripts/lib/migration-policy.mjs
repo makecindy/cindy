@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 
 const CONNECTION_LEVEL_UDFS = ['cjk_seg', 'cindy_compact_tool_result'];
 const CONNECTION_LEVEL_UDF_SET = new Set(CONNECTION_LEVEL_UDFS.map((name) => name.toLowerCase()));
+const DRIZZLE_BREAKPOINT = '--> statement-breakpoint';
 
 const requireDesktop = createRequire(new URL('../../package.json', import.meta.url));
 let cachedTs;
@@ -174,13 +175,20 @@ function isCreateTriggerHeader(stmtTokens) {
  * Split non-comment SQL tokens into statements, keeping multi-statement
  * CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END bodies intact.
  */
-function splitSqlStatements(tokens) {
+function splitSqlStatements(tokens, drizzleBreakpoints) {
   const statements = [];
   let current = [];
   let triggerBodyDepth = 0;
   let caseDepth = 0;
 
   for (const tok of tokens) {
+    if (drizzleBreakpoints && isDrizzleBreakpoint(tok)) {
+      if (current.length > 0) statements.push(current);
+      current = [];
+      triggerBodyDepth = 0;
+      caseDepth = 0;
+      continue;
+    }
     if (tok.type === 'line_comment' || tok.type === 'block_comment') continue;
 
     if (tok.type === 'punct' && tok.text === ';' && triggerBodyDepth === 0) {
@@ -330,14 +338,16 @@ export function findCompanionBasenameViolations(sqlTags, scriptFiles) {
 
 /**
  * Reject connection-level UDF calls inside persistent SQLite DDL (triggers, views,
- * generated columns, check/default constraints, expression/partial indexes) in drizzle/*.sql.
+ * generated columns, check/default constraints, expression/partial indexes) in SQL files
+ * and direct exec/prepare string or template arguments in companion scripts.
  * One-shot DML backfills and TEMP objects are allowed.
  */
-export function findPersistentUdfViolations(sqlFilesWithText) {
+export function findPersistentUdfViolations(migrationFiles) {
   const violations = [];
-  for (const { file, text } of sqlFilesWithText) {
-    const statements = splitSqlStatements(tokenizeSql(text));
-    for (const stmtTokens of statements) {
+  for (const { file, kind, text } of migrationFiles) {
+    const isCompanion = kind === 'ts';
+    const sqlSources = isCompanion ? getCompanionSql(file, text) : [text];
+    for (const stmtTokens of sqlSources.flatMap((sql) => splitSqlStatements(tokenizeSql(sql), !isCompanion))) {
       if (!isPersistentDdlStatement(stmtTokens)) continue;
       for (let i = 0; i < stmtTokens.length - 1; i += 1) {
         const tok = stmtTokens[i];
@@ -357,22 +367,43 @@ export function findPersistentUdfViolations(sqlFilesWithText) {
   return violations;
 }
 
-function isStandaloneLineToken(sql, start) {
-  let i = start - 1;
-  while (i >= 0 && (sql[i] === ' ' || sql[i] === '\t')) i -= 1;
-  return i < 0 || sql[i] === '\n' || sql[i] === '\r';
+function getCompanionSql(file, source) {
+  const ts = loadTs();
+  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const sql = [];
+
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      const argument = node.arguments[0];
+      if ((method === 'exec' || method === 'prepare') && argument) {
+        if (ts.isStringLiteralLike(argument)) {
+          sql.push(argument.text);
+        } else if (ts.isTemplateExpression(argument)) {
+          let text = argument.head.text;
+          for (const { expression, literal } of argument.templateSpans) {
+            text += (ts.isStringLiteralLike(expression) ? expression.text : '?') + literal.text;
+          }
+          sql.push(text);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(ast);
+  return sql;
+}
+
+function isDrizzleBreakpoint(token) {
+  return token.type === 'line_comment' && token.text.trimEnd() === DRIZZLE_BREAKPOINT;
 }
 
 /** Detect SQL comments outside string/identifier literals, ignoring Drizzle's `--> statement-breakpoint`. */
 export function hasSqlComment(sql) {
   for (const tok of tokenizeSql(sql)) {
     if (tok.type === 'block_comment') return true;
-    if (tok.type === 'line_comment') {
-      if (tok.text.trim() === '--> statement-breakpoint' && isStandaloneLineToken(sql, tok.start)) {
-        continue;
-      }
-      return true;
-    }
+    if (tok.type === 'line_comment' && !isDrizzleBreakpoint(tok)) return true;
   }
   return false;
 }
