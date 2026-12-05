@@ -847,6 +847,13 @@ function CardControls({
       ) : lines.length ? (
         <View style={styles.headerBlock}>
           <View style={styles.headerRow}>
+            {/* The PR card leads with its state icon in its own column, as the Actions card does: the PR in its
+                status colour, or the branch before a PR exists. Title and repo line up after it. */}
+            {titlePr ? (
+              <View style={styles.headerMark}><titlePr.Icon size={iconSize.action} strokeWidth={iconStroke.regular} color={titlePr.color} /></View>
+            ) : settingsAction && !(titleLink && titleHost) ? (
+              <View style={styles.headerMark}><GitBranch size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textSecondary} /></View>
+            ) : null}
             <View style={[styles.cardHeader, styles.headerContent]}>
               {titleLink && titleHost ? (
                 <Pressable
@@ -856,17 +863,11 @@ function CardControls({
                   onPress={() => choose(titleLink)}
                   style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
                 >
-                  {titlePr ? <titlePr.Icon size={iconSize.md} strokeWidth={iconStroke.regular} color={titlePr.color} style={styles.titleMark} /> : null}
                   <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                  {!titlePr ? (
-                    <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
-                  ) : null}
+                  <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
                 </Pressable>
               ) : settingsAction ? (
-                <View style={styles.titleRow}>
-                  <GitBranch size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textSecondary} style={styles.titleMark} />
-                  <Text selectable style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                </View>
+                <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               ) : (
                 <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               )}
@@ -1286,7 +1287,9 @@ function CardControls({
             <Text style={[styles.label, styles.compactLabel, styles.quietLabel]}>{t("plugins.taskArchive.cancel")}</Text>
           </Pressable> : null}
         </View> : null}
-        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (live || !settingsAction ? styles.compactActions : styles.prActions)]}>
+        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (settingsAction ? styles.prActions : styles.compactActions)]}>
+          {/* PR card: follow-up state on the left, buttons on the right (the Actions card's footer). */}
+          {live && settingsAction ? <View style={styles.liveStart}><LiveStatus label={live} /></View> : null}
           {buttons.map((action) => {
             const sendNow = !!mail?.pendingSend && action.id === `mail:now:${mail.key}`;
             const canCancelPreparing = !history && mail?.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`;
@@ -1338,7 +1341,7 @@ function CardControls({
               <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
             </Pressable>;
           })() : null}
-          {live ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
+          {live && !settingsAction ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
         </View> : null}
       </View> : null}
       {unknown || actionFailed ? (
@@ -1632,15 +1635,18 @@ const makeStyles = (c: ThemeColors) =>
     compactActions: { justifyContent: "flex-start", alignItems: "center" },
     prActions: { justifyContent: "flex-end", alignItems: "center" },
     compactButton: { minHeight: 36, paddingVertical: 0, paddingHorizontal: spacing.md },
-    prSecondaryButton: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+    // Secondary PR buttons are the Actions card's grey pill.
+    prSecondaryButton: { backgroundColor: c.surfaceChip },
     compactLabel: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
     liveEnd: { marginLeft: "auto" },
+    liveStart: { marginRight: "auto" },
     archiveHint: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: spacing.sm, rowGap: spacing.xs },
     archiveHintText: { flexShrink: 1 },
     compactFooter: { gap: spacing.md },
     headerBlock: { gap: spacing.sm },
     detailBlock: { gap: spacing.xs },
     headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+    headerMark: { marginTop: (lineHeight.body - iconSize.action) / 2 },
     headerContent: { flex: 1, minWidth: 0 },
     cardHeader: { gap: 2 },
     // Match Desktop's 32px gear frame; hitSlop keeps a 44px touch target.
@@ -1679,7 +1685,6 @@ const makeStyles = (c: ThemeColors) =>
     titleRow: { flexDirection: "row", alignItems: "flex-start", alignSelf: "flex-start", maxWidth: "100%", gap: 6 },
     titleText: { flexShrink: 1 },
     // Marks are centred on the title's first line.
-    titleMark: { marginTop: (lineHeight.body - iconSize.md) / 2 },
     titleIcon: { marginTop: (lineHeight.body - iconSize.sm) / 2 },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.45 },

@@ -557,6 +557,31 @@ describe("rich plugin card hints", () => {
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'prset:rename' }));
   });
 
+  // Rule (2026-12-05): the PR card reads like the native Actions card. Before, its PR icon sat inside the
+  // title link (no external-link mark) and the live state trailed after the buttons.
+  it('lays out the PR card like the Actions card: state icon column, link mark, follow-up state before the buttons', async () => {
+    h.invoke.mockResolvedValue({ result: { confirms: [] } });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '#42 Fix login\nocto/repo\nfix/login → main', data: {
+        pluginId: 'cindy-github', revision: '1', form: null, live: '跟进中',
+        prStatus: [{ key: 'octo/repo#42', fallback: [], status: { ok: true, status: 'open' } }],
+        items: [
+          { id: 'link:0', label: '#42 Fix login', url: 'https://github.com/octo/repo/pull/42', disabled: false },
+          { id: 'prui:settings', label: 'PR 设置', disabled: false },
+          { id: 'pr:stop', label: '停止', disabled: false },
+        ],
+      } })));
+    const title = container.querySelector('[role=link]')!;
+    expect(title.querySelector('[data-icon=ExternalLink]')).not.toBeNull();
+    expect(title.querySelector('[data-icon=GitPullRequest]')).toBeNull();
+    expect(container.querySelector('[data-icon=GitPullRequest]')).not.toBeNull();
+    const text = container.textContent ?? '';
+    expect(text.indexOf('跟进中')).toBeGreaterThan(-1);
+    expect(text.indexOf('跟进中')).toBeLessThan(text.indexOf('停止'));
+  });
+
   // #14888, unit: the first merged projection alone must not erase a reply
   // that arrived before the card loaded. An observed open-to-merged change can.
   it.each([false, true])('shows the right archive hint after a reply (saw open PR=%s)', async (sawOpen) => {
