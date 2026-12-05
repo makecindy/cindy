@@ -34,6 +34,7 @@ import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
+  fetchPrRemoteGraphql,
   fetchPrRemoteWithFallback,
   fetchPrSummary,
   summarizeChecks,
@@ -212,6 +213,19 @@ describe('PR summary', () => {
     expect(await fetchPrSummary({ graphql } as unknown as GithubClient, Q)).toMatchObject({ unresolved: 0, checks: null });
   });
 
+  it('counts conversation and review comments in full, or not at all', async () => {
+    const pr = { state: 'OPEN', headRefOid: 'head', comments: { totalCount: 3 } as { totalCount?: number } | null,
+      reviewThreads: { nodes: [{ isResolved: false, comments: { totalCount: 2 } }, { isResolved: true, comments: { totalCount: 1 } }],
+        pageInfo: { hasNextPage: false } } };
+    const client = { graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: pr } }) } as unknown as GithubClient;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: 1, comment_count: 6 });
+    pr.reviewThreads.pageInfo.hasNextPage = true;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
+    pr.reviewThreads.pageInfo.hasNextPage = false;
+    pr.comments = null;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: 1, comment_count: null });
+  });
+
   it('returns refreshed counts on the first expired UI request while sharing in-flight work', async () => {
     let now = 0;
     const fetchPr = vi.fn().mockResolvedValue(remote({ checks: { total: 1, passed: 0, failed: 0, pending: 1, skipped: 0 } }));
@@ -312,9 +326,9 @@ describe('PrStatusService', () => {
   it('未解决 review thread 数透传;fetch 端缺省时归一为 null', async () => {
     const withCount = new PrStatusService({
       readToken: TOKEN_OK,
-      fetchPr: async () => remote({ unresolved_count: 3 }),
+      fetchPr: async () => remote({ unresolved_count: 3, comment_count: 8 }),
     });
-    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3 });
+    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3, commentCount: 8 });
 
     const withoutCount = new PrStatusService({
       readToken: TOKEN_OK,
@@ -323,6 +337,7 @@ describe('PrStatusService', () => {
     expect((await withoutCount.getStatuses([Q]))[0]).toMatchObject({
       ok: true,
       unresolvedCount: null,
+      commentCount: null,
     });
   });
 
@@ -598,9 +613,9 @@ describe('GitLab MR status', () => {
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/api/graphql')
       ? Response.json({ errors: [{ message: 'Unknown field' }] })
-      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head' }));
+      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head', user_notes_count: 4 }));
     expect(await fetchGitlabMrStatus('fake', q, fetch)).toMatchObject({
-      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null,
+      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null, comment_count: 4,
       html_url: 'https://git.example.com/group/sub/project/-/merge_requests/7',
     });
     expect(fetch.mock.calls[0]?.[0]).toBe('https://git.example.com/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7');

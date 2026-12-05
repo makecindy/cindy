@@ -226,7 +226,8 @@ const PR_REMOTE_FIELDS_FRAGMENT = `fragment PrRemoteFields on PullRequest {
       }
     }
   }
-  reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
+  comments { totalCount }
+  reviewThreads(first: 100) { nodes { isResolved comments { totalCount } } pageInfo { hasNextPage } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup {
     contexts(first: 100) {
       totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
@@ -272,7 +273,11 @@ interface GraphqlPrRemoteNode {
       requestedReviewer?: { __typename?: string; login?: string | null; slug?: string | null; name?: string | null } | null;
     } | null> | null;
   } | null;
-  reviewThreads?: { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } } | null;
+  comments?: { totalCount?: number | null } | null;
+  reviewThreads?: {
+    nodes: { isResolved: boolean; comments?: { totalCount?: number | null } | null }[];
+    pageInfo: { hasNextPage: boolean };
+  } | null;
   commits?: {
     nodes: { commit: { oid: string; statusCheckRollup: { contexts: RollupCounts } | null } }[];
   } | null;
@@ -309,6 +314,7 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   const unresolved = !threads || threads.pageInfo.hasNextPage
     ? null
     : threads.nodes.filter((n) => !n.isResolved).length;
+  const commentCount = countGraphqlComments(pr);
   const merged = Boolean(pr.merged || pr.state === 'MERGED');
   const mergeable = mapGraphqlMergeable(pr.mergeable);
   const reviewRequests: Array<{ login: string } | { slug: string; name?: string }> = [];
@@ -352,9 +358,30 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
     base_branch: pr.baseRefName ?? '',
     review_decision: pr.reviewDecision ?? null,
     unresolved_count: unresolved,
+    comment_count: commentCount,
     checks,
     merge_state: pr.mergeStateStatus ?? null,
   };
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Conversation comments plus every review comment, as GitHub counts them on the request. Any
+ * part missing or cut off makes the whole unknown, never a lower number.
+ */
+function countGraphqlComments(pr: GraphqlPrRemoteNode): number | null {
+  const conversation = pr.comments?.totalCount;
+  const threads = pr.reviewThreads;
+  if (!isCount(conversation) || !threads || threads.pageInfo.hasNextPage) return null;
+  let total = conversation;
+  for (const thread of threads.nodes) {
+    const count = thread.comments?.totalCount;
+    if (!isCount(count)) return null;
+    total += count;
+  }
+  return total;
 }
 
 /**
