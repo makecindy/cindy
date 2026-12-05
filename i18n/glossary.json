@@ -824,6 +824,27 @@
       "checkCase": false
     },
     {
+      "id": "buddy-set",
+      "status": "proposed",
+      "en": "buddy set",
+      "translations": {
+        "zh-CN": "伙伴集",
+        "zh-TW": "夥伴集",
+        "ja": "仲間グループ",
+        "ko": "동반자 그룹",
+        "de": "Freundesgruppe",
+        "fr": "groupe d’amis",
+        "es": "grupo de amigos",
+        "pt-PT": "grupo de amigos",
+        "pt-BR": "grupo de amigos",
+        "zh-Hans-x-lzh": "同伴之集",
+        "zh-Hant-x-lzh": "同伴之集",
+        "id": "grup Rekan"
+      },
+      "checkCase": false,
+      "note": "伙伴侧栏里按账号分组伙伴私聊的可折叠容器；只影响本机展示偏好，不是群聊、项目或任务。英文在句中小写 buddy set，标题与按钮按文案语气使用句首大写。先登记为 proposed，待双端文案走查后裁决。"
+    },
+    {
       "id": "captcha",
       "status": "proposed",
       "en": "Security check",
