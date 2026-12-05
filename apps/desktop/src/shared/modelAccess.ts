@@ -248,6 +248,8 @@ export interface ModelAccessModelsResponse {
   accountTier?: ModelAccessAccountTier;
   models: ModelAccessGatewayModel[];
   realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+  /** USD→CNY reference rate, only for clients that declare `exchange_rate`. */
+  exchangeRate?: { base: 'USD'; quote: 'CNY'; rate: number; publishedAt: string };
 }
 
 /** Secret-free enterprise connection status exposed to Settings. */

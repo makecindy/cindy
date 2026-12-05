@@ -375,6 +375,7 @@ export interface ListModelsResponse {
   models: ModelCatalogEntry[];
   accountTier?: ModelAccessAccountTier;
   realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+  exchangeRate?: ModelAccessExchangeRate;
 }
 
 export interface ListModelsResponseV1 {
@@ -394,6 +395,19 @@ export interface ListModelsResponseV3 extends ListModelsResponse {
 export interface ListModelsResponseV4 extends ListModelsResponse {
   schemaVersion: typeof MODEL_ACCESS_CATALOG_SCHEMA_VERSION;
   models: Array<ModelCatalogEntry & { name: string }>;
+}
+
+/**
+ * USD→CNY reference rate negotiated by `X-Cindy-Model-Capabilities: exchange_rate`.
+ * Display conversion only; it never changes billing or stored amounts.
+ */
+export interface ModelAccessExchangeRate {
+  base: "USD";
+  quote: "CNY";
+  /** Units of `quote` per one `base`, parsed from the server's decimal string. */
+  rate: number;
+  /** Provider publication time (RFC3339 UTC). */
+  publishedAt: string;
 }
 
 export interface ListModelsResponseV5 extends ListModelsResponse {

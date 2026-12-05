@@ -10,7 +10,8 @@ import { classifyVisionCapability, isByokProviderId, type AgentKind, type Catalo
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
-import { USD_TO_CNY_FIXED_RATE, type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import {
   expandMergedSources,
   modelGroupCandidateKey,
@@ -234,18 +235,18 @@ function listedPrice(view: ProviderView | undefined, agent: AgentKind, model: Ca
   if (!quote || quote.source === 'subscription-reference') return null;
   const effective = (view.id === 'xd' || isByokProviderId(view.id)) && validPrice(model.cost?.output) ? model.cost.output : quote.outputPerMtok;
   if (!validPrice(effective)) return null;
-  return quote.currency === 'CNY' ? effective / USD_TO_CNY_FIXED_RATE : effective;
+  return quote.currency === 'CNY' ? effective / usdToCnyRate() : effective;
 }
 
 /**
- * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格(人民币按固定汇率折算)，不借本机同 ID 连接的
- * 参考价或自定价；订阅、没有价格时按没有标价。
+ * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格，不借本机同 ID 连接的
+ * 参考价或自定价；订阅、没有价格时按没有标价。人民币按 usdToCnyRate() 折成美元。
  */
 function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel | undefined): number | null {
   if (!view || !model || view.access?.kind === 'subscription') return null;
   const output = model.cost?.output;
   if (!validPrice(output)) return null;
-  return model.currency === 'CNY' ? output / USD_TO_CNY_FIXED_RATE : output;
+  return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
 /**

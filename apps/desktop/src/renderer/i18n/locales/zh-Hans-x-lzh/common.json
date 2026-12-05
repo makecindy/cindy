@@ -16360,7 +16360,7 @@
         "free": "限时无偿",
         "discount": "省 {{percent}}%",
         "perMillion": "模型标准之价",
-        "fixedFx": "按定汇 1 USD = 6.7 CNY 约计",
+        "fixedFx": "按参考汇率约计",
         "subscriptionEstimate": "价值估算，非实际帐单",
         "discountedVsStandard": "折扣之中，较标准价省 {{percent}}%"
       },
@@ -17661,6 +17661,7 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",

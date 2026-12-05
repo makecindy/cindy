@@ -4,6 +4,7 @@ import {
   parseListModelsResponse,
   type RealtimeVoiceDefaults,
 } from '@cindy/model-providers';
+import type { ModelAccessExchangeRate } from '@cindy/model-providers';
 import type {
   ModelAccessAccountTier,
   ModelAccessGatewayModel,
@@ -23,6 +24,8 @@ export type ModelsSyncPayloadParseResult =
       models: ModelAccessGatewayModel[];
       accountTier: ModelAccessAccountTier;
       realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+      /** Present only when the server answered the `exchange_rate` capability with a valid rate. */
+      exchangeRate?: ModelAccessExchangeRate;
     }
   | { ok: false; error: string };
 
@@ -76,6 +79,7 @@ export function parseModelsSyncPayload(value: unknown): ModelsSyncPayloadParseRe
     ...(response.realtimeVoiceDefaults
       ? { realtimeVoiceDefaults: response.realtimeVoiceDefaults }
       : {}),
+    ...(response.exchangeRate ? { exchangeRate: response.exchangeRate } : {}),
   };
 }
 
@@ -115,9 +119,11 @@ export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwit
       // followed in 5c47051ac (2026-09-10). Earlier V5 parsers reject the whole list
       // for standalone media modes with agents: [], so schemaVersion=5 alone cannot
       // prove support (audio_speech, evaluation, realtime, realtime_aliases, realtime_guides, rerank each opt in here).
+      // exchange_rate: published V5 parsers reject unknown top-level fields, so the
+      // USD→CNY reference rate is only sent to clients that declare it.
       headers: {
-        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,realtime,realtime_aliases,realtime_guides,rerank' +
-          (canSwitchAutoEngines ? ',silent_switch' : ''),
+        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,rerank'
+          + (canSwitchAutoEngines ? ',silent_switch' : ''),
       },
       // 模型权限随订阅权益变化，强制刷新不能命中 Electron HTTP cache。
       cache: 'no-store',
