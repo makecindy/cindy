@@ -22,6 +22,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   __resetMobileDeviceIconStoreForTests,
@@ -63,6 +64,20 @@ describe('mobileDeviceIconStore', () => {
     await hydrateMobileDeviceIcons();
     expect(getMobileDeviceCustomIcon('dev-1')).toBe('mac-studio');
     expect(getMobileDeviceCustomIcon('dev-2')).toBe(VALID_48X48_PNG);
+  });
+
+  it('keeps other stored icons when saving while the first load is pending', async () => {
+    const account = 'loading';
+    const key = `cindy.mobile.deviceIcons.v1:${account}`;
+    let finishRead!: (raw: string) => void;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { finishRead = resolve; }),
+    );
+    const reading = hydrateMobileDeviceIcons(account);
+    const saving = setMobileDeviceCustomIcon('new', 'rocket', account);
+    finishRead(JSON.stringify({ previous: 'nas' }));
+    await Promise.all([reading, saving]);
+    expect(JSON.parse(storage.get(key)!)).toEqual({ previous: 'nas', new: 'rocket' });
   });
 
   it('rejects invalid icon values and removes entries on reset or forget', async () => {

@@ -39,7 +39,7 @@ type IconMap = Readonly<Record<string, DeviceCustomIcon>>;
 const EMPTY_ICON_MAP: IconMap = Object.freeze({});
 
 const iconCache = new Map<string, IconMap>();
-const hydratingAccounts = new Set<string>();
+const hydratingAccounts = new Map<string, Promise<IconMap>>();
 const hydratedAccounts = new Set<string>();
 const metadataByDevice = new Map<string, MobileDeviceIconMetadata>();
 const listeners = new Set<() => void>();
@@ -87,27 +87,20 @@ export async function hydrateMobileDeviceIcons(
   if (hydratedAccounts.has(accountKey)) {
     return iconCache.get(accountKey) ?? EMPTY_ICON_MAP;
   }
-  if (hydratingAccounts.has(accountKey)) {
-    return iconCache.get(accountKey) ?? EMPTY_ICON_MAP;
-  }
-  hydratingAccounts.add(accountKey);
-  try {
-    const raw = await AsyncStorage.getItem(`${ICON_STORAGE_PREFIX}${accountKey}`);
-    const loaded = parseIconMap(raw);
-    hydratedAccounts.add(accountKey);
-    // Preserve any local writes that occurred while AsyncStorage was hydrating.
-    const pending = iconCache.get(accountKey);
-    const merged: IconMap = pending && Object.keys(pending).length > 0
-      ? Object.freeze({ ...loaded, ...pending })
-      : loaded;
-    iconCache.set(accountKey, merged);
-    notify();
-    return merged;
-  } catch {
-    return iconCache.get(accountKey) ?? EMPTY_ICON_MAP;
-  } finally {
-    hydratingAccounts.delete(accountKey);
-  }
+  const existing = hydratingAccounts.get(accountKey);
+  if (existing) return existing;
+  const pending = AsyncStorage.getItem(`${ICON_STORAGE_PREFIX}${accountKey}`)
+    .then((raw) => {
+      const loaded = parseIconMap(raw);
+      hydratedAccounts.add(accountKey);
+      iconCache.set(accountKey, loaded);
+      notify();
+      return loaded;
+    })
+    .catch(() => iconCache.get(accountKey) ?? EMPTY_ICON_MAP)
+    .finally(() => hydratingAccounts.delete(accountKey));
+  hydratingAccounts.set(accountKey, pending);
+  return pending;
 }
 
 async function persistIconMap(accountKey: string, map: IconMap): Promise<void> {
