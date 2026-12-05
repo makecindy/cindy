@@ -3311,17 +3311,21 @@
         "localHint": "Cindy account services are unavailable while not signed in; connect a realtime ASR service with separate voice credentials.",
         "ariaLabel": "Voice service source",
         "options": {
-          "cindy": "Cindy official service",
-          "byok": "Custom voice service"
+          "cindy": "Cindy Default",
+          "byok": "Custom"
         },
         "optionDescriptions": {
           "cindy": "Uses your Cindy sign-in, no keys to configure",
-          "byok": "Uses an ASR-capable service and its own voice credentials"
+          "byok": "Choose a Cindy AI model or your own realtime ASR service",
+          "cindyWithModel": "Currently using {{model}} · No keys to configure"
         },
         "asr": {
           "label": "Recognition model",
           "hint": "ASR model used for speech-to-text.",
-          "ariaLabel": "Speech recognition model"
+          "ariaLabel": "Speech recognition model",
+          "byokGroup": "Custom services (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · About {{price}} / min"
         },
         "connectionTest": {
           "action": "Test connection",
@@ -3396,7 +3400,8 @@
           "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
         },
         "manageProviders": "Open model providers",
-        "reset": "Reset to default"
+        "reset": "Reset to default",
+        "activeDefaultHint": "Currently using {{model}} · Cindy manages and updates the default recognition model automatically, with no keys to configure."
       },
       "historyToggle": {
         "show": "Show recent history",

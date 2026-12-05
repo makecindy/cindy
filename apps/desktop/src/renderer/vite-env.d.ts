@@ -324,11 +324,15 @@ type VoiceInputModelSelectionResultData = {
     refinerProviderChainSource: 'default' | 'configured';
     configPath: string;
   };
+  defaultAsrProvider?: VoiceInputProviderKindData;
   asrProfiles: Array<{
     id: VoiceInputProviderKindData;
     model: string;
+    displayName?: string;
+    source?: 'cindy' | 'byok' | 'local';
     mode: VoiceInputAsrModeData;
     auth: 'api-key' | 'codex' | 'local';
+    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKindData;

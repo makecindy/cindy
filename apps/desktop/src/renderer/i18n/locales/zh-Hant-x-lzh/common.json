@@ -3273,17 +3273,21 @@
         "localHint": "未登門時不用 Cindy 名籍服務；請連支援即時 ASR 之服務，並設獨立語音憑證。",
         "ariaLabel": "擇語音服務來源",
         "options": {
-          "cindy": "Cindy 官方服務",
-          "byok": "自定語音服務"
+          "cindy": "Cindy 預設",
+          "byok": "自定"
         },
         "optionDescriptions": {
           "cindy": "用 Cindy 名籍之登門狀態，無須設任何金鑰",
-          "byok": "用具 ASR 之能之服務及其獨立語音憑證"
+          "byok": "自擇 Cindy AI 模型或自備即時 ASR 服務",
+          "cindyWithModel": "今用 {{model}} · 無須配鑰"
         },
         "asr": {
           "label": "辨聲模型",
           "hint": "語音轉文字所用之 ASR 模型。",
-          "ariaLabel": "擇語音識別模型"
+          "ariaLabel": "擇語音識別模型",
+          "byokGroup": "自備服務（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 閘道",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "試連線",
@@ -3358,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。"
         },
         "manageProviders": "往模型供方",
-        "reset": "復預設"
+        "reset": "復預設",
+        "activeDefaultHint": "今用 {{model}} · Cindy 自為擇優更替預設聽寫模型，無須配鑰。"
       },
       "historyToggle": {
         "show": "展近期歷史",

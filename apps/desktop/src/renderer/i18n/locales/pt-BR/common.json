@@ -3358,17 +3358,21 @@
         "localHint": "Os serviços da conta Cindy ficam indisponíveis sem login; conecte um serviço ASR em tempo real com credenciais de voz separadas.",
         "ariaLabel": "Origem do serviço de voz",
         "options": {
-          "cindy": "Serviço oficial do Cindy",
-          "byok": "Serviço de voz personalizado"
+          "cindy": "Padrão Cindy",
+          "byok": "Personalizado"
         },
         "optionDescriptions": {
           "cindy": "Usa seu login do Cindy, sem chaves para configurar",
-          "byok": "Usa um serviço compatível com ASR e credenciais de voz próprias"
+          "byok": "Escolha um modelo da Cindy AI ou seu próprio serviço ASR em tempo real",
+          "cindyWithModel": "Atualmente {{model}} · Sem chaves para configurar"
         },
         "asr": {
           "label": "Modelo de reconhecimento",
           "hint": "Modelo ASR usado para transcrição de fala em texto.",
-          "ariaLabel": "Modelo de reconhecimento de fala"
+          "ariaLabel": "Modelo de reconhecimento de fala",
+          "byokGroup": "Serviços próprios (BYOK)",
+          "cindyModel": "{{model}} · Gateway Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Cerca de {{price}} / min"
         },
         "connectionTest": {
           "action": "Testar conexão",
@@ -3443,7 +3447,8 @@
           "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível."
         },
         "manageProviders": "Abrir provedores de modelos",
-        "reset": "Restaurar padrão"
+        "reset": "Restaurar padrão",
+        "activeDefaultHint": "Usando atualmente {{model}} · A Cindy gerencia e atualiza o modelo padrão automaticamente, sem chaves para configurar."
       },
       "historyToggle": {
         "show": "Mostrar histórico recente",

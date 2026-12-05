@@ -3358,17 +3358,21 @@
         "localHint": "Les services de compte Cindy sont indisponibles hors connexion ; connectez un service ASR en temps réel avec des identifiants vocaux distincts.",
         "ariaLabel": "Source du service vocal",
         "options": {
-          "cindy": "Service officiel Cindy",
-          "byok": "Service vocal personnalisé"
+          "cindy": "Cindy par défaut",
+          "byok": "Personnalisé"
         },
         "optionDescriptions": {
           "cindy": "Utilise votre connexion Cindy, aucune clé à configurer",
-          "byok": "Utilise un service compatible ASR et ses propres identifiants vocaux"
+          "byok": "Choisir un modèle Cindy AI ou votre propre service ASR temps réel",
+          "cindyWithModel": "Actuellement {{model}} · Aucune clé à configurer"
         },
         "asr": {
           "label": "Modèle de reconnaissance",
           "hint": "Modèle ASR utilisé pour la transcription vocale.",
-          "ariaLabel": "Modèle de reconnaissance vocale"
+          "ariaLabel": "Modèle de reconnaissance vocale",
+          "byokGroup": "Services personnalisés (BYOK)",
+          "cindyModel": "{{model}} · Passerelle Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Environ {{price}} / min"
         },
         "connectionTest": {
           "action": "Tester la connexion",
@@ -3443,7 +3447,8 @@
           "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge."
         },
         "manageProviders": "Ouvrir les fournisseurs de modèles",
-        "reset": "Réinitialiser"
+        "reset": "Réinitialiser",
+        "activeDefaultHint": "Modèle actuel : {{model}} · Cindy gère et met à jour automatiquement le modèle par défaut, sans clé à configurer."
       },
       "historyToggle": {
         "show": "Afficher l'historique récent",
