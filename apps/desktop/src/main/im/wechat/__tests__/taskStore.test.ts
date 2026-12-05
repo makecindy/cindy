@@ -69,7 +69,7 @@ describe('WechatTaskStore', () => {
     });
     const store = new WechatTaskStore(fakeDb(tx), key);
 
-    await expect(store.leaseNextTask({ bindingEpoch: 'epoch-1', now: 200 })).resolves.toMatchObject(
+    await expect(store.leaseNextTask({ bindingEpoch: 'epoch-1', now: 200, expiredReply: 'Please resend.' })).resolves.toMatchObject(
       {
         id: 'task-1',
         contextToken: 'plain-context-secret',

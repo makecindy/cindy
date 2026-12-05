@@ -264,10 +264,12 @@ export class WechatTaskStore {
     bindingEpoch: string;
     now: number;
     leaseMs?: number;
+    expiredReply: string;
   }): Promise<WechatTask | null> {
     const leased = await this.#db.tx('wechatLeaseNextTask', {
       bindingEpoch: args.bindingEpoch,
       now: args.now,
+      expiredReply: args.expiredReply,
       leaseUntil: args.now + (args.leaseMs ?? DEFAULT_LEASE_MS),
     });
     if (!leased) return null;
@@ -314,7 +316,7 @@ export class WechatTaskStore {
        FROM wechat_inbox i
        INNER JOIN wechat_outbox o
          ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
-       WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status = 'delivery_pending'
+       WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status IN ('delivery_pending', 'expired')
          AND o.status = 'pending'`,
       [args.bindingEpoch, args.peerId],
     );
@@ -468,6 +470,7 @@ export class WechatTaskStore {
   }
 
   stopAll(args: {
+    expiredReply: string;
     bindingEpoch: string;
     now: number;
     errorCode: string;

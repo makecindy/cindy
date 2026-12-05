@@ -335,6 +335,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (!this.#store) {
       this.#store = new WechatTaskStore(this.#deps.getDbClient(), key);
       await this.#store.stopAll({
+        expiredReply: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: active.bindingEpoch,
         now: this.#now(),
         errorCode: 'PROCESS_RESTARTED',
@@ -1121,6 +1122,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       await this.#pollBarrier;
       if (signal.aborted) break;
       const task = await this.#requireStore().leaseNextTask({
+        expiredReply: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: binding.bindingEpoch,
         now: this.#now(),
       });

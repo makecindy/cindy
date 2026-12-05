@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type Database from 'better-sqlite3';
 
 import type {
@@ -250,7 +252,7 @@ export function wechatLeaseNextTask(db: Database.Database, args: unknown): Wecha
   return db.transaction(() => {
     if (readActiveEpoch(db)?.bindingEpoch !== bindingEpoch) return null;
 
-    expirePendingTasks(db, bindingEpoch, now);
+    expirePendingTasks(db, bindingEpoch, now, payload.expiredReply);
     db.prepare(
       `UPDATE wechat_inbox
        SET status = 'pending', lease_until = NULL
@@ -716,7 +718,7 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
        WHERE binding_epoch = ? AND status = 'sending'`,
     ).run(now, bindingEpoch);
     repairAcceptedTaskAttachments(db, bindingEpoch, now);
-    const expired = expirePendingTasks(db, bindingEpoch, now);
+    const expired = expirePendingTasks(db, bindingEpoch, now, cancelPending ? undefined : payload.expiredReply);
     const cancelled = cancelPending ? db.prepare(
       `UPDATE wechat_inbox SET status = 'cancelled', lease_until = NULL, last_error_code = ?
        WHERE binding_epoch = ? AND status IN ('pending', 'dispatching')`,
@@ -860,7 +862,7 @@ export function wechatRefreshOutboxContexts(
     const updateContext = db.prepare(
       `UPDATE wechat_inbox
        SET context_nonce = ?, context_ciphertext = ?, context_tag = ?
-       WHERE binding_epoch = ? AND id = ? AND peer_id = ? AND status = 'delivery_pending'
+       WHERE binding_epoch = ? AND id = ? AND peer_id = ? AND status IN ('delivery_pending', 'expired')
          AND EXISTS (
            SELECT 1 FROM wechat_outbox
            WHERE binding_epoch = ? AND task_id = ? AND status = 'pending'
@@ -1175,16 +1177,29 @@ function parseOutbox(value: unknown, label: string): WechatOutboxChunkInput[] {
   });
 }
 
-function expirePendingTasks(db: Database.Database, bindingEpoch: string, now: number): number {
-  const changed = db
+function expirePendingTasks(db: Database.Database, bindingEpoch: string, now: number, reply: unknown): number {
+  const expired = db
     .prepare(
       `UPDATE wechat_inbox
        SET status = 'expired', lease_until = NULL, last_error_code = 'TASK_EXPIRED'
-       WHERE binding_epoch = ? AND status IN ('pending', 'dispatching') AND expires_at <= ?`,
+       WHERE binding_epoch = ? AND status IN ('pending', 'dispatching') AND expires_at <= ?
+       RETURNING id`,
     )
-    .run(bindingEpoch, now).changes;
-  if (changed > 0) releaseTerminalMediaRefs(db, bindingEpoch);
-  return changed;
+    .pluck().all(bindingEpoch, now) as string[];
+  if (expired.length === 0) return 0;
+  if (reply !== undefined && readActiveEpoch(db)?.bindingEpoch === bindingEpoch) {
+    const text = expectString(reply, 'expiredReply', 4096);
+    const exists = db.prepare("SELECT 1 FROM wechat_outbox WHERE binding_epoch = ? AND task_id = ? AND kind = 'error' LIMIT 1");
+    const insert = prepareOutboxInsert(db);
+    for (const taskId of expired) {
+      if (exists.get(bindingEpoch, taskId)) continue;
+      insertOutboxChunk(insert, bindingEpoch, taskId, {
+        id: randomUUID(), clientId: randomUUID(), kind: 'error', chunkIndex: 0, text,
+      }, now);
+    }
+  }
+  releaseTerminalMediaRefs(db, bindingEpoch);
+  return expired.length;
 }
 
 function releaseTaskMediaRefs(db: Database.Database, taskId: string): void {

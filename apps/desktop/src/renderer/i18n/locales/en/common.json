@@ -15989,6 +15989,7 @@
           "delayedReply": "Delayed reply prepared at {{createdAt}}, for your message received at {{receivedAt}}. The contents may be out of date.",
           "delayedReplyQuestion": "Original message: {{question}}",
           "stillProcessing": "Still working on it…",
+          "queueExpired": "This message timed out in the queue and was not processed. Please resend it.",
           "ownerOnlyCommands": "Only the owner can use bot commands.",
           "companionManagedCommand": "Open this buddy in Cindy: change the model in the buddy's settings, and switch permissions below the input box.",
           "help": "Commands: /new start a new conversation; /stop stop the current run; /stop all stop all runs; /status check status; /help show help.",

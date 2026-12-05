@@ -20,6 +20,45 @@ afterEach(() => {
 });
 
 describe('WeChat reliable worker transactions', () => {
+  // #15765, SQLite integration: a second message waits behind an accepted turn.
+  it.each(['lease', 'restart'])('queues one error at the expiry boundary during %s', (entry) => {
+    const db = createDb();
+    const epoch = 'epoch-1';
+    activate(db, epoch, null);
+    const queued = message('second', 'p2', 'session-1');
+    commitBatch(db, {
+      messages: [message('first', 'p1', 'session-1'), queued],
+      mediaBlobs: [{ hash: HASH, ext: '.png', mimeType: 'image/png', bytes: 4, isCache: true,
+        createdAt: 100, lastAccessAt: 100 }],
+      mediaRefs: [{ id: 'queued-image', hash: HASH, taskId: 'second', label: 'image', createdAt: 100 }],
+    });
+    expect(lease(db, epoch, 200)).toMatchObject({ id: 'first' });
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: epoch, taskId: 'first' });
+    expect(lease(db, epoch, queued.expiresAt - 1)).toBeNull();
+    expect(readTaskStatus(db, 'second')).toBe('pending');
+    expect(count(db, 'media_refs')).toBe(1);
+    const now = queued.expiresAt;
+    const expiredReply = 'Not processed. Please resend.';
+    const restart = () => runTx(db, 'wechatStopAll', {
+      bindingEpoch: epoch, now, errorCode: 'PROCESS_RESTARTED', expiredReply,
+    });
+    const claim = (bindingEpoch: string) => runTx(db, 'wechatLeaseNextTask', {
+      bindingEpoch, now, leaseUntil: now + 60_000, expiredReply,
+    });
+    expect(claim('other-epoch')).toBeNull();
+    expect(count(db, 'wechat_outbox')).toBe(0);
+    if (entry === 'restart') restart();
+    else expect(claim(epoch)).toBeNull();
+    expect(readTaskStatus(db, 'second')).toBe('expired');
+    expect(count(db, 'media_refs')).toBe(0);
+    expect(db.prepare('SELECT task_id, binding_epoch, kind, text FROM wechat_outbox').all())
+      .toEqual([{ task_id: 'second', binding_epoch: epoch, kind: 'error', text: expiredReply }]);
+    db.prepare("UPDATE wechat_outbox SET status = 'sending'").run();
+    restart();
+    restart();
+    expect(claim(epoch)).toBeNull();
+    expect(db.prepare('SELECT status FROM wechat_outbox').all()).toEqual([{ status: 'pending' }]);
+  });
   it('settles an empty final outbox item without replaying the accepted task', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
