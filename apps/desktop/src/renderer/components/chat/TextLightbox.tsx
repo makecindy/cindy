@@ -232,11 +232,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [match, setMatch] = useState(0);
   const searchInput = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState(0);
+  const textHostGuardActive =
+    !showSource &&
+    (renderable.kind === 'markdown' || /\.(mmd|mermaid)$/i.test(filePath));
   const leaveMarkdownView = useCallback((leave: () => void) => {
-    if (!showSource && renderable.kind === 'markdown' &&
-        focusAnnotationPreviewForHost(filePath)) return;
+    if (textHostGuardActive && focusAnnotationPreviewForHost(filePath)) return;
     leave();
-  }, [filePath, renderable.kind, showSource]);
+  }, [filePath, textHostGuardActive]);
   const openSearch = () => {
     leaveMarkdownView(() => {
       setShowSource(true);
@@ -271,8 +273,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
-    if (renderable.kind === 'markdown' && !showSource &&
-        focusAnnotationPreviewForHost(filePath)) return;
+    if (textHostGuardActive && focusAnnotationPreviewForHost(filePath)) return;
     isClosingRef.current = true;
     setIsVisible(false);
     // F6 focus return: restore focus to the trigger chip BEFORE the parent
@@ -291,7 +292,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       }
       onClose();
     }, 200);
-  }, [filePath, onClose, renderable.kind, showSource, triggerRef]);
+  }, [filePath, onClose, textHostGuardActive, triggerRef]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: filePath/initialLine 需要触发滚动状态重置。
   useEffect(() => {
@@ -369,7 +370,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [handleClose, search, renderable.kind, showSource]);
+  }, [handleClose, search]);
 
   // F6: Scroll lock on the message stream's scroll container.
   // Same selector ImageLightbox uses; keeping it in sync prevents the page
@@ -928,7 +929,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       {overlay}
     </FocusScope>, document.body);
   if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+    return (
+      <PreviewHostScope.Provider value={filePath}>
+        <MarkdownMermaidBlock
+          raw={loadState.content}
+          fullscreen
+          fullscreenFallback={documentView}
+          onClose={handleClose}
+        />
+      </PreviewHostScope.Provider>
+    );
   return documentView;
 }
 

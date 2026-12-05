@@ -243,6 +243,24 @@ describe('TextLightbox — source view host guard', () => {
   });
 });
 
+// Standalone Mermaid previews are classified as text but own the same portaled
+// image annotation editor. Close, source search and toggles must settle it.
+describe('TextLightbox — standalone Mermaid annotation host', () => {
+  it('gives the fullscreen diagram branch the same host id and teardown guard', () => {
+    expect(detectRenderable('/x/diagram.mmd')).toEqual({ kind: 'text' });
+    expect(source).toContain('const textHostGuardActive =');
+    expect(source).toContain(
+      "renderable.kind === 'markdown' || /\\.(mmd|mermaid)$/i.test(filePath)",
+    );
+    expect(
+      source.match(/textHostGuardActive && focusAnnotationPreviewForHost\(filePath\)/g)?.length,
+    ).toBe(2);
+    expect(source).toMatch(
+      /<PreviewHostScope\.Provider value=\{filePath\}>\s*<MarkdownMermaidBlock/,
+    );
+  });
+});
+
 // ── formatBytes — pure function ─────────────────────────────────────────────
 
 describe('TextLightbox — formatBytes', () => {

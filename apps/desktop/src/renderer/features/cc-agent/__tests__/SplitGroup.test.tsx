@@ -143,6 +143,18 @@ function renderSplitGroup(activeSessionId: string) {
   );
 }
 
+function unsavedPanePreview(pane: Element, asAncestor = false): HTMLElement {
+  const marker = document.createElement('div');
+  const host = pane.getAttribute('data-split-pane-key') ?? '';
+  marker.dataset.testid = 'unsaved-pane-preview';
+  marker.dataset.previewAnnotationUnsaved = 'true';
+  if (asAncestor) marker.dataset.previewAncestorHosts = JSON.stringify([host]);
+  else marker.dataset.previewHost = host;
+  marker.tabIndex = -1;
+  document.body.appendChild(marker);
+  return marker;
+}
+
 describe('SplitGroup', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -159,6 +171,9 @@ describe('SplitGroup', () => {
 
   afterEach(() => {
     cleanup();
+    document
+      .querySelectorAll('[data-testid="unsaved-pane-preview"]')
+      .forEach((node) => node.remove());
     splitGroupStore.__resetForTest();
   });
 
@@ -681,6 +696,71 @@ describe('SplitGroup', () => {
     });
 
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：分屏 pane 的关闭按钮与「关闭全部」都会卸载该 pane 的会话子树；
+  //   其中若有 viewer-local 未保存标注，必须保留 pane 并把焦点交给浮窗编辑器。
+  // - Bug／规则依据：#11952 round 64 review PRRT_kwDOTgdRUs7AI2Yn。
+  // - 现有覆盖缺口：既有分屏关闭测试只覆盖路由主权，没有覆盖 portaled 图片编辑器的数据保全。
+  // - 最小失败输入：两个 pane + 目标 pane 作为祖先 host 的未保存浮窗 -> 点关闭；修复前 pane 被删除。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('关闭 pane 时保留该 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionBPane = view.container.querySelector('[data-split-pane-session-id="session-b"]');
+    if (!(sessionBPane instanceof HTMLElement)) throw new Error('session-b pane missing');
+    const marker = unsavedPanePreview(sessionBPane, true);
+    const closeButton = sessionBPane.querySelector('button[aria-label="splitGroup.closeAria"]');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('session-b close button missing');
+
+    act(() => {
+      fireEvent.click(closeButton);
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-b')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
+  });
+
+  it('关闭全部分屏时保留任一 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionAPane = view.container.querySelector('[data-split-pane-session-id="session-a"]');
+    if (!(sessionAPane instanceof HTMLElement)) throw new Error('session-a pane missing');
+    const marker = unsavedPanePreview(sessionAPane);
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'splitGroup.closeAll' }));
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-a')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
   });
 
   it('关闭 pane 时会取消该 pane 仍在解析的焦点请求', async () => {

@@ -2458,6 +2458,73 @@ it('replays collection navigation after a busy leave guard', async () => {
 });
 
 // 测试价值
+// - 生产入口与可观察结果：直接发送在途时点标题栏关闭；发送完成后必须按用户意图关闭一次。
+// - Bug／规则依据：#11952 round 64 review PRRT_kwDOTgdRUs7AI2Ys。
+// - 现有覆盖缺口：busy 重放只覆盖集合翻页与宿主换源，普通关闭回调仍被丢弃。
+// - 最小失败输入：HTTP 图直接发送挂起缓存 -> 点 Close -> 缓存完成；修复前浮窗不关闭。
+// - tier：unit；复用现有 jsdom 文件，关闭动画 200ms，单独运行低于 5s。
+it('replays an ordinary close requested while a send is busy', async () => {
+  const HTTP_SRC = 'https://example.test/close-busy.png';
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  const onClose = vi.fn();
+  try {
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <ImageLightbox src={HTTP_SRC} filename="close-busy.png" onClose={onClose} />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveCache?.({
+        name: 'close-busy.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: HTTP_SRC,
+      });
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
 // - 生产入口与可观察结果：直接内容分支的父草稿被另一编辑器清空后，本编辑器继续落笔只发布
 //   新笔迹，不把冻结的旧基线重新写回父草稿。
 // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kw。

@@ -1100,10 +1100,32 @@ function ImageLightboxContent({
   // A host leave that arrives while an independent annotation operation is
   // running is replayed once when that operation releases the editor lock.
   const leaveRequestedDuringOperationRef = useRef(false);
+  type BusyLeaveIntent = 'navigation' | 'close';
+  const busyLeaveIntentRef = useRef<BusyLeaveIntent | null>(null);
+  const pendingCloseRef = useRef<(() => void) | null>(null);
+  const busyLeaveSettledRef = useRef(false);
   const activeCollectionRef = useRef<{ onLeaveSettled?(): void } | null>(null);
   const settleBusyLeave = useCallback(() => {
+    const intent = busyLeaveIntentRef.current;
+    const pendingClose = pendingCloseRef.current;
+    busyLeaveIntentRef.current = null;
+    pendingCloseRef.current = null;
     leaveRequestedDuringOperationRef.current = false;
-    // Replay collection-local navigation before a host request can unmount it.
+    if (intent === 'close') {
+      busyLeaveSettledRef.current = true;
+      pendingClose?.();
+      return;
+    }
+    if (intent === 'navigation') {
+      busyLeaveSettledRef.current = true;
+      // Replay collection-local navigation before a host request can unmount it.
+      activeCollectionRef.current?.onLeaveSettled?.();
+      onLeaveSettledRef.current?.();
+      return;
+    }
+    // A confirmation may unlock a source request whose guard never ran. Replay
+    // it once, but do not resurrect an intent this cycle already settled.
+    if (busyLeaveSettledRef.current) return;
     activeCollectionRef.current?.onLeaveSettled?.();
     onLeaveSettledRef.current?.();
   }, []);
@@ -1311,7 +1333,8 @@ function ImageLightboxContent({
    * 裸渲染环境(无 ConfirmDialogProvider)退回旧行为。
    */
   const discardAnnotation = async (): Promise<void> => {
-    if (confirmPendingRef.current) return;
+    if (confirmPendingRef.current || isClosingRef.current) return;
+    busyLeaveSettledRef.current = false;
     if (!confirmDialog || !hasUnsavedStrokeChanges()) {
       annotationWriterRef.current.discard();
       return;
@@ -1359,7 +1382,17 @@ function ImageLightboxContent({
   );
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
+    // A newer source still replaces a layer whose old content is fading out;
+    // the remount cancels that layer's pending onClose timer.
+    if (isClosingRef.current) {
+      leave();
+      return 'applied';
+    }
+    busyLeaveSettledRef.current = false;
     if (confirmPendingRef.current || annotationEditorLocked()) {
+      const closeIntent = leave === handleClose;
+      busyLeaveIntentRef.current = closeIntent ? 'close' : 'navigation';
+      pendingCloseRef.current = closeIntent ? leave : null;
       leaveRequestedDuringOperationRef.current = true;
       return 'busy';
     }
