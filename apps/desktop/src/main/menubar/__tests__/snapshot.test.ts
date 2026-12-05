@@ -1233,6 +1233,14 @@ describe('buildMenubarView routing tree', () => {
     for (const id of merged.childIds) {
       expect(nodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
     }
+    const remote = accounts[1]!;
+    for (const view of [routed(accounts, routes, { hidden: [accounts[0]!.id] }), routed([remote], [])]) {
+      expect(view.routing?.scopes[0]?.nodeIds).toEqual(['a:' + remote.id]);
+      expect(view.routing?.nodes['a:' + remote.id]).toMatchObject({
+        cell: { value: '80', resetsAtMs: NOW + 3 * DAY },
+        detailGroupId: 'gemini models',
+      });
+    }
   });
 
   // A legacy peer reports only labels. Once its Gemini window expires, the surviving pool

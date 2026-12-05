@@ -1073,7 +1073,7 @@ class Builder {
 
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
-    if (this.input.gate || routes.length === 0) return undefined;
+    if (this.input.gate) return undefined;
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return buildMenubarRouting(routes, {
       nowMs: this.input.nowMs,

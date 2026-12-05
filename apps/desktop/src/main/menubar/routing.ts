@@ -13,6 +13,7 @@
  * own tube in the flat view, so a layer always adds up to the number the user tapped.
  */
 
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { averageRemainingPercent, earliestExpiringPerAccount, expiringLeft } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { modelBrand } from '@cindy/model-providers/model-brand';
@@ -274,7 +275,13 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  if (routes.length === 0 || host.visible.length === 0) return undefined;
+  const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
+    if (source.kind !== 'subscription' || source.family !== 'plugin' || !isAntigravityProviderId(source.providerId, source.brand)) return [];
+    const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
+    const models = ids.filter((id) => modelBrand({ id })?.key === 'google').map((id) => ({ id, name: formatModelShort(id) }));
+    return [[source.id, models.length ? models : [{ id: 'gemini', name: 'Gemini' }]] as const];
+  }));
+  if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
@@ -556,7 +563,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
-    const built = leaf(`a:${source.id}`, source);
+    const built = leaf(`a:${source.id}`, source, standaloneGeminiModels.get(source.id));
     loose.push(built);
     const providerLabel = host.providerName?.(source)?.trim();
     if (providerLabel) standaloneLeaves.push({ built, providerLabel });
@@ -579,7 +586,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const name = first.kind === 'subscription'
       ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';
-    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source)), 'routing.accounts'));
+    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneGeminiModels.get(source.id))), 'routing.accounts'));
   }
 
   // On the top row of Providers, a standalone single-account subscription reads by its provider
@@ -629,13 +636,13 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const top = [...mergedBuilt, ...loose].sort((a, b) => a.order - b.order);
     scopes.push(scope('merged', t('routing.scopeMerged'), top));
   }
-  if (routeBuilt.length > 0) {
+  if (routeBuilt.length > 0 || standaloneGeminiModels.size > 0) {
     if (scopes.length === 0) {
       // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);
       scopes.push(scope('accounts', t('routing.scopeMerged'), top));
     }
-    scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
+    if (routeBuilt.length > 0) scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
   }
   if (scopes.length === 0) return undefined;
 
