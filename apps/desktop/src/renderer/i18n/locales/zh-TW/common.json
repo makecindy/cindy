@@ -1848,8 +1848,23 @@
       "moreTasks_other": "另外 {{n}} 個任務",
       "running": "執行中",
       "openApp": "開啟 Cindy",
-      "remoteControlTitle": "遠端控制中",
-      "remoteControlBody": "其他裝置正在存取這台電腦上的 Cindy",
+      "devicesTitle": "裝置",
+      "devicesOnline": "線上",
+      "devicesOffline": "離線",
+      "devicesOtherOnline_one": "另有 {{n}} 台裝置在線上",
+      "devicesOtherOnline_other": "另有 {{n}} 台裝置在線上",
+      "devicesNoneOnline": "沒有其他裝置在線上",
+      "devicesControlledHelp": "{{names}} 正在遠端控制這台電腦",
+      "deviceThisComputer": "這台電腦",
+      "deviceComputer": "電腦",
+      "devicePhone": "手機",
+      "deviceTablet": "平板",
+      "deviceControlling": "正在控制這台電腦",
+      "deviceControlledBy": "{{names}} 正在遠端控制",
+      "deviceOnline": "線上",
+      "deviceBusy": "忙碌",
+      "deviceSeen": "最後上線：{{time}}",
+      "devicesRemoteSettings": "遠端控制設定",
       "gateTitle": "登入後查看餘量",
       "gateBody": "在 Cindy 裡登入，或選擇跳過登入，這裡就會顯示訂閱餘量和今天的用量。",
       "settings": "管理",
@@ -1902,7 +1917,6 @@
       "moveUp": "上移",
       "moveDown": "下移",
       "routingScope": "餘量範圍",
-      "routingManage": "管理智慧路由",
       "routingOpenLayer": "查看 {{name}} 的組成",
       "needsInput_other": "{{n}} 個任務等你確認",
       "unreadCount_other": "{{n}} 個未讀",
@@ -5894,6 +5908,7 @@
       },
       "health": {
         "configTitle": "輔助模型皆無法使用",
+        "loopReviewUnavailable": "工具重複呼叫時，任務可能未經模型複核便繼續。循環保護的最終上限仍然有效。",
         "configDescription": "任務自動命名、置頂任務摘要、Help 與插件任務（如字幕翻譯）等功能會受影響。請修正下列問題，或自訂其他可用的模型。",
         "runtimeTitle": "輔助模型最近多次請求失敗",
         "runtimeDescription": "可能是網路或服務暫時異常，恢復後此提示會自動消失。若持續出現，可以自訂其他可用的模型。",
@@ -17423,6 +17438,27 @@
         "search_other": "搜尋 {{count}} 次",
         "list_one": "列出目錄 {{count}} 次",
         "list_other": "列出目錄 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "工作節奏",
+        "phase": "第 {{index}} 段，共 {{total}} 段",
+        "running": "進行中",
+        "steps_one": "共 {{count}} 步",
+        "steps_other": "共 {{count}} 步",
+        "kind": {
+          "thinking": "思考",
+          "looking": "查看",
+          "acting": "執行",
+          "editing": "修改",
+          "failed": "出錯"
+        },
+        "edited": "改了 {{files}}",
+        "editedMore_one": "改了 {{files}} 等 {{count}} 個檔案",
+        "editedMore_other": "改了 {{files}} 等 {{count}} 個檔案",
+        "failedStep": "出錯：{{step}}",
+        "openPhase": "點擊跳到這一段",
+        "openFailure": "點擊查看出錯的那一步",
+        "openFirstFailure": "查看第一處出錯"
       }
     },
     "agentTask": {
@@ -17876,6 +17912,8 @@
       "fetchFailed": "從遠端取得檔案失敗",
       "notFound": "遠端檔案不存在",
       "outsideWorkdir": "該檔案在任務工作目錄之外，遠端任務暫不支援存取；可將交付副本放入任務目錄後再開啟",
+      "forbidden": "基於安全策略限制，無法存取該遠端路徑",
+      "dirOutsideWorkdir": "該目錄在任務工作目錄之外，無法在側邊欄檔案瀏覽器中定位；可右鍵選擇「下載到本機」",
       "staleCopy": "遠端連線不可用，已顯示本機歷史副本（可能不是最新版本）",
       "staleBadge": "歷史副本",
       "downloadToLocal": "下載到本機",
@@ -19723,7 +19761,40 @@
             "viewAutomations": "檢視自動化",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "開啟 GitHub 插件",
-            "openWorktreeCleanup": "前往處理"
+            "openWorktreeCleanup": "前往處理",
+            "resolveWithAi": "讓 AI 處理"
+          },
+          "automationSubscriptionLimitedUntilDesc": "訂閱用量已達上限，預計 {{resetAt}} 重設。",
+          "automationSubscriptionLimitedDesc": "訂閱用量已達上限，可切換模型來源或等待重設。",
+          "automationSubscriptionAuthDesc": "關聯的訂閱帳號需要重新登入或暫不可用。",
+          "automationPrCheckAuthDesc": "GitHub 登入已失效，啟動前檢查受阻。",
+          "automationModelUnavailableDesc": "所選模型或路由目前不可用。",
+          "automationSessionRebuildDesc": "這項自動化需要先重建任務才能執行，選擇「立即執行」即可重試。",
+          "automationPluginEngineDesc": "這項自動化執行在插件引擎上，暫不支援排程執行，請改用其他模型後重試。",
+          "automationAuthExpiredDesc": "操作授權已失效，需要重新確認。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早預計 {{resetAt}} 重設。",
+          "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 項自動化因訂閱用量達上限受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 項自動化需要重新登入訂閱帳號",
+          "automationMultiMissingPluginTitle_other": "{{count}} 項自動化缺少所需插件",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 項自動化因 GitHub 登入失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 項自動化啟動前檢查未通過",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 項自動化所選模型暫不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 項自動化需要重建任務",
+          "automationMultiPluginEngineTitle_other": "{{count}} 項自動化無法在插件引擎上執行",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 項自動化操作授權已失效",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "訂閱用量達上限 {{count}} 項",
+            "subscriptionAuth_other": "訂閱帳號異常 {{count}} 項",
+            "missingPlugin_other": "缺少插件 {{count}} 項",
+            "prCheckAuth_other": "GitHub 驗證失效 {{count}} 項",
+            "precheck_other": "前置檢查未通過 {{count}} 項",
+            "modelUnavailable_other": "模型不可用 {{count}} 項",
+            "sessionRebuild_other": "{{count}} 項任務重建",
+            "pluginEngine_other": "{{count}} 項插件引擎限制",
+            "authExpired_other": "授權已失效 {{count}} 項",
+            "execution_other": "執行失敗 {{count}} 項"
           }
         }
       },
@@ -21197,6 +21268,10 @@
       "usage": "正等待額度恢復",
       "permission": "正等待權限狀態可用",
       "other": "已順延執行"
+    },
+    "aiResolve": {
+      "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
+      "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     }
   },
   "issueTracker": {

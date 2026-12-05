@@ -1,4 +1,5 @@
 import { declaredGhostHostToolGroups, type GhostHostToolGroup, type GhostManifest } from './manifest.js';
+import { GHOST_FEATURE_MODELS_PUBLIC_PRICES } from './modelPrices.js';
 
 /** Low-cardinality task kinds exposed via read-only session context (no content/PII). */
 export const GHOST_SESSION_TASK_KINDS = [
@@ -230,6 +231,8 @@ export interface GhostHostFeatureFlags {
   'scheduler.prTrigger': boolean;
   /** `/agent-models` and `pickModel` support remote `agentDeviceId` routes. */
   'models.remoteRoutes': boolean;
+  /** The `model-prices` Host service serves the public registry price catalog (public reference prices only) to approved plugins. */
+  [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: boolean;
   /** `cindy.tasks` supports hidden background tasks (`agent.hiddenTasks`). */
   'tasks.hiddenTasks': boolean;
   /** `cindy.tasks.setModel` supports `'plugin-default'` sentinel route. */
@@ -318,6 +321,7 @@ export function buildGhostHostCapabilities(
       'scheduler.modelGroup': input.features['scheduler.modelGroup'] === true,
       'scheduler.prTrigger': input.features['scheduler.prTrigger'] === true,
       'models.remoteRoutes': input.features['models.remoteRoutes'] === true,
+      [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: input.features[GHOST_FEATURE_MODELS_PUBLIC_PRICES] === true,
       'tasks.hiddenTasks': input.features['tasks.hiddenTasks'] === true,
       'tasks.pluginDefaultModel': input.features['tasks.pluginDefaultModel'] === true,
       'card.liveSlots': input.features['card.liveSlots'] === true,

@@ -23,7 +23,12 @@ import type { RemoteMediaOrigin } from '../../shared/remoteMediaUrl';
 /** 会话文件来源判别联合。 */
 export type SessionFileOrigin =
   | { kind: 'local' }
-  | { kind: 'device'; deviceId: string }
+  | {
+      kind: 'device';
+      deviceId: string;
+      /** 二跳(Desktop A → Desktop B → SSH):被控端上的 SSH 会话上下文。 */
+      ssh?: { sessionId: string; remoteHostId: string };
+    }
   | { kind: 'ssh'; remoteHostId: string };
 
 /** 本地来源单例(默认值 / 非会话场景复用,避免每次新建对象打破 memo 相等性)。 */
@@ -51,7 +56,16 @@ export function toRemoteMediaOrigin(
   origin: SessionFileOrigin,
   workingDir: string,
 ): RemoteMediaOrigin | undefined {
-  if (origin.kind === 'device') return { kind: 'device', deviceId: origin.deviceId };
+  if (origin.kind === 'device') {
+    if (origin.ssh && workingDir) {
+      return {
+        kind: 'device',
+        deviceId: origin.deviceId,
+        ssh: { ...origin.ssh, workdir: workingDir },
+      };
+    }
+    return { kind: 'device', deviceId: origin.deviceId };
+  }
   if (origin.kind === 'ssh' && workingDir) {
     return { kind: 'ssh', remoteHostId: origin.remoteHostId, workdir: workingDir };
   }
@@ -60,13 +74,19 @@ export function toRemoteMediaOrigin(
 
 /**
  * 由两个远程维度字段合成来源。deviceId 优先于 remoteHostId(与 workdir-browse
- * 的判定一致);两者皆空 → local 单例。
+ * 的判定一致);同时传入 sessionId + remoteHostId 时保留二跳 SSH 上下文;
+ * 两者皆空 → local 单例。
  */
 export function resolveSessionFileOrigin(
   deviceId: string | undefined,
   remoteHostId: string | null | undefined,
+  sessionId?: string,
 ): SessionFileOrigin {
-  if (deviceId) return { kind: 'device', deviceId };
+  if (deviceId) {
+    return remoteHostId && sessionId
+      ? { kind: 'device', deviceId, ssh: { sessionId, remoteHostId } }
+      : { kind: 'device', deviceId };
+  }
   if (remoteHostId) return { kind: 'ssh', remoteHostId };
   return LOCAL_FILE_ORIGIN;
 }

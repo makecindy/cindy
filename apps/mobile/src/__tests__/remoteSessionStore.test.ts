@@ -2182,13 +2182,14 @@ describe('remoteSessionStore', () => {
     }
   });
 
-  it('does not finalize streaming when the reconnect pending snapshot is empty', () => {
+  // Diagnostic consent is nonblocking; the previous test only covered an empty snapshot.
+  it.each([[[]], [[pending('phone_diagnostics', 'diag')]]])('does not finalize streaming for a nonblocking snapshot %j', (items) => {
     vi.useFakeTimers();
     try {
       pushMakerText('s1', 'persist-1', 'still generating', false);
       vi.runOnlyPendingTimers();
 
-      remoteSessionStore.setPendingInteractions('s1', [], { finalizeStreaming: true });
+      remoteSessionStore.setPendingInteractions('s1', items, { finalizeStreaming: true });
 
       expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
         clientId: 'persist-1',

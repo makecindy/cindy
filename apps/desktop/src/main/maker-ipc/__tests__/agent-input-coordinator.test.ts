@@ -27,6 +27,7 @@ import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { applyQueueHold } from '../queueHoldHandler.js';
 import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_ORIGIN, hasTelegramQuestionRoute } from '../telegramQuestionReply';
+import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, runHostWake, stampHostWakeInput } from '../channelTurnSignal';
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
@@ -4077,6 +4078,22 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
   });
 
+  // Unit: the phone request targets the accepted input, never a previous
+  // message or queued future input; existing owner-input tests do not assert devices.
+  it.each([
+    [{ sourceDevice: { deviceId: 'phone1', platform: 'mobile' } }, { kind: 'mobile', device: { deviceId: 'phone1', platform: 'mobile' } }],
+    [{ sourceDevice: { deviceId: 'desktop1', platform: 'desktop' } }, null],
+    [{ sharedTaskAuthor: { sharedTaskId: 't', sessionId: 'phone-input', memberId: 'm', accountId: 'guest', displayName: 'G' } }, { kind: 'guest' }],
+  ])('derives a phone diagnostic target from accepted input %j', async (patch, expected) => {
+    const h = createHarness(), sid = 'phone-input';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('input', 'Diagnose my phone'), autoReviewUserText: 'Diagnose my phone', ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toEqual(expected);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toBeNull();
+  });
+
   // Message provenance does not change the current account task's tool permissions.
   it.each([
     ['the owner', {}, true],
@@ -6580,6 +6597,70 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(hasTelegramQuestionRoute(h.sendToAgent.mock.calls[1][3][TELEGRAM_QUESTION_ORIGIN])).toBe(true);
+  });
+
+  // Regression (2026-12-05, official Telegram): an input handoff continuation queued behind a turn
+  // answers in the chat whose turn asked for it. Production entry: enqueue inside the host's
+  // runHostWake dispatch → drain → retry; observable: the host-only route in the send options
+  // (makerSendTransaction resolves it). The same row enqueued outside that dispatch, or edited in
+  // the queue by the owner, is an app input. Minimal input: one queued row; unit tier.
+  it.each(['host', 'edited', 'outside'] as const)('dispatches a host wake route only with the %s row it was stamped on, retry included', async (state) => {
+    const h = createHarness();
+    const sid = `host-wake-${state}`;
+    h.setHasAssistantProgressAfter(async () => false);
+    const chatTurn = { id: sid, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+    createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
+    const route = captureHostWakeRoute(sid);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const item = makeItem('input-handoff-result:r1', '[UI_ACTION_TRIGGER]Input handoff ended');
+    if (state === 'outside') h.coordinator.enqueue(sid, item);
+    else await runHostWake(route, sid, item.clientId, async () => { h.coordinator.enqueue(sid, item); });
+    if (state === 'edited') h.coordinator.updateText(sid, item.clientId, 'edited in the queue');
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(route).toBeDefined();
+    expect(h.sendToAgent.mock.calls.map((call) => call[3][HOST_WAKE_ROUTE]))
+      .toEqual(state === 'host' ? [route, route] : [undefined, undefined]);
+  });
+
+  // Review (2026-12-05): a continuation sent directly to an idle task and retried after an overload
+  // lost its chat. Production entry: the recovery copy register stamps inside runHostWake →
+  // rememberDirectSessionInput → overload terminal → automatic retry; observable: the route in the
+  // retry's send options. A copy stamped outside the host's dispatch stays an app input. Unit tier.
+  it.each(['host', 'outside'] as const)('retries a directly sent %s input with the route it was stamped with', async (state) => {
+    const sid = `host-wake-direct-${state}`;
+    const runtime = { instanceId: 'live-direct' };
+    const h = createHarness();
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(2);
+    h.setResumableTurnErrorCandidate(signals => signals.reason === 'upstream-overload');
+    const takeover = { error: 'Selected model is at capacity.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    h.setResumableTurnErrorTakeover(takeover);
+    const chatTurn = { id: sid, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+    createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
+    const route = captureHostWakeRoute(sid);
+    const item = makeItem('input-handoff-result:r2', '[UI_ACTION_TRIGGER]Input handoff ended');
+    if (state === 'host') await runHostWake(route, sid, item.clientId, async () => stampHostWakeInput(sid, item));
+    else stampHostWakeInput(sid, item);
+    h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
+      { permissionMode: 'auto', planMode: false }, { allowTrustedHostDirect: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Selected model is at capacity.',
+      { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' },
+      { sessionInstanceId: 'live-direct', sessionTurnGeneration: 2 });
+    h.setHasAssistantProgressAfter(async () => false);
+    await expect(h.coordinator.autoRetryLastError(sid, takeover.sessionTotal)).resolves.toBe('resumed');
+    await flush();
+    expect(route).toBeDefined();
+    expect(h.sendToAgent.mock.lastCall?.[3][HOST_WAKE_ROUTE]).toBe(state === 'host' ? route : undefined);
   });
 
   it('zero-progress retry supersedes the failed user row once the clone is dispatched', async () => {
