@@ -222,6 +222,16 @@ it('gives a route the average of the accounts it uses and lists the ones about t
     sources: [{ providerId: 'anthropic' }] }, children: [route] }] };
   const source = buildRelationGraph({ ...merged, availability: { candidate: () => null, source: () => null } })
     .groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic')!;
+  const billingCell = (agents: Array<'pi' | 'cc'>) => buildRelationGraph({
+    ...merged, pools: new Map(), payAsYouGo: (_id, agent) => agent === 'pi',
+    providerRoutes: merged.providerRoutes.map(item => ({
+      ...item, children: [{ ...route, candidates: agents.map(agentKind => ({ ...route.candidates[0]!, agentKind })) }],
+    })),
+  }).groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic');
+  expect(billingCell(['pi'])?.payg).toBe(true);
+  expect(billingCell(['pi', 'cc'])?.payg).toBe(false);
+  expect(billingCell(['cc', 'pi'])?.payg).toBe(false);
+
   expect(source.left).toBe(65);
   expect(source.usageCard?.details).toContainEqual(expect.stringContaining('modelGroups.overview.balance.off'));
 

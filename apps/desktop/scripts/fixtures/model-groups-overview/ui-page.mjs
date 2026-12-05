@@ -37,6 +37,7 @@ export default {
     'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
+    'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
     'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
@@ -175,6 +176,24 @@ export default {
       await page.getByTestId('model-groups-source-route').getByRole('button').first().click();
       await root.waitFor();
       assert.equal(await reads(), 1);
+      return;
+    }
+    if (ui.data.commandQuota) {
+      const sources = page.locator('[data-model-group-node^="source:"]');
+      const ready = sources.filter({ hasText: 'Command Code' }).filter({ hasText: '48%' });
+      await ready.waitFor();
+      const pending = sources.filter({ hasText: 'Command Code 2' });
+      const tip = page.locator('[data-side] [data-testid="quota-hover-card"]:visible');
+      const payg = await ui.t('modelGroups.overview.balance.paygNote');
+      await sources.filter({ hasText: 'Kimi Coding' }).filter({ hasText: '70%' }).waitFor();
+      for (const source of [pending, sources.filter({ hasText: 'Bailian Token Plan' })]) {
+        await source.hover();
+        await tip.filter({ hasText: await ui.t('modelGroups.overview.balance.unreadable') }).first().waitFor();
+      }
+      await sources.filter({ hasText: 'API' }).hover();
+      await tip.filter({ hasText: payg }).first().waitFor();
+      await ready.hover();
+      await ui.capture('command-code-quota');
       return;
     }
     if (ui.case === 'quota-history') {
