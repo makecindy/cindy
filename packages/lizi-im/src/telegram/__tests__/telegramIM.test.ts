@@ -754,6 +754,25 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => expect(actions).toEqual([expect.objectContaining({
       senderId: 'p/111/77', actorId: '111', messageId: card.messageId,
     })]));
+
+    // Test value: production callback-query entry must show an expiry alert and clear the
+    // old keyboard after reconnect, without dispatching twice. Review finding #4729955136;
+    // existing expired-token tests cover process restart/token loss, not retained topic-card
+    // metadata with a changed config generation. Minimum trigger: reconnect, then press the
+    // same topic card twice. Tier: unit. The full existing file took 19.06s locally.
+    await ctx.handlers.get('telegramBot:set-config')!({ token: 'test-token' });
+    api.calls.length = 0;
+    api.pushUpdates([press(27, 111, 77)]);
+    await vi.waitFor(() => expect(api.calls.some(c => c.method === 'answerCallbackQuery')).toBe(true));
+    expect(api.calls.find(c => c.method === 'answerCallbackQuery')!.params).toMatchObject({
+      text: '卡片已过期', show_alert: true,
+    });
+    expect(api.calls.find(c => c.method === 'editMessageReplyMarkup')!.params).toMatchObject({
+      chat_id: 111, message_id: messageId, reply_markup: { inline_keyboard: [] },
+    });
+    api.pushUpdates([press(28, 111, 77)]);
+    await vi.waitFor(() => expect(api.calls.filter(c => c.method === 'answerCallbackQuery')).toHaveLength(2));
+    expect(actions).toHaveLength(1);
   });
 
   it('topic 消息的 lane 带 threadId, 出站解码回 message_thread_id', async () => {

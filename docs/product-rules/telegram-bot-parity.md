@@ -1,5 +1,7 @@
 # 两个 Telegram bot 的能力台账
 
+2026-11-29 个人 bot 私聊话题（#13854）：仅「设置 → IM 机器人」中显式启用 `privateTopics` 的个人 Telegram bot，才把 Telegram 明确标记为话题的私聊消息按 `chat_id + message_thread_id + 主人 ID` 分到独立任务，并将进度、终稿和交互卡回复到原话题；普通私聊及未标记为话题的引用仍走普通私聊任务。机器人重连后，旧连接生成的话题卡片按钮提示「卡片已过期」并清空键盘，不执行旧操作。官方 Telegram hook bot 与伙伴「消息平台」连接不支持本项能力，本 PR 不改变它们的路由。
+
 > **读取时机**：新增或修改任一 Telegram bot 的用户可见行为（命令、消息呈现、收口策略、群行为、权限口径、附件与表情）之前
 > **适用路径**：`packages/lizi-im/src/telegram/**`、`apps/desktop/src/main/im/telegram/**`、
 > `apps/desktop/src/**/{telegram,Telegram,useTelegram}*`、

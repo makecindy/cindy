@@ -2404,12 +2404,26 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         .call('answerCallbackQuery', { callback_query_id: q.id, ...extra })
         .catch(() => undefined);
     };
+    const expiredNotice = (): string =>
+      (typeof this.opts.expiredCardNotice === 'function'
+        ? this.opts.expiredCardNotice()
+        : this.opts.expiredCardNotice) ?? defaultExpiredCardNotice();
     const privateTopic = q.message && privateTopicUserIdOf(q.message, this.opts.privateTopics === true);
     const sentCard = q.message?.chat.type === 'private'
       ? this.privateTopicCards.get(encodeMessageId(String(q.message.chat.id), String(q.message.message_id)))
       : undefined;
     if (sentCard && (sentCard.generation !== generation || (privateTopic && privateTopic !== sentCard.lane))) {
-      answer();
+      answer({ text: expiredNotice(), show_alert: true });
+      // A topic card is tied to the bot connection that created its lane. After
+      // reconnect, keep the stale marker so repeated callback deliveries cannot
+      // fall through to the live token parser, and remove the now unusable buttons.
+      void api
+        .call('editMessageReplyMarkup', {
+          chat_id: q.message!.chat.id,
+          message_id: q.message!.message_id,
+          reply_markup: { inline_keyboard: [] },
+        })
+        .catch(() => undefined);
       return;
     }
     const event = q.message?.date === 0 ? null : parseCallbackQuery(q, sentCard?.lane ?? privateTopic);
@@ -2427,10 +2441,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     if (!event) {
       // ref 失效(重启丢内存 token / 被淘汰): 提示过期的同时把键盘清掉。
       // 只提示不清键盘, 按钮会一直留在原消息上 —— 看起来还能点, 点了只会再弹一次过期。
-      answer({
-        text: (typeof this.opts.expiredCardNotice === 'function' ? this.opts.expiredCardNotice() : this.opts.expiredCardNotice) ?? defaultExpiredCardNotice(),
-        show_alert: true,
-      });
+      answer({ text: expiredNotice(), show_alert: true });
       // 但**只有整张卡都失效**才清键盘: token 是逐个淘汰的, 同卡其它按钮可能还能用,
       // 清掉等于把一次仍能完成的交互从用户手里拿走(pending 那头还在等它)。
       if (q.message && !hasLiveCallbackToken(q.message)) {

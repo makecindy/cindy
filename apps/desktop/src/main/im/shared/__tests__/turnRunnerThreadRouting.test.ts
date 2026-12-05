@@ -18,7 +18,9 @@ import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionRe
 import { TelegramIM, type ChannelIM, type IMHost, type TelegramApiClient, type TgMessage } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: {
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(),
+  },
   slackIm: {
     getStatus: () => ({ kind: 'connected' as const, appId: 'bot-1' }),
     reactToMessage: vi.fn(),
