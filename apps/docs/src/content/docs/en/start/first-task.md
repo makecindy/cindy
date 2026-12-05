@@ -4,7 +4,7 @@ description: "Choose how to sign in, select a model and try a first request."
 sidebar:
   order: 3
 sources:
-  - "docs/product-rules/first-run-guide.md"
+  - "apps/desktop/src/renderer/features/first-run-guide/FirstRunGuide.tsx"
   - "docs/offline-buddy-setup.md"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
 verified: 2026-12-02

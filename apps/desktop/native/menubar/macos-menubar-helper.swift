@@ -39,6 +39,8 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let valueLabel: String?
   let level: String
   let fill: Double?
+  /// Optional cycle (e.g. weekly) remaining fraction shown behind the usable liquid when 5h throttles below it.
+  let cycleFill: Double?
   let reserve: Bool
   /// A running task is drawing on this source; its liquid ripples. Optional for older main.
   let active: Bool?
@@ -91,6 +93,7 @@ protocol MBDetailContent {
   var legend: [MBLegend] { get }
   var sayPrimary: String { get }
   var saySecondary: String? { get }
+  var expiringPercent: Double? { get }
   var facts: [MBFact] { get }
 }
 
@@ -108,6 +111,7 @@ struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
 }
 
@@ -125,6 +129,7 @@ struct MBDetail: Decodable, Equatable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
   let groups: [MBDetailGroup]?
   let defaultGroupId: String?
@@ -210,6 +215,8 @@ struct MBDevice: Decodable, Identifiable, Equatable {
   let isSelf: Bool
   let controlling: Bool
   let lastSeenAtMs: Double?
+  /// Key into `MBView.deviceIcons`; optional for older main, which sends only the kind.
+  let icon: String?
 
   var symbol: String {
     switch kind {
@@ -338,6 +345,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let quotaAlert: MBQuotaAlert?
   let childIds: [String]
   let detailId: String?
+  let detailGroupId: String?
 }
 
 struct MBRoutingScope: Decodable, Equatable, Identifiable {
@@ -385,6 +393,9 @@ struct MBView: Decodable, Equatable {
   let remotelyControlled: Bool?
   /// Optional for older main: without it the header shows no devices chip.
   let devices: [MBDevice]?
+  /// The devices' icons by `MBDevice.icon`: an SVG document or `cindy:mark` drawn as a template,
+  /// or the user's PNG as a data URL drawn as is.
+  let deviceIcons: [String: String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -392,7 +403,7 @@ struct MBView: Decodable, Equatable {
   let headlineAlert: Bool?
   /// Section label for the unified compact flat header ("Providers" / "供应商").
   let providersLabel: String?
-  /// Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期").
+  /// Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用").
   let expiringLabel: String?
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
@@ -530,6 +541,10 @@ enum Palette {
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
   /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
   static var warn: Color { shared("warn", Color(nsColor: hex(0xF3A115))) }
+  /// "Use freely" teal (owner decision 2026-12-05): quota that will not be used up before it
+  /// refills is good news, not a warning. The pie, the pill and the time until the refill wear
+  /// this one tone on every surface; it never steps up to yellow or red as the reset nears.
+  static var spare: Color { shared("spare", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
   /// Shared by the menu-bar dot and its explanation inside the panel.
   private static let remoteControlValue: UInt32 = 0xFF9F0A
   static let remoteControlHex = String(format: "#%06X", remoteControlValue)
@@ -558,6 +573,7 @@ enum Palette {
     case "fill2": return fill2
     case "fill3": return fill3
     case "warn": return warn
+    case "spare": return spare
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
@@ -581,6 +597,12 @@ enum Palette {
     case "error": return error
     default: return nil
     }
+  }
+
+  /// Color of the time under a tube. `whenLevel` is "warn" or "error" exactly when that quota
+  /// will still be left when it refills, so both read as the same "use freely" teal.
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
   }
 
   static func harness(_ harness: String) -> Color {
@@ -1163,7 +1185,7 @@ final class MenubarStore: ObservableObject {
         routePath.append(node.id)
       }
     } else if let detail = node.detailId, view?.details[detail] != nil {
-      openDetail(detail)
+      openDetail(detail, groupId: node.detailGroupId)
     }
   }
 
@@ -2109,8 +2131,12 @@ struct TrackedScroll<Content: View>: View {
 
 struct TubeView: View {
   let fill: Double?
+  var cycleFill: Double? = nil
   let level: String
   let reserve: Bool
+  /// Set in the use-freely layer: the liquid takes the invitation color, and a low level raises no
+  /// alarm there (it refills before long, which is the whole point of the layer).
+  var tint: Color? = nil
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
@@ -2178,8 +2204,10 @@ struct TubeView: View {
   var body: some View {
     let wellHeight = height - Self.inset * 2
     let fraction = max(0, min(1, fill ?? 0))
+    let cycleFraction = max(0, min(1, cycleFill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
-    let warn = Palette.level(level)
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquid + 3, cycleFraction * wellHeight)) : 0
+    let warn = tint == nil ? Palette.level(level) : nil
     ZStack {
       if fill == nil {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
@@ -2196,11 +2224,38 @@ struct TubeView: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
         }
+        if !reserve && cycleHeight > 0 {
+          let partialCap = cycleFraction < 0.985
+          VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            ZStack(alignment: .top) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if partialCap {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(height: 1)
+              }
+            }
+            .frame(height: cycleHeight)
+            .clipShape(UnevenRoundedRectangle(
+              topLeadingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              bottomLeadingRadius: 0,
+              bottomTrailingRadius: 0,
+              topTrailingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              style: .continuous
+            ))
+          }
+          .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+          .padding(Self.inset)
+          .animation(fillAnimation, value: cycleHeight)
+        }
         // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
         // levels, so the liquid never touches the tube wall.
         VStack(spacing: 0) {
           Spacer(minLength: 0)
-          surface(warn: warn)
+          surface(color: tint ?? warn ?? Palette.liquid)
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
@@ -2299,8 +2354,7 @@ struct TubeView: View {
   }
 
   @ViewBuilder
-  private func surface(warn: Color?) -> some View {
-    let color = warn ?? Palette.liquid
+  private func surface(color: Color) -> some View {
     // The clock only runs for a source in use; when it stops, the amplitude eases to zero and
     // the frozen phase settles into a flat, still surface.
     TimelineView(.animation(minimumInterval: 1 / 30, paused: !(active || openedAt != nil || rippleEasing || nudgedAt != nil) || reduceMotion)) { context in
@@ -2608,6 +2662,16 @@ struct HatchPattern: Shape {
       path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
       x += step
     }
+    return path
+  }
+}
+
+/// Horizontal dashed target waterline at the top edge of a tube's next-recovery layer.
+struct RecoveryWaterline: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
     return path
   }
 }
@@ -2967,20 +3031,22 @@ enum WordmarkAsset {
   }
 }
 
-/// Small pie showing how much of an expiring-unused quota is left (same mark as the model picker):
-/// soft track disc with a clockwise yellow wedge from 12 o'clock and no outer stroke.
+/// Small pie showing how much of a quota is free to use before it refills (same mark as the model
+/// picker): soft track disc with a clockwise teal wedge from 12 o'clock and no outer stroke.
 struct QuotaLeftPieView: View {
   let percent: Double
   var size: CGFloat = 8.5
 
   var body: some View {
-    let fraction = max(0, min(1, percent / 100))
+    // 8% minimum visible wedge matches Desktop & Mobile so small pool-total expiring shares stay crisp.
+    let visiblePercent = percent > 0 ? max(8, min(100, percent)) : 0
+    let fraction = visiblePercent / 100
     ZStack {
       Circle().fill(Palette.ink4)
       if fraction >= 0.999 {
-        Circle().fill(Palette.warn)
+        Circle().fill(Palette.spare)
       } else if fraction > 0 {
-        QuotaPieWedge(fraction: fraction).fill(Palette.warn)
+        QuotaPieWedge(fraction: fraction).fill(Palette.spare)
       }
     }
     .frame(width: size, height: size)
@@ -3112,6 +3178,8 @@ struct CellView: View {
   var displayName: String? = nil
   /// Optional tooltip override when there is no routing context.
   var tooltipOverride: String? = nil
+  /// Liquid color override for the use-freely layer.
+  var liquidTint: Color? = nil
   /// Set for a tube of the routing tree: it arrives from another layer, and may pour out of a tube.
   var route: RouteCellContext? = nil
   let action: () -> Void
@@ -3136,6 +3204,7 @@ struct CellView: View {
           let home = parted && !route.collapsing ? nil : route.origin
           TubeView(
             fill: cell.kind == "payg" ? nil : (home?.fill ?? cell.fill),
+            cycleFill: cell.kind == "payg" ? nil : (home != nil ? nil : cell.cycleFill),
             level: home?.level ?? cell.level,
             reserve: cell.reserve,
             active: cell.active == true,
@@ -3154,8 +3223,10 @@ struct CellView: View {
         } else {
           TubeView(
             fill: cell.kind == "payg" ? nil : cell.fill,
+            cycleFill: cell.kind == "payg" ? nil : cell.cycleFill,
             level: cell.level,
             reserve: cell.reserve,
+            tint: liquidTint,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3196,7 +3267,7 @@ struct CellView: View {
               QuotaLeftPieView(percent: expiringPercent, size: 8.5)
             }
             NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-              .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
+              .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink2)
               .lineLimit(1)
               .minimumScaleFactor(0.75)
           }
@@ -3551,8 +3622,8 @@ struct RouteCellContext {
   }
 }
 
-/// Compact amber pill shared by both the routing header and the unified flat header whenever
-/// unused quota is resetting soon; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
+/// Compact teal "use freely" pill shared by both the routing header and the unified flat header
+/// whenever quota will still be left when it refills; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
 /// the focused expiring layer so the user can jump straight to any expiring account/model.
 struct ExpiringPill: View {
   let percent: Double
@@ -3586,12 +3657,12 @@ struct ExpiringPill: View {
       QuotaLeftPieView(percent: percent, size: 9)
       Text(badge)
         .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(Palette.warn)
+        .foregroundStyle(Palette.spare)
         .lineLimit(1)
       if interactive {
         Image(systemName: "chevron.right")
           .font(.system(size: 7.5, weight: .bold))
-          .foregroundStyle(Palette.warn.opacity(hovering ? 1 : 0.72))
+          .foregroundStyle(Palette.spare.opacity(hovering ? 1 : 0.72))
           .offset(x: hovering ? 1.5 : 0)
           .accessibilityHidden(true)
       }
@@ -3599,7 +3670,7 @@ struct ExpiringPill: View {
     .padding(.leading, 6)
     .padding(.trailing, interactive ? 6.5 : 8)
     .frame(height: 22)
-    .pillBacking(Palette.warn, strong: hovering && interactive, interactive: interactive)
+    .pillBacking(Palette.spare, strong: hovering && interactive, interactive: interactive)
     .contentShape(Capsule())
     .fixedSize()
   }
@@ -3695,7 +3766,7 @@ struct HeaderRow<Leading: View>: View {
   }
 }
 
-/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Expiring`).
+/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Use freely`).
 struct ExpiringBreadcrumb: View {
   let backLabel: String
   let crumbs: [String]
@@ -3726,14 +3797,14 @@ struct ExpiringBreadcrumb: View {
       }
       HStack(spacing: 5) {
         QuotaLeftPieView(percent: expiringPercent, size: 9)
-        Text(expiringLabel.isEmpty ? "Expiring" : expiringLabel)
+        Text(expiringLabel.isEmpty ? "Use freely" : expiringLabel)
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
         if count > 1 {
           Text("\(count)")
             .font(NumFont.font(13, .semibold))
-            .foregroundStyle(Palette.warn)
+            .foregroundStyle(Palette.spare)
             .lineLimit(1)
             .fixedSize()
         }
@@ -3771,7 +3842,8 @@ struct ExpiringLayerView: View {
               fillToken: store.fillToken,
               tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
               displayName: caption,
-              tooltipOverride: tooltip
+              tooltipOverride: tooltip,
+              liquidTint: Palette.spare
             ) {
               store.openDetail(item.detailId, groupId: item.detailGroupId)
             }
@@ -3821,7 +3893,7 @@ struct ExpiringItemRow: View {
           if let value = item.cell.value {
             Text(value + (item.cell.valueUnit ?? ""))
               .font(NumFont.font(14, .semibold))
-              .foregroundStyle(Palette.level(item.cell.level) ?? Palette.ink)
+              .foregroundStyle(Palette.ink)
               .monospacedDigit()
               .lineLimit(1)
               .fixedSize()
@@ -3833,7 +3905,7 @@ struct ExpiringItemRow: View {
             Text(item.cell.when)
               .font(.system(size: 11, weight: .medium))
               .monospacedDigit()
-              .foregroundStyle(Palette.level(item.cell.whenLevel) ?? Palette.warn)
+              .foregroundStyle(Palette.spare)
               .lineLimit(1)
           }
           .frame(minWidth: 58, alignment: .trailing)
@@ -4060,16 +4132,19 @@ struct RouteBreadcrumb: View {
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
         if let value {
           Text(value)
             .font(NumFont.font(14, .semibold))
             .foregroundStyle(Palette.ink2)
             .lineLimit(1)
             .fixedSize()
+            .layoutPriority(2)
         }
       }
-      .layoutPriority(1)
       .padding(.horizontal, 3)
+      .layoutPriority(1)
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
     } else {
@@ -4961,12 +5036,20 @@ struct DetailPage: View {
             .padding(.top, 10)
         }
 
-        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
-          .font(.system(size: 15.5, weight: .semibold))
-          .tracking(-0.3)
-          .lineSpacing(2)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          if let spare = content.expiringPercent {
+            // The same pie as the pill and the list that led here: this account is one to use freely.
+            QuotaLeftPieView(percent: spare, size: 12)
+              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+          }
+          sayText(primary: content.sayPrimary, secondary: content.saySecondary, spare: content.expiringPercent != nil)
+            .font(.system(size: 15.5, weight: .semibold))
+            .tracking(-0.3)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
           ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
@@ -5041,8 +5124,8 @@ struct DetailPage: View {
   }
 
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private func sayText(primary: String, secondary: String?) -> Text {
-    var text = Text(primary)
+  private func sayText(primary: String, secondary: String?, spare: Bool = false) -> Text {
+    var text = spare ? Text(primary).foregroundColor(Palette.spare) : Text(primary)
     if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
@@ -5645,7 +5728,7 @@ struct DevicesPage: View {
     return VStack(alignment: .leading, spacing: 0) {
       heading(store.s("devicesOnline"), online.count)
       VStack(spacing: 0) {
-        ForEach(online) { DeviceRow(store: store, device: $0, controllers: controllers) }
+        ForEach(online) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
       }
       .padding(.horizontal, 8)
       if !offline.isEmpty {
@@ -5659,18 +5742,23 @@ struct DevicesPage: View {
         .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
         if store.offlineDevicesShown {
           VStack(spacing: 0) {
-            ForEach(offline) { DeviceRow(store: store, device: $0, controllers: controllers) }
+            ForEach(offline) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
           }
           .padding(.horizontal, 8)
           .transition(.opacity)
         }
       }
-      SettingsLinkRow(title: store.s("devicesRemoteSettings")) {
-        controller.emitAndClose(["type": "open-remote-control-settings"])
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
       }
       .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
     }
     .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private func iconSource(_ device: MBDevice) -> String? {
+    guard let key = device.icon else { return nil }
+    return view.deviceIcons?[key]
   }
 
   /// A section title with its count; `expanded` adds the disclosure chevron after the count.
@@ -5692,10 +5780,12 @@ struct DevicesPage: View {
   }
 }
 
-/// One device: its symbol, name, and one quiet line saying what it is doing.
+/// One device: its icon, name, and one quiet line saying what it is doing.
 struct DeviceRow: View {
   @ObservedObject var store: MenubarStore
   let device: MBDevice
+  /// The icon Cindy shows for this device elsewhere; nil draws the kind's symbol.
+  let icon: String?
   /// Names of the devices controlling this computer, for this computer's own line.
   let controllers: [String]
 
@@ -5721,9 +5811,7 @@ struct DeviceRow: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: device.symbol)
-        .font(.system(size: 14, weight: .regular))
-        .foregroundStyle(Palette.ink2)
+      DeviceIconView(source: icon, symbol: device.symbol)
         .frame(width: 30, height: 30)
         .background(Circle().fill(Palette.ink5))
         .accessibilityHidden(true)
@@ -5764,6 +5852,47 @@ struct DeviceRow: View {
     .padding(.vertical, 6)
     .opacity(device.online ? 1 : 0.6)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// A device's icon at the app's tile size: a 16pt glyph tinted like the panel's symbols, or the
+/// user's picture with 25% corners; without either, the kind's symbol.
+struct DeviceIconView: View {
+  let source: String?
+  let symbol: String
+
+  var body: some View {
+    if let source, let picture = DeviceIcons.picture(source) {
+      Image(nsImage: picture)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 16, height: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    } else if let source, Logos.image(source) != nil {
+      LogoView(svg: source, size: 16, color: Palette.ink2)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+    }
+  }
+}
+
+enum DeviceIcons {
+  private static let prefix = "data:image/png;base64,"
+  private static var cache: [String: NSImage] = [:]
+
+  /// The user's uploaded picture; nil for anything that is not a PNG data URL.
+  static func picture(_ source: String) -> NSImage? {
+    guard source.hasPrefix(prefix) else { return nil }
+    if let cached = cache[source] { return cached }
+    guard let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          let image = NSImage(data: data) else { return nil }
+    // A handful of devices at most; a new picture for the same device replaces nothing worth keeping.
+    if cache.count > 64 { cache.removeAll() }
+    cache[source] = image
+    return image
   }
 }
 

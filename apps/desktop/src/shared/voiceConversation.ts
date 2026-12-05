@@ -10,6 +10,9 @@ import type {
   RealtimeVoiceModel,
   RealtimeVoiceEvent,
   RealtimePlaybackPosition,
+  RealtimeVoiceTier,
+  RealtimeVoiceTierVoicePreference,
+  RealtimeVoiceTierVoicePreferences,
 } from './realtimeVoice.js';
 
 export const VOICE_CALL_MODES = ['realtime', 'speech'] as const;
@@ -41,6 +44,11 @@ export type CompanionVoiceOverride = {
 export type GlobalVoiceConversationPreference = {
   mode: VoiceCallMode;
   modeCustomized: boolean;
+  /** Active server-switchable recommended tier when not pinned to a Custom selection. */
+  realtimeTier?: RealtimeVoiceTier;
+  realtimeTierCustomized?: boolean;
+  /** Per-tier voice/speed preferences while following recommended tiers (never pins modelId). */
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
   realtimeSelection: RealtimeVoiceSelection | null;
   previousRealtimeSelection?: RealtimeVoiceSelection;
   speechSelection: VoiceConversationSelection | null;
@@ -109,7 +117,7 @@ export type VoiceCallSnapshot = {
   /** Partial question answers must never be concatenated into ordinary chat. */
   questionDraft?: string;
   level: number;
-  error: 'connection' | 'busy' | 'quota' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | null;
+  error: 'connection' | 'busy' | 'quota' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | 'guideOutdated' | null;
   muted: boolean;
   microphonePending: boolean;
   microphoneError: boolean;
@@ -274,6 +282,10 @@ export interface VoiceConversationApi {
   realtimeModels?(): Promise<RealtimeVoiceModel[]>;
   globalPreference?(): Promise<GlobalVoiceConversationPreference>;
   setGlobalMode?(mode: VoiceCallMode | null): Promise<GlobalVoiceConversationPreference>;
+  setGlobalRealtimeTier?(
+    tier: RealtimeVoiceTier | null,
+    voicePref?: RealtimeVoiceTierVoicePreference | null,
+  ): Promise<GlobalVoiceConversationPreference>;
   setGlobalRealtimePreference?(selection: RealtimeVoiceSelection | null): Promise<GlobalVoiceConversationPreference>;
   setGlobalSpeechPreference?(
     selection: VoiceConversationSelection | null | undefined,
@@ -344,6 +356,7 @@ export interface VoiceConversationApi {
     voice?: string;
     targetKind?: 'companion' | 'session';
     scenarioIds?: string[];
+    split?: 'all' | 'core' | 'held-out';
     runs?: number;
     probeProtocol?: boolean;
     audioVad?: boolean | { pauseCasesMs?: number[] };

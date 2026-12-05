@@ -10816,6 +10816,15 @@ describe('resident lifecycle (持续运行)', () => {
     const runPromise = h.scheduler.runNow(s.id);
     await validateEnteredPromise;
     const pausePromise = h.scheduler.pause(s.id);
+    // 上游「先落库、后撒销」：中止信号登记发生在 persistPaused 之后，
+    // 必须等栅栏进去再放行 validate，否则 runNow 会先冲过 ensure
+    // （这不是回归，而是「结局已定」的时刻被写库推后了）。
+    await yieldUntil(
+      () =>
+        (
+          h.scheduler as unknown as { residentTeardownFences: Map<string, number> }
+        ).residentTeardownFences.size > 0,
+    );
     releaseValidate();
     await expect(pausePromise).resolves.toBeTruthy();
     await expect(runPromise).resolves.toBeTruthy();
@@ -11802,7 +11811,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
-  it('r6 守卫：pause 写库失败后恢复缓存行并按旧配置补拉执行体', async () => {
+  it('r6 守卫：pause 写库失败时计划与在跑 run 保持原状', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -11823,9 +11832,11 @@ describe('resident lifecycle (持续运行)', () => {
     releaseCalls = 0;
     vi.spyOn(h.storage, 'update').mockRejectedValueOnce(new Error('db down'));
     await expect(h.scheduler.pause(s.id)).rejects.toThrow('db down');
-    // 库行仍 active：恢复缓存行 + 补拉执行体（与 update 回滚补拉同族）。
-    await yieldUntil(() => ensureCalls >= 1);
-    expect(releaseCalls).toBe(1); // 拆除路径已放掉过一次
+    // 上游「先落库、后撤销」：写库失败时还没撤销任何运行，也没有放掉执行体，
+    // 缓存行仍 active、执行体仍持有，下次 tick 继续投递。原先「回滚补拉」
+    // （摘表+放掉后再恢复）因此作废，review r6 Codex P2 的家族规则换成本形态。
+    expect(releaseCalls).toBe(0);
+    expect(ensureCalls).toBe(0);
     const cached = (h.scheduler as unknown as {
       activeSchedules: Map<string, { status: string }>;
     }).activeSchedules;
@@ -11834,13 +11845,13 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 恢复后任务继续投递。
+    // 计划仍按原排期跑：下一次 tick 照常投递。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
   });
 
-  it('r6 守卫：delete 写库失败后恢复缓存行并按旧配置补拉执行体', async () => {
+  it('r6 守卫：delete 写库失败时计划与在跑 run 保持原状', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -11859,21 +11870,24 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(1);
     ensureCalls = 0;
     releaseCalls = 0;
+    // 删除在「落库 paused 之后、真正删行之前」失败：行留在 paused（上游口径）。
     vi.spyOn(h.storage, 'delete').mockRejectedValueOnce(new Error('db down'));
     await expect(h.scheduler.delete(s.id)).rejects.toThrow('db down');
-    await yieldUntil(() => ensureCalls >= 1);
-    expect(releaseCalls).toBe(1);
+    // 不恢复缓存行、不补拉执行体：行已落库 paused，恢复 active 会让暂停的计划复活。
+    expect(ensureCalls).toBe(0);
+    expect(releaseCalls).toBe(1); // 拆除路径照常放掉一次
     const cached = (h.scheduler as unknown as {
       activeSchedules: Map<string, { status: string }>;
     }).activeSchedules;
-    expect(cached.get(s.id)?.status).toBe('active');
+    expect(cached.get(s.id)).toBeUndefined();
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 恢复后任务继续投递。
+    // 落库 paused 之后不再投递（原先这里断言「恢复后继续投递」）。
     await tickOnce(h, clock);
-    expect(h.fireCalls.length).toBe(2);
+    expect(h.fireCalls.length).toBe(1);
+    expect(await h.storage.get(s.id)).toMatchObject({ status: 'paused' });
     await h.scheduler.stop();
   });
 
@@ -12143,7 +12157,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
-  it('r11 守卫：stop 排水窗口里回滚补拉的持有被重扫放掉', async () => {
+  it('r11 守卫：stop 排水窗口内不因写库失败回滚而产生新持有', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -12151,21 +12165,24 @@ describe('resident lifecycle (持续运行)', () => {
     let stoppingSettled = false;
     let resolveS2Run!: () => void;
     let rejectPausedWrite!: (err: Error) => void;
+    let pausedWriteEntered!: () => void;
+    const pausedWriteEnteredPromise = new Promise<void>((resolve) => {
+      pausedWriteEntered = resolve;
+    });
     const pausedWriteGate = new Promise<never>((_, reject) => {
       rejectPausedWrite = reject;
     });
     const h = makeHarness({
       clock,
-      // 第 1/2 次调用 = s1/s2 的启动拉起；第 3 次 = s1 写库失败后的回滚补拉，
-      // 必须发生在 stop 的目标快照之后、排水窗口之内。
       ensureResidentExecutor: async () => {
         ensureCalls += 1;
       },
       releaseResidentExecutor: async () => {
         releaseCalls += 1;
       },
-      // s2 的强投 run 挂死，把 stop 的排水窗口撑开；窗口内让 s1 的回滚
-      // 补拉注册持有（快照之后），排水结束后由重扫并入放掉集。
+      // s2 的强投 run 挂死，把 stop 的排水窗口撑开；窗口内 pause 的写库失败。
+      // 上游「先落库、后撤销」下，失败时根本未进入撤销段，因此不会在快照之后
+      // 注册新持有（原先「回滚补拉」那一族持有已不存在），也就无需重扫并入。
       runnerImpl: (schedule) =>
         new Promise<{ sessionId: string }>((resolve) => {
           if (schedule.id === s2.id) {
@@ -12179,25 +12196,42 @@ describe('resident lifecycle (持续运行)', () => {
     const s2 = await h.scheduler.create({ ...residentInput, name: 'r11-s2' });
     void h.scheduler.runNow(s2.id);
     await yieldUntil(() => runnerStarted); // s2 的 run 在飞
-    // pause 的状态写挂起：让 pause 停在校验写上，随后按 r6 回滚语义补拉。
     const realUpdate = h.storage.update.bind(h.storage);
     const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
       if ((patch as { status?: string } | undefined)?.status === 'paused') {
+        pausedWriteEntered();
         await pausedWriteGate;
       }
       return realUpdate(id, patch);
     });
     // 拒绝处理即时挂上：Linux 的 unhandled-rejection 检测先于后续 await 触发。
     const pausingRejected = expect(h.scheduler.pause(s1.id)).rejects.toThrow('db down');
-    await yieldUntil(() => releaseCalls >= 1);
-    const stopping = h.scheduler.stop(); stopping.then(()=>{stoppingSettled=true;},()=>{stoppingSettled=true;}); // 目标快照在此刻定格
+    // 写库在飞（尚未撤销任何运行）时定格目标快照：失败后无需重扫并入新持有，
+    // 也不会额外补拉执行体。快照取失败前一刻的计数，避免依赖 create/runNow
+    // 各自拉起的精确次数（那是另一族用例的断言面）。
+    await pausedWriteEnteredPromise;
+    const ensureBefore = ensureCalls;
+    const stopping = h.scheduler.stop();
+    stopping.then(
+      () => {
+        stoppingSettled = true;
+      },
+      () => {
+        stoppingSettled = true;
+      },
+    ); // 目标快照在此刻定格
     rejectPausedWrite(new Error('db down'));
-    await yieldUntil(() => ensureCalls >= 3);
-    resolveS2Run(); // s2 run 结算 → 排水完成 → 重扫并入 s1 的迟到持有
-    await yieldUntil(() => stoppingSettled);
     await pausingRejected;
-    await yieldUntil(() => releaseCalls >= 3); // 快照外的迟到持有也被放掉
-    expect(releaseCalls).toBe(3);
+    resolveS2Run(); // s2 run 结算 → 排水完成
+    await yieldUntil(() => stoppingSettled);
+    // 写库失败不补拉：create/runNow 建立的持有已经在前，失败不改变 ensure 次数。
+    expect(ensureCalls).toBe(ensureBefore);
+    await yieldUntil(() => releaseCalls >= 2);
+    expect(releaseCalls).toBe(2);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
     updateSpy.mockRestore();
   });
 });

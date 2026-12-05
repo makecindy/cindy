@@ -123,7 +123,8 @@
       "modeSpeech": "語音合成",
       "modeSpeechShort": "沿用任務對話模型與 TTS 朗讀",
       "restoreFollowGlobal": "恢復跟隨全域",
-      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。"
+      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。",
+      "estimatedPerMinute": "約 {{price}} / 分鐘，按實際用量計費"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "從群聊「{{name}}」傳送",
     "groupSent": "從群聊傳送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "來自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
+    "groupViewChat": "檢視群聊",
     "selectText": "選取文字",
     "you": "你",
     "recentActivity": "最近活動"

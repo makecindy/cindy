@@ -11,6 +11,8 @@ interface Dependencies {
   store: OverrideSettingsFile<AppearanceSettings>;
   resolveTheme(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults>;
   wallpaper(): { url: string; fallbackUrl?: string };
+  playlistSelection?(): Pick<AppearanceSettings, 'wallpaperId'> & Partial<Pick<AppearanceSettings, 'customWallpaperUrl'>> | undefined;
+  stopPlaylist?(): Promise<void>;
   cleanupMedia?(): Promise<void>;
 }
 
@@ -59,17 +61,29 @@ export class AppearanceService {
     value.customizedKeys = customizedKeys;
     return { defaults, value, customizedKeys, isCustomized: customizedKeys.length > 0 };
   }
-  readState() { return this.compose(this.raw()); }
+  readState() {
+    const state = this.compose(this.raw());
+    const selection = this.deps.playlistSelection?.();
+    if (selection) {
+      state.value = { ...state.value, singleWallpaperUrlDuringPlaylist: this.deps.wallpaper().url, ...selection };
+      delete state.value.customWallpaperFallbackUrl;
+    }
+    return state;
+  }
   read() { return this.readState().value; }
   snapshot(): AppearanceSnapshot {
     const settings = structuredClone(this.readState().value);
     return Object.freeze({ revision: appearanceRevision(settings), settings: freeze(settings) });
   }
   async update(updater: (current: AppearanceSettings, overrides: AppearanceOverrides) => AppearanceOverrides) {
+    let selectsWallpaper = false;
     await this.deps.store.updateAtomic(raw => {
       const overrides = Object.fromEntries(raw.customizedKeys.map(key => [key, raw.value[key as keyof AppearanceSettings]]));
-      return updater(this.compose(raw).value, overrides);
+      const patch = updater(this.compose(raw).value, overrides);
+      selectsWallpaper = Object.hasOwn(patch, 'wallpaperId');
+      return patch;
     });
+    if (selectsWallpaper) await this.deps.stopPlaylist?.();
     return this.read();
   }
   patch(patch: AppearanceOverrides) { return this.update(() => patch); }
@@ -113,6 +127,7 @@ export class AppearanceService {
   }
   async reset(): Promise<AppearanceSettings> {
     await this.deps.store.resetAtomic();
+    await this.deps.stopPlaylist?.();
     return this.read();
   }
   referencedWallpapers(): string[] {

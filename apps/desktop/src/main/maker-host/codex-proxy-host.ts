@@ -35,7 +35,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -4172,7 +4172,7 @@ function resolveCodexCustomProviderRoutingDecision(
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
-  execAdapter = createCodexResponsesCompatibilityAdapter(),
+  execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
   /** 是否是供应商分享受邀者的 proxy，沿用分享来源隔离与请求转换规则。 */
   guest = false,
@@ -4391,7 +4391,7 @@ async function createCodexProxyHandle(
   guestProviderId?: string,
   guestSessionId?: string,
 ): Promise<ProxyHandle> {
-  const execAdapter = createCodexResponsesCompatibilityAdapter();
+  const execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log });
   let alive = true;
   let proxyHandle: ProxyHandle | null = null;
   let guestWsFallbackToHttp = false;
@@ -4891,6 +4891,10 @@ async function createCodexProxyHandle(
           outgoing.model,
           observedReasoningEffort(outgoing),
         );
+      }
+      if (ctx.upstreamBase && isCodexCustomProviderNamespacePath(ctx.url) && isPlainObject(outgoing)) {
+        const normalized = normalizeAgnesResponsesSearch(outgoing, ctx.upstreamBase);
+        if (normalized !== outgoing) return normalized;
       }
       return reconciled;
     }, { errorMode: 'reject-request' as const }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),

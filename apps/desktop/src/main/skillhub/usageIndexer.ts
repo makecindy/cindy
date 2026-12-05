@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -52,7 +53,9 @@ export interface TranscriptDiscoveryOptions {
 }
 
 export interface SkillUsageRefreshOptions extends TranscriptDiscoveryOptions {
-  readTranscriptFile?: (file: string) => Promise<string>;
+  canWrite?: () => boolean;
+  signal?: AbortSignal;
+  readTranscriptFile?: (file: string, signal?: AbortSignal) => Promise<string>;
 }
 
 interface TranscriptDiscoveryContext {
@@ -148,12 +151,13 @@ export async function getLocalSkillUsageDiagnosisContext(params: {
   skillPath?: string | null;
   db?: Database.Database;
   client?: DbClient;
+  readOnly?: boolean;
 }): Promise<SkillUsageDiagnosisContextResult> {
   const currentDocumentHash = params.currentSkillContent
     ? hashSkillContent(params.currentSkillContent)
     : null;
   const database = params.db ?? params.client ?? getDbClient();
-  await refreshLocalSkillUsageAnalytics(database);
+  if (!params.readOnly) await refreshLocalSkillUsageAnalytics(database);
   const analyzerVersion = await readActiveAnalyzerVersion(database);
   return {
     success: true,
@@ -183,12 +187,13 @@ export function isLocalSkillUsageAnalyticsRefreshing(database?: SkillUsageDataba
 
 export function requestLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase = getDbClient(),
+  options: SkillUsageRefreshOptions = {},
 ): Promise<void> | null {
   const state = getRefreshState(database);
   if (state.promise) return state.promise;
   const now = Date.now();
   if (now - state.lastBackgroundRefreshFinishedAt < MIN_BACKGROUND_REFRESH_INTERVAL_MS) return null;
-  return startLocalSkillUsageAnalyticsRefresh(database);
+  return startLocalSkillUsageAnalyticsRefresh(database, options);
 }
 
 export function refreshLocalSkillUsageAnalytics(
@@ -205,8 +210,14 @@ function startLocalSkillUsageAnalyticsRefresh(
   const state = getRefreshState(database);
   if (!state.promise) {
     activeRefreshCount += 1;
-    state.promise = runLocalSkillUsageAnalyticsRefresh(database, options).finally(() => {
-      state.lastBackgroundRefreshFinishedAt = Date.now();
+    state.promise = runLocalSkillUsageAnalyticsRefresh(database, options).then(completed => {
+      if (completed) state.lastBackgroundRefreshFinishedAt = Date.now();
+    }, error => {
+      if (!options.signal?.aborted) {
+        state.lastBackgroundRefreshFinishedAt = Date.now();
+        throw error;
+      }
+    }).finally(() => {
       state.promise = null;
       activeRefreshCount -= 1;
     });
@@ -225,42 +236,72 @@ function getRefreshState(database: SkillUsageDatabase): SkillUsageRefreshState {
   return state;
 }
 
+// Only reads may detach on cancellation. An entered SQLite write must settle
+// before the refresh promise releases the next generation.
+async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return read();
+  signal.throwIfAborted();
+  let abort: ReturnType<typeof addAbortListener> | undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    const pending = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return read();
+    });
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    abort?.[Symbol.dispose]();
+  }
+}
+
 async function runLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase,
   options: SkillUsageRefreshOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   // In-process DbClient resolves getRawDb() dynamically. Keep the refresh tied
   // to the owner/epoch it started with so an account switch cannot redirect a
   // later write, cleanup, or promotion into the next owner's database.
   const snapshot = captureRefreshSnapshot(database);
-  if (!isRefreshDatabaseStable(snapshot)) return;
-  const activeBeforeRefresh = await readActiveAnalyzerVersion(database);
-  if (!isRefreshDatabaseStable(snapshot)) return;
-  await ensureActiveAnalyzerVersionMeta(database, activeBeforeRefresh);
+  const { signal } = options;
+  const canWrite = () => !signal?.aborted && isRefreshDatabaseStable(snapshot) && (options.canWrite?.() ?? true);
+  if (!canWrite()) return false;
+  const activeBeforeRefresh = await readWhileRefreshing(() => readActiveAnalyzerVersion(database), signal);
+  if (!canWrite()) return false;
+  // Pin the active version before publishing the first row, without touching
+  // SQLite during discovery or while a cancellable transcript read is pending.
+  let versionInitialized = false;
+  async function initializeVersion() {
+    if (versionInitialized || !canWrite()) return;
+    await ensureActiveAnalyzerVersionMeta(database, activeBeforeRefresh);
+    versionInitialized = true;
+  }
   const nowMs = options.nowMs ?? Date.now();
   const recentSince = recentWindowStartMs(nowMs);
   const platform = options.platform ?? process.platform;
-  const discovery = await discoverTranscriptSourcesForRefresh({ ...options, nowMs });
-  const cachedRecent = await statCachedRecentSources(
+  const discovery = await readWhileRefreshing(() => discoverTranscriptSourcesForRefresh({ ...options, nowMs }), signal);
+  const cachedRecent = await readWhileRefreshing(() => statCachedRecentSources(
     database,
     activeBeforeRefresh,
     recentSince,
     options.statSource ?? statSource,
-  );
-  if (!isRefreshDatabaseStable(snapshot)) return;
-  const readTranscriptFile = options.readTranscriptFile ?? ((file: string) => fs.readFile(file, 'utf-8'));
+  ), signal);
+  if (!canWrite()) return false;
+  const readTranscriptFile = options.readTranscriptFile ?? ((file: string, readSignal?: AbortSignal) =>
+    fs.readFile(file, { encoding: 'utf-8', signal: readSignal }));
   const sourceBatchSize = Math.max(1, options.maxSourcesPerRefresh ?? MAX_SOURCES_PER_REFRESH);
   const sources = mergeTranscriptSources(discovery.sources, cachedRecent.sources, platform);
-  const cachedSourceStats = await readCachedSourceStats(database, sources.map((source) => source.rawFilePath));
+  const cachedSourceStats = await readWhileRefreshing(() => readCachedSourceStats(database, sources.map(source => source.rawFilePath)), signal);
   const dirtySources = sources.filter((source) => !isCachedSourceFresh(cachedSourceStats, source));
   const scannedAt = Date.now();
   let failedCount = 0;
   for (let start = 0; start < dirtySources.length; start += sourceBatchSize) {
     const batch = dirtySources.slice(start, start + sourceBatchSize);
     for (const source of batch) {
-      if (!isRefreshDatabaseStable(snapshot)) return;
+      if (!canWrite()) return false;
       try {
-        const text = await readTranscriptFile(source.rawFilePath);
+        const text = await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal);
         const analysis = analyzeSkillUsageTranscript({
           agentKind: source.agentKind,
           sessionId: source.sessionId,
@@ -268,7 +309,8 @@ async function runLocalSkillUsageAnalyticsRefresh(
           rawFilePath: source.rawFilePath,
           lines: text.split(/\r?\n/),
         });
-        if (!isRefreshDatabaseStable(snapshot)) return;
+        if (!versionInitialized) await initializeVersion();
+        if (!canWrite()) return false;
         await persistSkillUsageAnalysisInDatabase(database, {
           rawFilePath: source.rawFilePath,
           analyzerVersion: ANALYZER_VERSION,
@@ -281,7 +323,8 @@ async function runLocalSkillUsageAnalyticsRefresh(
         }, analysis);
       } catch (err) {
         failedCount += 1;
-        if (!isRefreshDatabaseStable(snapshot)) return;
+        if (!versionInitialized) await initializeVersion();
+        if (!canWrite()) return false;
         await markSkillUsageSourceFailedInDatabase(database, {
           rawFilePath: source.rawFilePath,
           analyzerVersion: ANALYZER_VERSION,
@@ -297,13 +340,15 @@ async function runLocalSkillUsageAnalyticsRefresh(
     }
     if (start + sourceBatchSize < dirtySources.length) await yieldToEventLoop();
   }
-  if (!isRefreshDatabaseStable(snapshot)) return;
+  if (!versionInitialized) await initializeVersion();
+  if (!canWrite()) return false;
   if (!discovery.hadDiscoveryFailure && !cachedRecent.hadStatFailure) {
     await deleteSkillUsageRecordsBeforeInDatabase(database, ANALYZER_VERSION, recentSince);
   }
-  if (!discovery.hadDiscoveryFailure && !cachedRecent.hadStatFailure && failedCount === 0) {
+  if (canWrite() && !discovery.hadDiscoveryFailure && !cachedRecent.hadStatFailure && failedCount === 0) {
     await promoteAnalyzerVersion(database, ANALYZER_VERSION);
   }
+  return canWrite();
 }
 
 type RefreshSnapshot = CurrentDbClientSnapshot | null;

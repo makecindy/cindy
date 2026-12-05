@@ -16,7 +16,7 @@ import {
   waitForImAccountGenerationIdle,
 } from '../../desktop/src/main/im/accountBoundary.js';
 import { bindingStore } from '../../desktop/src/main/im/binding.js';
-import { createImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
+import { createHostOwnerImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
 import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
 import { createAmbientReplyJudge } from '../../desktop/src/main/im/shared/ambientReplyJudge.js';
 import { createImMediaCache } from '../../desktop/src/main/im/shared/imMediaCache.js';
@@ -41,6 +41,7 @@ import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { messages } from '../../desktop/src/main/localDb/schema.js';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.js';
 import { resolveLenientSessionRouteWithProviders } from '../../desktop/src/main/maker-host/model-route-guard-catalog.js';
+import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { acquireSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { redactToolInputForUntrustedBoundary } from '../../desktop/src/main/toolInputRedaction.js';
 import { beginTurnChangeSetAtDispatch } from '../../desktop/src/main/turn-change-set/dispatchBoundary.js';
@@ -94,6 +95,14 @@ function safeInitializationFailure(error: unknown): string {
     : error instanceof RangeError ? 'RangeError' : error instanceof Error ? 'Error' : 'Unknown';
 }
 
+/**
+ * The model-visibility port the IM runtime hands to both the settings projection and the real
+ * default resolution (resolveImSessionDefaults): the Host account's mirror, with the catalog
+ * default while the mirror is not ready yet.
+ */
+export const hostImModelVisibilityPort = async (
+): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
+
 export async function initializeHostTelegramRuntime(
   ports: HostTelegramRuntimePorts,
   logger: Pick<ReturnType<typeof createLogger>, 'warn'>,
@@ -113,7 +122,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     ports.assertWritable();
   };
   const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const defaults = createImDefaultSettingsStore(() => path.join(ports.ownerRoot, 'im-default-settings.json'));
+  const defaults = createHostOwnerImDefaultSettingsStore({
+    userDataDir: () => ports.profileDir,
+    scopedFile: () => path.join(ports.ownerRoot, 'im-default-settings.json'),
+    ownerId: () => ports.ownerId,
+  });
   const images = createImageCacheStore(() => ports.profileDir);
   const resolveImage = (url: string) => (url.startsWith('cindy-media://')
     ? hostBlobStore.resolveSafe(url) : images.resolveSafe(url)).absPath;
@@ -206,10 +219,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       }
     },
     listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
-    // Headless tasks only have the catalog and their native provider settings.
-    // There is no browser's local model-picker preference mirror to await.
-    prepareModelVisibility: async () => () => undefined,
-    readDefaults: channel => defaults.readImDefaultSettings(channel),
+    // One visibility policy for the settings projection and the actual default resolution: the
+    // Host account's model mirror (before it is ready the catalog default applies, as on the desktop).
+    prepareModelVisibility: hostImModelVisibilityPort,
+    readDefaults: channel => { assertCurrent(); return defaults.readImDefaultSettings(channel); },
     sessionControl: {
       ...selection.imSessionControl,
       acquirePendingAgentSwitchForDirectSend: id => acquireForSend(id),

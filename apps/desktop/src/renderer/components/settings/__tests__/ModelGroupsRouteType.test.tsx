@@ -575,7 +575,7 @@ describe('ModelGroupsSection route type selector', () => {
     expect(within(sourceDetail).getByText('modelGroups.sources.note')).toBeTruthy();
   });
 
-  it('persists any fixed tier for a merged source, including its highest member tier, until follow is selected', async () => {
+  it('defaults a merged row to primary and saves each of its three priority choices independently of its members', async () => {
     h.useRealSaveQueue = true;
     h.config = {
       routes: [{
@@ -584,7 +584,7 @@ describe('ModelGroupsSection route type selector', () => {
       }],
       sourceRoutes: [{
         id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
-        sources: [{ providerId: 'openai', tier: 'primary' }, { providerId: 'byok-openai', tier: 'secondary' }],
+        sources: [{ providerId: 'openai', tier: 'fallback' }, { providerId: 'byok-openai', tier: 'secondary' }],
       }],
     };
     await refreshModelGroups();
@@ -593,22 +593,21 @@ describe('ModelGroupsSection route type selector', () => {
 
     const detail = await screen.findByTestId('model-group-route-detail');
     const select = within(detail).getByRole('combobox', { name: 'modelGroups.settings.tierAria' });
-    const follow = 'modelGroups.settings.tierFollowSource';
     const pick = async (label: string) => {
       fireEvent.click(select);
-      fireEvent.click(await screen.findByRole('option', { name: label }));
+      const options = await screen.findAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual(['primary', 'secondary', 'fallback'].map((tier) => 'modelGroups.settings.tierOptions.' + tier));
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: label })); });
     };
 
-    expect(select.textContent).toContain(follow);
+    expect(select.textContent).toContain('modelGroups.settings.tierOptions.primary');
     for (const tier of ['fallback', 'primary', 'secondary'] as const) {
       const label = 'modelGroups.settings.tierOptions.' + tier;
       await pick(label);
       await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.tier).toBe(tier));
       expect(select.textContent).toContain(label);
     }
-    await pick(follow);
-    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).not.toHaveProperty('tier'));
-    expect(select.textContent).toContain(follow);
+    expect(h.config.sourceRoutes![0].sources.map((source) => source.tier)).toEqual(['fallback', 'secondary']);
   });
 
   it('keeps the converted route when automatic routes fill the visible provider list', async () => {
