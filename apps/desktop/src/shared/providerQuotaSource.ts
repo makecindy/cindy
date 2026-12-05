@@ -3,8 +3,6 @@ import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
 import { isZhipuCodingPlanRoute } from './providerAccountUsage';
-import type { ModelGroupAgentKind, ModelGroupTier } from './modelGroups';
-import { pluginEngineKeyFromProviderId } from './pluginEngines';
 import { isProviderShareAgentDeviceId } from './providerShare';
 import {
   BUNDLED_CATALOG,
@@ -123,33 +121,19 @@ export function isPayAsYouGoProvider(provider: ProviderView | null | undefined, 
   return provider?.id === 'xd' || (provider?.access?.kind === 'api' && !isRoutingPlan(provider, agent));
 }
 
-/**
- * 智能路由「自动」选法下每个来源的默认优先级档位(2026-12-03 用户裁决，前后端共用同一口径)：
- * - primary（主力）：本机/自有电脑的订阅来源（含 OAuth、编码套餐、本地免认证模型）及插件执行引擎；
- * - secondary（备用）：企业 BYOK（组织托管）、别人分享来的来源，以及其他读不到订阅额度的非按量托管连接；
- * - fallback（兜底）：个人按量付费（API Key、并入账号池的按量 Key、Cindy AI）。
- * 判定只看静态来源属性，不因额度快照短暂超时而跳档；用户可在路由设置中逐个来源调整覆盖。
- */
-export function defaultModelGroupSourceTier(input: {
-  agentKind?: ModelGroupAgentKind;
+/** 选路说明使用具体引擎的计费方式；按 API 密钥接入的编码套餐和本地模型也可免按量计费。 */
+export function isPayAsYouGoRoute(input: {
   providerId: string;
-  agentDeviceId?: string | null;
   provider?: RoutingProviderView | null;
+  agent: AgentKind;
+  agentDeviceId?: string | null;
   accountPayAsYouGo?: boolean;
-}): ModelGroupTier {
-  if (input.accountPayAsYouGo) return 'fallback';
-  if (input.agentDeviceId && isProviderShareAgentDeviceId(input.agentDeviceId)) return 'secondary';
-  const view = input.provider ?? null;
-  if ((view && isOrganizationManagedProvider(view)) || isByokProviderId(input.providerId)) return 'secondary';
-  if (input.agentKind === 'acp' || pluginEngineKeyFromProviderId(input.providerId) !== null) return 'primary';
-  if (view) {
-    const agent = input.agentKind === 'cc' ? 'claude-code' : input.agentKind;
-    if (view.auth?.method === 'none' || isRoutingPlan(view, agent)) return 'primary';
-    if (view.access?.kind === 'api' || view.id === 'xd') return 'fallback';
-    if (view.access?.kind === 'subscription' || view.auth?.method === 'oauth') return 'primary';
-    if (view.access?.kind === 'managed') return 'secondary';
-    return 'primary';
-  }
-  if (input.providerId === 'xd') return 'fallback';
-  return 'primary';
+}): boolean {
+  if (input.accountPayAsYouGo) return true;
+  if (input.agentDeviceId && isProviderShareAgentDeviceId(input.agentDeviceId)) return false;
+  const { provider, providerId, agent } = input;
+  if (!provider) return providerId === 'xd';
+  return !isOrganizationManagedProvider(provider) && !isByokProviderId(providerId)
+    && provider.auth?.method !== 'none'
+    && isPayAsYouGoProvider(provider, agent);
 }

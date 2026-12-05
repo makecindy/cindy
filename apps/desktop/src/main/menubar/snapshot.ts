@@ -31,7 +31,6 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import {
-  capacityAmountInCurrency,
   capacityGroupPoolKey,
   formatCapacityMoney,
   formatCapacityTokens,
@@ -1860,10 +1859,6 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
-  private displayCurrency(): 'USD' | 'CNY' {
-    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
-  }
-
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
     if (source.capacity.length >= 2) {
@@ -1893,12 +1888,11 @@ class Builder {
   private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
     const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
     const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
-    const currency = this.displayCurrency();
     if (estimate.status === 'ready' && estimate.fullUsd !== null) {
-      const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
+      const fullText = formatCapacityMoney(estimate.fullUsd, this.input.locale);
       const remainingText =
         estimate.remainingUsd !== null
-          ? formatCapacityMoney(estimate.remainingUsd, currency, this.input.locale)
+          ? formatCapacityMoney(estimate.remainingUsd, this.input.locale)
           : null;
       const tokensText =
         estimate.fullTokens !== null ? formatCapacityTokens(estimate.fullTokens) : null;
@@ -1936,7 +1930,6 @@ class Builder {
   }
 
   private planCapacities(): MenubarPlanCapacity[] {
-    const currency = this.displayCurrency();
     const localSubs = this.visible.filter(
       (source): source is MenubarSubscriptionInput =>
         source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
@@ -1966,14 +1959,14 @@ class Builder {
         const remainingPct = est.remainingPercent ?? this.remaining(source) ?? 0;
         const remainingFraction = clamp(remainingPct / 100, 0, 1);
         if (est.status === 'ready' && est.fullUsd !== null) {
-          const fullValue = capacityAmountInCurrency(est.fullUsd, currency);
+          // 满额估算按海外官方美元参考价算，固定以美元展示。
+          const fullValue = Math.max(0, est.fullUsd);
           const remainingValue =
             est.remainingUsd !== null
-              ? capacityAmountInCurrency(est.remainingUsd, currency)
+              ? Math.max(0, est.remainingUsd)
               : fullValue * remainingFraction;
           const remainingText = formatCapacityMoney(
             est.remainingUsd ?? est.fullUsd * remainingFraction,
-            currency,
             this.input.locale,
           );
           const tokensText = est.fullTokens !== null ? formatCapacityTokens(est.fullTokens) : null;
@@ -1999,7 +1992,7 @@ class Builder {
               ready: true,
               fullValue,
               remainingValue,
-              valueLabel: formatCapacityMoney(est.fullUsd, currency, this.input.locale),
+              valueLabel: formatCapacityMoney(est.fullUsd, this.input.locale),
               meta,
               remainingFraction,
             },

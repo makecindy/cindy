@@ -9,7 +9,7 @@
  */
 
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
-import type { DevicePresetIcon } from './deviceIconStore';
+import type { DevicePresetIcon } from './deviceIconPresets.js';
 
 export interface AutoDeviceIconContext {
   platform?: string | null;

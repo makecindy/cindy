@@ -813,8 +813,10 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **边界**：命令结束到自动续跑那一轮开始之间保留 5 秒，列表不会先闪成已结束；续跑没来到点熄灭，
   关闭任务进程立即熄灭。主进程在任务表变化、回合收尾和回退提交（`maker-orchestration/rewind.ts`，
   关闭旧 Query 时 agent 同步清表）后读 `Session.listBackgroundTasks()`，不靠事件配对（Query 换代
-  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照只覆盖
-  Agent 进程在本机的 Claude Code 任务；SSH 远程工作区、device-link 控制端的任务列表和手机任务列表尚未接入。
+  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照覆盖
+  Agent 进程在本机的 Claude Code 任务，并同步经后台工作监听写入 Agent Island 与 Node Host 活动追踪器
+  （`apps/host/src/agent/session-status-activity.ts`），使本机岛面、device-link 控制端与手机任务列表一致显示为运行中；
+  SSH 远程工作区尚未接入。
 - **Agent 在其他电脑上运行的任务（2026-12-02）**：插件引擎（如 Antigravity）、远程 Claude Code 等经
   `cindy_exec` 在本机执行器里起的后台命令，工具调用立即返回、Agent 的任务表里没有它，命令退出后由执行器
   唤醒会话续跑（`remote-agent/controller/backgroundJobWakeup.ts`）。此前从回合结束到唤醒之间任务显示空闲。

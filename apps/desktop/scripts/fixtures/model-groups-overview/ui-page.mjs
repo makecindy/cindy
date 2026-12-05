@@ -267,13 +267,12 @@ export default {
       await ui.capture('route-detail-narrow-wrap');
       await page.setViewportSize({ width: 1100, height: 980 });
       const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
-      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
-      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      const primary = await ui.t('modelGroups.settings.tierOptions.primary');
+      await mergedTier.getByText(primary, { exact: true }).waitFor();
       await mergedTier.click();
       const options = page.getByRole('listbox').getByRole('option');
       assert.deepEqual(await options.allTextContents(), [
-        followSource,
-        await ui.t('modelGroups.settings.tierOptions.primary'),
+        primary,
         await ui.t('modelGroups.settings.tierOptions.secondary'),
         await ui.t('modelGroups.settings.tierOptions.fallback'),
       ]);

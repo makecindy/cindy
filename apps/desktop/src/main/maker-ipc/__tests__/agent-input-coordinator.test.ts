@@ -1,5 +1,5 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
-import { createBotModelRouteApplier } from '../botModelRouteReconciler.js';
+import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
@@ -42,7 +42,7 @@ import { admitTaskAction, bindTaskActionInput, settleTaskActionInput, taskAction
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { performSessionAgentSwitch, type AgentSwitchSessionRow } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -136,6 +136,58 @@ const mocks = vi.hoisted(() => {
     touchUserSendInDb: vi.fn(async () => {}),
     logger,
   };
+});
+
+// #15423, unit: production pending switch + empty-chain admission + input queue.
+// Same-engine fixtures miss the cross-engine fail-continue catch. Losing the
+// chosen target must retain the original clientId without sending on the old route.
+it('retains a companion queue head when its explicit cross-engine target becomes unavailable', async () => {
+  const h = createHarness(), sid = 'empty-chain-cross-engine';
+  const pending = createPendingAgentSwitchRegistry();
+  let available = true;
+  let row: AgentSwitchSessionRow = { id: sid, source: 'bot', status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { if (!available) throw new Error('chosen target unavailable'); },
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch }; }),
+    setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+    read: async () => ({ chain: [], hasRuntimeOverride: !!pending.get(sid), hasTaskChoice: !!pending.get(sid),
+      current: { agentKind: 'pi', model: 'old', providerId: 'old-provider', effort: null, fastMode: false } }),
+    apply: async () => { throw new Error('must not rewrite companion defaults'); } });
+  await performSessionAgentSwitch(switchDeps, { sessionId: sid, targetAgentKind: 'codex', model: 'chosen', providerId: 'chosen-provider' });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await reconcile(sid, true);
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.agentKind);
+    return acceptedSend(...args);
+  });
+  await h.coordinator.ensureQueueRestored(sid);
+  available = false;
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(pending.get(sid)).toMatchObject({ targetAgentKind: 'codex', preparation: 'failed' });
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  available = true;
+  await h.coordinator.retryLastError(sid);
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+  await flush();
+  expect(dispatched).toHaveBeenCalledExactlyOnceWith('codex');
+  expect(pending.get(sid)).toBeUndefined();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
 // #15217, unit tier. A deadline can pass while the receiver is paused or running.

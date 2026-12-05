@@ -5463,13 +5463,26 @@ export function ModelSelector({
   const deferredRouteEffortLabel = deferredRouteEffort
     ? t(`effortLevels.${deferredRouteEffort}`, { defaultValue: deferredRouteEffort })
     : undefined;
+  const managedSelection = modelGroups?.managedMeta?.selection;
+  const managedRouteConfig = managedSelection?.deviceId
+    ? modelGroups?.devices?.find((device) => device.deviceId === managedSelection.deviceId)?.config
+    : modelGroups?.config;
+  const managedRoute = managedSelection && managedRouteConfig?.routes.find((item) => item.id === managedSelection.id);
+  const pendingUniformEffort = managedCustomPendingSwitch && managedRoute
+    ? modelGroupUniformEffort(managedRoute) as Effort | null
+    : null;
+  const pendingSourceEffortLabel = pendingUniformEffort
+    ? t(`effortLevels.${pendingUniformEffort}`, { defaultValue: pendingUniformEffort })
+    : managedCustomPendingSwitch && managedRoute ? t('modelGroups.picker.customEffort') : undefined;
   // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的；
   // 进行中已落地任务则始终写任务此刻真实生效的思考强度，避免与路由静态配置脱节。
-  const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute ? modelGroups?.taskEffort?.value ?? null : null;
+  const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute
+    ? sanitizeModelGroupRouteEffort(modelGroups?.taskEffort?.value)
+    : null;
   const shownModelGroupEffortLabel = managedCustomSettled
     ? (managedCustomPluginEngine ? managedCustomPluginCompactEffort : effortLabel) ?? undefined
     : managedCustomPendingSwitch
-      ? deferredRouteEffortLabel ?? shownModelGroupRow?.effortLabel
+      ? deferredRouteEffortLabel ?? pendingSourceEffortLabel
       : modelGroups?.managedMeta?.pendingSwitch ? deferredRouteEffortLabel : routeTaskEffort
         ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
         : shownModelGroupRow?.effortLabel;
@@ -5863,8 +5876,7 @@ export function ModelSelector({
           disabled: switching || disabled,
         };
       }
-      // 新任务草稿选中自定义智能路由：所有启用来源有效强度一致时直接展示唯一档位（拖回默认档即清除覆写）；
-      // 存在分来源自定义差异时展示「自定义」，点击/拖动任意档位均立即生效并支持一键恢复自定义。
+      // 草稿显示路由设置的默认档。用户手动调档时才写入本次任务覆盖。
       const control = modelGroups?.taskEffort;
       const active = modelGroups?.active;
       if (!control || !active || activeSourceRouteName) return null;
@@ -5872,44 +5884,38 @@ export function ModelSelector({
         ? modelGroups?.devices?.find((device) => device.deviceId === active.deviceId)?.config
         : modelGroups?.config
       )?.routes.find((item) => item.id === active.id);
-      if (!route) return null;
-      const uniform = modelGroupUniformEffort(route) as Effort | null;
-      const taskOverride = sanitizeModelGroupRouteEffort(control.value) as Effort | null;
-      const customEffortLabel = t('modelGroups.picker.customEffort');
-      const activeEffortValue: Effort | null = taskOverride ?? uniform;
+      if (!route || route.parent) return null;
+      const routeDefault = modelGroupRouteEffort(route) as Effort;
+      const hasSourceOverrides = modelGroupUniformEffort(route) !== routeDefault;
+      const activeEffortValue = routeTaskEffort ?? routeDefault;
       return {
-        label: activeEffortValue ? routeLabelOf(activeEffortValue) : customEffortLabel,
+        label: routeLabelOf(activeEffortValue),
         title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
         efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
         effort: activeEffortValue,
-        recommended: uniform,
-        ...(uniform ? { recommendedLabel: routeDefaultLabel } : {}),
-        ...(uniform === null ? { unselectedLabel: customEffortLabel } : {}),
-        ...(uniform === null && taskOverride !== null
+        recommended: routeDefault,
+        recommendedLabel: routeDefaultLabel,
+        canCommitCurrent: hasSourceOverrides && routeTaskEffort === null,
+        ...(hasSourceOverrides && routeTaskEffort !== null
           ? {
               resetAction: {
-                label: t('modelGroups.picker.restoreCustomEffort'),
+                label: t('modelGroups.settings.sourceEffortFollow'),
                 onClick: () => control.onChange(null),
               },
             }
           : {}),
         labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => control.onChange(uniform !== null && value === uniform ? null : value),
+        onEffortChange: (value: Effort) => control.onChange(value === routeDefault && !hasSourceOverrides ? null : value),
         hint: t('modelGroups.picker.draftEffortHint'),
         action: routeSettingsAction(route.id, active.deviceId),
         disabled: switching || disabled,
       };
     }
-    const managedSelection = modelGroups?.managedMeta?.selection;
-    const managedRouteConfig = managedSelection?.deviceId
-      ? modelGroups?.devices?.find((device) => device.deviceId === managedSelection.deviceId)?.config
-      : modelGroups?.config;
-    const managedRoute = managedRouteConfig?.routes.find((item) => item.id === managedSelection?.id);
     const taskHint = t('modelGroups.picker.taskEffortHint');
     const managedRouteAction = routeSettingsAction(managedSelection?.id, managedSelection?.deviceId);
     if (managedCustomPendingSwitch) {
       if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
-      const uniform = managedRoute ? (modelGroupUniformEffort(managedRoute) as Effort | null) : null;
+      const uniform = pendingUniformEffort;
       const taskOverride = sanitizeModelGroupRouteEffort(deferredRouteEffort) as Effort | null;
       const customEffortLabel = t('modelGroups.picker.customEffort');
       const activeEffortValue: Effort | null = taskOverride ?? uniform;
@@ -6101,6 +6107,7 @@ export function ModelSelector({
         recommended: activeRouteEffort.recommended,
         ...(activeRouteEffort.recommendedLabel ? { recommendedLabel: activeRouteEffort.recommendedLabel } : {}),
         ...(activeRouteEffort.unselectedLabel ? { unselectedLabel: activeRouteEffort.unselectedLabel } : {}),
+        canCommitCurrent: activeRouteEffort.canCommitCurrent,
         labelOf: activeRouteEffort.labelOf,
         compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: activeRouteEffort.onEffortChange,
