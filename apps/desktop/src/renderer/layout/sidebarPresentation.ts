@@ -46,6 +46,9 @@ const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files
  */
 export function isTaskSessionRoute(pathname: string): boolean {
   if (BOT_SESSION_ROUTE.test(pathname)) return true;
+  // 服务器群聊 `/bots/groups/:id` 自己声明右栏宿主（虚拟任务 `bot-group:<id>`），
+  // 冷开或从列表进入时跟任务会话一样有可恢复的右栏记忆。
+  if (BOT_GROUP_CHAT_ROUTE.test(pathname)) return true;
   // 远程伙伴的首页对话 `/bots/remote/:deviceId/:botId` 在线时直接渲染带右栏的
   // CCAgentSessionView（RemoteBotSessionView），没有 /session/:id 后缀也是任务会话。
   if (REMOTE_BOT_HOME_ROUTE.test(pathname)) return true;
@@ -77,6 +80,9 @@ const BOT_SESSION_ROUTE = /^\/bots\/(?:[^/]+\/session\/[^/]+|remote\/[^/]+\/[^/]
 /** 远程伙伴首页对话：`/bots/remote/:deviceId/:botId`，在线时就是带右栏的任务会话。 */
 const REMOTE_BOT_HOME_ROUTE = /^\/bots\/remote\/[^/]+\/[^/]+$/;
 
+/** 服务器群聊：`/bots/groups/:groupId`，`BotGroupChatView` 用 `bot-group:<id>` 声明右栏宿主。 */
+const BOT_GROUP_CHAT_ROUTE = /^\/bots\/groups\/[^/]+$/;
+
 /**
  * 启动时先停在这些路径只是重定向：`/` 交给 MainEntryRedirect，`/cc-agent` 交给
  * CCAgentIndexRedirect 恢复上次的任务，副窗的 `/cc-agent/boot` 交给
@@ -100,6 +106,15 @@ const TRANSIENT_STARTUP_PATTERNS = [
  * 内容区当前是否停在一个确定没有任务侧栏的页面（`/settings`、`/bots`、`/plugins`、
  * `/cc-agent/new` 等）。启动重定向路径不算，见 `TRANSIENT_STARTUP_PATHS`。
  */
+/**
+ * 停在「马上换成任务路由」的网关上（`/cc-agent/orca/:id`、伙伴历史的 `/bots/.../history/:id`）。
+ * 它们本身不是任务会话，但挂载当帧就 navigate 到 `/cc-agent/:sessionId`；把这一帧按
+ * 无侧栏页面处理，会让刚展开的窗口在换页前被收窄（审查 P1）。
+ */
+export function isTaskSessionHandoffRoute(pathname: string): boolean {
+  return TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname));
+}
+
 export function isTasklessPageRoute(pathname: string): boolean {
   if (!pathname || TRANSIENT_STARTUP_PATHS.has(pathname)) return false;
   if (TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname))) return false;

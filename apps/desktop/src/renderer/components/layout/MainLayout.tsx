@@ -198,7 +198,7 @@ import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileFor
 import { createPassiveRevealMarker } from '@/layout/passiveRevealMarker';
 import { createUserRevealMarker } from '@/layout/userRevealMarker';
 import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '@/layout/rightSidebarReadiness';
-import { isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
+import { isTaskSessionHandoffRoute, isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
@@ -2719,7 +2719,8 @@ export function MainLayout() {
                 detached: rsbDetached,
                 collapsed: isRightSidebarCollapsed,
                 lastNamedGlobalPageClosed,
-                taskSessionRoute: isTaskSessionRoute(location.pathname),
+                // 网关路由（orca / 伙伴历史）下一帧就是任务，别在中间帧把窗口收窄。
+                taskSessionRoute: isTaskSessionRoute(location.pathname) || isTaskSessionHandoffRoute(location.pathname),
               })}
               rightTabsTasklessRoute={isTasklessPageRoute(location.pathname)}
               rightTabsCollapsed={

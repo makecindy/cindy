@@ -6,6 +6,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  isTaskSessionHandoffRoute,
   isTaskSessionRoute,
   isTasklessPageRoute,
   keepsRevealMarkerOnEmptySession,
@@ -342,6 +343,9 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/bot-a/session/session-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(false);
+  // 服务器群聊自己声明右栏宿主（虚拟任务 bot-group:<id>），冷开也算任务上下文。
+  expect(isTaskSessionRoute('/bots/groups/group-a')).toBe(true);
+  expect(isTaskSessionRoute('/bots/groups')).toBe(false);
   // 伙伴列表与伙伴历史仍是页面/跳转，不是任务会话。
   expect(isTaskSessionRoute('/bots')).toBe(false);
   expect(isTaskSessionRoute('/bots/bot-a')).toBe(false);
@@ -365,6 +369,18 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
 
 // Codex P1: 切任务的任务路由加载空档里 sessionId 会短暂为 null，URL 却已在任务路由上；
 // 那时作废用户开栏手势会让落地当成普通切任务、窗口不跟着变宽。
+// Codex P1: 网关路由（orca 工作流 / 伙伴历史）当帧就 navigate 到 /cc-agent/:id。
+// 把中间帧算成「离开任务语境」，刚展开的窗口会在换页前被收窄一次。
+it('treats a redirect-to-task gateway as a task frame for retraction', () => {
+  for (const pathname of ['/cc-agent/orca/session-a', '/bots/bot-a/history/session-a',
+    '/bots/remote/dev-a/bot-a/history/session-a']) {
+    expect(isTaskSessionHandoffRoute(pathname)).toBe(true);
+  }
+  for (const pathname of ['/cc-agent/orca', '/bots/bot-a/history', '/settings', '/cc-agent/session-a']) {
+    expect(isTaskSessionHandoffRoute(pathname)).toBe(false);
+  }
+});
+
 it('keeps the reveal marker while a task route is still loading', () => {
   for (const pathname of ['/cc-agent/session-b', '/bots/bot-a/session/session-b',
     '/bots/remote/dev-a/bot-a', '/bots/remote/dev-a/bot-a/session/session-b']) {

@@ -1116,7 +1116,9 @@ export function LayoutRoot({
     rightTabsUserToggle,
     rightTabsSessionKey,
     rightTabsPassiveReveal,
-    rightTabsRetractOnUnready,
+    // 面板被拖到聊天区左侧时 `expandsRight` 为 false：那次换位不再占窗口宽度，
+    // 「离开就绪」要照常收窄，不能把已拉宽的 live rect 当成新的独立基准（审查 P2）。
+    rightTabsRetractOnUnready || !expandsRight,
     rightTabsTasklessRoute,
   );
   const rememberSidebarWidth = useRef<() => void>(() => undefined);
