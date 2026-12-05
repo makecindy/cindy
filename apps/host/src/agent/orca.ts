@@ -490,6 +490,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     cancelWorkerResume: resume.cancel,
     updateWorkerStatus: store.updateWorkerStatus,
+    setWorkerLatestReport: store.setWorkerLatestReport,
     updateWorkerIdentity: store.updateWorkerIdentity,
     async markWorkerIdle(id) {
       const now = Date.now();

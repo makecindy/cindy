@@ -297,6 +297,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       logger: log,
     }),
     captureLocalWorkerReport: team.captureLocalWorkerReport,
+    // Same recorder the Desktop bridge passes: without it every report_progress call
+    // from a Host Worker fails, so its progress never reaches latest_report or the panel.
+    recordWorkerReport: team.recordWorkerReport,
     workerReportQueue: orca.workerReportQueue,
     async readLeadHistory({ leadSessionId, fromMs, limit, cursor, order }) {
       const check = orca.captureAuthority();
