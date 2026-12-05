@@ -26,6 +26,10 @@ import {
   isImDefaultPluginEngineEffort,
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import { dataOwnerStorageKey } from '../dataOwnerPath.js';
+import { OWNER_NAMESPACE_CLAIM_MARKER, parseOwnerNamespaceClaim, readLegacyImOwnerKey } from '../legacyOwnerMarkersCore.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
@@ -318,14 +322,7 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
   function readImDefaultSettingsState(
     channel?: ImDefaultSettingsChannel,
   ): OverrideSettingsState<ImDefaultSettings> {
-    const value = readImDefaultSettings(channel);
-    const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
-    return {
-      value,
-      isCustomized: customizedKeys.length > 0,
-      defaults: cloneSettings(IM_DEFAULT_SETTINGS),
-      customizedKeys,
-    };
+    return imDefaultSettingsState(readImDefaultSettings(channel));
   }
 
   function writeImDefaultSettingsPatch(
@@ -347,6 +344,66 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     }
     log.info('im default settings written', { channel: channel ?? 'global', patch });
     return readImDefaultSettingsState(channel);
+  }
+
+  /**
+   * 跨进程锁内重读最新文档再合并这次 patch: 回填等待期间外部(桌面)写入的其他渠道
+   * 设置不会被本次请求带来的旧 document.channels 整份覆盖。Host 的写通道用它;
+   * assertWritable 同时作为锁前与每轮重试前的准入检查。
+   */
+  async function writeImDefaultSettingsPatchAtomic(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      const current = channel ? document.channels[channel] : document.global;
+      const next = mergeSettingsPatch(current, patch);
+      return channel
+        ? { channels: { ...document.channels, [channel]: next } }
+        : { global: next };
+    }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
+    log.info('im default settings written', { channel: channel ?? 'global', patch });
+    return readImDefaultSettingsState(channel);
+  }
+
+  /** 跨进程锁内把某个渠道(或全局)恢复成系统默认, 保留其他渠道的并发写入。 */
+  async function resetImDefaultSettingsAtomic(
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      return channel
+        ? { channels: { ...document.channels, [channel]: cloneSettings(IM_DEFAULT_SETTINGS) } }
+        : { global: cloneSettings(IM_DEFAULT_SETTINGS) };
+    }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
+    log.info('im default settings reset', { channel: channel ?? 'global' });
+    return readImDefaultSettingsState(channel);
+  }
+
+  /**
+   * 保存前的变更预览: 从磁盘重读到同一份 current 后再算出 next, 前后指纹都取自这一份快照。
+   * 另一个实例刚改过磁盘时, 纯权限保存不会拿旧缓存算 before、拿新磁盘算 after, 从而误判
+   * 成路由变更并触发阻塞回填。
+   */
+  function previewImDefaultSettingsChange(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    const current = readImDefaultSettings(channel);
+    return { current, next: mergeSettingsPatch(current, patch) };
+  }
+
+  /** reset 的同一份快照预览: current 与恢复默认后的 next 出自同一次读盘。 */
+  function previewImDefaultSettingsReset(
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    return {
+      current: readImDefaultSettings(channel),
+      next: cloneSettings(IM_DEFAULT_SETTINGS),
+    };
   }
 
   /**
@@ -389,10 +446,83 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     readImDefaultSettings,
     readImDefaultSettingsState,
     writeImDefaultSettingsPatch,
+    writeImDefaultSettingsPatchAtomic,
     previewImDefaultSettingsPatch,
+    previewImDefaultSettingsChange,
+    previewImDefaultSettingsReset,
     resetImDefaultSettings,
     resetImDefaultSettingsGlobal,
     resetImDefaultSettingsChannel,
+    resetImDefaultSettingsAtomic,
+  };
+}
+
+function imDefaultSettingsState(value: ImDefaultSettings): OverrideSettingsState<ImDefaultSettings> {
+  const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
+  return { value, isCustomized: customizedKeys.length > 0, defaults: cloneSettings(IM_DEFAULT_SETTINGS), customizedKeys };
+}
+
+export function createHostOwnerImDefaultSettingsStore(paths: {
+  userDataDir: () => string;
+  scopedFile: () => string;
+  ownerId: () => string | null;
+}) {
+  const scopedStore = createImDefaultSettingsStore(paths.scopedFile);
+  const migrationPending = () => createIpcError('PRECONDITION_FAILED', '旧版 IM 默认设置尚未完成归属迁移，请在普通桌面模式完成迁移后重试');
+  const exists = (file: string): boolean => {
+    try { fs.lstatSync(file); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw migrationPending();
+    }
+  };
+
+  function readClaimedLegacy() {
+    const ownerId = paths.ownerId();
+    const scoped = paths.scopedFile();
+    if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID || exists(scoped)) return null;
+    const root = paths.userDataDir();
+    const legacy = path.join(root, 'im-default-settings.json');
+    if (!exists(legacy)) return null;
+    const ownerKey = dataOwnerStorageKey(ownerId);
+    const claim = inspectSettingsJson(path.join(root, OWNER_NAMESPACE_CLAIM_MARKER), parseOwnerNamespaceClaim, 4096);
+    if (claim.status !== 'ready' || !claim.value) throw migrationPending();
+    if (claim.value.ownerKey !== ownerKey) return null;
+    const imOwnerKey = readLegacyImOwnerKey(root);
+    if (imOwnerKey && imOwnerKey !== ownerKey) return null;
+    if (!claim.value.complete || imOwnerKey === null) throw migrationPending();
+    const settings = inspectSettingsJson(legacy, normalizeDocument);
+    if (settings.status !== 'ready') throw migrationPending();
+    return settings.missing ? null : { scoped, legacy, settings: settings.value };
+  }
+
+  function readImDefaultSettings(channel?: ImDefaultSettingsChannel): ImDefaultSettings {
+    const legacy = readClaimedLegacy();
+    if (!legacy) return scopedStore.readImDefaultSettings(channel);
+    return cloneSettings(channel ? legacy.settings.channels[channel] : legacy.settings.global);
+  }
+
+  function prepareWrite(assertWritable: () => void): void {
+    assertWritable();
+    const legacy = readClaimedLegacy();
+    if (!legacy || exists(legacy.scoped)) return;
+    fs.mkdirSync(path.dirname(legacy.scoped), { recursive: true });
+    fs.renameSync(legacy.legacy, legacy.scoped);
+  }
+
+  return {
+    readImDefaultSettings,
+    readImDefaultSettingsState: (channel?: ImDefaultSettingsChannel) => imDefaultSettingsState(readImDefaultSettings(channel)),
+    previewImDefaultSettingsChange: (patch: ImDefaultSettingsPatch, channel?: ImDefaultSettingsChannel) => {
+      const current = readImDefaultSettings(channel);
+      return { current, next: mergeSettingsPatch(current, patch) };
+    },
+    previewImDefaultSettingsReset: (channel?: ImDefaultSettingsChannel) => ({
+      current: readImDefaultSettings(channel), next: cloneSettings(IM_DEFAULT_SETTINGS),
+    }),
+    writeImDefaultSettingsPatchAtomic: scopedStore.writeImDefaultSettingsPatchAtomic,
+    resetImDefaultSettingsAtomic: scopedStore.resetImDefaultSettingsAtomic,
+    prepareWrite,
   };
 }
 

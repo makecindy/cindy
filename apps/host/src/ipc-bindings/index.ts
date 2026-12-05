@@ -13,6 +13,11 @@
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import {
+  BOT_IM_SETTINGS_RESULT_FIELDS,
+  botImSettingsIpcBindings,
+  type BotImSettingsDeps,
+} from './bot-im-settings.js';
+import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
   type DatabaseSizeWarningDeps,
@@ -105,6 +110,7 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
@@ -124,6 +130,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
 };
 
 export type HostIpcBindingsDeps =
+  & BotImSettingsDeps
   & DatabaseSizeWarningDeps
   & MakerBrowserDeps
   & MakerCompactionDeps
@@ -142,6 +149,7 @@ export type HostIpcBindingsDeps =
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),

@@ -240,6 +240,11 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
+  getImProjectionPorts: async () => ({ providers: [] }),
+  prepareImDefaultSettingsChange: async () => {},
+  capturePushStamp: () => undefined,
+  broadcastBotReadStateChanged: () => {},
   skillhub: {
     getMaker: () => { throw new Error('Unused SkillHub route'); },
     getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
@@ -255,6 +260,7 @@ const STUB_BINDINGS_DEPS = {
   isOwnerBoundaryPending: () => false,
   isOwnerCurrent: () => true,
   assertWritable: () => {},
+  profileHoldGeneration: () => 0,
   getCodexHome: () => null,
   getCodexBinaryPath: () => null,
   getSelectableCatalog: () => ({ providers: [], modelRegistry: {} }),
