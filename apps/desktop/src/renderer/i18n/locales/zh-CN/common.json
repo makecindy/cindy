@@ -21338,6 +21338,7 @@
       "runDeleted": "运行记录已删除",
       "restarted": "已重启",
       "runFailed": "运行失败：{{error}}",
+      "runOutcomeUnknown": "运行结果未知，请以运行记录为准",
       "actionFailed": "操作失败：{{error}}",
       "renameFailed": "重命名失败：{{error}}",
       "deleteFailed": "删除失败：{{error}}",

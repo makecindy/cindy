@@ -21338,6 +21338,7 @@
       "runDeleted": "実行記録を削除しました",
       "restarted": "再実行しました",
       "runFailed": "実行に失敗しました: {{error}}",
+      "runOutcomeUnknown": "実行結果が不明です。実行履歴を確認してください。",
       "actionFailed": "操作に失敗しました: {{error}}",
       "renameFailed": "名前の変更に失敗しました: {{error}}",
       "deleteFailed": "削除に失敗しました: {{error}}",

@@ -3,7 +3,7 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier } from '@cindy/maker-scheduler';
+import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
@@ -68,8 +68,16 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
+  createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /**
+   * Host-only: admission re-check before pause/delete persists or cancels
+   * anything (a withdrawn or held request must stop nothing).
+   */
+  assertMutationAdmitted?: () => void;
+  /** Host-only: the paused decision is durable; the caller may now disconnect. */
+  noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
@@ -210,8 +218,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       runner,
       captureFireContext: runtime.captureFireContext,
+      createBackgroundInterval: runtime.createBackgroundInterval,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
+      assertMutationAdmitted: runtime.assertMutationAdmitted,
+      noteMutationCommitted: runtime.noteMutationCommitted,
       beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,

@@ -140,14 +140,14 @@ export function ProviderAccountUsageModule({
         {bailianCoding && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailianCodingNote')}</p>
           {codingBinding?.state === 'pending'
-            ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm', codingBinding.confirmationId)}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
+            ? <Button data-settings-search-action="Confirm the current Bailian Coding Plan authorization" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm', codingBinding.confirmationId)}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
             : codingBinding?.state === 'confirmed'
-              ? <Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
+              ? <Button data-settings-search-action="Refresh quota for the bound Bailian Coding Plan" variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
               : codingBinding?.state !== 'disconnect-required'
-                ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
+                ? <Button data-settings-search-action="Authorize a Bailian Coding Plan quota session" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
                 : null}
           {codingBinding &&
-            <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
+            <Button data-settings-search-action="Disconnect the Bailian Coding Plan quota session" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
         </div>}
       </QuotaHoverCard>
     </div>

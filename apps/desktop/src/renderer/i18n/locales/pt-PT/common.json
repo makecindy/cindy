@@ -21708,6 +21708,7 @@
       "runDeleted": "Execução eliminada",
       "restarted": "Reiniciado",
       "runFailed": "Falha ao executar: {{error}}",
+      "runOutcomeUnknown": "O resultado da execução é desconhecido — consulte o histórico.",
       "actionFailed": "A ação falhou: {{error}}",
       "renameFailed": "Falha ao mudar o nome: {{error}}",
       "deleteFailed": "Falha ao eliminar: {{error}}",
