@@ -19,6 +19,7 @@ import {
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { useRemoteProjectAliases } from "@/session/remoteProjectAliases";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
+import type { RemoteSession } from "@/session/types";
 import { homeNavigationOwner } from "@/session/useHomeMode";
 import { startForegroundTaskActivity } from "./foregroundTaskActivity";
 import {
@@ -290,7 +291,14 @@ export function AgentActivityBridge() {
   useEffect(() => {
     if (!native || !initialized || !isAuthenticated || !accountId ||
         !preferencesHydrated || !localEnabled) return;
-    let lastLive: { scopeKey: string; url: string; workerQuestion: boolean } | undefined;
+    let lastLive: {
+      scopeKey: string;
+      row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
+      workerQuestion: boolean;
+    } | undefined;
+    const isLastLiveRow = (session: RemoteSession) =>
+      lastLive?.row.id === session.id &&
+      lastLive.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
     const readRegistration = native.getPushRegistration?.bind(native);
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleSnoozeWake = (sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>, nowMs: number) => {
@@ -338,14 +346,10 @@ export function AgentActivityBridge() {
               "sessions",
             ]) !== null),
       );
-      const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(
+      const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
         online,
         remoteSessionStore,
       );
-      const taskUrl = (session: (typeof sessions)[number]) =>
-        Linking.createURL(`/sessions/${encodeURIComponent(session.id)}`, {
-          queryParams: { deviceId: session.deviceLinkDeviceId! },
-        });
       const state = projectAgentActivity(
         online,
         (session) =>
@@ -359,7 +363,19 @@ export function AgentActivityBridge() {
           completed: t("devices.companions.avatarStatus.done"),
           error: t("devices.companions.avatarStatus.error"),
         },
-        taskUrl,
+        (session) => {
+          // The displayed row stays the Lead even when Home routes its tap to
+          // a Worker's question. Keep that row identity for offline retention.
+          lastLive = {
+            scopeKey,
+            row: { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId },
+            workerQuestion: visibleWorkers.has(session.id),
+          };
+          const target = workerTargets.get(session.id) ?? session;
+          return Linking.createURL(`/sessions/${encodeURIComponent(target.id)}`, {
+            queryParams: { deviceId: target.deviceLinkDeviceId! },
+          });
+        },
         t("devices.liveActivity.waitingForUpdate"),
         {
           scope: currentScope,
@@ -376,16 +392,7 @@ export function AgentActivityBridge() {
       // Only an online projection can confirm the displayed title and counts
       // for a scope. Cached rows can keep that content stale, never republish it
       // or prove that it belongs to a newly selected scope.
-      if (state) {
-        lastLive = {
-          scopeKey,
-          url: state.url,
-          workerQuestion: online.some((session) =>
-            visibleWorkers.has(session.id) && taskUrl(session) === state.url,
-          ),
-        };
-        return JSON.stringify({ accountId: scope, state });
-      }
+      if (state) return JSON.stringify({ accountId: scope, state });
       if (!narrowed || scopeKey === lastLive?.scopeKey) {
         if (!narrowed && status !== "online") return undefined;
         const onlineRows = new Set(online);
@@ -396,7 +403,7 @@ export function AgentActivityBridge() {
           const rows = lastLive?.workerQuestion && lastLive.scopeKey === scopeKey
             ? sessions.map((session) =>
                 !onlineRows.has(session) && session.orcaRole === "worker" &&
-                session.orcaHasPendingQuestion === undefined && taskUrl(session) === lastLive?.url &&
+                session.orcaHasPendingQuestion === undefined && isLastLiveRow(session) &&
                 !remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId)
                   ? { ...session, orcaHasPendingQuestion: true }
                   : session,
@@ -408,7 +415,7 @@ export function AgentActivityBridge() {
         if (sessions.some((session) => {
           if (onlineRows.has(session) || session.status !== "active" ||
               !session.deviceLinkDeviceId || session.cacheSeeded || session.pendingLocalCreation ||
-              (narrowed && taskUrl(session) !== lastLive?.url)) return false;
+              (narrowed && !isLastLiveRow(session))) return false;
           if (session.orcaRole === "worker") {
             // An online-only roster cannot identify a visible, disconnected Worker.
             cachedVisibleWorkers ??= readCachedVisibleWorkers();

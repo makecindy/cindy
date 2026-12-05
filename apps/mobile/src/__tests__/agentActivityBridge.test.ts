@@ -652,3 +652,44 @@ it.each(['phone', 'computer'] as const)(
     expect(mock.native.setState).toHaveBeenLastCalledWith(null);
   },
 );
+
+// Unit, #15784 r4810164419: Home routes an aggregated Orca question to its
+// Worker. The bridge must send that device/session link without replacing the
+// Lead row, losing its offline retention, or overriding a Lead's own question.
+it.each([false, true])('links the waiting Orca row to the right question (Lead also asks=%s)', async leadAsks => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+    orcaRole: 'lead', orcaHasPendingQuestion: leadAsks,
+  };
+  remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', [lead]);
+  remoteSessionStore.setDeviceSessions('worker-mac', 'Worker Mac', [{
+    ...lead, id: 'worker-task', title: 'Worker question', orcaRole: 'worker', orcaHasPendingQuestion: true,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-mac', leadDeviceName: 'Lead Mac',
+      leadSessionId: lead.id, leadTitle: lead.title, workerLabel: 'worker',
+    },
+  }]);
+  await saveHomeViewPreferences({
+    selectedDevice: { deviceId: 'lead-mac', name: 'Lead Mac' },
+  }, 'tasks');
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state).toMatchObject({
+    title: lead.title, status: 'attention', count: 1, attentionCount: 1,
+    url: leadAsks
+      ? 'cindy:///sessions/lead-task?deviceId=lead-mac'
+      : 'cindy:///sessions/worker-task?deviceId=worker-mac',
+  });
+
+  mock.native.setState.mockClear();
+  mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+  mock.link.presenceVersion++;
+  await act(() => {
+    remoteSessionStore.markDevicesOffline(['lead-mac', 'worker-mac']);
+    root.render(createElement(AgentActivityBridge));
+  });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+});
