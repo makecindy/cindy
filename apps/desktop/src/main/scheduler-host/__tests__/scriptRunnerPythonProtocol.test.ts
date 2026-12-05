@@ -6,7 +6,7 @@
  *
  * 机器上没有可用的 python 时整组 skip(不阻塞无 Python 的 CI 环境)。
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -39,12 +39,18 @@ afterAll(() => {
 });
 
 function detectPython(): { command: string; executable: string } | null {
+  // Windows: pyenv shim is a .bat, which spawnSync cannot start without a shell;
+  // cmd re-splits arguments, so the probe runs from a file instead of `-c` code.
+  const useShell = process.platform === 'win32';
+  const probeFile = path.join(tmp, 'python-probe.py');
+  writeFileSync(probeFile, 'import json, sys\nprint(json.dumps(sys.executable))\n', 'utf8');
   for (const cmd of ['python', 'python3']) {
     try {
-      const probe = spawnSync(cmd, ['-S', '-c', 'import json, sys; print(json.dumps(sys.executable))'], {
+      const probe = spawnSync(cmd, ['-S', probeFile], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 10_000,
+        shell: useShell,
       });
       if (probe.status !== 0) continue;
       const executable: unknown = JSON.parse(probe.stdout);
@@ -299,4 +305,175 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
       { method: 'jira.get', params: { issue_key: 'DING-3', out_file: 'issue.json' } },
     ]);
   }, 30_000);
+});
+
+/**
+ * 持续运行(resident)跨语言验收:假宿主(本测试)驱动真实 Python 客户端的
+ * run_events 事件循环——ready 声明、event/event_result 往返、state 读写
+ * 跨语言参数、cancel 应答、自动心跳、stop 后干净退出。宿主侧编解码由
+ * scriptProtocol.test.ts 单测锁定;监督器接管真实 Runner 驱动后再补全链路。
+ */
+describe.skipIf(!PYTHON)('resident Python client event loop', () => {
+  it('readies, serves events with state roundtrip, answers cancel, beats, and exits cleanly on stop', async () => {
+    for (const file of ['protocol.py', 'maker_client.py']) {
+      cpSync(path.join(PYTHON_CLIENT_DIR, file), path.join(tmp, file));
+    }
+    writeFileSync(
+      path.join(tmp, 'resident_demo.py'),
+      [
+        'import time',
+        'import maker_client',
+        '',
+        'def handle(event):',
+        '    seq = event["seq"]',
+        '    if seq == 2:',
+        '        time.sleep(0.3)  # host cancel arrives while handling',
+        '    marker = maker_client.state_read("cursor")',
+        '    maker_client.state_write("cursor", {"last": seq})',
+        '    return {"summary": "tick %s prev=%s" % (seq, marker.get("value"))}',
+        '',
+        'maker_client.run_events(handle)',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'resident_demo.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const stderrChunks: string[] = [];
+    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk.toString('utf8')));
+
+    let buffer = '';
+    const frames: Array<Record<string, unknown>> = [];
+    const waiters: Array<{
+      predicate: (frame: Record<string, unknown>) => boolean;
+      resolve: (frame: Record<string, unknown>) => void;
+      timer: NodeJS.Timeout;
+    }> = [];
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      buffer += chunk;
+      let index = buffer.indexOf('\n');
+      while (index !== -1) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        index = buffer.indexOf('\n');
+        if (!line) continue;
+        let frame: Record<string, unknown>;
+        try {
+          frame = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue; // 协议外杂音:由宿主纪律单测负责,这里忽略
+        }
+        frames.push(frame);
+        const matched = waiters.findIndex((w) => w.predicate(frame));
+        if (matched !== -1) {
+          const [waiter] = waiters.splice(matched, 1);
+          clearTimeout(waiter.timer);
+          waiter.resolve(frame);
+        }
+      }
+    });
+
+    const diagnostics = () =>
+      JSON.stringify({ frames, stderr: stderrChunks.join(''), exited: child.exitCode, signal: child.signalCode });
+    const nextFrame = (
+      predicate: (frame: Record<string, unknown>) => boolean,
+      timeoutMs: number,
+    ): Promise<Record<string, unknown>> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`frame timeout; ${diagnostics()}`)), timeoutMs);
+        const existing = frames.find(predicate);
+        if (existing) {
+          clearTimeout(timer);
+          resolve(existing);
+          return;
+        }
+        waiters.push({ predicate, resolve, timer });
+      });
+    const send = (frame: Record<string, unknown>) => {
+      child.stdin?.write(`${JSON.stringify({ protocol: 'cindy-script/1', ...frame })}\n`);
+    };
+    const stateFile: { cursor?: unknown } = {};
+    const answerCalls = (frame: Record<string, unknown>) => {
+      if (frame.type !== 'call') return;
+      const params = frame.params as Record<string, unknown>;
+      if (frame.method === 'state.get') {
+        const found = Object.prototype.hasOwnProperty.call(stateFile, params.key);
+        send({
+          type: 'call_result',
+          id: frame.id,
+          ok: true,
+          result: { found, value: found ? stateFile[params.key as string] : null },
+        });
+      } else if (frame.method === 'state.set') {
+        stateFile[params.key as string] = params.value;
+        send({ type: 'call_result', id: frame.id, ok: true, result: {} });
+      } else {
+        send({
+          type: 'call_result',
+          id: frame.id,
+          ok: false,
+          error: { code: 'METHOD_NOT_FOUND', message: String(frame.method) },
+        });
+      }
+    };
+    child.stdout?.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          answerCalls(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // partial line; frame parser above owns assembly
+        }
+      }
+    });
+
+    try {
+      send({
+        type: 'start',
+        context: { scheduleId: 'sched-resident', scheduleName: 'resident e2e', runId: 'run-1', firedAt: 1, workingDir: tmp },
+        lifecycle: 'resident',
+        heartbeatIntervalMs: 1000,
+      });
+      const ready = await nextFrame((f) => f.type === 'ready', 10_000);
+      expect(ready.lifecycle).toBe('resident');
+      expect(ready.heartbeatIntervalMs).toBeGreaterThanOrEqual(1000);
+
+      send({ type: 'event', seq: 1, runId: 'run-1', trigger: 'tick', firedAt: 111 });
+      const done1 = await nextFrame((f) => f.type === 'event_result' && f.seq === 1, 10_000);
+      expect(done1.ok).toBe(true);
+      expect(done1.summary).toBe('tick 1 prev=None');
+
+      send({ type: 'event', seq: 2, runId: 'run-1', trigger: 'tick', firedAt: 222 });
+      send({ type: 'cancel', seq: 2, reason: 'host shutdown' });
+      const done2 = await nextFrame((f) => f.type === 'event_result' && f.seq === 2, 10_000);
+      expect(done2.ok).toBe(false);
+      expect((done2.error as { code?: string })?.code).toBe('CANCELLED');
+
+      send({ type: 'event', seq: 3, runId: 'run-1', trigger: 'tick', firedAt: 333 });
+      const done3 = await nextFrame((f) => f.type === 'event_result' && f.seq === 3, 10_000);
+      expect(done3.ok).toBe(true);
+      expect(String(done3.summary)).toContain('tick 3');
+      // seq=2 的 handler 完成了写入才被记取消(协作取消不打断已发生的副作用)，故游标是 2
+      expect(String(done3.summary)).toContain("'last': 2");
+
+      await nextFrame((f) => f.type === 'heartbeat', 8_000);
+
+      const exited = new Promise<number | null>((resolve) => {
+        child.once('exit', (code) => resolve(code));
+      });
+      send({ type: 'stop', reason: 'test done' });
+      const exitCode = await Promise.race([
+        exited,
+        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
+      ]);
+      expect(exitCode, diagnostics()).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+  }, 40_000);
 });
