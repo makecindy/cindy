@@ -74,11 +74,14 @@ export type MenubarWindowKind = 'session' | 'week' | 'scoped' | 'period' | 'cust
  * number standing for both.
  */
 export interface MenubarWindowReading {
+  /** Stable row identity: the window's kind, its length and its place in the list. */
+  id: string;
   kind: MenubarWindowKind;
   /** Localized window name ("5 hours", "Weekly"). */
   label: string;
   /** Percentage left, 0–100, rounded. */
   remaining: number;
+  /** Remaining quota, raised by the reset-time rule when this window will reset with quota unused. */
   level: MenubarLevel;
   /** Localized time until this window resets; empty while it has no reset time yet. */
   when: string;

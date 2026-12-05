@@ -433,9 +433,34 @@ describe('buildMenubarView', () => {
     expect(view.sources[0]).toMatchObject({ value: '60', when: '3天' });
     // The 5-hour window is the tight one, so it carries its own color.
     expect(view.sources[0].readings).toEqual([
-      { kind: 'week', label: '本周', remaining: 60, level: 'normal', when: '3天', resetsAtMs: NOW + 3 * DAY },
-      { kind: 'session', label: '5 小时', remaining: 5, level: 'error', when: '2时', resetsAtMs: NOW + 2 * HOUR },
+      { id: 'week:10080:0', kind: 'week', label: '本周', remaining: 60, level: 'normal', when: '3天', resetsAtMs: NOW + 3 * DAY },
+      { id: 'session:300:1', kind: 'session', label: '5 小时', remaining: 5, level: 'error', when: '2时', resetsAtMs: NOW + 2 * HOUR },
     ]);
+    // Screen readers hear the rows too, not just the tube's number.
+    expect(view.sources[0].accessibilityLabel).toContain('5 小时 5%');
+    // A healthy weekly row still warns when that window will reset with quota unused (2026-10-31
+    // rule, which the countdown carried before the rows replaced it): 90% left, five hours to go.
+    const expiring = codex('delta', 10, {
+      windows: [
+        { kind: 'session', usedPercent: 20, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 10, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const expiringCell = buildMenubarView(input([expiring])).sources[0];
+    expect(expiringCell.whenLevel).toBe('error');
+    expect(expiringCell.readings?.[0]).toMatchObject({ kind: 'week', remaining: 90, level: 'error' });
+    // An account kept working by credits reads its windows too (review 2026-12-05).
+    const onCredits = codex('epsilon', 100, {
+      credits: 500,
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 100, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const creditsCell = buildMenubarView(input([onCredits], { locale: 'zh-CN' })).sources[0];
+    expect(creditsCell.reserve).toBe(true);
+    expect(creditsCell.accessibilityLabel).toContain('本周 0%');
+    expect(creditsCell.accessibilityLabel).toContain('5 小时 0%');
     // One window is the tube itself; a row would only repeat it.
     expect(buildMenubarView(input([codex('beta', 20)])).sources[0].readings).toBeUndefined();
     // A reading from an unreachable computer says how old it is and carries no reset of its own.

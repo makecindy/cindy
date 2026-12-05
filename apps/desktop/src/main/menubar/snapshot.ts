@@ -26,6 +26,7 @@ import {
   QUOTA_WARN_REMAINING_PERCENT,
   quotaLevelFromRemaining,
   resetTimeLevel,
+  strongerQuotaLevel,
   willLeaveQuotaUnused,
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
@@ -1290,9 +1291,15 @@ class Builder {
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
-      accessibilityLabel: reserve
-        ? `${this.t('a11y.reserve', { name: `${source.brand} ${name}` })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
-        : `${this.t('a11y.remaining', { name: source.brand === name ? name : `${source.brand} ${name}`, n: Math.round(remaining) })}${readingsA11y ? ` · ${readingsA11y}` : ''}`,
+      accessibilityLabel: (() => {
+        const nameLabel = source.brand === name ? name : `${source.brand} ${name}`;
+        const label = reserve
+          ? `${this.t('a11y.reserve', { name: nameLabel })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
+          : this.t('a11y.remaining', { name: nameLabel, n: Math.round(remaining) });
+        // The rows are the button's only readable value once they are on screen, so both branches
+        // carry them: an account kept working by credits reads its window names too (review 2026-12-05).
+        return readingsA11y ? `${label} · ${readingsA11y}` : label;
+      })(),
     };
   }
 
@@ -1311,17 +1318,29 @@ class Builder {
     return windows
       .map((entry, index) => ({ entry, index }))
       .sort((a, b) => rank(a.entry.window.kind) - rank(b.entry.window.kind) || a.index - b.index)
-      .map(({ entry }) => ({
-        kind: entry.window.kind,
-        label: this.windowLabel(entry.window),
-        remaining: Math.round(entry.remaining),
-        level: levelOf(entry.remaining),
-        // An unreachable computer's reading says how old it is, as the tube's countdown does.
-        when: seenAtMs !== null
-          ? this.ago(seenAtMs)
-          : entry.window.resetsAtMs !== null ? this.shortDuration(entry.leftMs) : '',
-        resetsAtMs: seenAtMs === null ? entry.window.resetsAtMs : null,
-      }));
+      .map(({ entry }, position) => {
+        // A subscription can meter several windows of one kind (a plugin engine's model pools), so
+        // the row identity is the window itself plus its place, never the kind alone (review 2026-12-05).
+        const unusedAtReset = willLeaveQuotaUnused({
+          usedPercent: 100 - entry.remaining,
+          windowMs: entry.window.windowMinutes * 60_000,
+          leftMs: entry.leftMs,
+        });
+        return {
+          id: `${entry.window.kind}:${entry.window.windowMinutes}:${position}`,
+          kind: entry.window.kind,
+          label: this.windowLabel(entry.window),
+          remaining: Math.round(entry.remaining),
+          // The percentage colors the row, and the reset-time rule raises it: a healthy weekly row
+          // that will reset with quota unused keeps the use-it-now warning the countdown carried.
+          level: panelLevel(strongerQuotaLevel(quotaLevelFromRemaining(entry.remaining), resetTimeLevel(entry.leftMs, unusedAtReset))),
+          // An unreachable computer's reading says how old it is, as the tube's countdown does.
+          when: seenAtMs !== null
+            ? this.ago(seenAtMs)
+            : entry.window.resetsAtMs !== null ? this.shortDuration(entry.leftMs) : '',
+          resetsAtMs: seenAtMs === null ? entry.window.resetsAtMs : null,
+        };
+      });
   }
 
   // ── Details ───────────────────────────────────────────────────────────────

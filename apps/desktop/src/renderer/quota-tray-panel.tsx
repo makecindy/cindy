@@ -124,7 +124,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
           <Tube fill={source.fill ?? 0} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
           <Logo svg={source.logoSvg}/><span>{source.name}</span>
           {source.readings && source.readings.length > 1
-            ? <span className="windows">{source.readings.map(reading => <small key={reading.kind} data-level={reading.level}
+            ? <span className="windows">{source.readings.map(reading => <small key={reading.id} data-level={reading.level}
                 title={[reading.label, `${reading.remaining}%`, reading.when].filter(Boolean).join(' · ')}>
                 {reading.label} {reading.remaining}%{reading.when ? ` · ${reading.when}` : ''}</small>)}</span>
             : <small data-level={source.whenLevel}>{source.when}</small>}
