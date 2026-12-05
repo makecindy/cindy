@@ -10,7 +10,7 @@
  * - 最小失败输入：旧端对 WOL 通道回 `CHANNEL_NOT_ALLOWED`（not allowed remotely）。依次跑 10 轮间隔 60 秒的目录同步和
  *   3 次状态快照；`SESSION_REPLACED` 后在宽限期内恢复出站链路；`stop()`/`start()`（退出再登录）期间对端升级，目录版本未变；
  *   链路从 Device Link 换到代次同为 1 的会话；没有新链路、版本也不变时对端重启升级（#15747 终审：只能靠时间上限）；
- *   拒绝回包在途时新链路被接受；拒绝回包在途时设备被遗忘、移出目录或离线。
+ *   拒绝回包在途时新链路被接受；旧链路的拒绝晚于新链路已记下的结论到达；拒绝回包在途时设备被遗忘、移出目录或离线。
  * - tier：unit。两个真实 SessionPeer 在内存里相连，假定时器，临时目录在 afterEach 删除。 */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -456,6 +456,39 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       expect(peer.rejected).toEqual(['profile']);
       await syncRounds(4);
       expect(peer.rejected).toEqual(['profile', 'profile']);
+    } finally {
+      router.stop();
+      service.dispose();
+    }
+  });
+
+  // #15747 异构审查 P2：旧链路上的回包晚于新链路上已记下的拒绝到达，不能把新链路的结论删掉。
+  it('keeps the verdict of the current link when a rejection from an older link arrives late', async () => {
+    const peer = deviceLinkPeer();
+    const held: { release?: () => void } = {};
+    let holdNextReply = false;
+    peer.beforeReply = () => {
+      if (!holdNextReply) return undefined;
+      holdNextReply = false;
+      return new Promise<void>((resolve) => { held.release = resolve; });
+    };
+    const { router } = sessionPair({ deviceLink: legacyDeviceLink(peer), connected: false });
+    const { service, settle, syncRounds } = wolServiceOver(router, tempDir, () => [legacyHostRow()]);
+    try {
+      holdNextReply = true;
+      const late = service.getControllerStatusSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.release).toBeDefined();
+      // 回包在途时对端重新建链，新链路上的同步被拒并记下结论。
+      peer.generation += 1;
+      await syncRounds(1);
+      expect(peer.rejected).toEqual(['profile']);
+      held.release!();
+      await settle(late);
+      expect(peer.rejected).toEqual(['profile', 'probe']);
+      await syncRounds(5);
+      await settle(service.getControllerStatusSnapshot());
+      expect(peer.rejected).toEqual(['profile', 'probe']);
     } finally {
       router.stop();
       service.dispose();

@@ -203,11 +203,12 @@ export async function probeMobileWolProxy(
       }
       const fetchedAt = now();
       if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-        updateRequiredVerdicts.delete(proxyDeviceId);
+        // A reply whose link has since changed leaves the verdict alone: a newer probe may already hold it.
         const verdict = atRequest && options.readPeer && !pending.revoked
           ? createWolPeerVerdict(atRequest.link, options.readPeer(proxyDeviceId).link, atRequest.appVersion, fetchedAt)
           : null;
         if (verdict) {
+          updateRequiredVerdicts.delete(proxyDeviceId);
           if (updateRequiredVerdicts.size >= MAX_UPDATE_REQUIRED_VERDICTS) {
             const oldest = updateRequiredVerdicts.keys().next().value;
             if (oldest !== undefined) updateRequiredVerdicts.delete(oldest);

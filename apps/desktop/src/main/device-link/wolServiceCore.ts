@@ -545,9 +545,10 @@ export function createWolService(ports: WolServicePorts) {
         && accountGeneration === capturedAccountGen
       ) {
         // Remembered only when the link is the same before and after the request (else the reply may be the old link's).
+        // A reply whose link has since changed leaves the cache alone: a newer request may already hold the verdict.
         const verdict = createWolPeerVerdict(linkAtRequest, ports.readPeerLinkIdentity(peerId), appVersion, now());
-        unsupportedPeers.delete(peerId);
         if (verdict) {
+          unsupportedPeers.delete(peerId);
           if (unsupportedPeers.size >= MAX_UNSUPPORTED_PEER_VERDICTS) {
             const oldest = unsupportedPeers.keys().next().value;
             if (oldest !== undefined) unsupportedPeers.delete(oldest);

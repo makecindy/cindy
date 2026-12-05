@@ -1556,7 +1556,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deviceId: device.deviceId,
           online: device.online === true,
           platform: device.platform ?? null,
-          appVersion: device.appVersion ?? null,
+          // A partial list keeps rows remembered from the last complete one; their version may be older.
+          ...(rowAuthoritative ? { appVersion: device.appVersion ?? null } : {}),
           remoteControlEnabled: device.remoteControlEnabled === true,
           remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
           controlEnabled: !disabled.has(device.deviceId),

@@ -3845,7 +3845,7 @@ export async function openRemoteLink(
 
 /**
  * WOL 记住「对端不认识 WOL 通道」时绑定的链路身份：承载这台对端的连接、它的连接代次和对端链路代次（会话层接管时是会话上的代次）。
- * 交给独立 daemon 时本进程看不到出站链路代次，返回 null，WOL 不记这条结论（每轮照常探测）。
+ * 交给独立 daemon 时本进程看不到出站链路代次，返回 null；WOL 仍记这条结论，只按 15 分钟上限和目录版本作废。
  */
 export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIdentity | null {
   if (isDelegatedToLiveDaemon()) return null;
