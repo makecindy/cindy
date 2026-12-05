@@ -10,6 +10,7 @@ export default {
   cases: {
     'uploaded-icon': { about: 'Uploaded SVG palette follows the selected source background and the idle theme', data: { customIcon } },
     default: { about: '「全部」视图:联合列表 + 侧栏 rail 全格' },
+    'bailian-personal': { about: 'Bailian Personal monthly quota and countdown in the picker source details and rail' },
     'custom-ids': { about: '#10253: custom models with near-identical names and long IDs differing only at the end' },
     'custom-ids-legacy': { about: '#10253: the same custom IDs in the single-engine provider list' },
     recent: { about: '「最近」视图:三态 Fast 载体(`ultrafast`/`true`)的条目后缀原样保留' },
@@ -21,6 +22,20 @@ export default {
   },
   async check(page, ui) {
     await page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') }).waitFor();
+    if (ui.case === 'bailian-personal') {
+      const rail = page.locator('[data-rail-item="provider:fixture-bailian"]');
+      await rail.locator('[data-weekly-remaining="77"]').waitFor();
+      await page.locator('[data-rail-item="all"]').click();
+      const details = page.locator('[data-model-source-details]').filter({ hasText: '77%' });
+      await details.waitFor();
+      const duration = `12${await ui.t('todaySpend.unit.day')} 3${await ui.t('todaySpend.unit.hour')}`;
+      assert.ok((await details.textContent()).includes(duration));
+      assert.ok((await rail.getAttribute('aria-description')).includes(await ui.t('quotaCard.monthlyLabel')));
+      await rail.hover();
+      await page.getByRole('tooltip').getByText(await ui.t('quotaCard.resetIn', { duration }), { exact: true }).waitFor({ state: 'attached' });
+      await ui.capture('monthly-quota');
+      return;
+    }
     if (ui.case === 'cindy-brands') {
       // 2026-11-30 user decision: a source holding models of many makers gets a second-level menu on top of its list —
       // pills, icons only, the chosen one spelled out. Maker pills appear only inside that source's cell;

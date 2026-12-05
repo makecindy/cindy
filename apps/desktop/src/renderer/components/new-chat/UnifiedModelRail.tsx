@@ -332,6 +332,7 @@ export function UnifiedModelRail({
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
               provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
+              routeQuota={isSourceRoute}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
@@ -363,6 +364,7 @@ interface RailButtonProps {
   onClick: () => void;
   disabled: boolean;
   provider?: ProviderView;
+  routeQuota?: boolean;
   pluginEngine?: { key: string; deviceId: string | null };
   usageDeviceId: string | null;
   shareDeviceId?: string | null;
@@ -525,7 +527,9 @@ function SharedProviderQuotaButton(props: RailButtonProps & { shareDeviceId: str
 function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }) {
   const { t } = useTranslation();
   const pickerAccount = useModelPickerAccount(props.provider.id, props.usageDeviceId);
-  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null });
+  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null }, {
+    allowBailianPersonal: !props.routeQuota,
+  });
   const quota = useWeeklyQuotaFromSnapshots(usage);
   const pool = useModelPoolQuota(props.provider.id, props.usageDeviceId, usage);
   const identity = pool?.isPool
@@ -597,13 +601,16 @@ function RailButtonView({
     mixed?.left != null
       ? mixed.pool?.shortThrottled === true
       : pool?.shortThrottled === true || ownQuota?.shortThrottled === true;
+  const quotaLabelKey = mixed?.left == null && ownQuota?.monthly
+    ? 'quotaCard.monthlyLabel'
+    : ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel';
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
       : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        : `${t(quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   const zhipuWindows = mixed?.left == null ? ownQuota?.zhipuPlan?.windows : undefined;
   const showZhipuPlan = mixed?.left == null && (zhipuPlanLabel || zhipuWindows?.length);
