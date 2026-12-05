@@ -479,6 +479,33 @@ describe('request-owned Responses compatibility', () => {
     expect(logger.warn.mock.calls[0]![1]).toMatchObject({ reqId: 3, tool: 'exec', shape: 'non-string-input', fields: ['input:object(1)'] });
   });
 
+  // #15835 review, unit: a provider may skip function_call_arguments.done, or stream only part of
+  // the arguments before output_item.done. The completed item's arguments are authoritative, so
+  // the done item must match the terminal output instead of executing the cached prefix.
+  it.each([
+    { label: 'none', deltas: [] as string[] },
+    { label: 'partial', deltas: ['{"input":"te'] },
+  ])('restores output_item.done from its own arguments when argument events are incomplete (deltas: $label)', async ({ deltas }) => {
+    const logger = { warn: vi.fn() };
+    const adapter = createCodexResponsesCompatibilityAdapter({ logger });
+    const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
+    const request = adapter.adaptRequest({ model: route.model, tools: [{ type: 'custom', name: 'exec', description: 'Run JavaScript' }] }, 4, route, true) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'a', name: request.tools[0]!.name, arguments: '{"input":"text(1)"}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+      ...deltas.map(delta => ({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta })),
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ];
+    const transformed = await responseText(adapter.createResponseTransform(4, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: 'text(1)' };
+    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
+    expect(frames.at(-1).response.output).toEqual([restored]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it('keeps native GPT namespaces and no-op response bodies unchanged', () => {
     const input = { model: 'gpt-5.4', tools: [{ type: 'namespace', name: 'files', tools: [{ type: 'function', name: 'read' }] }] };
     const adapter = createCodexResponsesCompatibilityAdapter();
