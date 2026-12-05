@@ -19566,7 +19566,8 @@
         "running": "Running",
         "needsAttention": "Awaiting your input",
         "done": "Completed — click to view",
-        "error": "Failed — click to view"
+        "error": "Failed — click to view",
+        "autoContinuePending": "Waiting to continue automatically"
       },
       "scheduleBinding": {
         "label": "Bound to automation",

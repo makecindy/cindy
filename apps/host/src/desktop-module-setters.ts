@@ -91,6 +91,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/localDb/provisionalSessions.ts#configureProvisionalSessions': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionActiveTurn.ts#setOnSessionTurnEndedPersisted': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionArchiveSync.ts#setSessionArchiveSyncRequester': { status: 'pending', reason: '乙 11 (release table section 二, items 恢复已归档任务 and 手动归档): native Codex archive sync is not on the Host; unbound, requestSessionArchiveSync from the shared cleanup is a no-op (sessionArchiveSync.ts)' },
+  'apps/desktop/src/main/localDb/sessionInterruptionBoot.ts#setHostAutoContinuePendingRegistry': { status: 'not-applicable', reason: 'Only Desktop bootstrap runs the interrupted-task startup batch. The Host leaves the presentation override unbound and reports its durable interruption evidence.' },
   'apps/desktop/src/main/localDb/sessionOpening.ts#setSessionOpeningModelAdmission': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionRestoreRetention.ts#setSessionRestoreObserver': { status: 'bound', where: 'apps/host/src/agent/task-restore.ts#bindTaskRestoreRetention', reason: '甲 22: the desktop task management observer (task-management/restoreObserver.ts), installed by main.ts' },
   'apps/desktop/src/main/localDb/sessionRouteLock.ts#setSessionRouteLockImplementation': { status: 'bound', where: 'apps/host/src/main.ts' },

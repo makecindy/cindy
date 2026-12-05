@@ -19568,7 +19568,8 @@
         "running": "Wird ausgeführt",
         "needsAttention": "Wartet auf deine Eingabe",
         "done": "Abgeschlossen — zum Anzeigen klicken",
-        "error": "Fehlgeschlagen — zum Anzeigen klicken"
+        "error": "Fehlgeschlagen — zum Anzeigen klicken",
+        "autoContinuePending": "Wartet auf automatische Fortsetzung"
       },
       "scheduleBinding": {
         "label": "Mit Automatisierung verknüpft",

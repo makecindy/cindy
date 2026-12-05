@@ -19465,7 +19465,8 @@
         "running": "実行中",
         "needsAttention": "操作待ち",
         "done": "完了 — クリックして確認",
-        "error": "エラー — クリックして確認"
+        "error": "エラー — クリックして確認",
+        "autoContinuePending": "自動で続行するのを待っています"
       },
       "scheduleBinding": {
         "label": "自動化タスクと連携中",

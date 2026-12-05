@@ -19465,7 +19465,8 @@
         "running": "執行中",
         "needsAttention": "等待你處理",
         "done": "已完成 — 點選檢視",
-        "error": "任務出錯 — 點選檢視"
+        "error": "任務出錯 — 點選檢視",
+        "autoContinuePending": "等待自動繼續"
       },
       "scheduleBinding": {
         "label": "已繫結自動化",

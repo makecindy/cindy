@@ -19772,7 +19772,8 @@
         "running": "Em execução",
         "needsAttention": "A aguardar a sua resposta",
         "done": "Concluída — clicar para ver",
-        "error": "Falhou — clicar para ver"
+        "error": "Falhou — clicar para ver",
+        "autoContinuePending": "A aguardar para continuar automaticamente"
       },
       "scheduleBinding": {
         "label": "Associada a automatização",

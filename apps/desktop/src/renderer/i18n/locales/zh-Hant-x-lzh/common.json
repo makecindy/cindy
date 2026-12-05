@@ -19465,7 +19465,8 @@
         "running": "方行",
         "needsAttention": "候君處置",
         "done": "已畢 — 點而覽之",
-        "error": "差事有謬 — 點而覽之"
+        "error": "差事有謬 — 點而覽之",
+        "autoContinuePending": "候自續"
       },
       "scheduleBinding": {
         "label": "已繫自運",
