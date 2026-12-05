@@ -330,7 +330,6 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         getOwnerToken: getCurrentDbClientSnapshot, readSession: getRemoteOrcaSession,
         remoteInvoke: (peer, _channel, args) => host.invokeOrcaWorkerBridge(peer, args),
         getActiveInputClientIds: input.activeInputClientIds,
-        getAcceptedInputProvenance: input.acceptedInputProvenance,
       }),
       broadcastWorkerChanged: leadSessionId => hub.publish({ type: 'orca_worker_changed', leadSessionId, sessionId: leadSessionId }),
     });
@@ -556,8 +555,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         vendorOptions: session.options.vendorOptions, mcpCallerAttested: true, mcpCallerKind: 'root' };
       const status = await runtime.mcp.bridge.invokeTool(ctx, 'lead_status', { worker_id: workerId });
       assert.deepEqual(JSON.parse(status.content[0].text), { tool: 'lead_status' });
+      // PR #9690: like a local Worker, a turn the Lead did not assign still reports; it only
+      // settles the Lead assignments this host saw consumed.
       const unsolicited = await runtime.mcp.bridge.invokeTool(ctx, 'send_to_lead', { worker_id: workerId, message: 'not assigned' });
-      assert.equal(JSON.parse(unsolicited.content[0].text).code, 'NOT_LEAD_ASSIGNED_TURN');
+      assert.deepEqual(JSON.parse(unsolicited.content[0].text), { tool: 'send_to_lead' });
+      assert.deepEqual(reportedInputs, []);
       await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
         clientId: 'manual-report-work', text: 'Check with Lead', origin: { kind: 'orca' },
       });

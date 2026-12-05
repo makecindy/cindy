@@ -1354,7 +1354,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       getOwnerToken: getCurrentDbClientSnapshot,
       readSession: getRemoteOrcaSession,
       getActiveInputClientIds: id => inputQueue.activeInputClientIds(id),
-      getAcceptedInputProvenance: id => inputQueue.acceptedInputProvenance(id),
       remoteInvoke: async (peer, _channel, args) => {
         if (!deviceLink) throw new Error('Lead connection is unavailable');
         return deviceLink.invokeOrcaWorkerBridge(peer, args);
