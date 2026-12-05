@@ -4867,6 +4867,7 @@ function startDeviceLink(): void {
     disableShareAvailability,
     remoteAgentPluginEngines: {
       getMaker: () => agentGraph?.maker ?? null,
+      supportsHostToolsOnly: providerId => pluginEngines?.remoteUse.supportsPluginEngineHostToolsOnly(providerId) === true,
       isOffered: (providerId, model) => Boolean(
         pluginEngines
         && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)

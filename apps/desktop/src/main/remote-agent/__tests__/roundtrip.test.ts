@@ -325,15 +325,15 @@ function isPrewarmReply(body: string): boolean {
  * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
  * 否则启动期门禁按「没有工具」拒绝。
  */
-async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+async function connectStartupTools(tunnel: { url: string; token: string }, mcpName = 'cindy_exec'): Promise<void> {
   for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
-    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+    const response = await fetch(`${tunnel.url}/mcp/${mcpName}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     });
     await response.arrayBuffer();
-    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+    if (response.status !== 200) throw new Error(`${mcpName} ${method} failed with ${response.status}`);
   }
 }
 
@@ -1921,7 +1921,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1932,9 +1932,12 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.hostToolsOnly !== undefined ? {
+            supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
+          } : {}),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
-            await connectStartupTools(input.tunnel);
+            await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             return {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
@@ -1955,6 +1958,77 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  const application = {
+    mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
+  };
+  const startApplication = (deps: StartRemoteAgentDeps) => startRemoteAgentSession('acp', {
+    sessionId: 'plugin-app', workingDir: project, model: 'default', providerId: ENGINE,
+    [LOCAL_AGENT_CLIENT]: { ...application, storageDirectory: path.join(root, 'controller-state') },
+  }, {
+    ...deps,
+    prepareMcp: async () => ({ servers: new Map([['hhh', { url: application.url, headers: {} }]]), dispose() {} }),
+    fetchMcp: async (_url, init) => {
+      const request = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8'));
+      return Response.json({ jsonrpc: '2.0', id: request.id,
+        result: request.method === 'initialize' ? { protocolVersion: '2025-03-26' } : { tools: [] } });
+    },
+  });
+
+  it('starts a same-account plugin application and exposes only its MCP tunnel route', async () => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: true });
+    try {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).toMatchObject({ pluginEngineLocalApplication: true });
+      const handle = await startApplication(makeDeps(host));
+      try {
+        const [input] = started;
+        expect(input.options.localApplication).toMatchObject({ mcpName: 'hhh', hostToolsOnly: true });
+        expect(input.mcpServers).toEqual(['hhh']);
+        expect(input.localApplicationStorage).toContain('local-applications');
+        expect(input.localApplicationStorage).not.toContain('controller-state');
+        const { url, token } = input.tunnel;
+        for (const route of ['/mcp/cindy_exec', '/mcp/other', '/exec/fs.read']) {
+          expect((await fetch(`${url}${route}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { supported: undefined, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, guest: true, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { groupAssigned: true }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { virtualWorkspace: false }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { mcpServers: ['hhh', 'other'] }, error: 'REMOTE_AGENT_INVALID' },
+    { supported: true, hostToolsOnly: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, offered: () => false, error: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  ])('rejects an ineligible plugin application %#', async ({ supported, guest, patch, hostToolsOnly, offered, error }) => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: supported, guest, offered });
+    const deps = makeDeps(host);
+    try {
+      if (guest) expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineLocalApplication');
+      await expect(startApplication({ ...deps, invoke: async args => {
+        const req = args[0] as { op?: string; payload?: { json?: { options: { localApplication: Record<string, unknown> } } } };
+        const payload = req.op === 'open' ? req.payload?.json : undefined;
+        if (payload) {
+          Object.assign(payload, patch);
+          if (hostToolsOnly === false) payload.options.localApplication.hostToolsOnly = false;
+        }
+        // Force a guest open past discovery to exercise the host authority independently.
+        const result = await deps.invoke(args);
+        return guest && req.op === 'caps' ? { ...result as object, pluginEngineLocalApplication: true } : result;
+      } })).rejects.toThrow(error);
+      expect(started).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
 
   // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
   // budget. Other ACP engines share this endpoint and still need the full field guidance.
