@@ -366,7 +366,8 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
-import { AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, registerOrgSplashSyncIpc } from './orgSplashCache';
+import { registerAuthStartupHintsIpc } from './orgSplashCache';
+import { AUTH_STARTUP_HINTS_SYNC_CHANNEL } from '../shared/orgSplash';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -535,12 +536,14 @@ import {
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
 import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { setHostAutoContinuePendingRegistry } from './localDb/sessionInterruptionBoot';
 import {
   didMigrateLegacyDataForUser,
   registerLegacyMigrationIpc,
@@ -933,7 +936,7 @@ import {
 import { startAccountIntegrationsAfterOwnerDbReady } from './accountIntegrationStartup';
 import { registerSkillhubIpc } from './skillhub/registerIpc';
 import { listAllowedSkillhubProjectRoots } from './skillhub/allowedProjectRoots';
-import { SkillhubMarketService } from './skillhub/marketService';
+import { createDesktopSkillhubMarketService } from './skillhub/marketService.desktop';
 import { skillhubAutoSyncService } from './skillhub/autoSyncService';
 import { closeIdleDesktopSessionForMove } from './localDb/ipc/sessionWorkingDirMove.desktop.js';
 import { rehydrateCloseSuppression } from './maker-host/rehydrateCloseSuppression.js';
@@ -1064,6 +1067,7 @@ import {
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
   getStartupInterruptedAutoResumeSummary,
+  startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
@@ -1674,7 +1678,24 @@ function installHostClientMode(): boolean {
   });
   const routed = registerHostIpcProxies({
     ipcMain,
-    proxy: ipcProxy,
+    trackWebContents(track) {
+      // Lifecycle tracking is safe before a window has established sender trust.
+      app.on('web-contents-created', (_event, contents) => track(contents));
+      for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
+    },
+    proxy: {
+      ...ipcProxy,
+      async invoke(entry, args, document) {
+        const result = await ipcProxy.invoke(entry, args, document);
+        if (entry.channel === 'skillhub:set-enabled') {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!isTrustedAppRendererWindow(win)) continue;
+            try { win.webContents.send(SKILLHUB_LOCAL_STATE_CHANGED); } catch { /* Window closed. */ }
+          }
+        }
+        return result;
+      },
+    },
     admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
   });
   // Registered outside the runtime block by other modules; drop those so the
@@ -1777,12 +1798,24 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === 'skillhub:usage-analytics-refreshed') {
+        const current = projectWindowOwnerStamp();
+        const stamp = ownerStamp as Partial<typeof current> | undefined;
+        if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
+          && stamp.ownerGeneration === current.ownerGeneration) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, {});
+          }
+        }
+        return;
+      }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
-        MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
+        MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
+        MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
         MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
         'subscription-accounts:changed',
@@ -2125,7 +2158,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     // 供蒸馏 agent 复制,产物若依赖上游脚本却只有 SKILL.md 可读,装完引用必悬空。
     // 上限:40 个文件、单文件 ≤512KB、跳过 server 标记 truncated 的;
     // 拉取失败逐个降级(参考材料尽力而为,不阻断)。
-    const learnMarketService = new SkillhubMarketService();
+    const learnMarketService = createDesktopSkillhubMarketService();
     startLearnHost({
       maker,
       broadcast: broadcastLearnEvent,
@@ -6390,20 +6423,14 @@ const registerIpcHandlers = () => {
 
   // 首启亮色门的同步会话线索(见 authSessionHint.ts):renderer bootstrap 在
   // 任何渲染前判定「真首启」,localStorage 为空但主进程持有存量会话(持久化
-  // refresh token / local 模式)时不得激活亮色门,否则已登录暗色用户会先看到
-  // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
-  ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
-    event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
-  });
-
-  // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
-  // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
-  // 仅回答 Cindy 自有应用窗口顶层页面；非可信或销毁期来源同步回 null，避免同步抛错。
-  registerOrgSplashSyncIpc({
+  // refresh token / local 模式)时不得激活亮色门。企业启动图共享这次同步读取，
+  // 让主窗口能在首帧前决定主题和启动图，避免默认图闪切。
+  registerAuthStartupHintsIpc({
     ipcMain,
     getUserDataPath: () => app.getPath('userData'),
+    hasPersistedSession: (userDataPath) => hasPersistedSessionHint({ userDataPath }),
     isTrustedEvent: (event) =>
-      guardTrustedAppRendererIpcOnEvent(event, AUTH_GET_ORG_SPLASH_SYNC_CHANNEL),
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_STARTUP_HINTS_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {
@@ -11437,6 +11464,9 @@ app.on('ready', async () => {
       ? async () => ({ mode: 'disabled', count: 0 })
       : getStartupInterruptedAutoResumeSummary,
   );
+  // Same boundary: only this process's runner continues interruptions, so only it may present
+  // them as "waiting to continue" instead of red.
+  setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,

@@ -2460,6 +2460,24 @@
         "aria": "切换任务列表显示方式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮播列表",
+          "import": "追加本地文件",
+          "add": "加入内置壁纸",
+          "current": "当前壁纸",
+          "remove": "移除",
+          "next": "下一张",
+          "stop": "停止轮播",
+          "order": "播放顺序",
+          "sequence": "顺序",
+          "random": "随机",
+          "trigger": "切换时机",
+          "manual": "手动切换",
+          "interval": "定时切换",
+          "startup": "启动时切换",
+          "minutes": "间隔（分钟）",
+          "error": "无法更新壁纸轮播列表。"
+        },
         "title": "壁纸",
         "description": "为整个应用选择 Cindy 场景、自己的图片或视频，主题保持独立。",
         "reset": "恢复默认",
@@ -3698,7 +3716,19 @@
         },
         "realtimeModel": {
           "label": "实时语音模型",
-          "hint": "用于全双工实时语音对话。"
+          "hint": "用于全双工实时语音对话。",
+          "tiers": {
+            "standard": "默认（标准档）",
+            "pro": "高质量（Pro 档）",
+            "custom": "自定义",
+            "customHint": "选择 Cindy AI 或自配的兼容实时语音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
+          "tierActiveHint": "当前使用 {{model}}",
+          "tierActiveHintWithPrice": "当前使用 {{model}} · 约 {{price}} / 分钟，按实际用量计费",
+          "customModelLabel": "自定义模型",
+          "customModelHint": "可选 Cindy AI 明文提供的兼容实时语音模型，或自行配置的供应商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "语音合成模型",
@@ -9298,6 +9328,10 @@
           "label": "内置终端优先接收 Ctrl 快捷键",
           "description": "焦点在内置终端内时，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按键，仅保留 Ctrl+` 跳出。"
         },
+        "vimMode": {
+          "label": "Vim 模式",
+          "description": "在非输入状态或输入框 Normal 模式下按 f 显示可点击元素的快速导航标签；在消息输入框按 Esc 进入 Normal 模式，支持 w/b/e/$/^/d/y/c 等操作。"
+        },
         "voiceInput": {
           "label": "语音输入快捷键",
           "description": "在语音输入设置中配置按住说话与语音转文字快捷键"
@@ -11068,6 +11102,7 @@
         "identity": "目录身份需要检查",
         "conflict": "存在未解决的合并冲突",
         "submodule": "包含已初始化的 Git 子模块",
+        "missing": "Git 信息已丢失",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -14722,6 +14757,7 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
+        "estimatedPerMinute": "约 {{price}} / 分钟，按实际用量计费",
         "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
         "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
@@ -14827,6 +14863,7 @@
         "quota": "配额或余额不足，请检查供应商账户或切换其他模型。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
+        "guideOutdated": "模型的语音设置已变化，请打开语音设置后重试。",
         "speechTimeout": "语音响应超时"
       },
       "voiceIdHint": "填写该供应商账号可用的音色 ID。",
@@ -15945,6 +15982,7 @@
           "companionDmNew": "这里与伙伴共用同一条长期任务，记录和记忆会保留。需要整理上下文时，请在 Cindy 中重启伙伴。",
           "newConversation": "已开始一段新对话。",
           "unknownCommand": "未知命令。发送 /help 查看可用命令。",
+          "queueExpired": "[{{receivedAt}}] 这条微信消息排队 30 分钟后仍未处理。请重新发送消息和附件。",
           "overloaded": "当前微信任务较多，请稍后再试。"
         },
         "preDispatch": {
@@ -17268,6 +17306,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17390,6 +17431,15 @@
     "verificationFailed": "暂时无法确认 ChatGPT 登录是否已恢复，请重新检测。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自动重试",
+      "retryCurrentSource": "正在重试当前来源",
+      "sourceSwitched": "已切换到其他来源",
+      "tryAnotherSource": "正在尝试其他来源…",
+      "retryRecord": "自动重试",
+      "retrySucceeded": "自动重试成功",
+      "retryFailed": "自动重试未成功"
+    },
     "pluginModelRoute": {
       "routed": "为这个任务选了",
       "kept": {
@@ -17778,6 +17828,8 @@
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暂时繁忙，正在自动重试…",
+      "overloadRetryingNoCount": "模型服务繁忙，正在自动重试…",
       "overloadBusyWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterruptedWithProvider": "{{provider}} 返回回复时中途中断，可点击「重试」。",
@@ -19183,6 +19235,7 @@
       "createSessionFailed": "创建任务失败，请重试",
       "piRemoteUnsupported": "Pi 仅在本地运行，无法使用 SSH 远程主机。请切换到 Claude 或 Codex 来使用该主机。",
       "localWorktreeCleanupPending": "上一次本地 worktree 任务仍待回收，请等待清理完成后再试。",
+      "worktreeTemporaryLocation": "仓库位于系统临时文件夹，系统会定期清理其中的旧文件，worktree 里的改动可能丢失。长期工作建议放到其他文件夹",
       "remoteWorktreeCleanupPending": "上一次远程 worktree 仍待回收，请重新连接设备后再试。",
       "remoteWorktreeCleanupOpenSettings": "前往回收设置",
       "remoteWorktreeCleanup": {
@@ -19424,7 +19477,8 @@
         "running": "运行中",
         "needsAttention": "等待你处理",
         "done": "已完成，点击查看",
-        "error": "任务出错，点击查看"
+        "error": "任务出错，点击查看",
+        "autoContinuePending": "等待自动继续"
       },
       "scheduleBinding": {
         "label": "已绑定自动化",
@@ -19834,6 +19888,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
           "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模块，已暂停自动回收。请手动清理或选择保留目录。",
+          "worktreeRecycleMissingDesc": "目录里的 Git 信息已丢失，可能被系统清理或被移动过，已暂停自动回收。不再需要时请手动删除，或选择保留目录。",
           "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
           "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
           "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
@@ -20389,6 +20444,35 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
+    "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
+    "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
+    "feishuDelivery": {
+      "SILENT": "静默，未发送",
+      "boundConversation": "{{name}}绑定的飞书对话",
+      "owner": "飞书机器人主人私聊",
+      "sent": "{{kind}}已送达飞书",
+      "failed": "{{kind}}没有发到飞书。{{reason}}",
+      "unknown": "{{kind}}送达状态未知，请查看原对话。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未授权，或计划、飞书绑定已变更。请在计划详情确认。",
+      "UNSUPPORTED": "当前服务端还不支持定时任务新建飞书卡片。",
+      "INVALID_ARGS": "卡片参数不符合要求。",
+      "BINDING_MISMATCH": "飞书绑定已变更，请重新确认。",
+      "BOUND_SCOPE_UNAVAILABLE": "原飞书对话已不可用。",
+      "NOT_CHAT_MEMBER": "主人已不在群里，或机器人没有查询群成员的权限。",
+      "RATE_LIMITED": "发得太频繁。",
+      "IDEMPOTENCY_CONFLICT": "同一次发送的内容发生变化。",
+      "CARD_UNAVAILABLE": "服务端无法发送这张卡片。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店机器人缺少卡片写权限。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企业自建机器人缺少卡片写权限。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "个人机器人缺少卡片写权限。",
+      "api": "飞书拒绝了请求（{{code}}）。",
+      "FAILED": "飞书未接受本次发送。",
+      "CONNECTION": "原机器人的连接不可用。",
+      "topic": "话题"
+    },
     "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
@@ -26332,5 +26416,37 @@
     "allow": "允许远程终端",
     "allowHint": "允许已登录的同账号设备以当前系统用户权限在此电脑打开交互式终端。绝不对共享任务访客开放；关闭后将立即断开所有活跃远程终端。",
     "saveError": "无法更新远程终端设置，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "快速导航标签",
+    "help": {
+      "title": "Vim 模式快捷键",
+      "footerHint": "按 ? 或 Esc 关闭；Normal 模式下按 Enter 仍可发送消息。",
+      "groups": {
+        "navigation": "快速导航与滚动",
+        "motions": "输入框模式与移动",
+        "editing": "输入框编辑操作"
+      },
+      "items": {
+        "hints": "显示可点击元素导航标签（Esc 取消）",
+        "scrollMain": "向下 / 向上滚动主展示区",
+        "scrollHalfPage": "半屏向下 / 向上滚动主展示区",
+        "scrollSidebar": "向下 / 向上滚动左侧导航栏",
+        "toggleHelp": "显示或关闭当前快捷键速查",
+        "enterNormal": "进入 Normal 模式（再按一次停止运行中任务）",
+        "enterInsert": "进入 Insert 编辑模式",
+        "moveCharLine": "向左 / 下 / 上 / 右移动",
+        "moveWord": "下一词首 / 上一词首 / 词尾（W/B/E 按空白分词）",
+        "moveLineEdge": "行首 / 首个非空字符 / 行尾",
+        "moveDocEdge": "跳至文档开头 / 末尾",
+        "delete": "按范围删除 / 删除整行 / 删至行尾",
+        "yank": "按范围复制 / 复制整行",
+        "change": "修改范围 / 整行 / 至行尾并进入 Insert",
+        "deleteChar": "删除光标处 / 前一字符 / 替换字符",
+        "paste": "在光标后 / 前粘贴",
+        "undoRedo": "撤销 / 重做",
+        "countPrefix": "数字前缀重复执行次数"
+      }
+    }
   }
 }

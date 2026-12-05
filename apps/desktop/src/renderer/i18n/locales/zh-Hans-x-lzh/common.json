@@ -2460,6 +2460,24 @@
         "aria": "易差事列表之显式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮显",
+          "import": "添本机图影",
+          "add": "添内置壁纸",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止轮显",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "随机",
+          "trigger": "更替之时",
+          "manual": "手更",
+          "interval": "定时",
+          "startup": "启时",
+          "minutes": "间隔（分）",
+          "error": "壁纸之列未能更新。"
+        },
         "title": "壁纸",
         "description": "为全应用择 Cindy 之景、自家之图或影，与主题各自独立。",
         "reset": "复预设",
@@ -3698,7 +3716,19 @@
         },
         "realtimeModel": {
           "label": "实时语音模型",
-          "hint": "供双工实时语音对谈之用。"
+          "hint": "供双工实时语音对谈之用。",
+          "tiers": {
+            "standard": "预设（标准档）",
+            "pro": "高质（Pro 档）",
+            "custom": "自定",
+            "customHint": "择 Cindy AI 或自设之兼容实时语音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 约 {{price}} / 分",
+          "tierActiveHint": "今用 {{model}}",
+          "tierActiveHintWithPrice": "今用 {{model}} · 约 {{price}} / 分，按实用计费",
+          "customModelLabel": "自定模型",
+          "customModelHint": "可择 Cindy AI 明列之兼容实时语音模型，或自设之供应商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "语音合成模型",
@@ -9298,6 +9328,10 @@
           "label": "内置终端优先受 Ctrl 捷径",
           "description": "焦点在终端时，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等键，独留 Ctrl+` 以出。"
         },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非书写时或输入框常态下，按 f 显可点击处之捷径标；于谈话输入框按 Esc 入常态，行 w/b/e/$/^/d/y/c 诸法。"
+        },
         "voiceInput": {
           "label": "声入捷径",
           "description": "于声入规制中定按言与转字捷径"
@@ -11068,6 +11102,7 @@
         "identity": "目录身分需查",
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
+        "missing": "Git 信息已失",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -14722,6 +14757,7 @@
         "add": "增实时声模型",
         "off": "用语音合成",
         "proTitle": "实时语音·上阶",
+        "estimatedPerMinute": "约每分钟 {{price}}",
         "standardCostHint": "常阶应答迅捷而费省，通常约每分钟 {{price}}（按实际 token 用量计费，随对话疏密与时长浮动）。",
         "proCostHint": "上阶（Pro）听辨解意尤精，通常约每分钟 {{price}}（按实际 token 用量计费，单价高于常阶，随对话疏密与时长浮动）。",
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
@@ -14827,6 +14863,7 @@
         "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
+        "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
         "speechTimeout": "声应逾时"
       },
       "voiceIdHint": "填该供方名籍可用之音色 ID。",
@@ -15945,6 +15982,7 @@
           "companionDmNew": "此处与同伴共一长久差事，记录与记忆皆存。欲理上下文，请于 Cindy 重启同伴。",
           "newConversation": "已开新言谈。",
           "unknownCommand": "未识之令。发 /help 以观可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分钟，犹未办理。请重发消息及附件。",
           "overloaded": "今微信差事甚繁，请稍后再试。"
         },
         "preDispatch": {
@@ -17268,6 +17306,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17390,6 +17431,15 @@
     "verificationFailed": "暂未能确知 ChatGPT 登录已复否，请再察。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正自重试",
+      "retryCurrentSource": "正重试此来源",
+      "sourceSwitched": "已易其源",
+      "tryAnotherSource": "正试他源…",
+      "retryRecord": "自动重试",
+      "retrySucceeded": "自试已成",
+      "retryFailed": "自试未成"
+    },
     "teammateProcess": {
       "empty": "此番无可示之处理记录",
       "unavailable": "未能读取处理记录",
@@ -17769,6 +17819,8 @@
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲续，请修所请再发",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暂繁，方自重试…",
+      "overloadRetryingNoCount": "模型服务繁忙，方自动再试…",
       "overloadBusyWithProvider": "{{provider}} 暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 传覆中断，可点「重试」。",
@@ -19183,6 +19235,7 @@
       "createSessionFailed": "开差事未成，请再试",
       "piRemoteUnsupported": "Pi 仅于此机行之，不能用 SSH 远程主机。请切至 Claude 或 Codex 以用此主机。",
       "localWorktreeCleanupPending": "前番此机 worktree 差事犹待回收，请待清理毕后再试。",
+      "worktreeTemporaryLocation": "此仓库居系统临时文件夹，旧文件时遭清除，worktree 中之改动或将遗失。长久之工，宜移置他处文件夹",
       "remoteWorktreeCleanupPending": "前番远程 worktree 犹待回收，请重连设备后再试。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之处",
       "remoteWorktreeCleanup": {
@@ -19424,7 +19477,8 @@
         "running": "方行",
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
-        "error": "差事有谬 — 点而览之"
+        "error": "差事有谬 — 点而览之",
+        "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
         "label": "已系自运",
@@ -19834,6 +19888,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
+          "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
@@ -20389,6 +20444,35 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
+    "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
+    "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
+    "feishuDelivery": {
+      "SILENT": "静默，未发",
+      "boundConversation": "{{name}}所系飞书之谈",
+      "owner": "与机器人主人私语",
+      "sent": "{{kind}}已达飞书。",
+      "failed": "{{kind}}未达飞书。{{reason}}",
+      "unknown": "{{kind}}达否未明，请察原对话。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未许可，或计划、绑定有变。请于详情确认。",
+      "UNSUPPORTED": "此服务尚不能依时建卡。",
+      "INVALID_ARGS": "卡片参数有误。",
+      "BINDING_MISMATCH": "绑定已变，请再确认。",
+      "BOUND_SCOPE_UNAVAILABLE": "原对话已不可用。",
+      "NOT_CHAT_MEMBER": "主人已离群，或机器人无权察群员。",
+      "RATE_LIMITED": "发送过频。",
+      "IDEMPOTENCY_CONFLICT": "重发时内容有变。",
+      "CARD_UNAVAILABLE": "服务未能发此卡。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店应用无权写卡。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企业自建应用无权写卡。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "个人机器人无权写卡。",
+      "api": "飞书拒此请求（{{code}}）。",
+      "FAILED": "飞书未纳此次发送。",
+      "CONNECTION": "原机器人连线不可用。",
+      "topic": "话题"
+    },
     "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
@@ -26337,5 +26421,37 @@
     "allow": "许远程终端",
     "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
     "saveError": "未能更远程终端之设，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷径导引标",
+    "help": {
+      "title": "Vim 捷径一览",
+      "footerHint": "按 ? 或 Esc 阖之；常态下按 Enter 仍可发讯。",
+      "groups": {
+        "navigation": "捷径导引与卷页",
+        "motions": "输入框态势与游移",
+        "editing": "输入框删改"
+      },
+      "items": {
+        "hints": "显可点击处之捷径标（Esc 止之）",
+        "scrollMain": "上下卷动主幅",
+        "scrollHalfPage": "半幅上下卷动主幅",
+        "scrollSidebar": "上下卷动左栏",
+        "toggleHelp": "启阖此捷径览表",
+        "enterNormal": "入常态（复按则止所行任务）",
+        "enterInsert": "入书写态",
+        "moveCharLine": "左右上下游移",
+        "moveWord": "进退词首与词末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首实字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "删所指 / 删整行 / 删至行末",
+        "yank": "录所指 / 录整行",
+        "change": "改所指 / 改整行 / 改至行末并书写",
+        "deleteChar": "删当字 / 前字 / 易字",
+        "paste": "贴于其后 / 其前",
+        "undoRedo": "复原 / 重行",
+        "countPrefix": "冠数以重行多次"
+      }
+    }
   }
 }

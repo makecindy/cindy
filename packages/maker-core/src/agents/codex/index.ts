@@ -10363,6 +10363,7 @@ assertRouteCurrent();
         return;
       }
       if (isReconnectRecoveryEvent(event)) {
+        translatorRt.networkRetryNotice = null;
         consumeObservedCapacityAfterRecovery();
         clearReconnectStall();
         // Descendant/background events are filtered by the queue probe. Real
@@ -12251,6 +12252,13 @@ assertRouteCurrent();
       }
     };
 
+    function publishModelRequestRetry(): void {
+      eventQueue.push({
+        type: 'error', source: 'codex',
+        data: { message: 'Retrying the model request…', isTerminal: false, willRetry: true },
+      });
+    }
+
     /**
      * Continue one logical send after its authoritative failed terminal. Ordinary HTTP
      * body recovery may replay only zero-output turns. Summary recovery and Rustponses
@@ -12322,6 +12330,7 @@ assertRouteCurrent();
       });
 
       state.inFlight = true;
+      publishModelRequestRetry();
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -15903,6 +15912,7 @@ assertRouteCurrent();
                 }
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
+              publishModelRequestRetry();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
               });

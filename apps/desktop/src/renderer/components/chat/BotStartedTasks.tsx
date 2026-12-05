@@ -23,7 +23,7 @@ import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { buildSessionDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
@@ -136,13 +136,21 @@ export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId:
 }
 
 /** Opens a task this chat refers to, or null where the chat cannot navigate there. */
-export function useOpenLinkedTask(sessionId: string | undefined, hostSessionId: string | undefined): (() => void) | null {
+export function useOpenLinkedTask(
+  sessionId: string | undefined,
+  hostSessionId: string | undefined,
+  messageClientId?: string,
+): (() => void) | null {
   const { t } = useTranslation();
   const target = parseLinkedSessionTarget(sessionId);
   // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
-    target ? buildSessionDeepLink(target.sessionId, { deviceId }) : '',
+    target
+      ? messageClientId
+        ? buildSessionMessageDeepLink(target.sessionId, messageClientId, { deviceId })
+        : buildSessionDeepLink(target.sessionId, { deviceId })
+      : '',
   );
   if (!target || navigationMode === 'sidebar-embedded') return null;
   return () => {
@@ -368,9 +376,17 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
 }
 
 /** Opens the task a letter came from, under the expanded text. */
-export function BotTaskLetterOpen({ senderSessionId, hostSessionId }: { senderSessionId?: string; hostSessionId?: string }) {
+export function BotTaskLetterOpen({
+  senderSessionId,
+  senderMessageClientId,
+  hostSessionId,
+}: {
+  senderSessionId?: string;
+  senderMessageClientId?: string;
+  hostSessionId?: string;
+}) {
   const { t } = useTranslation();
-  const open = useOpenLinkedTask(senderSessionId, hostSessionId);
+  const open = useOpenLinkedTask(senderSessionId, hostSessionId, senderMessageClientId);
   if (!open) return null;
   return (
     <button type="button" data-split-pane-route-action="" onClick={open}

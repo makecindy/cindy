@@ -1,3 +1,4 @@
+import type { AgentKind } from '@cindy/model-providers';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
@@ -65,7 +66,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -99,6 +100,8 @@ export interface MenubarSubscriptionInput {
   id: string;
   providerId: string;
   family: MenubarFamily;
+  /** Engine whose credential was used for this reading. Kept in the main process. */
+  routingAgent?: AgentKind;
   logoSvg: string;
   /** Brand shown as the detail title: Claude, Codex, Grok. */
   brand: string;
@@ -333,13 +336,14 @@ const MIN_PACE_ELAPSED = 0.03;
 const ROOMY_CELL_LIMIT = 4;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
   grok: ['fill', 'fill2', 'fill3'],
   kimi: ['fill', 'fill2', 'fill3'],
   'opencode-go': ['fill', 'fill2', 'fill3'],
+  'command-code': ['fill', 'fill2', 'fill3'],
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
@@ -967,6 +971,7 @@ class Builder {
         const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
           strictModelMatch: true,
           includeExpired: false,
+          knownMultiPool: isAntigravityProviderId(source.providerId, source.brand),
         });
         for (const row of picked.windows) kept.add(rows.get(row)!);
       }
@@ -1068,7 +1073,7 @@ class Builder {
 
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
-    if (this.input.gate || routes.length === 0) return undefined;
+    if (this.input.gate) return undefined;
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return buildMenubarRouting(routes, {
       nowMs: this.input.nowMs,
