@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`4fbe61a509`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`bcdbe22293`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,31 +10,31 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 961 + 33 + 57 = 1051**；巡检实际调用到 **105** 个（523 次，其中 A 101）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 960 + 33 + 58 = 1051**；巡检实际调用到 **105** 个（523 次，其中 A 101）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 225（巡检调用 63） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 227（巡检调用 63） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 961（巡检调用 99） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 960（巡检调用 99） |
 | **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 395（巡检调用 69） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 5（巡检调用 1） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 8（巡检调用 7） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） | 6（巡检调用 3） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 | 6（巡检调用 2） |
-| **C** | 跨两边，按处理方式分四种 | 105（巡检调用 6） |
+| **C** | 跨两边，按处理方式分四种 | 106（巡检调用 6） |
 | 　C-后台 | | 33（巡检调用 2） |
-| 　C-两段式（窗口做界面动作，数据调 Host） | | 57（巡检调用 2） |
+| 　C-两段式（窗口做界面动作，数据调 Host） | | 58（巡检调用 2） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
-| 合计 | | 1713 |
+| 合计 | | 1715 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **371**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 48。
 
-判定依据：A:default 183、A:rule 778、B:rule 395、C:dependency 32、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 183、A:rule 777、B:rule 395、C:dependency 33、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -98,13 +98,13 @@
 | 2 | 任务、消息与输入队列 | 91 | 12 | 74 | maker-ipc 56、localDb 25、bootstrap-electron 5 |
 | 3 | git 与工作树 | 73 | 8 | 72 | git-context 24、git-review 21、worktree 21 |
 | 4 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
-| 5 | 插件、技能与 MCP | 125 | 8 | 64 | cindy-brain 62、plugin-market 27、skillhub 17 |
+| 5 | 插件、技能与 MCP | 123 | 8 | 64 | cindy-brain 62、plugin-market 25、skillhub 17 |
 | 6 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 7 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 8 | 记忆、学习与钩子 | 46 | 4 | 24 | hook-control 28、maker-ipc 9、learn-host 6 |
 | 9 | 账号与凭据 | 40 | 4 | 17 | bootstrap-electron 31、device-link 7、subscription-accounts 2 |
-| 10 | 设置与偏好 | 30 | 6 | 9 | appearance-settings-ipc 8、maker-ipc 6、analyticsSettingsService 5 |
-| 11 | 自动化 | 30 | 5 | 6 | maker-ipc 30 |
+| 10 | 设置与偏好 | 31 | 6 | 9 | appearance-settings-ipc 9、maker-ipc 6、analyticsSettingsService 5 |
+| 11 | 自动化 | 31 | 5 | 6 | maker-ipc 31 |
 | 12 | Orca | 28 | 1 | 5 | maker-ipc 23、localDb 5 |
 | 13 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 8 | 2 | 2 | maker-ipc 8 |
 | 14 | Cindy Make | 21 | 1 | 1 | bootstrap-electron 21 |
@@ -259,7 +259,7 @@ S·本地：界面设置与登录首帧提示，由窗口本地读同一份 prof
 | `model-favorites:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `maker-ipc/modelFavoritesSync.ts` |
 | `setup-migration:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `setup-migration/rendererPrefsHost.ts` |
 
-## C 类全量（105）
+## C 类全量（106）
 
 C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
@@ -274,10 +274,11 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `app:cindy-make-history-open-build` | invoke | C-两段式（窗口做界面动作，数据调 Host） | Cindy Make，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host | 0 | `bootstrap-electron.ts` |
 | `app:open-cindy-make-source-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
 | `app:open-cindy-make-tools-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
-| `appearance-settings:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
+| `appearance-settings:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:plugin-font` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:reset-fields` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：app.dock、nativeTheme；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:select-theme` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：app.dock、nativeTheme；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
+| `appearance-settings:wallpaper-playlist` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `billing/index.ts` |
 | `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
@@ -285,7 +286,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
-| `companion-wallpapers:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
+| `companion-wallpapers:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `create-project-from-task:chooseParent` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `device-link:confirm-skill-mutation` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `device-link/ipc.ts` |
 | `device-link:invoke` | invoke | C-专项设计（安全边界） | 安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff），远程控制派发；方案出来前不动 | 0 | `device-link/ipc.ts` |
@@ -391,7 +392,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| maker-ipc | 94 | 245 | 10 | 0 | 0 | 3 | 15 | 367 |
+| maker-ipc | 94 | 246 | 10 | 0 | 0 | 3 | 15 | 368 |
 | bootstrap-electron | 41 | 113 | 59 | 0 | 0 | 0 | 24 | 237 |
 | im | 0 | 73 | 0 | 0 | 0 | 0 | 1 | 74 |
 | device-link | 0 | 71 | 0 | 0 | 0 | 0 | 4 | 75 |
@@ -401,7 +402,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | billing | 0 | 28 | 0 | 0 | 0 | 0 | 2 | 30 |
 | hook-control | 0 | 28 | 0 | 0 | 0 | 0 | 0 | 28 |
 | remote-ssh | 0 | 28 | 0 | 0 | 0 | 0 | 1 | 29 |
-| plugin-market | 0 | 27 | 0 | 0 | 0 | 0 | 1 | 28 |
+| plugin-market | 2 | 25 | 0 | 0 | 0 | 0 | 1 | 28 |
 | git-context | 0 | 24 | 0 | 0 | 0 | 0 | 0 | 24 |
 | worktree | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
@@ -409,7 +410,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | skillhub | 24 | 16 | 0 | 0 | 0 | 0 | 2 | 42 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
-| appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 5 | 18 |
+| appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
 | device-terminal-window | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 7 |
 | setup-migration | 0 | 7 | 0 | 0 | 0 | 2 | 0 | 9 |
 | learn-host | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -549,17 +550,18 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `appearance-settings:ensure-wallpaper-video` | invoke | A（设置与偏好） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:get` | invoke | A（设置与偏好） | 1 | `appearance-settings-ipc.ts` |
 | `appearance-settings:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 3 | `appearance-settings-ipc.ts` |
-| `appearance-settings:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
+| `appearance-settings:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:plugin-font` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:remove-wallpaper` | invoke | A（设置与偏好） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:reset` | invoke | contract | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:reset-fields` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：app.dock、nativeTheme；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:select-theme` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：app.dock、nativeTheme；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:set-patch` | invoke | contract | 0 | `appearance-settings-ipc.ts` |
+| `appearance-settings:wallpaper-playlist` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:delete-entry` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 0 | `appearance-settings-ipc.ts` |
-| `companion-wallpapers:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
+| `companion-wallpapers:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:remove-wallpaper` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:set-patch` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `appearance-settings-ipc.ts` |
@@ -1772,6 +1774,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:schedule:create-from-template` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:delete` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:delete-run` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:feishu-delivery` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:generate-pre-run-hook` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:get` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:get-inflight-count` | invoke | A（自动化） | 0 | `maker-ipc/schedule.ts` |
@@ -1987,12 +1990,12 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:author-usage` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:author-usage` | invoke | contract | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:delete-my-review` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:detail` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:git-preflight` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:git-preflight` | invoke | contract | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:install` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:install-local-share` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:list-sources` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |

@@ -78,6 +78,11 @@ import {
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
 import {
+  PLUGIN_MARKET_RESULT_FIELDS,
+  pluginMarketIpcBindings,
+  type PluginMarketIpcDeps,
+} from './plugin-market.js';
+import {
   MAKER_USAGE_RESULT_FIELDS,
   makerUsageIpcBindings,
   type MakerUsageDeps,
@@ -120,6 +125,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
 };
 
@@ -137,6 +143,7 @@ export type HostIpcBindingsDeps =
   & MakerRuntimeRoutesDeps
   & MakerSessionBackgroundTasksDeps
   & MakerUsageDeps
+  & PluginMarketIpcDeps
   & SkillhubIpcDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
@@ -157,6 +164,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
     'maker-usage': makerUsageIpcBindings(deps),
+    'plugin-market': pluginMarketIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }

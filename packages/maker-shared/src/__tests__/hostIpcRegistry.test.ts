@@ -109,6 +109,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-market:author-usage': 'ce433949ec4a358c',
+  'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
   'skillhub:get-folder-hash': '249470689289b225',
   'skillhub:get-my-depts': 'a323bdd45ebc0efe',
