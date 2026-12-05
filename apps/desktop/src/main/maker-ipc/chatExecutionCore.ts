@@ -9,8 +9,12 @@ import {
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, readBotGroupExecutionFailure,
   readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLocalFailureDiagnostic,
-  type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatMaskState,
+  type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
+import {
+  groupBotGuestPolicyCode,
+  type GroupBotSettingsEntry,
+} from '../../shared/groupBotSettings.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
@@ -108,6 +112,14 @@ export interface ChatExecutionCorePorts {
   inputSender: GroupTaskCardsDeps['inputSender'];
   registerToolAuthority: (sessionId: string, authority: GroupToolAuthority, inputClientId: string) => () => void;
   denyTool: () => GroupToolDenial;
+  /** Optional host-local per-group × companion execution controls & guest-reply breaker. */
+  groupBotSettings?: {
+    read: (roomId: string, botId: string) => GroupBotSettingsEntry;
+    noteOwnerActivity: (roomId: string, botId: string, ownerSeq: string) => GroupBotSettingsEntry;
+    recordGuestReply: (roomId: string, botId: string) => GroupBotSettingsEntry;
+    firstLinkedProjectDir?: (botId: string) => Promise<string | null>;
+    validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false }>;
+  };
 }
 
 export interface Execution {
@@ -940,12 +952,46 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // answered as a group and never subscribed: nothing may run without a visible group entry to watch or stop it.
       if (!ownDirectRoom && !isGroupRoom(s.room)) throw new Error('INVALID_EXECUTION_TRIGGER');
       subscribe(execution.conversation_id, s.cursor);
-      // Regular group requests from other members only chat. AI reply mode
-      // retains its separate explicit per-member grant and authority checks.
-      if (!ownDirectRoom && !execution.mask_owner_id && execution.access_mode !== 'owner') toolsOff = true;
+      // Regular group requests from other members consult host-local per-group companion controls.
+      // Default remains chat-only; AI reply mode retains its separate explicit per-member grant.
+      const isRegularGroupGuest = !ownDirectRoom && !execution.mask_owner_id && execution.access_mode !== 'owner';
+      const localBotSettingsEntry = !ownDirectRoom && !execution.mask_owner_id && ports.groupBotSettings
+        ? ports.groupBotSettings.read(s.room.id, bot.id)
+        : null;
+      const localBotSettings = localBotSettingsEntry?.settings ?? null;
+      let guestPolicy: ChatLaneGuestPolicy | undefined;
+      if (isRegularGroupGuest) {
+        guestPolicy = execution.access_mode === 'tools' && localBotSettings
+          ? groupBotGuestPolicyCode(localBotSettings.guestPermission)
+          : undefined;
+        if (!guestPolicy) toolsOff = true;
+      }
       if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
       if (ownDirectRoom) { await runDirectExecution(run, bot.id, s.room.id); return; }
       if (await runInCardTask(run, s, sourceRead)) return;
+      if (!execution.mask_owner_id && ports.groupBotSettings && localBotSettingsEntry) {
+        const recentHistory = await historyRead;
+        let latestOwnerSeq: string | null = execution.access_mode === 'owner' ? execution.context_seq : null;
+        for (const msg of recentHistory) {
+          if (!msg.deleted && msg.authorId === ports.selfId && msg.author.kind === 'human' && msg.origin === 'user' && !msg.maskAttribution) {
+            if (!latestOwnerSeq || BigInt(msg.seq) > BigInt(latestOwnerSeq)) latestOwnerSeq = msg.seq;
+          }
+        }
+        let runtimeState = localBotSettingsEntry.runtime;
+        if (latestOwnerSeq && (!runtimeState.lastOwnerSeq || BigInt(latestOwnerSeq) > BigInt(runtimeState.lastOwnerSeq))) {
+          runtimeState = ports.groupBotSettings.noteOwnerActivity(s.room.id, bot.id, latestOwnerSeq).runtime;
+        }
+        if (isRegularGroupGuest && localBotSettings) {
+          if (localBotSettings.whoCanAsk === 'trusted' && (!execution.requester_id || !localBotSettings.trustedMemberIds.includes(execution.requester_id))) {
+            await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+            return;
+          }
+          if (localBotSettings.idleGuestLimitEnabled && (runtimeState.guestPaused || runtimeState.consecutiveGuestReplies >= localBotSettings.idleGuestLimitMax)) {
+            await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+            return;
+          }
+        }
+      }
       // Lane setup and context metadata reads run together; attachment bytes wait for setup
       // to succeed so a failed setup cannot leave downloads running after settlement.
       const quotes = executionQuotes(s, historyRead);
@@ -963,6 +1009,22 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
           isCurrent: () => current() && running.get(execution.id) === run });
         let projectDir = folder.dir;
+        if (localBotSettings?.projectMode === 'none') {
+          projectDir = null;
+        } else if (localBotSettings?.projectMode === 'project' && localBotSettings.projectDir) {
+          const checked = ports.groupBotSettings?.validateProjectDir
+            ? await ports.groupBotSettings.validateProjectDir(localBotSettings.projectDir)
+            : { ok: true as const, dir: localBotSettings.projectDir };
+          if (!checked.ok) throw new Error('WORKDIR_UNAVAILABLE');
+          projectDir = checked.dir;
+        } else if (guestPolicy === 'ro' && !projectDir && ports.groupBotSettings?.firstLinkedProjectDir) {
+          projectDir = await ports.groupBotSettings.firstLinkedProjectDir(bot.id).catch(() => null);
+        }
+        // Read-only project mode requires a valid bound project folder; fall back safely to chat-only if none exists.
+        if (guestPolicy === 'ro' && !projectDir) {
+          guestPolicy = undefined;
+          toolsOff = true;
+        }
         if (execution.plan_id && planRead) {
           run.plan = (await planRead).find(p => p.id === execution.plan_id);
           if (!run.plan) throw new Error('PLAN_CLOSED');
@@ -1003,8 +1065,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const name = formatGroupTaskName(roomTitle, participant, t('bots.groupChat.mask.catchup.main'), subject);
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
           ...(projectDir ? { projectDir } : {}),
-          ...(folder.continueConversation && !run.plan ? { continueConversation: true } : {}),
-          chatAccess: { mode: execution.access_mode, revision: execution.access_revision, maskOwnerId: execution.mask_owner_id },
+          ...(folder.continueConversation && !run.plan && (!localBotSettings || localBotSettings.projectMode === 'follow') ? { continueConversation: true } : {}),
+          ...(localBotSettings?.modelRoute ? { modelRoute: localBotSettings.modelRoute } : {}),
+          chatAccess: {
+            mode: execution.access_mode,
+            revision: execution.access_revision,
+            maskOwnerId: execution.mask_owner_id,
+            ...(guestPolicy ? { guestPolicy } : {}),
+          },
           ...(digest ? { personalDigest: true } : {}),
           // A queue turn talks in its own lane (no project folder); a division of work runs in its work directory.
           ...(run.plan?.kind === 'talk' ? { talkPlanId: run.plan.id }
@@ -1353,10 +1421,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ...(peerExecutionFailures ? { peerExecutionFailures } : {}),
           ...request, ...conversation, ...(quotedMessage ? { referencedMessages: [focusMessage(quotedMessage)] } : {}),
           sourceMessageId: execution.source_message_id, unavailableAttachments: missingAttachments }),
-        execution.access_mode === 'chat' ? 'Chat-only access: use only public identity and group messages. Private memory, owner files and tools are unavailable; explain this boundary when asked.'
+        guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal owner-private data; explain this boundary when asked.'
+          : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and owner files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for members other than your owner, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
           : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group; tasks you start show as group cards and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
-        ...(execution.access_mode === 'chat' || incremental ? [] : [
+        ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
         ]),
@@ -1413,6 +1482,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
           code: dispatched.errorCode,
         });
+      }
+      if (isRegularGroupGuest && ports.groupBotSettings) {
+        ports.groupBotSettings.recordGuestReply(s.room.id, bot.id);
       }
       changed(s.room.id);
     } catch (error) {

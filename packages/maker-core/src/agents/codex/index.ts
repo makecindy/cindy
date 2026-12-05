@@ -4022,6 +4022,7 @@ assertRouteCurrent();
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/codex` : 'codex');
     const reviewMode = opts.reviewMode === true;
+    const hardReadOnly = reviewMode || opts.readOnlyTools === true;
     // 设备托管：Codex 在本机运行(本机的登录与供应商)，项目、文件与命令在任务所在电脑上。
     // 那台电脑经隧道提供 Codex 原生的 exec-server 环境，命令、读写与补丁都在那里执行；
     // Cindy 工具也经隧道。opts.workingDir 是本机影子目录。
@@ -7305,7 +7306,7 @@ assertRouteCurrent();
     });
     function currentApprovalConfig(): CodexPermissionConfig {
       if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly) return { approvalPolicy: 'never', sandbox: 'read-only' };
-      if (reviewMode) {
+      if (hardReadOnly) {
         return { approvalPolicy: 'never', sandbox: 'read-only' };
       }
       const config = mapPermissionToCodex(
@@ -7606,7 +7607,7 @@ assertRouteCurrent();
       // A policy turn must make execution observable to the host. Read-only +
       // untrusted routes command/file escalations through the request handlers;
       // those handlers auto-accept non-forced actions in Auto mode.
-      const turnApprovalConfig: CodexPermissionConfig = reviewMode
+      const turnApprovalConfig: CodexPermissionConfig = hardReadOnly
         ? { approvalPolicy: 'never', sandbox: 'read-only' }
         : activeTurnPermissionPolicy && mutablePermissionMode !== 'bypassPermissions'
           ? {
@@ -16520,10 +16521,11 @@ assertRouteCurrent();
       },
 
       async setPermissionMode(newMode: PermissionMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools: opts.readOnlyTools === true,
           });
           return;
         }
