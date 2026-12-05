@@ -50,6 +50,12 @@ interface SshEndpoint {
   port: number;
 }
 
+interface ReverseForwardOptions {
+  localHost: string;
+  localPort: number;
+  remotePort: number;
+}
+
 export interface OpenSshReverseForward {
   remotePort: number;
   closed: Promise<void>;
@@ -96,10 +102,11 @@ const readCommand = [
 /** An application-owned session for an alias already trusted by system OpenSSH. */
 export class OpenSshMaster {
   private readonly commands = new Map<ChildProcessWithoutNullStreams, CommandState>();
+  private readonly forwardMasters = new Set<Promise<OpenSshMaster>>();
   private closing: Promise<void> | undefined;
 
   private constructor(
-    private readonly alias: string,
+    private readonly endpoint: Readonly<SshEndpoint>,
     private readonly directory: string,
     private readonly master: ChildProcess,
     private readonly stopped: Promise<void>,
@@ -155,7 +162,8 @@ export class OpenSshMaster {
         resolve();
       });
     });
-    const connection = new OpenSshMaster(alias, directory, master, stopped);
+    const connection = new OpenSshMaster({ id: alias, hostname, user, port }, directory, master, stopped);
+    void stopped.then(() => connection.close()).catch(() => {});
     try {
       const deadline = Date.now() + connectTimeoutMs;
       while (!exited && Date.now() < deadline) {
@@ -182,7 +190,7 @@ export class OpenSshMaster {
   }
 
   private check(): Promise<boolean> {
-    const child = spawn(ssh, [...this.muxOptions(), '-O', 'check', this.alias], {
+    const child = spawn(ssh, [...this.muxOptions(), '-O', 'check', this.endpoint.id], {
       stdio: 'ignore',
       timeout: 1_000,
     });
@@ -211,7 +219,7 @@ export class OpenSshMaster {
     const remoteCommand = readCommand + ' && exec python3 -c ' + shellArgument(openSshCommand)
       + ' ' + directory + ' "$command"';
     const child = spawn(ssh, [
-      ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.alias, remoteCommand,
+      ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.endpoint.id, remoteCommand,
     ], { stdio: 'pipe' });
     const abort = new AbortController();
     let socket: Socket | undefined;
@@ -332,22 +340,49 @@ export class OpenSshMaster {
   private async control(command: 'forward' | 'cancel', spec: string, direction: '-R' | '-L' = '-R'): Promise<void> {
     await execFileAsync(ssh, [
       ...this.muxOptions(), '-o', 'ExitOnForwardFailure=yes',
-      '-O', command, direction, spec, this.alias,
+      '-O', command, direction, spec, this.endpoint.id,
     ], { timeout: 8_000 });
   }
 
-  async openReverseForward(options: {
-    localHost: string;
-    localPort: number;
-    remotePort: number;
-  }): Promise<OpenSshReverseForward> {
+  async openReverseForward(options: ReverseForwardOptions): Promise<OpenSshReverseForward> {
     const { localHost, localPort, remotePort } = options;
     if (!['127.0.0.1', '::1', 'localhost'].includes(localHost)
         || !Number.isInteger(localPort) || localPort < 1 || localPort > 65_535
         || !Number.isInteger(remotePort) || remotePort < 0 || remotePort > 65_535) {
       throw new Error('Invalid loopback reverse forwarding endpoint');
     }
+    if (this.closing) throw new Error('OpenSSH connection is closing');
 
+    // Each permanent relay gets its own transport: even MaxSessions=1 must leave
+    // the command master and other reverse forwards usable. Register the promise
+    // before awaiting it so disconnect also owns connections still being opened.
+    const connecting = OpenSshMaster.connect(this.endpoint);
+    this.forwardMasters.add(connecting);
+    // A local socket-directory cleanup failure must not suppress the already
+    // closed forward's notification or prevent its keeper from recovering.
+    const release = () => connecting.then(connection => connection.close()).catch(() => {})
+      .finally(() => this.forwardMasters.delete(connecting));
+    try {
+      const connection = await connecting;
+      if (this.closing) throw new Error('OpenSSH connection is closing');
+      const forward = await connection.startReverseForward(options);
+      if (this.closing) {
+        await forward.close();
+        throw new Error('OpenSSH connection is closing');
+      }
+      const closed = forward.closed.finally(release);
+      return {
+        remotePort: forward.remotePort,
+        closed,
+        close: async () => { await forward.close(); await closed; },
+      };
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
+    }
+  }
+
+  private async startReverseForward({ localHost, localPort, remotePort }: ReverseForwardOptions): Promise<OpenSshReverseForward> {
     const directory = await this.runCommand('umask 077; mktemp -d /tmp/cindy-forward.XXXXXXXX');
     if (!remoteDirectory.test(directory)) throw new Error('Unexpected remote temporary directory');
 
@@ -392,14 +427,17 @@ export class OpenSshMaster {
   }
 
   private async stop(): Promise<void> {
-    await Promise.allSettled([...this.commands.keys()].map(async (child) => {
-      const state = this.commands.get(child);
-      try {
-        if (state?.kind === 'starting') state.abort.abort(new Error('OpenSSH connection is closing'));
-        else await this.signal(child, 'TERM');
-      }
-      finally { child.kill(); }
-    }));
+    await Promise.allSettled([
+      ...[...this.forwardMasters].map(async connection => (await connection).close()),
+      ...[...this.commands.keys()].map(async (child) => {
+        const state = this.commands.get(child);
+        try {
+          if (state?.kind === 'starting') state.abort.abort(new Error('OpenSSH connection is closing'));
+          else await this.signal(child, 'TERM');
+        }
+        finally { child.kill(); }
+      }),
+    ]);
     if (this.master.exitCode === null && this.master.signalCode === null) {
       this.master.kill();
       const timer = setTimeout(() => this.master.kill('SIGKILL'), 2_000);

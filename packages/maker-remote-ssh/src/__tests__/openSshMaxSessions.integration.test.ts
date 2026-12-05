@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Server, utils, type Connection } from 'ssh2';
+import { Server, utils, type Connection, type SocketBindInfo } from 'ssh2';
 import { expect, it, vi } from 'vitest';
 import { OpenSshMaster } from '../OpenSshMaster.js';
 
@@ -23,6 +23,8 @@ vi.mock('node:child_process', async importOriginal => {
 const supported = process.platform !== 'win32'
   && spawnSync('/usr/bin/ssh', ['-V']).status === 0
   && spawnSync('python3', ['-c', 'import signal; assert hasattr(signal, "set_wakeup_fd")']).status === 0;
+const relaySupported = supported
+  && spawnSync('python3', ['-c', 'import sys; assert sys.version_info >= (3, 11)']).status === 0;
 
 async function startServer(allowControl = true) {
   const directory = await mkdtemp('/tmp/cindy-ssh-limit-');
@@ -75,6 +77,39 @@ async function startServer(allowControl = true) {
           channel.end();
         });
       });
+    });
+    const forwards = new Map<string, net.Server>();
+    client.on('request', (
+      accept: (() => void) | undefined,
+      reject: () => void,
+      name: string,
+      info: SocketBindInfo,
+    ) => {
+      if (name !== 'streamlocal-forward@openssh.com' && name !== 'cancel-streamlocal-forward@openssh.com') { reject?.(); return; }
+      const socketPath = info.socketPath;
+      if (name === 'cancel-streamlocal-forward@openssh.com') {
+        forwards.get(socketPath)?.close();
+        forwards.delete(socketPath);
+        accept?.();
+        return;
+      }
+      const forward = net.createServer(socket => {
+        client.openssh_forwardOutStreamLocal(socketPath, (error, channel) => {
+          if (error) { socket.destroy(); return; }
+          channel.on('error', () => socket.destroy());
+          socket.on('error', () => channel.destroy());
+          channel.once('close', () => socket.destroy());
+          socket.once('close', () => channel.destroy());
+          socket.pipe(channel).pipe(socket);
+        });
+      });
+      forward.once('error', () => reject?.());
+      forward.listen(socketPath, () => accept?.());
+      forwards.set(socketPath, forward);
+    });
+    client.once('close', () => {
+      clients.delete(client);
+      for (const forward of forwards.values()) forward.close();
     });
     client.on('openssh.streamlocal', (accept, reject, info) => {
       if (!allowControl) { reject(); return; }
@@ -162,5 +197,71 @@ it.skipIf(!supported)('refuses to start a command when its reserved signal chann
   } finally {
     await master?.close();
     await server.close();
+  }
+});
+
+// PR #14530 P2 r4803300081: a permanent relay consumed the command master's
+// only session. Existing cancellation cases never leave a reverse forward live.
+// Minimal input: one forward, then exec; two forwards also exercise independent
+// relay capacity and closing one must leave the other usable. Production
+// forwarding and commands use real OpenSSH, Python
+// and loopback sockets, so this belongs in the existing integration tier.
+it.skipIf(!relaySupported).each([1, 2])('executes commands with %i live reverse forwards at MaxSessions=1', async count => {
+  const server = await startServer();
+  const target = net.createServer(socket => socket.pipe(socket));
+  target.listen(0, '127.0.0.1');
+  await once(target, 'listening');
+  const address = target.address();
+  if (!address || typeof address === 'string') throw new Error('Missing target port');
+  let master: OpenSshMaster | undefined;
+  try {
+    master = await OpenSshMaster.connect(server.endpoint);
+    const forwards = [];
+    for (let i = 0; i < count; i++) {
+      forwards.push(await master.openReverseForward({ localHost: '127.0.0.1', localPort: address.port, remotePort: 0 }));
+    }
+    const child = await master.exec('printf usable', { timeoutMs: 2_000 });
+    const closed = once(child, 'close');
+    const chunks: Buffer[] = [];
+    child.stdout.on('data', data => chunks.push(data));
+    child.stdin.end();
+    expect((await closed)[0]).toBe(0);
+    expect(Buffer.concat(chunks).toString()).toBe('usable');
+    expect(server.stats.rejected).toBe(0);
+    if (count > 1) {
+      for (const forward of forwards.slice(0, 1)) await forward.close();
+      const next = await master.exec('true', { timeoutMs: 2_000 });
+      const nextClosed = once(next, 'close');
+      next.stdin.end();
+      expect((await nextClosed)[0]).toBe(0);
+    }
+    for (const forward of forwards.slice(count - 1)) {
+      const socket = net.createConnection(forward.remotePort, '127.0.0.1');
+      try {
+        socket.write('through relay');
+        const chunks: Buffer[] = [];
+        for await (const chunk of socket) {
+          chunks.push(chunk);
+          if (Buffer.concat(chunks).length >= 'through relay'.length) break;
+        }
+        expect(Buffer.concat(chunks).toString()).toBe('through relay');
+      } finally {
+        socket.destroy();
+      }
+    }
+    await master.close();
+    await Promise.all(forwards.map(forward => forward.closed));
+    for (const forward of forwards) {
+      const socket = net.createConnection(forward.remotePort, '127.0.0.1');
+      try {
+        expect((await once(socket, 'error'))[0]).toMatchObject({ code: 'ECONNREFUSED' });
+      } finally {
+        socket.destroy();
+      }
+    }
+  } finally {
+    await master?.close();
+    await server.close();
+    await new Promise<void>(resolve => target.close(() => resolve()));
   }
 });

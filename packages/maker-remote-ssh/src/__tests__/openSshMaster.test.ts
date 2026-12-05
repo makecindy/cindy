@@ -32,6 +32,15 @@ function fakeProcess() {
   return process;
 }
 
+function reply(text: string) {
+  const process = fakeProcess();
+  process.stdin.once('data', () => {
+    queueMicrotask(() => process.stdout.end(Buffer.from('\x01' + text)));
+  });
+  process.stdout.once('end', () => process.emit('close', 0, null));
+  return process;
+}
+
 function fakeControl() {
   const signals: string[] = [];
   let automatic = true;
@@ -55,6 +64,7 @@ function fakeControl() {
 describe('OpenSSH remote command readiness', () => {
   let host: RemoteHost;
   let child: ReturnType<typeof fakeProcess>;
+  let masterProcess: ReturnType<typeof fakeProcess>;
   let master: OpenSshMaster;
   let controls: ReturnType<typeof fakeControl>[];
 
@@ -69,7 +79,7 @@ describe('OpenSSH remote command readiness', () => {
       return control.socket;
     });
     child = fakeProcess();
-    const masterProcess = fakeProcess();
+    masterProcess = fakeProcess();
     mocked.execFile.mockImplementation((_file, _args, _options, callback) => {
       queueMicrotask(() => callback(null, '', ''));
       return fakeProcess();
@@ -199,24 +209,41 @@ describe('OpenSSH remote command readiness', () => {
     expect(child.kill).toHaveBeenCalled();
   });
 
-  it('isolates forward and cancel control requests from configured SSH forwards', async () => {
-    function reply(text: string) {
-      const process = fakeProcess();
-      process.stdin.once('data', () => {
-        queueMicrotask(() => process.stdout.end(Buffer.from('\x01' + text)));
-      });
-      process.stdout.once('end', () => process.emit('close', 0, null));
-      return process;
-    }
+  // The relay owns a separate transport at MaxSessions=1 (P2 r4803300081).
+  // Cover every exit owner through the public handle, including unexpected
+  // transport exit. Process fakes isolate lifecycle races in the unit tier;
+  // actual per-connection session admission is covered by the integration test.
+  it.each(['forward-close', 'owner-close', 'relay-exit', 'owner-exit', 'cleanup-error'])('isolates control configuration and releases the relay transport on %s', async outcome => {
     const relay = fakeProcess();
     relay.stdin.once('data', () => {
       queueMicrotask(() => relay.stdout.write(Buffer.from('\x01' + '37431\n')));
     });
-    mocked.spawn.mockReturnValueOnce(reply('/tmp/cindy-forward.abcdefgh\n'))
-      .mockReturnValueOnce(relay)
-      .mockReturnValueOnce(reply(''));
+    const relayMaster = fakeProcess();
+    const commands = [reply('/tmp/cindy-forward.abcdefgh\n'), relay, reply('')];
+    mocked.mkdtemp.mockResolvedValueOnce('/tmp/cindy-ssh-relay-unit');
+    if (outcome === 'cleanup-error') mocked.rm.mockImplementation(async (path: string) => {
+      if (path === '/tmp/cindy-ssh-relay-unit') throw new Error('socket cleanup failed');
+    });
+    mocked.spawn.mockImplementation((_file: string, args: string[]) => {
+      if (args.includes('-M')) return relayMaster;
+      if (args.includes('-O')) {
+        const check = fakeProcess();
+        queueMicrotask(() => check.emit('exit', 0));
+        return check;
+      }
+      const command = commands.shift();
+      if (!command) throw new Error('Unexpected SSH command');
+      return command;
+    });
     const forward = await master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 37431 });
+    if (outcome === 'forward-close' || outcome === 'cleanup-error') await forward.close();
+    else if (outcome === 'owner-close') await master.close();
+    else if (outcome === 'relay-exit') relay.kill();
+    else masterProcess.kill();
+    await forward.closed;
     await forward.close();
+    expect(relayMaster.kill).toHaveBeenCalledOnce();
+    if (outcome === 'forward-close' || outcome === 'relay-exit' || outcome === 'cleanup-error') expect(host.getStatus()).toBe('ready');
     const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]).filter(args => args.includes('-R'));
     for (const action of ['forward', 'cancel']) {
       const args = requests.find(args => args.includes(action));
@@ -224,6 +251,50 @@ describe('OpenSSH remote command readiness', () => {
       expect(args?.filter(arg => arg === '-R')).toHaveLength(1);
       expect(args).toContain('/tmp/cindy-forward.abcdefgh/forward:127.0.0.1:37430');
     }
+  });
+
+  it('closes a relay transport that becomes ready after its owner starts closing', async () => {
+    const relayMaster = fakeProcess();
+    const check = fakeProcess();
+    let markChecking = () => {};
+    const checking = new Promise<void>(resolve => { markChecking = resolve; });
+    mocked.spawn.mockImplementation((_file: string, args: string[]) => {
+      if (args.includes('-M')) return relayMaster;
+      if (args.includes('-O')) { markChecking(); return check; }
+      throw new Error('A relay must not start after its owner closes');
+    });
+    const opening = master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 0 });
+    const rejected = expect(opening).rejects.toThrow('connection is closing');
+    await checking;
+    const closed = master.close();
+    check.emit('exit', 0);
+    await Promise.all([closed, rejected]);
+    expect(relayMaster.kill).toHaveBeenCalledOnce();
+  });
+
+  it('reclaims a relay transport after a bind rejection without disconnecting its owner', async () => {
+    const relayMaster = fakeProcess();
+    const commands = [reply('/tmp/cindy-forward.abcdefgh\n'), reply('')];
+    mocked.spawn.mockImplementation((_file: string, args: string[]) => {
+      if (args.includes('-M')) return relayMaster;
+      if (args.includes('-O')) {
+        const check = fakeProcess();
+        queueMicrotask(() => check.emit('exit', 0));
+        return check;
+      }
+      const command = commands.shift();
+      if (!command) throw new Error('Unexpected relay command');
+      return command;
+    });
+    mocked.execFile.mockImplementation((_file, args: string[], _options, callback) => {
+      const error = args.includes('-R') && args.includes('forward') ? new Error('relay bind rejected') : null;
+      queueMicrotask(() => callback(error, '', ''));
+      return fakeProcess();
+    });
+    await expect(master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 0 }))
+      .rejects.toThrow('relay bind rejected');
+    expect(relayMaster.kill).toHaveBeenCalledOnce();
+    expect(host.getStatus()).toBe('ready');
   });
 
   it.each(['error', 'close', 'stdout-end', 'stdin-error', 'invalid-ready'])('rejects %s before remote readiness', async (failure) => {
