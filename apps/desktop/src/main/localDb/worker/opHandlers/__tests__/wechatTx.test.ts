@@ -35,6 +35,7 @@ describe('WeChat reliable worker transactions', () => {
     });
     expect(lease(db, bindingEpoch, 200)).toMatchObject({ id: 'first' });
     runTx(db, 'wechatMarkAccepted', { bindingEpoch, taskId: 'first' });
+    db.prepare("UPDATE sessions SET list_preview = 'cached', list_preview_role = 'user', list_message_count = 1").run();
     const now = queued.expiresAt;
     expect(lease(db, bindingEpoch, now - 1)).toBeNull();
     expect(count(db, 'media_refs')).toBe(1);
@@ -47,6 +48,8 @@ describe('WeChat reliable worker transactions', () => {
     const receipt = db.prepare('SELECT id, client_id, task_id, text FROM wechat_outbox').get() as
       { id: string; client_id: string; task_id: string; text: string };
     expect(receipt.task_id).toBe('queued');
+    expect(db.prepare('SELECT list_preview, list_preview_role, list_message_count FROM sessions ORDER BY id').raw().all())
+      .toEqual([[null, null, null], ['cached', 'user', 1]]);
     expect(db.prepare('SELECT session_id, content FROM messages').all()).toEqual([
       { session_id: 'session-1', content: JSON.stringify(receipt.text) },
     ]);
@@ -914,7 +917,8 @@ function createDb(): Database.Database {
   databases.push(db);
   db.pragma('foreign_keys = ON');
   db.exec(`
-    CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
     CREATE TABLE media_blobs (
       hash TEXT PRIMARY KEY NOT NULL,

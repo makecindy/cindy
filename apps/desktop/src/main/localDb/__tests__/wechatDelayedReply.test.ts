@@ -20,7 +20,8 @@ async function openWechatTestDb() {
   const { tx } = await import('../worker/opHandlers/tx');
   const sql = new Database(':memory:');
   sql.pragma('foreign_keys = ON');
-  sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER);
+  sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
     CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
     CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
     CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
@@ -273,9 +274,9 @@ it('delivers a queued image expiry through its own context before the accepted t
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send).toHaveBeenCalledTimes(3);
     const receipt = send.mock.calls[0]![0];
-    expect(publishExpiry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    expect(publishExpiry).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
       id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
-    }));
+    })], 1);
     await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual([

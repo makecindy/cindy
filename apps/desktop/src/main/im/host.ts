@@ -1,4 +1,3 @@
-import { broadcastMessageRow } from '../localDb/ipc/messages';
 import { openManagementAuthorization } from '../host-settings/managementAuthorization.js';
 import { registerCloudImCall } from '../host-settings/managementCalls.js';
 /**
@@ -394,11 +393,17 @@ export const wechatCompatibilityPolicy = new WechatCompatibilityPolicyService({
   fetch: (input, init) => net.fetch(input, init),
 });
 export const wechatIm = new WechatIM({
-  publishExpiry: row => broadcastMessageRow(row.sessionId, {
-    id: row.id, clientId: row.id, rowid: row.rowid, sessionId: row.sessionId,
-    role: 'assistant', content: row.text, toolUseId: null, agentMeta: null,
-    createdAt: new Date(row.createdAt).toISOString(),
-  }),
+  publishExpiry: async (rows, generation) => {
+    const { broadcastMessageRow } = await import('../localDb/ipc/messages');
+    if (!isImAccountGenerationCurrent(generation)) return;
+    for (const row of rows) {
+      broadcastMessageRow(row.sessionId, {
+        id: row.id, clientId: row.id, rowid: row.rowid, sessionId: row.sessionId,
+        role: 'assistant', content: row.text, toolUseId: null, agentMeta: null,
+        createdAt: new Date(row.createdAt).toISOString(),
+      });
+    }
+  },
   host,
   getDbClient,
   createTransport: ({ credentials, onAuthorizationEvent }) =>

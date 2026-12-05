@@ -1213,6 +1213,9 @@ function expirePendingTasks(
      SELECT ?, ?, id, 'assistant', ?, ? FROM sessions
      WHERE id = ? AND status != 'deleted' AND (cleared_at IS NULL OR cleared_at < ?)`,
   );
+  const invalidateListCache = db.prepare(
+    'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+  );
   for (const task of expired) {
     const id = randomUUID();
     const text = template.replace('{{receivedAt}}', receivedTime.format(task.receivedAt));
@@ -1221,9 +1224,10 @@ function expirePendingTasks(
     }, now);
     if (task.sessionId) {
       const inserted = insertHistory.run(id, id, JSON.stringify(text), now, task.sessionId, task.receivedAt);
-      if (inserted.changes) history.push({
-        id, sessionId: task.sessionId, text, createdAt: now, rowid: Number(inserted.lastInsertRowid),
-      });
+      if (inserted.changes) {
+        invalidateListCache.run(task.sessionId);
+        history.push({ id, sessionId: task.sessionId, text, createdAt: now, rowid: Number(inserted.lastInsertRowid) });
+      }
     }
   }
   releaseTerminalMediaRefs(db, bindingEpoch);
