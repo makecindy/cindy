@@ -2,9 +2,10 @@ import { Buffer } from 'node:buffer';
 import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
+import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
 import { ChatBridgeToolContext, type ChatBridgeToolSpec } from './tool-context.js';
-import type { ResponsesRequest } from './types.js';
+import type { ChatBridgeLogger, ResponsesRequest } from './types.js';
 
 const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 256;
@@ -33,18 +34,48 @@ function stringifyInput(value: unknown): string {
   return serialized;
 }
 
-function unwrapArguments(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('adapted custom tool call has no function arguments');
+const MAX_DIAGNOSTIC_FIELDS = 8;
+const MAX_DIAGNOSTIC_CALL_ID_LENGTH = 256;
+// Field names are model text and may themselves carry user data, so only names that describe
+// where a model put its tool input are logged verbatim.
+const DIAGNOSTIC_FIELD_NAMES = new Set([
+  'input', 'code', 'patch', 'command', 'cmd', 'script', 'source', 'content', 'text', 'arguments', 'args',
+]);
+
+function jsonType(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+}
+
+/**
+ * Describes arguments that are not a `{input:string}` envelope for the malformed-call
+ * diagnostic: top-level field names, JSON types and lengths only. Argument text never reaches
+ * the log, and field names outside the fixed diagnostic set are redacted.
+ */
+function describeArgumentsShape(argumentsText: unknown): Record<string, unknown> {
+  if (typeof argumentsText !== 'string') return { shape: 'missing-arguments' };
+  const base = { argumentsLength: argumentsText.length };
+  if (!argumentsText.trim()) return { ...base, shape: 'empty' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
+    parsed = JSON.parse(argumentsText);
   } catch {
-    throw new Error('adapted custom tool call arguments are not valid JSON');
+    return { ...base, shape: 'non-json' };
   }
-  if (!isObject(parsed) || typeof parsed.input !== 'string') {
-    throw new Error('adapted custom tool call arguments have no string input');
-  }
-  return parsed.input;
+  if (!isObject(parsed)) return { ...base, shape: `json-${jsonType(parsed)}` };
+  const record = parsed;
+  const names = Object.keys(record);
+  return {
+    ...base,
+    shape: Object.hasOwn(record, 'input') ? 'non-string-input' : 'missing-input',
+    fieldCount: names.length,
+    fields: names.slice(0, MAX_DIAGNOSTIC_FIELDS).map((name) => {
+      const value = record[name];
+      const length = typeof value === 'string' || Array.isArray(value) ? value.length
+        : isObject(value) ? Object.keys(value).length : undefined;
+      const label = DIAGNOSTIC_FIELD_NAMES.has(name) ? name : '<redacted>';
+      return `${label}:${jsonType(value)}${length === undefined ? '' : `(${length})`}`;
+    }),
+  };
 }
 
 /**
@@ -133,10 +164,30 @@ function customToolEvent(event: Record<string, unknown>): Record<string, unknown
   return item.id !== event.item_id ? { ...event, item_id: item.id } : event;
 }
 
+function completedArguments(completion: unknown, cached: string | undefined): string | undefined {
+  const text = typeof completion === 'string' ? completion : undefined;
+  return text || cached || text;
+}
+
+function callKey(item: Record<string, unknown>): string | undefined {
+  if (typeof item.call_id === 'string' && item.call_id !== '') return `call:${item.call_id}`;
+  if (typeof item.id === 'string' && item.id !== '') return `item:${item.id}`;
+  return undefined;
+}
+
 interface AdaptedCall {
   spec: ChatBridgeToolSpec;
+  callId?: string;
+  key: string | undefined;
   arguments: string;
-  input?: string;
+  hasExplicitCompletion: boolean;
+}
+
+type CompletedInput = { spec: ChatBridgeToolSpec; input: string };
+
+export interface ResponsesCustomToolFunctionAdapterOptions {
+  /** Receives one shape-only WARN per adapted call whose arguments are not `{input:string}`. */
+  logger?: Pick<ChatBridgeLogger, 'warn'>;
 }
 
 /**
@@ -144,35 +195,109 @@ interface AdaptedCall {
  *
  * SSE frames may split UTF-8, JSON, and parallel function arguments across chunks, so `pending`
  * holds incomplete framing while `calls` tracks each output index until its matching done event.
- * Non-streaming JSON is buffered until EOF. Invalid adapted arguments and oversized buffers fail
- * explicitly because passing a function call through would make Codex execute the wrong protocol.
+ * Non-streaming JSON is buffered until EOF. Oversized buffers fail explicitly. Every adapted call is
+ * restored as a custom tool call, never passed through as a function call Codex would execute
+ * under the wrong protocol. Arguments that are not a `{input:string}` envelope become the raw
+ * custom input, as in the Anthropic bridge and the upstream repair: the tool handles them like any
+ * other input (typically returning an error the model can act on) instead of the whole response
+ * failing.
  */
 class CustomToolResponseTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private readonly calls = new Map<number, AdaptedCall>();
+  private readonly completedInputs = new Map<string, CompletedInput>();
+  private readonly reportedCallIds = new Set<string>();
+  private malformedReports = 0;
   private pending = '';
   private responseArgumentBytes = 0;
+  private completedInputBytes = 0;
 
   constructor(
     private readonly specs: ReadonlyMap<string, ChatBridgeToolSpec>,
     private readonly sse: boolean,
+    private readonly requestId: number,
+    private readonly logger: Pick<ChatBridgeLogger, 'warn'> | undefined,
   ) {
     super();
   }
 
-  private rewriteItem(item: unknown, call?: AdaptedCall): Record<string, unknown> | null {
+  private restoreInput(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): string {
+    const input = unwrapFreeformToolInput(argumentsText);
+    // A real envelope's input is strictly shorter than its JSON text, so the shared unwrapper
+    // returns the text itself (or '' when it is missing) exactly when it fell back.
+    if (typeof argumentsText === 'string' && input !== argumentsText) return input;
+    this.reportMalformedArguments(argumentsText, spec, callId);
+    return input;
+  }
+
+  /**
+   * One shape-only WARN per malformed call. SSE restores the same call again from
+   * output_item.done and the terminal response, so reports are keyed by call_id. Calls carried
+   * only by output_item.done never become active and escape the active-call and argument limits,
+   * so reports and remembered ids stop at the same per-response bound, with one summary line.
+   */
+  private reportMalformedArguments(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): void {
+    // Call through the logger so methods that depend on their receiver keep it.
+    const logger = this.logger;
+    if (!logger?.warn) return;
+    const id = typeof callId === 'string' && callId.length <= MAX_DIAGNOSTIC_CALL_ID_LENGTH ? callId : undefined;
+    if (id !== undefined && this.reportedCallIds.has(id)) return;
+    if (this.malformedReports >= MAX_ACTIVE_RESPONSE_CALLS) {
+      if (this.malformedReports === MAX_ACTIVE_RESPONSE_CALLS) {
+        this.malformedReports += 1;
+        logger.warn('adapted custom tool call argument diagnostics reached the per-response limit; further malformed calls are not reported', {
+          reqId: this.requestId,
+          limit: MAX_ACTIVE_RESPONSE_CALLS,
+        });
+      }
+      return;
+    }
+    this.malformedReports += 1;
+    if (id !== undefined) this.reportedCallIds.add(id);
+    logger.warn('adapted custom tool call arguments are not an {input:string} envelope; restoring them as raw custom tool input', {
+      reqId: this.requestId,
+      tool: spec.name,
+      ...describeArgumentsShape(argumentsText),
+    });
+  }
+
+  private rewriteItem(item: unknown, call?: AdaptedCall, completed?: CompletedInput): Record<string, unknown> | null {
     if (!isObject(item) || item.type !== 'function_call') return null;
-    const spec = call?.spec ?? (typeof item.name === 'string' ? this.specs.get(item.name) : undefined);
+    const spec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
     if (!spec) return null;
+    const matching = call?.spec === spec && call.key === callKey(item) ? call : undefined;
+    const argumentsText = completedArguments(item.arguments, matching?.arguments);
+    const savedInput = completed?.spec === spec ? completed.input : undefined;
+    const input = argumentsText || savedInput === undefined
+      ? this.restoreInput(argumentsText, spec, item.call_id)
+      : savedInput;
     const next: Record<string, unknown> = {
       ...item,
       type: 'custom_tool_call',
       name: spec.name,
-      input: call?.input ?? unwrapArguments(call?.arguments ?? item.arguments),
+      input,
     };
     delete next.arguments;
     return normalizeToolItemId(next);
   }
+
+  private rememberCompletedInput(key: string, spec: ChatBridgeToolSpec, input: string): void {
+    const previous = this.completedInputs.get(key);
+    if (!previous && this.completedInputs.size >= MAX_ACTIVE_RESPONSE_CALLS) return;
+    const previousBytes = previous ? Buffer.byteLength(previous.input, 'utf8') : 0;
+    const keyBytes = previous ? 0 : Buffer.byteLength(key, 'utf8');
+    const bytes = this.completedInputBytes - previousBytes + keyBytes + Buffer.byteLength(input, 'utf8');
+    if (bytes > MAX_RESPONSE_ARGUMENT_BYTES) {
+      if (previous) {
+        this.completedInputs.delete(key);
+        this.completedInputBytes -= Buffer.byteLength(key, 'utf8') + previousBytes;
+      }
+      return;
+    }
+    this.completedInputs.set(key, { spec, input });
+    this.completedInputBytes = bytes;
+  }
+
   private rewriteEvent(event: unknown): Record<string, unknown>[] | null {
     if (!isObject(event) || typeof event.type !== 'string') return null;
     const index = typeof event.output_index === 'number' ? event.output_index : -1;
@@ -196,7 +321,10 @@ class CustomToolResponseTransform extends Transform {
       this.responseArgumentBytes = nextArgumentBytes;
       this.calls.set(index, {
         spec,
+        ...(typeof event.item.call_id === 'string' ? { callId: event.item.call_id } : {}),
+        key: callKey(event.item),
         arguments: argumentsText,
+        hasExplicitCompletion: false,
       });
       const item: Record<string, unknown> = {
         ...event.item, type: 'custom_tool_call', name: spec.name, input: '',
@@ -207,7 +335,7 @@ class CustomToolResponseTransform extends Transform {
 
     const call = this.calls.get(index);
     if (event.type === 'response.function_call_arguments.delta' && call) {
-      if (typeof event.delta === 'string') {
+      if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
         if (this.responseArgumentBytes + deltaBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
           throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
@@ -218,35 +346,71 @@ class CustomToolResponseTransform extends Transform {
       return [];
     }
     if (event.type === 'response.function_call_arguments.done' && call) {
-      call.input = unwrapArguments(typeof event.arguments === 'string' ? event.arguments : call.arguments);
+      const argumentsText = completedArguments(event.arguments, call.arguments);
+      if (argumentsText && argumentsText !== call.arguments) {
+        const bytes = this.responseArgumentBytes - Buffer.byteLength(call.arguments, 'utf8') + Buffer.byteLength(argumentsText, 'utf8');
+        if (bytes > MAX_RESPONSE_ARGUMENT_BYTES) {
+          throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
+        }
+        call.arguments = argumentsText;
+        this.responseArgumentBytes = bytes;
+      }
+      if (typeof event.arguments === 'string' && event.arguments !== '') call.hasExplicitCompletion = true;
+      const input = this.restoreInput(argumentsText, call.spec, call.callId);
       const delta: Record<string, unknown> = {
-        ...customToolEvent(event), type: 'response.custom_tool_call_input.delta', delta: call.input,
+        ...customToolEvent(event), type: 'response.custom_tool_call_input.delta', delta: input,
       };
       const done: Record<string, unknown> = {
-        ...customToolEvent(event), type: 'response.custom_tool_call_input.done', input: call.input,
+        ...customToolEvent(event), type: 'response.custom_tool_call_input.done', input,
       };
       delete delta.arguments;
       delete done.arguments;
       return [delta, done];
     }
-    if (event.type === 'response.output_item.done') {
-      const item = this.rewriteItem(event.item, call);
+    if (event.type === 'response.output_item.done' && isObject(event.item)) {
+      const key = callKey(event.item);
+      const spec = typeof event.item.name === 'string' ? this.specs.get(event.item.name) : undefined;
+      const matching = call?.spec === spec && call?.key === key ? call : undefined;
+      const item = this.rewriteItem(event.item, matching, key === undefined ? undefined : this.completedInputs.get(key));
       if (!item) return null;
-      this.calls.delete(index);
-      this.responseArgumentBytes -= call ? Buffer.byteLength(call.arguments, 'utf8') : 0;
+      if (matching) {
+        this.calls.delete(index);
+        this.responseArgumentBytes -= Buffer.byteLength(matching.arguments, 'utf8');
+      }
+      if (key !== undefined && spec && typeof item.input === 'string'
+        && completedArguments(event.item.arguments, matching?.arguments)) {
+        this.rememberCompletedInput(key, spec, item.input);
+      }
       return [{ ...customToolEvent(event), item }];
     }
+    const terminal = event.type === 'response.completed' || event.type === 'response.failed'
+      || event.type === 'response.incomplete' || event.type === 'response.cancelled';
+    let rewritten = null;
     if (isObject(event.response) && Array.isArray(event.response.output)) {
+      const activeByKey = new Map<string, AdaptedCall>();
+      if (terminal) {
+        for (const active of this.calls.values()) {
+          if (active.key !== undefined) activeByKey.set(active.key, active);
+        }
+      }
       let changed = false;
-      const output = event.response.output.map((item) => {
-        const next = this.rewriteItem(item);
+      const output = event.response.output.map((item, outputIndex) => {
+        const key = terminal && isObject(item) ? callKey(item) : undefined;
+        const active = terminal ? (key === undefined ? this.calls.get(outputIndex) : activeByKey.get(key)) : undefined;
+        const next = this.rewriteItem(item, active, key === undefined ? undefined : this.completedInputs.get(key));
         if (!next) return item;
         changed = true;
         return next;
       });
-      if (changed) return [{ ...event, response: { ...event.response, output } }];
+      if (changed) rewritten = [{ ...event, response: { ...event.response, output } }];
     }
-    return null;
+    if (terminal) {
+      this.calls.clear();
+      this.completedInputs.clear();
+      this.responseArgumentBytes = 0;
+      this.completedInputBytes = 0;
+    }
+    return rewritten;
   }
   private rewriteFrame(frame: string, delimiter: string): string {
     const lines = frame.split(/\r?\n/);
@@ -312,6 +476,7 @@ class CustomToolResponseTransform extends Transform {
 
 export interface ResponsesCustomToolFunctionAdapter {
   adaptRequest(body: unknown, requestId: number): unknown | null;
+  adaptedFunctionNames(requestId: number): ReadonlySet<string> | undefined;
   /** Idempotently release request-scoped response metadata after the request settles. */
   releaseResponse(requestId: number): void;
   createResponseTransform(requestId: number, response: {
@@ -322,6 +487,7 @@ export interface ResponsesCustomToolFunctionAdapter {
 /** Symmetric adapter for Responses providers that only accept function tools. */
 export function createResponsesCustomToolFunctionAdapter(
   customToolNames: readonly string[],
+  options: ResponsesCustomToolFunctionAdapterOptions = {},
 ): ResponsesCustomToolFunctionAdapter {
   const selected = new Set(customToolNames);
   const responseSpecs = new Map<number, {
@@ -403,6 +569,11 @@ export function createResponsesCustomToolFunctionAdapter(
       return adapted;
     },
 
+    adaptedFunctionNames(requestId) {
+      const specs = responseSpecs.get(requestId)?.specs;
+      return specs && new Set(specs.keys());
+    },
+
     releaseResponse(requestId) {
       responseSpecs.delete(requestId);
     },
@@ -421,7 +592,7 @@ export function createResponsesCustomToolFunctionAdapter(
       if (!sse && !contentType.includes('application/json')) {
         throw new Error(`custom tool response has unsupported content type '${response.contentType}'`);
       }
-      return new CustomToolResponseTransform(specs, sse);
+      return new CustomToolResponseTransform(specs, sse, requestId, options.logger);
     },
   };
 }
