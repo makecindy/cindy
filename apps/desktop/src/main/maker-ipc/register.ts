@@ -3240,6 +3240,48 @@ export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupI
   }
 }
 
+const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
+
+/**
+ * Interrupted tasks the batch resume dialog must not offer, because startup auto-resume or a
+ * durable network wait already continues them. Everything else (Orca Workers, remote Leads,
+ * tasks auto-resume skipped, gave up on or failed to dispatch) stays in the dialog. Waits for
+ * the startup scan and its staggered dispatches; on timeout, still-pending tasks stay excluded
+ * so the dialog can never continue a task twice. Empty when the kill switch is off.
+ */
+export async function listStartupAutoResumeCoveredSessionIds(
+  sessionIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const covered = new Set<string>();
+  if (sessionIds.length === 0) return covered;
+  const scope = activeOwnerScopeKey();
+  const summary = await getStartupInterruptedAutoResumeSummary();
+  // The account changed mid-wait: this answer belongs to a stale owner, offer nothing from it.
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
+  if (summary.mode === 'disabled') return covered;
+  const runner = startupAutoResumeState?.scope === scope ? activeStartupAutoResumeRunner : null;
+  if (runner) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        runner.whenDispatchesSettled(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  for (const sessionId of sessionIds) {
+    if (runner?.isCovering(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
+      covered.add(sessionId);
+    }
+  }
+  return covered;
+}
+
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   now: () => Date.now(),
   random: () => Math.random(),
