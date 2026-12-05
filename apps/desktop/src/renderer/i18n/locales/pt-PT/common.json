@@ -5,6 +5,8 @@
     "refresh": "Atualizar código QR"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Plugins da conversa principal",
+    "companionPayloadDescription": "Ao utilizar uma ligação a um modelo compatível neste computador, permite que os plugins selecionados leiam e alterem o conteúdo dos pedidos ao modelo na conversa principal deste amigo.",
     "save": "Guardar",
     "promptUnsupported": "Este local de execução do Pi não suporta fragmentos de instruções de sistema.",
     "nativeHooksUnsupported": "Os hooks de ferramentas suportam apenas Claude Code e Pi locais.",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Quota do plano"
+    },
     "bailian": {
       "dashboard": "Abrir o painel de utilização do Bailian",
       "title": "Quota da conta do Bailian",
@@ -1287,6 +1292,7 @@
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir ambiente de trabalho remoto",
+      "label": "Ecrã",
       "checking": "A verificar o ambiente de trabalho remoto…",
       "opening": "A abrir o ambiente de trabalho remoto…",
       "unavailable": "Ambiente de trabalho remoto indisponível: {{reason}}",
@@ -1666,24 +1672,35 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Tudo esgotado",
-      "unread": "Quota ainda não consultada",
-      "empty": "Ainda não há fontes com quota",
-      "low": "{{n}} contas estão a esgotar-se",
-      "usedOne": "{{name}} esgotou-se",
-      "usedMany": "{{n}} contas esgotaram-se",
-      "fineOne": "{{name}} tem margem",
-      "fineBoth": "As duas contas têm margem",
-      "fineAll": "As {{n}} contas têm margem",
-      "count": "{{n}} contas"
+    "routing": {
+      "scopeMerged": "Fornecedores",
+      "scopeRoutes": "Roteamento inteligente",
+      "left": "{{name}} ainda tem {{n}}%.",
+      "unread": "{{name}} ainda sem dados.",
+      "expiring_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
+      "expiring_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiring_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringShort": "A expirar",
+      "expiringBadge_one": "{{count}} a expirar",
+      "expiringBadge_many": "{{count}} a expirar",
+      "expiringBadge_other": "{{count}} a expirar",
+      "accounts_one": "{{count}} conta",
+      "accounts_many": "{{count}} contas",
+      "accounts_other": "{{count}} contas",
+      "sources_one": "{{count}} fonte",
+      "sources_many": "{{count}} fontes",
+      "sources_other": "{{count}} fontes",
+      "models_one": "{{count}} modelo",
+      "models_many": "{{count}} modelos",
+      "models_other": "{{count}} modelos",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Sem dados",
+      "a11y": "{{name}}, {{n}}% restante, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Todas a esgotar-se",
-      "low": "{{n}} a esgotar-se",
-      "usedAll": "Todas esgotadas",
+    "alert": {
+      "none": "Tudo esgotado",
       "used": "{{n}} esgotadas",
-      "nextReset": "primeira reposição"
+      "usedOne": "{{name}} esgotou-se"
     },
     "cell": {
       "payg": "API",
@@ -1851,14 +1868,11 @@
     },
     "usage": {
       "recordedSpend": "Despesa registada {{amount}}",
-      "subscriptionEstimate": "Valor estimado da subscrição {{amount}}",
-      "estimateNote": "Valor da subscrição = o que a utilização custaria aos preços de referência da API. Não é uma fatura.",
       "deviceSelf": "este {{name}} (em direto)",
       "deviceSynced": "{{name}} (sincronizado em {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}.",
-      "spendLine": "{{spent}} gasto · valor da subscrição {{value}}"
+      "allDevices": "Todos os dispositivos = {{list}}."
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1963,7 +1977,13 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da subscrição",
+      "wideCaptionTokens_one": "Último {{n}} dia · Utilização de tokens",
+      "wideCaptionTokens_other": "Últimos {{n}} dias · Utilização de tokens",
+      "wideCaptionTokens_many": "Últimos {{n}} dias · Utilização de tokens",
       "listModels_many": "Modelos · {{n}} dias",
+      "routingScope": "Vista de quota",
+      "routingManage": "Gerir roteamento inteligente",
+      "routingOpenLayer": "Ver a composição de {{name}}",
       "needsInput_one": "{{n}} tarefa precisa da sua intervenção",
       "needsInput_other": "{{n}} tarefas precisam da sua intervenção",
       "needsInput_many": "{{n}} tarefas precisam da sua intervenção",
@@ -2534,6 +2554,7 @@
         "visibilityHint": "0% oculta a imagem de fundo; 100% mostra-a sem sobreposição.",
         "desktopVisibilityLabel": "Transparência do ambiente de trabalho",
         "desktopVisibilityHint": "Mostra o ambiente de trabalho e as janelas atrás do Cindy. O texto e os controlos mantêm-se nítidos.",
+        "desktopVisibilityHintWindows": "Mostra o ambiente de trabalho e as janelas atrás do Cindy. O texto e os controlos mantêm-se nítidos. Se o ambiente de trabalho não aparecer depois de ativar, reinicie a aplicação para aplicar a alteração.",
         "desktopBlurLabel": "Desfoque do ambiente de trabalho",
         "desktopBlurHint": "Desfoca o ambiente de trabalho atrás da janela. 0 desativa; valores maiores aumentam o desfoque. Sistemas sem ajuste de intensidade usam o efeito predefinido.",
         "desktopBlurSwitchHint": "Desfoca o ambiente de trabalho atrás da janela com o efeito de sistema do Windows. Requer o Windows 11 versão 22H2 ou posterior. Depois de desativar, reinicie a aplicação para aplicar a alteração.",
@@ -3969,6 +3990,62 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_many": "{{count}} em execução",
+          "running_one": "{{count}} em execução",
+          "running_other": "{{count}} em execução",
+          "awaiting_many": "{{count}} à espera da sua resposta",
+          "awaiting_one": "{{count}} à espera da sua resposta",
+          "awaiting_other": "{{count}} à espera da sua resposta",
+          "error_many": "{{count}} com erro",
+          "error_one": "{{count}} com erro",
+          "error_other": "{{count}} com erro",
+          "idle_many": "{{count}} tarefas em uso",
+          "idle_one": "{{count}} tarefa em uso",
+          "idle_other": "{{count}} tarefas em uso",
+          "awaitingAtLeast": "{{amount}}+ à espera da sua resposta",
+          "errorAtLeast": "{{amount}}+ com erro",
+          "idleAtLeast": "{{amount}}+ tarefas em uso"
+        },
+        "status": {
+          "running": "Em execução",
+          "awaiting": "À espera da sua resposta",
+          "error": "Erro",
+          "idle": "Inativa"
+        },
+        "close": "Fechar",
+        "title": "Tarefas que utilizam {{provider}}",
+        "total_many": "Total de {{count}}",
+        "total_one": "Total de {{count}}",
+        "total_other": "Total de {{count}}",
+        "menu": "Tarefas em uso",
+        "activeGroup_many": "Ativas (<qty>{{count}}</qty>)",
+        "activeGroup_one": "Ativa (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Ativas (<qty>{{count}}</qty>)",
+        "idleGroup_many": "Inativas (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inativa (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inativas (<qty>{{count}}</qty>)",
+        "tip_many": "{{count}} tarefas utilizam este fornecedor. Clique para ver",
+        "tip_one": "{{count}} tarefa utiliza este fornecedor. Clique para ver",
+        "tip_other": "{{count}} tarefas utilizam este fornecedor. Clique para ver",
+        "tipRunning_many": "{{count}} tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "tipRunning_one": "{{count}} tarefa utiliza este fornecedor; {{running}} em execução. Clique para ver",
+        "tipRunning_other": "{{count}} tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "allShown_many": "Todas as {{count}} tarefas apresentadas",
+        "allShown_one": "{{count}} tarefa apresentada",
+        "allShown_other": "Todas as {{count}} tarefas apresentadas",
+        "smartRouting": "Roteamento inteligente",
+        "hint": "Para utilizar menos este fornecedor, abra uma tarefa e mude de modelo. Para tarefas com «Roteamento inteligente», é mais eficaz ajustar o encaminhamento.",
+        "totalAtLeast": "Total de {{amount}}+",
+        "activeGroupAtLeast": "Ativas (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inativas (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tarefas utilizam este fornecedor. Clique para ver",
+        "tipRunningAtLeast": "{{amount}}+ tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "recentShown_many": "{{count}} tarefas ativas recentemente apresentadas",
+        "recentShown_one": "{{count}} tarefa ativa recentemente apresentada",
+        "recentShown_other": "{{count}} tarefas ativas recentemente apresentadas"
+      },
       "llamacpp": {
         "ownedElsewhere": "O serviço de modelos está em execução noutra instância do Cindy. Descarregue modelos ou altere o contexto nessa instância, ou pare primeiro o respetivo serviço.",
         "primaryPick": "Escolha principal · experimente primeiro",
@@ -7976,7 +8053,8 @@
         "deleteFailed": "Falha ao eliminar",
         "disconnected": "Todas as ligações remotas desligadas",
         "disconnectFailed": "Falha ao desligar a ligação remota",
-        "remoteSessionEnded": "O dispositivo remoto terminou esta sessão"
+        "remoteSessionEnded": "O dispositivo remoto terminou esta sessão",
+        "remotePowerControlToggleFailed": "Não foi possível atualizar a definição de suspensão e reinício remotos"
       },
       "control": "Controlo",
       "standbyHint": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
@@ -8057,6 +8135,31 @@
         "activityBackgroundOnly": "Não existem tarefas de conversa em curso, mas existem comandos, gerações ou execuções agendadas em segundo plano que serão terminados ao reiniciar.",
         "activityTasksOnly_many": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
         "activityTasksAndBackground_many": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados."
+      },
+      "remotePowerControl": "Permitir suspensão e reinício remotos",
+      "remotePowerControlHint": "Desativado por predefinição para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem pedir a suspensão ou o reinício deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "wol": {
+        "wakeButton": "Acordar",
+        "wakeAria": "Acordar {{name}} por LAN",
+        "waking": "A acordar…",
+        "waitingOnline": "A aguardar…",
+        "sent": "Pacote Wake-on-LAN enviado para “{{name}}”. A aguardar que fique online…",
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy num computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiados pedidos de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN consegue acordar este dispositivo.",
+        "failed": "Não foi possível acordar “{{name}}”.",
+        "sleepButton": "Suspender",
+        "sleepAria": "Colocar {{name}} em suspensão",
+        "sleepConfirmTitle": "Colocar “{{name}}” em suspensão?",
+        "sleepConfirmDescription": "“{{name}}” entrará em suspensão e as ligações remotas ativas serão pausadas. As tarefas em execução podem ser interrompidas.",
+        "sleepConfirmAction": "Suspender",
+        "sleepSent": "Comando de suspensão enviado para “{{name}}”.",
+        "sleepDisabled": "A suspensão remota está desativada em “{{name}}”.",
+        "sleepFailed": "Não foi possível colocar “{{name}}” em suspensão.",
+        "trustedProxy": "Proxy de despertar",
+        "trustedProxyAria": "Permitir que {{name}} guarde o perfil de rede Wake-on-LAN deste computador",
+        "trustedProxyFailed": "Não foi possível atualizar a autorização do proxy de despertar."
       }
     },
     "imBot": {
@@ -11265,6 +11368,60 @@
         "openAria": "Abrir definições detalhadas deste dispositivo (Ambiente de Trabalho Remoto, SSH e rota)",
         "controlOff": "Controlo desativado"
       }
+    },
+    "iconEditor": {
+      "title": "Editar ícone do dispositivo",
+      "edit": "Editar ícone",
+      "sectionLabel": "Ícone",
+      "default": "Repor predefinição",
+      "defaultPlatformHint": "Predefinição (sistema)",
+      "defaultCloudHint": "Predefinição (Cindy Cloud)",
+      "ownImage": "Imagem personalizada",
+      "imageError": "Não foi possível ler essa imagem. Experimente um ficheiro PNG, JPG ou WebP.",
+      "cancel": "Cancelar",
+      "save": "Guardar",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Portátil",
+        "desktop": "Computador de secretária",
+        "pc-case": "Estação de trabalho",
+        "server": "Servidor",
+        "cloud": "Nuvem",
+        "smartphone": "Telemóvel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Casa",
+        "building": "Escritório",
+        "briefcase": "Trabalho",
+        "globe": "Região remota",
+        "sparkles": "Principal",
+        "rocket": "Compilação e publicação",
+        "wrench": "Desenvolvimento",
+        "shield": "Seguro",
+        "bot": "Anfitrião de IA",
+        "gamepad": "Dispositivo de teste",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Portátil"
+      },
+      "defaultDetectedHint": "Predefinido · {{label}} detetado"
     }
   },
   "accountDeletion": {
@@ -14237,6 +14394,8 @@
       "title": "Criar um amigo",
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
+      "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
       "duplicateName": "Esse nome já está a ser utilizado. Escolha um nome que consiga distinguir facilmente.",
@@ -14806,6 +14965,7 @@
         "busy": "A voz está a ser usada por outra chamada, leitura, amostra ou ditado. Termine e tente novamente.",
         "connection": "Ligação de voz interrompida. O texto não enviado foi mantido abaixo.",
         "microphone": "O microfone parou. Verifique a permissão e a ligação e, em seguida, retome.",
+        "quota": "Quota ou saldo esgotado. Verifique a sua conta do fornecedor ou mude para outro modelo.",
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido"
@@ -16243,6 +16403,7 @@
       "addRemoteProject": "Adicionar projeto remoto"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias do pool de contas",
       "displayPricing": {
         "components": {
           "text": "Texto",
@@ -17636,6 +17797,7 @@
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para a enviar. Pode tentar novamente ou continuar numa nova tarefa.",
       "upstreamStatusError": "O serviço do fornecedor de modelos devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
+      "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",
@@ -18433,6 +18595,7 @@
       "editStopTimeout": "O tempo de espera para parar a tarefa esgotou-se — tente novamente",
       "editQueueNotEmpty": "Esta sessão tem mensagens em fila — envie-as ou remova-as antes de editar",
       "editNotLast": "Existe uma mensagem mais recente nesta sessão — esta já não é a última e não pode ser editada",
+      "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Recue até ao início desse turno antes de a reenviar.",
       "editPendingPersist": "Esta mensagem ainda não foi enviada e não pode ser editada",
       "editFailed": "Não foi possível editar e reenviar; tente novamente",
       "editCancel": "Cancelar",
@@ -18488,9 +18651,11 @@
         "summaryEmpty": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
         "summaryEmptyWithNote": "As mensagens seguintes serão descartadas.",
         "runningNotice": "A tarefa ainda está em execução. A confirmação irá pará-la antes de recalcular e aplicar o recuo.",
+        "batchRunningNotice": "A tarefa está em execução. Pare-a antes de recuar este grupo de mensagens.",
         "runningQueueNotice": "As mensagens em fila permanecerão em pausa e não serão enviadas automaticamente.",
         "summaryPrefix": "{{count}} ficheiros, ",
         "linesSuffix": "linhas",
+        "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas em conjunto:",
         "errorHint": "Sugestão: pode criar uma nova sessão a partir desta e continuar a editar.",
         "cancel": "Cancelar",
         "confirm": "Confirmar recuo",
@@ -19252,7 +19417,7 @@
         "tasksLoadFailed": "Não é possível aceder às sessões de {{device}} neste momento — a tentar novamente automaticamente…",
         "tasksPartiallyFailed": "Não é possível aceder às sessões de {{device}} neste momento — a tentar novamente automaticamente; a mostrar o que já foi carregado",
         "devicesLoading": "A carregar dispositivos remotos…",
-        "remoteSettings": "Definições de ligação remota",
+        "manageDevices": "Gerir dispositivos",
         "multiSelect": "Seleção múltipla",
         "deselect": "Desselecionar",
         "menuTrigger": "Âmbito da sessão",
@@ -19406,8 +19571,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Ícone do harness",
-        "project": "Ícone e nome do projeto",
+        "project": "Ícone do projeto",
+        "projectName": "Nome do projeto",
+        "automation": "Ícone de automatização",
         "teammate": "Avatar do amigo",
+        "remote": "Ícone de dispositivo remoto",
         "time": "Tempo",
         "pr": "Estado do PR",
         "worktree": "worktree",
@@ -19686,7 +19854,8 @@
         "compactResumeFirst": "Envie uma mensagem para retomar esta tarefa antes de compactar o contexto.",
         "compactNothing": "Ainda não há nada para compactar",
         "sessionBranches": "Branches da sessão",
-        "copySessionLink": "Copiar ligação da sessão"
+        "copySessionLink": "Copiar ligação da sessão",
+        "mutedByProject": "Do projeto"
       },
       "sessionBranches": {
         "title": "Branches da sessão",
@@ -25885,6 +26054,9 @@
       "back": "Voltar ao roteamento inteligente",
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
+      "note": "Nota de utilização",
+      "noteHint": "Explique quando usar esta rota para que a IA a possa escolher adequadamente.",
+      "notePlaceholder": "ex.: arquitetura complexa, depuração difícil ou tarefas leves do dia a dia",
       "routeType": "Tipo de rota",
       "routeTypeModel": "Rota personalizada",
       "routeTypeProvider": "Fornecedor combinado",
@@ -26171,7 +26343,13 @@
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por predefinição: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam a alertar normalmente.",
+    "mutedToast": "Notificações silenciadas para este projeto",
+    "unmutedToast": "Notificações permitidas para este projeto",
+    "muteFailed": "Não foi possível atualizar a definição de notificações do projeto. Tente novamente.",
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas definições do projeto."
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",
@@ -26386,5 +26564,10 @@
         "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Permitir terminal remoto",
+    "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
+    "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
   }
 }

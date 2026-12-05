@@ -210,9 +210,9 @@ export function useHomeSessionPr(
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
     // eventful = 回到首页 / 回到前台:期间的轮询被跳过,PR 可能已合并或关闭,不沿用 90 秒缓存。
-    const refresh = (eventful = false) => {
+    const refresh = (eventful = false, periodic = false) => {
       if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
-      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(link.invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses), {
+      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(link.invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
         eventful,
         now: Date.now(),
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,
@@ -228,7 +228,7 @@ export function useHomeSessionPr(
       }
     };
     refresh();
-    const timer = setInterval(() => refresh(), PR_STATUS_REFRESH_INTERVAL_MS);
+    const timer = setInterval(() => refresh(false, true), PR_STATUS_REFRESH_INTERVAL_MS);
     const stopResume = onResume(() => refresh(true));
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh(true);

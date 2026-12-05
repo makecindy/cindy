@@ -422,6 +422,8 @@ struct PrivacyInputGate {
   var phase = 0
   var swallowed = Set<Int64>()
   var pointer = PointerNotice()
+  /// The tap itself, so its callback can turn it back on after macOS disables it.
+  var tap: CFMachPort?
   mutating func consume(
     physical: Bool,
     press: Int64?,
@@ -1368,7 +1370,8 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   }
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
-  var heartbeat = Date()
+  // Awake time: system sleep must not count as Main going silent.
+  var heartbeat = ProcessInfo.processInfo.systemUptime
   var previousApp: NSRunningApplication?
   let mask = privacyEventMask()
   // Context remains alive on this run loop until process exit; callbacks never
@@ -1377,10 +1380,16 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   context.initialize(to: PrivacyInputGate())
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
+      let state = info!.assumingMemoryBound(to: PrivacyInputGate.self)
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        // macOS turns off a tap that was slow or interrupted. Turn it back on; only a tap
+        // that stays off (e.g. Accessibility revoked) ends this guard, and Main restarts it.
+        if let tap = state.pointee.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
         print("error"); fflush(stdout); exit(2)
       }
-      let state = info!.assumingMemoryBound(to: PrivacyInputGate.self)
       let physical = isPhysicalPrivacyEvent(type, event)
       let rawType = type.rawValue
       if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
@@ -1418,6 +1427,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
     }, userInfo: context), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
       print("error"); fflush(stdout); exit(2)
     }
+  context.pointee.tap = tap
   CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
   CGEvent.tapEnable(tap: tap, enable: true)
   print("ready"); fflush(stdout)
@@ -1425,7 +1435,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
     while let command = readLine() {
       guard command.utf8.count <= 16 else { exit(2) }
       DispatchQueue.main.async {
-        heartbeat = Date()
+        heartbeat = ProcessInfo.processInfo.systemUptime
         switch command {
         case "ping": break
         case "confirm":
@@ -1444,7 +1454,11 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if Date().timeIntervalSince(heartbeat) > 5 || inputCaller.code() == nil || !AXIsProcessTrusted() { exit(2) }
+    // Main pings every second. A short stall (or system sleep, which is not awake time)
+    // must not end the session; only a Main silent for this long releases the tap, so a
+    // stuck Cindy cannot shut the person here out. Main restarts the guard afterwards.
+    if ProcessInfo.processInfo.systemUptime - heartbeat > 30 || inputCaller.code() == nil
+      || !AXIsProcessTrusted() { exit(2) }
   }
   timer.resume()
   CFRunLoopRun()
@@ -1453,14 +1467,15 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
 // Away guard (Settings → Keep working while away): Main shows the privacy masks
 // while an Agent works and nobody is at this Mac. Physical input is consumed and
 // becomes the real system lock, so the owner unlocks with Touch ID or password;
-// injected Agent input passes. Losing Main (EOF, missed heartbeat, dead parent)
-// locks as well, so a crashed Cindy never leaves an unlocked desktop behind.
+// injected Agent input passes. Losing Main (EOF, dead parent, being terminated with
+// it) locks as well, so a crashed Cindy never leaves an unlocked desktop behind. A Main
+// that is merely slow does not: its masks stay up and a touch here still locks.
 // All state lives on the main queue; only fixed words cross stdout.
 final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
   var pointer = PointerNotice()
-  private var ended = false
+  private(set) var ended = false
   private let lockSession: () -> SessionLockFailure?
   init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
   /// `reason` is a fixed word for Main's log; it never carries event contents.
@@ -1492,12 +1507,18 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     source.resume()
     terminations.append(source)
   }
-  var heartbeat = Date()
   let mask = privacyEventMask()
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
       let away = Unmanaged<AwayGuard>.fromOpaque(info!).takeUnretainedValue()
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        // macOS turns off a tap that was slow or interrupted. Turn it back on rather than
+        // locking; only a tap that stays off (e.g. Accessibility revoked) ends in the lock.
+        if away.ended { return Unmanaged.passUnretained(event) }
+        if let tap = away.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
         away.finish(lock: true, reason: "tap-disabled")
         return Unmanaged.passUnretained(event)
       }
@@ -1542,7 +1563,6 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   DispatchQueue.global().async {
     while let command = readLine() {
       DispatchQueue.main.async {
-        heartbeat = Date()
         switch command {
         case "ping": break
         case "release": away.finish(lock: false, reason: "")
@@ -1554,10 +1574,11 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     }
     DispatchQueue.main.async { away.finish(lock: true, reason: "main-closed") }
   }
+  // No heartbeat lock: a slow Main (or system sleep) left the masks up, and the cover
+  // must not turn into a lock nobody asked for. A dead Main still locks.
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if Date().timeIntervalSince(heartbeat) > 5 { away.finish(lock: true, reason: "heartbeat") }
     if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
   }
   timer.resume()

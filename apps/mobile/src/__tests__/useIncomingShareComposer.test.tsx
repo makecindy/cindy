@@ -6,7 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { __resetIncomingShareForTest, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
+import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { ResolvedSharePayload } from 'expo-sharing';
 const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
@@ -19,11 +19,12 @@ let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
 const file: ResolvedSharePayload = { value: 'file:///share/report.pdf', shareType: 'file', contentUri: 'file:///share/report.pdf', contentType: 'file', contentMimeType: 'application/pdf', originalName: 'report.pdf', contentSize: 20 };
-function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection }: {
+function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection, canonicalRedirect }: {
   destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean;
   deviceSelection?: Parameters<typeof useIncomingShareComposer>[0]['deviceSelection'];
+  canonicalRedirect?: { current: string | null };
 }) {
-  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
+  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, canonicalRedirect, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
 beforeEach(() => {
@@ -123,16 +124,51 @@ it('cancels an unclaimed share so sharing the same text again can open a fresh c
   expect(nextAck).toHaveBeenCalledOnce(); expect(appendText).toHaveBeenCalledOnce();
 });
 
-it('retains a companion share until the live canonical task is ready', () => {
+// 入口/结果：真实 composer + mailbox 在任务 key 换代时保留文字、文件直到新编辑器可用。
+// #15369：原用例仅 rerender 同一组件。最小反例为旧任务未就绪，路由确认同一伙伴换代后重挂。tier: unit。
+it('retains a companion share across a keyed remount until the replacement task is ready', () => {
   const resource = { collectionId: 'companions', kind: 'bot', id: 'alice' };
+  const oldResourceDestination = incomingShareDestination('host', 'old-task', resource);
+  const newResourceDestination = incomingShareDestination('host', 'new-task', resource);
+  const previousRedirect = { current: null as string | null };
   const batch = stageIncomingShareBatch([link, file], vi.fn())!;
-  selectIncomingShareDestination(batch.id, incomingShareDestination('host', 'old-task', resource));
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'old-task', resource)} ready={false} />));
+  selectIncomingShareDestination(batch.id, oldResourceDestination);
+  act(() => root.render(<Composer key="old-task" destination={oldResourceDestination} ready={false} canonicalRedirect={previousRedirect} />));
+  previousRedirect.current = newResourceDestination;
+  act(() => root.render(<Composer key="new-task" destination={newResourceDestination} ready={false} />));
   expect(batch.acknowledge).not.toHaveBeenCalled();
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'new-task', resource)} ready={false} />));
   expect(appendText).not.toHaveBeenCalled();
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'new-task', resource)} />));
+  act(() => root.render(<Composer key="new-task" destination={newResourceDestination} />));
   expect(batch.acknowledge).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
+// 入口/结果：真实 composer 卸载后 mailbox 按目标作废。#15369 负例：未确认换代或目标不同，
+// 不能误保留旧任务。已有离开测试不含已收到另一目标换代信号的情况。tier: unit。
+it.each([null, 'different-resource'])('still abandons an unclaimed share when the redirect is %s', (redirect) => {
+  const destination = incomingShareDestination('host', 'old-task', { collectionId: 'teammates', kind: 'bot', id: 'alice' });
+  const batch = stageIncomingShareBatch([link, file], vi.fn())!;
+  selectIncomingShareDestination(batch.id, destination);
+  act(() => root.render(<Composer destination={destination} ready={false} canonicalRedirect={{ current: redirect }} />));
+  act(() => root.render(null));
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(batch.acknowledge).toHaveBeenCalledOnce();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+});
+
+// 入口/结果：真实 composer 和 mailbox，未聚焦的匹配页卸载不清掉目标分享。
+// #15369：旧测试只覆盖目标编辑器卸载；最小反例是未聚焦的旁观页先卸载、目标随后就绪。tier: unit。
+it('does not let an unfocused matching composer abandon a share for the destination', () => {
+  const destination = incomingShareDestination('host', 'main', { collectionId: 'teammates', kind: 'bot', id: 'alice' });
+  const batch = stageIncomingShareBatch([link, file], vi.fn())!;
+  selectIncomingShareDestination(batch.id, destination);
+  h.focused = false;
+  act(() => root.render(<Composer key="background" destination={destination} />));
+  act(() => root.render(null));
+  expect(batch.acknowledge).not.toHaveBeenCalled();
+  h.focused = true;
+  act(() => root.render(<Composer key="target" destination={destination} />));
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
   expect(enqueueUploads).toHaveBeenCalledOnce();
 });
@@ -184,4 +220,62 @@ it('retains file batches when a target composer does not support attachments, wh
   act(() => root.render(<Composer destination="chosen" attachmentsSupported={false} />));
   expect(textAck).toHaveBeenCalledOnce();
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+});
+
+// 入口/结果：收件箱和真实 composer hook；依据 #15369 异步清槽可导致未交付分享冷启丢失。
+// 缺口：旧测试停在进程内；最小反例：同步清槽失败后进入编辑态，后台回收进程，
+// 冷启动仍应读到原分享。tier: unit。
+it('keeps the native share recoverable when clearing fails and the composer becomes unready', async () => {
+  const raw = [{ shareType: 'url' as const, value: link.value }];
+  let slot = raw;
+  let locked = true;
+  const native = {
+    getSharedPayloads: () => slot,
+    clearSharedPayloads: () => {
+      if (locked) throw new Error('EWOULDBLOCK');
+      slot = [];
+    },
+    // Older code calls this while no composer can accept the share.
+    clearSharedPayloadsAsync: async () => { await Promise.resolve(); slot = []; },
+  };
+  receiveIncomingShare(native);
+  selectIncomingShareDestination(currentIncomingShareBatch()!.id, 'task-a');
+  act(() => root.render(<Composer destination="task-a" />));
+  act(() => root.render(<Composer destination="task-a" ready={false} />));
+  await act(async () => { await Promise.resolve(); });
+  expect(appendText).not.toHaveBeenCalled();
+
+  act(() => {
+    __resetIncomingShareForTest(); // OS reclaimed the process without React unmount cleanup.
+    receiveIncomingShare(native);
+  });
+  expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(link.value);
+  locked = false;
+  act(() => selectIncomingShareDestination(currentIncomingShareBatch()!.id, 'task-a'));
+  act(() => root.render(<Composer destination="task-a" />));
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(slot).toEqual([]);
+});
+
+it('abandons an unclaimed share when switching tasks in place or unmounting', () => {
+  const discardSecond = vi.fn();
+  const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'locked-switch', {
+    discard: discardSecond, hasNativeId: true,
+  })!;
+  selectIncomingShareDestination(second.id, 'task-a');
+  act(() => root.render(<Composer destination="task-a" />));
+  act(() => root.render(<Composer destination="task-b" />));
+  expect(discardSecond).toHaveBeenCalledOnce();
+  expect(appendText).not.toHaveBeenCalled();
+
+  // Unmounting while unclaimed abandons the assigned batch so it never resurfaces on next cold start.
+  const discardThird = vi.fn();
+  act(() => {
+    const third = stageIncomingShareBatch([link], vi.fn(), 'unmount-abandon', { discard: discardThird, hasNativeId: true })!;
+    selectIncomingShareDestination(third.id, 'task-c');
+  });
+  act(() => root.render(<Composer destination="task-c" ready={false} />));
+  act(() => root.unmount());
+  expect(discardThird).toHaveBeenCalledOnce();
+  root = createRoot(document.createElement('div'));
 });

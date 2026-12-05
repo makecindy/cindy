@@ -435,11 +435,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])('only stops on added displays with privacy masks active=%s', (active) => {
-  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
-  h.screenHandlers.get('display-added')({}, { id: 2 });
-  expect(h.stop).toHaveBeenCalledTimes(active ? 1 : 0);
-});
+// User decision 2026-12-05 (docs/product-rules/privacy-screen.md): a screen added under the
+// session's privacy masks is covered too; only one that cannot be covered ends the lease
+// (protected like any other end). Without masks an added screen changes nothing.
+it.each([
+  [false, false, 0, 0],
+  [true, false, 1, 0],
+  [true, true, 1, 1],
+] as const)(
+  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  async (active, fails, extended, stops) => {
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
+      if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    });
+    h.screenHandlers.get('display-added')({}, { id: 2 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(extend).toHaveBeenCalledTimes(extended);
+    expect(h.stop).toHaveBeenCalledTimes(stops);
+  },
+);
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',

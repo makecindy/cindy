@@ -1,16 +1,21 @@
 import { assembleSystemPromptSections, resolveAgentCredentialMode, TASK_SYSTEM_PROMPT, type EngineKind, type Maker } from '@cindy/maker-core';
+import { and, eq, ne } from 'drizzle-orm';
 import { parseRuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
 import { resolveGhostUserHookModel, withGhostUserHookModel } from '../cindy-brain/subscriptionGateway.js';
 import type { createRuntimePluginHost } from '../cindy-brain/runtimePluginHostCore.js';
 import { isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
 import { hasClaudeNativeLogin as defaultHasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
-import { readRuntimePluginSettings, readTaskRuntimePluginSettings, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { hasCompanionPayloadPlugins, readCompanionPayloadGrants, readRuntimePluginSettings, readTaskRuntimePluginSettings, setCompanionPayloadPlugin, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
+import { readCompanionPayloadTargets } from './companionPayloadPluginScope.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { botProfiles } from '../localDb/schema.js';
+import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
 import { createTaskRuntimePlugins } from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
@@ -80,6 +85,8 @@ export function createPrepareTaskRuntimePluginTurn({
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
+    hasCompanionPayloadPlugins,
+    readCompanionPayloadTargets,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
@@ -114,8 +121,8 @@ export function createPrepareTaskRuntimePluginTurn({
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
   });
-  return (sessionId, message, signal) => {
-    const prepared = taskRuntimePlugins.prepare(sessionId, message, signal);
+  return (sessionId, message, signal, onPreparation) => {
+    const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
     return prepared?.then(options => ({ options })).catch(error => ({ failure: {
       accepted: false as const,
       reason: error instanceof RuntimePluginControlError && error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' as const : 'PLUGIN_TURN_BLOCKED' as const,
@@ -158,6 +165,59 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     broadcastSessionPatched(sessionId, { runtimePluginsSelected: !!readTaskRuntimePluginSettings(sessionId) });
     return readTaskRuntimePluginSettings(sessionId) ?? {};
+  };
+}
+
+/** Local trusted-renderer entry for the companion's independent payload permission. */
+export function createCompanionPayloadPluginHandler<Owner, Caller>({
+  assertCaller, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, resolveGhostControlPointPlugin, capturePluginTarget,
+}: {
+  assertCaller(caller: Caller): void;
+  captureDataOwnerBroadcastScope(): Owner;
+  isDataOwnerBroadcastScopeCurrent(owner: Owner): boolean;
+  resolveGhostControlPointPlugin: PluginHost['resolveGhostControlPointPlugin'];
+  capturePluginTarget(pluginId: string): string | null;
+}) {
+  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown) => {
+    assertCaller(caller);
+    const owner = captureDataOwnerBroadcastScope();
+    const db = getCurrentDbClientSnapshot();
+    const assertCurrent = () => {
+      if (!db || db !== getCurrentDbClientSnapshot() || db.userId !== activeDataOwnerId()
+        || isOwnerBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed');
+      }
+    };
+    assertCurrent();
+    if (typeof botId !== 'string' || !botId || botId.length > 256) {
+      throwIpcError('INVALID_PARAMS', 'Invalid companion id');
+    }
+    let change: { pluginId: string; enabled: boolean; target: string | null } | undefined;
+    if (pluginId !== undefined || enabled !== undefined) {
+      if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256 || typeof enabled !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'Invalid plugin permission');
+      }
+      const target = capturePluginTarget(pluginId);
+      if (enabled && (!target || resolveGhostControlPointPlugin('will-model-request', pluginId) !== pluginId)) {
+        throwIpcError('INVALID_PARAMS', 'Expected an installed plugin instance id');
+      }
+      change = { pluginId, enabled, target };
+    }
+    const [bot] = await db!.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+      .where(and(eq(botProfiles.id, botId), ne(botProfiles.status, 'archived'))).limit(1);
+    assertCurrent();
+    if (!bot) throwIpcError('NOT_FOUND', 'Companion not found');
+    if (change) {
+      const { pluginId, enabled, target } = change;
+      await setCompanionPayloadPlugin(botId, pluginId, enabled, () => {
+        assertCurrent();
+        if (capturePluginTarget(pluginId) !== target) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
+        }
+      });
+      assertCurrent();
+    }
+    return Object.keys(readCompanionPayloadGrants(botId));
   };
 }
 

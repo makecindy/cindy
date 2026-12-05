@@ -190,6 +190,7 @@ export function OrcaWorkersTabBody({
     leadSessionId: ctx.sessionId,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
+    leadPermissionMode: leadSession?.permissionMode ?? null,
     sshRemote: !!ctx.remoteHostId,
     viewVisible,
     chatRealtime,
