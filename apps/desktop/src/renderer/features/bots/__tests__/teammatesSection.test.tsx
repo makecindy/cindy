@@ -301,6 +301,39 @@ describe('one Cindy entry across devices', () => {
     expect(readMembership('fixture-owner')).toEqual({ [peerKey]: 'work' });
   });
 
+  it('moves a folder back to its original parent after another window moves it', async () => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const saved = {
+      folders: [
+        { id: 'a', name: 'A', parentId: null, collapsed: false },
+        { id: 'b', name: 'B', parentId: null, collapsed: false },
+        { id: 'docs', name: 'Docs', parentId: 'a', collapsed: false },
+      ], membership: {}, pins: [], legacyUnpinned: [],
+    };
+    localStorage.setItem(storageKey, JSON.stringify(saved));
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: /bots.folders.actions.*Docs/ }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.folders.move' }));
+    const destination = screen.getByRole('combobox', { name: 'bots.folders.destination' });
+    const publishOtherWindowEdit = (collapsed: boolean) => {
+      const folders = saved.folders.map(folder => folder.id === 'docs' ? { ...folder, parentId: 'b', collapsed } : folder);
+      act(() => {
+        localStorage.setItem(storageKey, JSON.stringify({ ...saved, folders }));
+        window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+      });
+    };
+    publishOtherWindowEdit(false);
+    expect.soft(destination.textContent).toBe('B');
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'A' }));
+    publishOtherWindowEdit(true);
+    expect(destination.textContent).toBe('A');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const persisted = JSON.parse(localStorage.getItem(storageKey)!) as typeof saved;
+    expect(persisted.folders.find(folder => folder.id === 'docs')).toMatchObject({ parentId: 'a', collapsed: true });
+  });
+
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     const view = await renderSidebar();

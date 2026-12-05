@@ -26,7 +26,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
   const { folders, membership } = organization;
   const [name, setName] = useState(request.kind === 'rename' ? request.folder.name : '');
   const moving = request.kind === 'move-folder' || request.kind === 'move-buddy';
-  const parentId = request.kind === 'move-folder' ? request.folder.parentId
+  const parentId = request.kind === 'move-folder' ? folders.find(folder => folder.id === request.folder.id)?.parentId
     : request.kind === 'move-buddy' ? membership[request.key] ?? null : null;
   const [chosenDestination, setChosenDestination] = useState<string>();
   const destination = chosenDestination ?? parentId ?? 'root';
@@ -37,7 +37,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
     : request.kind === 'rename' ? t('bots.folders.rename')
       : request.kind === 'delete' ? t('bots.folders.delete')
         : t(request.kind === 'move-buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move');
-  const path = (id: string | null) => teammateFolderPath(folders, id).map(folder => folder.name).join(' / ');
+  const path = (id: string | null | undefined) => teammateFolderPath(folders, id).map(folder => folder.name).join(' / ');
   const rootLabel = t(request.kind === 'move-folder' ? 'bots.folders.root' : 'bots.folders.ungrouped');
   const description = request.kind === 'delete' ? t('bots.folders.deleteDescription', { name: request.folder.name })
     : request.kind === 'move-buddy' ? request.name + ' · ' + (path(parentId) || rootLabel)
