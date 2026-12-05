@@ -47,6 +47,8 @@ export interface ResidentExecutorOptions {
   heartbeatIntervalMs: number;
   /** stderr lines admitted per second before dropping (default 100). */
   stderrLinesPerSecond?: number;
+  /** Lines carried over from the previous generation so a restart keeps context. */
+  initialStderrLines?: readonly string[];
   /** Optional first trigger recorded on the start frame (webhook context). */
   initialEvent?: ResidentStartEvent;
   handleCall: (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -107,6 +109,7 @@ export class ResidentScriptExecutor {
 
   constructor(private readonly options: ResidentExecutorOptions) {
     this.stderrLinesPerSecond = options.stderrLinesPerSecond ?? STDERR_MAX_LINES_PER_SEC;
+    for (const line of options.initialStderrLines ?? []) this.pushStderrLine(line, true);
     this.exitPromise = new Promise(resolve => {
       this.resolveExit = resolve;
     });
@@ -270,6 +273,12 @@ export class ResidentScriptExecutor {
   kill(): void {
     this.unregisterProcess?.();
     this.unregisterProcess = null;
+    // 先关 stdin：即使树杀失败，脚本也会看到 EOF 而不是继续挂在管道上。
+    try {
+      this.child?.stdin?.destroy();
+    } catch {
+      // ignore
+    }
     if (this.child?.pid) {
       try {
         killProcessTree(this.child.pid, this.child);
@@ -449,6 +458,11 @@ export class ResidentScriptExecutor {
     // 正常退出同样要撤销进程面板登记，否则面板会留下一个已经不存在的脚本条目。
     this.unregisterProcess?.();
     this.unregisterProcess = null;
+    try {
+      this.child?.stdin?.destroy();
+    } catch {
+      // ignore
+    }
     if (this.eventWaiter) {
       const waiter = this.eventWaiter;
       this.eventWaiter = null;

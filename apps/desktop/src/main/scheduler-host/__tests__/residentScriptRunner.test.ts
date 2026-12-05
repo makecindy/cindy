@@ -141,6 +141,24 @@ describe('ResidentScriptExecutor (real child process)', () => {
     expect(onExit).toHaveBeenCalled();
   });
 
+  it('carries stderr lines across a restart and marks the boundary', () => {
+    const instance = new ResidentScriptExecutor({
+      schedule: { id: 's1', name: '常驻夹具', scriptConfig: { command: 'true' }, workingDir: null },
+      runId: 'run-1',
+      firedAt: Date.now(),
+      heartbeatIntervalMs: 1_000,
+      handleCall: async () => ({}),
+      onReady: vi.fn(),
+      onHeartbeat: vi.fn(),
+      onComplete: vi.fn(),
+      onViolation: vi.fn(),
+      onExit: vi.fn(),
+      initialStderrLines: ['old-1', 'old-2'],
+    });
+    instance.appendRestartMarker('重启 #2');
+    expect(instance.stderrTail).toBe('old-1\nold-2\n--- 重启 #2 ---');
+  });
+
   it('routes child notify calls through the capability broker and rejects over-limit calls', async () => {
     const notifyUser = vi.fn();
     const broker = new SchedulerScriptCapabilityBroker({} as never, { notifyUser } as never);

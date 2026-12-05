@@ -79,6 +79,8 @@ function schedule(overrides: Partial<Schedule> = {}): Schedule {
 type FakeOptions = {
   exitOnStop?: boolean;
   ready?: boolean;
+  /** 启动后未发 ready 就退出，用来验证硬熔断路径。 */
+  exitOnStart?: boolean;
   /** 在 start 后延迟这么久再发 ready（fake timer 下单位毫秒）。 */
   readyAfterMs?: number;
   sendEvent?: (seq: number) => Promise<unknown>;
@@ -102,6 +104,14 @@ function makeFake(events: FakeOptions = {}) {
     stderrDroppedCount: events.dropped ?? 0,
     appendRestartMarker: () => {},
     start: () => {
+      if (events.exitOnStart) {
+        queueMicrotask(() => {
+          exited = true;
+          executor.hasExited = true;
+          options.onExit({ code: 1, signal: null });
+        });
+        return;
+      }
       if (events.ready === false) return;
       const ready = () => options.onReady({ type: 'ready', protocol: 'cindy-script/1', lifecycle: 'resident', heartbeatIntervalMs: 1_000 });
       if (events.readyAfterMs !== undefined) setTimeout(ready, events.readyAfterMs);
@@ -146,7 +156,7 @@ function makeFake(events: FakeOptions = {}) {
 }
 
 function harness(options: {
-  fake?: FakeOptions;
+  fake?: FakeOptions | ((generation: number) => FakeOptions);
   supervisor?: Partial<ConstructorParameters<typeof ResidentSupervisor>[0]>;
 } = {}) {
   const leaseStore = new MemoryLeaseStore();
@@ -155,7 +165,9 @@ function harness(options: {
     leaseStore,
     callCapability: async () => null,
     createExecutor: executorOptions => {
-      const fake = makeFake(options.fake);
+      const fake = makeFake(
+        typeof options.fake === 'function' ? options.fake(fakes.length) : options.fake,
+      );
       fake.setOptions(executorOptions);
       fakes.push(fake);
       return fake.executor;
@@ -389,6 +401,65 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
     expect(fakes).toHaveLength(1);
+  });
+
+  it('does not schedule twice when a backoff restart fails before ready', async () => {
+    const notified: string[] = [];
+    const { supervisor, fakes } = harness({
+      fake: index => (index === 0 ? { ready: true } : { exitOnStart: true }),
+      supervisor: {
+        notify: ({ kind, reason }) => {
+          notified.push(`${kind}:${reason}`);
+        },
+      },
+    });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(fakes).toHaveLength(2);
+    expect(supervisor.statusFor(input.id).state).toBe('circuit_open');
+    expect(supervisor.statusFor(input.id).restartCount).toBe(1);
+    expect(notified).toHaveLength(1);
+  });
+
+  it('does not treat the start timeout as a dead heartbeat', async () => {
+    const { supervisor, fakes } = harness({ fake: { readyAfterMs: 1_500 } });
+    const input = schedule({
+      residentConfig: config({ heartbeatTimeoutMs: 500, startTimeoutMs: 3_000 }),
+    });
+    const started = supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    await vi.advanceTimersByTimeAsync(1_600);
+    await started;
+    expect(fakes).toHaveLength(1);
+    expect(fakes[0]!.state.killCalls).toBe(0);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('counts a start timeout once when the exit follows the wait rejection', async () => {
+    const { supervisor, fakes } = harness({
+      fake: index => (index === 0 ? { ready: true } : { ready: false }),
+    });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(fakes).toHaveLength(2);
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+    // 心跳死亡 1 次 + 第二次启动超时 1 次；退出回调与启动等待不能各记一次。
+    expect(supervisor.statusFor(input.id).restartCount).toBe(2);
   });
 
   it('opens the breaker at the restart budget, then tries once after the cooldown', async () => {

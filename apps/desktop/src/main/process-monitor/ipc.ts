@@ -277,15 +277,24 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     const kind: MonitoredAgentKind | null =
       row && row.ppid === selfPid
         ? classify(row.cmdLineLower) ??
-          (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null)
+          (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower)
+            ? 'acp'
+            : registration?.kind === 'script'
+              ? 'script'
+              : null)
         : null;
+    const registeredRole = registration?.kind === kind ? registration.role : null;
+    // 常驻脚本由控制面服务登记（不是 task-host），但同样由本进程 spawn，
+    // 面板终止必须与采样端的 terminable 判定一致。
+    const roleAllowed =
+      registeredRole === 'task-host' || (kind === 'script' && registeredRole === 'control-plane-service');
     if (
       !row ||
       row.ppid !== selfPid ||
       !row.startIdentity ||
       !kind ||
       registration?.kind !== kind ||
-      registration.role !== 'task-host' ||
+      !roleAllowed ||
       registration.instanceId !== processInstanceId
     ) {
       throwIpcError('NOT_FOUND', 'process is not an agent process owned by this app');
@@ -316,7 +325,10 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
               ? isAcpHarnessCmd(candidate.cmdLineLower) &&
                 resolveAgentRegistration(candidate.pid)?.kind === 'acp' &&
                 resolveAgentRegistration(candidate.pid)?.instanceId === processInstanceId
-              : classify(candidate.cmdLineLower) === kind),
+              : kind === 'script'
+                ? resolveAgentRegistration(candidate.pid)?.kind === 'script' &&
+                  resolveAgentRegistration(candidate.pid)?.instanceId === processInstanceId
+                : classify(candidate.cmdLineLower) === kind),
         });
       } catch (err) {
         log.warn('process monitor POSIX tree termination failed', {

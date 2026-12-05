@@ -1179,13 +1179,18 @@ export class Scheduler extends EventEmitter {
       // 却无人认领的执行体——持有登记只发生在 race 胜出路径（review r6 Codex P2）。
       // 迟到的成功此刻若既无持有、也无在飞拉起即将认领（它胜出后会登记持有），
       // 就地放掉，不留孤儿；有在飞拉起时放行，避免跟新持有打架。
+      // 钩子自身 reject 时监督器已进入退避/熔断，不能再 release 清掉它的恢复状态。
       if (hookPromise) {
-        void hookPromise.catch(() => {}).then(() => {
+        // 只处理「钩子迟到成功」：钩子自身失败时监督器已经进入退避或熔断，
+        // 此时 release 会清掉退避计时器/覆盖熔断，等于禁止它自愈。
+        void hookPromise.then(() => {
           settle();
           if (this.residentExecutorHolders.has(id)) return;
           const pending = this.residentEnsureControllers.get(id);
           if (pending && pending.size > 0) return;
           void this.releaseResidentExecutorQuiet(schedule);
+        }, () => {
+          settle();
         });
       }
       throw err;

@@ -577,6 +577,7 @@ export class ResidentSupervisor {
       inst.state = 'starting';
       inst.everReady = false;
       inst.startTimedOut = false;
+      inst.consecutiveMemoryOver = 0;
       inst.lastActivityAt = this.now();
       inst.startedAt = null;
       inst.pid = null;
@@ -584,7 +585,9 @@ export class ResidentSupervisor {
       // 代次通道隔离：只有当前执行体的回调可以改状态或走能力中介。
       // 旧执行体在换代谢幕期间仍可能来帧，必须一律丢弃。
       const stillCurrent = () => executor !== null && inst.executor === executor;
+      const previousStderr = inst.executor?.stderrTail ?? '';
       executor = this.createExecutor({
+        initialStderrLines: previousStderr ? previousStderr.split('\n') : undefined,
         schedule: {
           id: inst.schedule.id,
           name: inst.schedule.name,
@@ -810,13 +813,15 @@ export class ResidentSupervisor {
     const detail = (info.error?.message ?? `code=${info.code ?? 'null'}`) +
       (dropped > 0 ? `；stderr 超过每秒上限，丢弃 ${dropped} 行` : '');
     if (!inst.everReady) {
-      inst.lastError = `未发出 ready 就结束（${detail}）`;
-      this.settleReady(inst, new Error(inst.lastError));
       if (!inst.startTimedOut) {
+        inst.lastError = `未发出 ready 就结束（${detail}）`;
+        this.settleReady(inst, new Error(inst.lastError));
         this.openCircuit(inst, inst.lastError, true);
         return;
       }
       // 启动超时属于可重试故障；只有「未超时却直接退出」才是硬熔断。
+      inst.lastError = `启动超时（${inst.config.startTimeoutMs}ms）`;
+      this.settleReady(inst, new Error(inst.lastError));
       inst.startTimedOut = false;
       if (!inst.desired || this.shuttingDown) {
         void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
@@ -850,7 +855,6 @@ export class ResidentSupervisor {
     inst.restartCount += 1;
     inst.attempt += 1;
     inst.state = 'backoff';
-    inst.restartScheduledGeneration = inst.generation;
     inst.lastError = reason;
     void this.flushLease(inst, {
       state: 'backoff',
@@ -862,6 +866,7 @@ export class ResidentSupervisor {
     });
     const delay = backoffDelayMs(inst.attempt, this.random);
     this.clearBackoff(inst);
+    inst.restartScheduledGeneration = inst.generation;
     inst.backoffTimer = setTimeout(() => {
       inst.backoffTimer = null;
       inst.restartScheduledGeneration = null;
@@ -872,8 +877,8 @@ export class ResidentSupervisor {
           scheduleId: inst.schedule.id,
           error: inst.lastError,
         });
-        // 退出回调已经为这一代安排过重启：启动等待随后也会 reject，不能再记一次。
-        if (inst.restartScheduledGeneration === inst.generation) return;
+        // 退出回调已经为这一代安排过重启或直接熔断：启动等待随后也会 reject，不能再记一次。
+        if (inst.restartScheduledGeneration === inst.generation || inst.state === 'circuit_open') return;
         if (!inst.everReady && inst.restartCount === 0) {
           this.openCircuit(inst, inst.lastError, true);
           return;
@@ -1099,6 +1104,9 @@ export class ResidentSupervisor {
         inst.lastActivityAt = now;
         continue;
       }
+      // starting 由启动超时兜底；若用户把心跳超时配得比启动超时更短，
+      // 这里先杀会让慢启动永远无法就绪。
+      if (inst.state === 'starting') continue;
       if (now - inst.lastActivityAt > inst.config.heartbeatTimeoutMs) {
         inst.lastError = `心跳超时（${inst.config.heartbeatTimeoutMs}ms 无帧）`;
         this.killExecutor(inst, 'heartbeat-timeout');
@@ -1225,12 +1233,15 @@ async function readProcessStartTime(pid: number): Promise<number | null> {
 
 async function sampleRssMb(pid: number): Promise<number | null> {
   try {
+    // 只看根进程会漏掉脚本自己拉起的子进程：命令经 shell 启动时根往往只是 sh/cmd。
+    // 复用进程面板同一份全量快照（5s 缓存），按 PPID 子树求和。
+    const treeMb = await sampleProcessTreeMb(pid);
+    if (treeMb !== null) return treeMb;
     if (process.platform === 'linux') {
       const status = await import('node:fs/promises').then(fs => fs.readFile(`/proc/${pid}/status`, 'utf8'));
       const match = /VmRSS:\s+(\d+) kB/.exec(status);
       return match ? Number(match[1]) / 1024 : null;
     }
-    if (process.platform === 'win32') return sampleWindowsTreeMb(pid);
     const { execFile } = await import('node:child_process');
     const output = await new Promise<string>((resolve, reject) => {
       execFile('ps', ['-o', 'rss=', '-p', String(pid)], (error, stdout) => (error ? reject(error) : resolve(stdout)));
@@ -1242,20 +1253,20 @@ async function sampleRssMb(pid: number): Promise<number | null> {
   }
 }
 
-/** Windows 上只看根进程会漏掉脚本自己拉起的子进程；按进程树求和。 */
-let windowsTreeSnapshot: { at: number; rows: Promise<readonly { pid: number; ppid: number; memoryKb: number }[]> } | null = null;
+/** 进程树 RSS：根不在快照里返回 null，由平台专用采样兜底。 */
+let processTreeSnapshot: { at: number; rows: Promise<readonly { pid: number; ppid: number; memoryKb: number }[]> } | null = null;
 
-async function sampleWindowsTreeMb(pid: number): Promise<number | null> {
+async function sampleProcessTreeMb(pid: number): Promise<number | null> {
   const now = Date.now();
-  if (!windowsTreeSnapshot || now - windowsTreeSnapshot.at > 5_000) {
-    windowsTreeSnapshot = {
+  if (!processTreeSnapshot || now - processTreeSnapshot.at > 5_000) {
+    processTreeSnapshot = {
       at: now,
       rows: import('../process-monitor/agent-scan.js').then(snapshot =>
         snapshot.scanOsProcesses().then(result => result.rows),
       ),
     };
   }
-  const rows = await windowsTreeSnapshot.rows;
+  const rows = await processTreeSnapshot.rows;
   const totalKb = sumProcessTreeKb(rows, pid);
   return totalKb === null ? null : totalKb / 1024;
 }

@@ -10108,6 +10108,21 @@ describe('resident lifecycle (持续运行)', () => {
     expect(calls).toBe(1);
   });
 
+  it('resident ensure failure does not release the executor and cancel its recovery', async () => {
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { throw new Error('executor not ready'); },
+      releaseResidentExecutor: async () => { releaseCalls += 1; },
+    });
+    await h.scheduler.start();
+    await h.scheduler.create(residentInput);
+    await yieldUntil(() => releaseCalls > 0, 20);
+    // 钩子失败时监督器自己会退避或熔断；引擎再 release 会把恢复状态清成 stopped。
+    expect(releaseCalls).toBe(0);
+  });
+
   it('resident 钩子以 runner 为接收者调用（保留 this）', async () => {
     const clock = new FakeClock();
     class ReceiverRunner {
