@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto';
 const FILE = 'bot-route-applied.v1.json';
 const MAX_ENTRIES = 5_000;
 const MAX_READ_ATTEMPTS = 3;
+const MAX_WIN32_RENAME_ATTEMPTS = 4;
+const WIN32_RENAME_RETRY_DELAY_MS = 15;
 
 export interface BotRouteAppliedStoreOptions {
   /** Optional owner epoch getter; when changed, queued writes for a retired owner are rejected before disk IO. */
@@ -36,6 +38,17 @@ function formatIdentity(stat: {
   ctimeNs: bigint;
 }): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+/**
+ * Windows sharing violations surface as one of these codes from both rename
+ * and stat while another process holds the file open. They are transient:
+ * retry the same verification instead of dropping the write.
+ */
+function isWin32TransientShareLock(error: unknown): boolean {
+  if (process.platform !== 'win32') return false;
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
 }
 
 function createRetiredOwnerError(): Error {
@@ -222,6 +235,14 @@ export function createBotRouteAppliedStore(
           for (let attempt = 0; ; attempt += 1) {
             assertCurrentOwner();
             const current = await statIdentity(file);
+            // The same sharing violation the rename loop tolerates can hit this
+            // verification stat while another process holds the file open. Re-verify
+            // owner and identity after the same backoff instead of dropping the write.
+            if (current.status === 'error' && isWin32TransientShareLock(current.error)) {
+              if (attempt >= MAX_WIN32_RENAME_ATTEMPTS) throw current.error;
+              await new Promise((resolve) => setTimeout(resolve, WIN32_RENAME_RETRY_DELAY_MS));
+              continue;
+            }
             const matchesExpected = expectedIdentity === null
               ? current.status === 'missing'
               : current.status === 'present' && current.identity === expectedIdentity;
@@ -241,11 +262,8 @@ export function createBotRouteAppliedStore(
               await fs.rename(temp, file);
               break;
             } catch (error) {
-              const code = (error as NodeJS.ErrnoException)?.code;
-              const transientWin = process.platform === 'win32'
-                && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES');
-              if (!transientWin || attempt >= 4) throw error;
-              await new Promise((resolve) => setTimeout(resolve, 15));
+              if (!isWin32TransientShareLock(error) || attempt >= MAX_WIN32_RENAME_ATTEMPTS) throw error;
+              await new Promise((resolve) => setTimeout(resolve, WIN32_RENAME_RETRY_DELAY_MS));
             }
           }
           published = true;

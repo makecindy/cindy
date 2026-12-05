@@ -817,6 +817,85 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：createBotRouteAppliedStore(...).set() 在 Windows 提交换名前
+  //   核对目标身份；另一进程短暂持有文件时 stat 抛 EPERM/EBUSY/EACCES 也应退避重试。
+  //   用户可观察的结果是伙伴模型路由的持久记录不会因共享锁被丢弃。
+  // - Bug／规则依据：Cursor Bugbot「Windows retry aborts on stat errors」；
+  //   docs/product-rules/cindy-bots-runtime.md（伙伴模型路由）；
+  //   docs/dev-rules/engineering-conventions.md §3.2。
+  // - 现有覆盖缺口：相邻 rename 重试用例只覆盖 rename 命中 EBUSY，未覆盖同一次提交前的
+  //   身份复核 stat 先遇到同一个共享锁。
+  // - 最小失败输入：提交换名前的 stat 在临时文件存在期间抛一次 EPERM（或持续 EBUSY）。
+  // - tier：unit（临时目录与 fsp.stat 注入，无真实并发写者）。
+  it('retries a transient Windows sharing violation from the pre-commit stat', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-stat-retry-'));
+    const targetFile = path.join(directory, 'bot-route-applied.v1.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalStat = fsp.stat;
+    const hasPendingTemp = () => fs.readdirSync(directory).some((name) => name.endsWith('.tmp'));
+    let commitStatAttempts = 0;
+    const stat = vi.spyOn(fsp, 'stat').mockImplementation((async (
+      target: Parameters<typeof fsp.stat>[0],
+      options?: Parameters<typeof fsp.stat>[1],
+    ) => {
+      if (target === targetFile && hasPendingTemp()) {
+        commitStatAttempts += 1;
+        if (commitStatAttempts === 1) {
+          throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+        }
+      }
+      return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+    }) as typeof fsp.stat);
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(targetFile, JSON.stringify({ version: 1, sessions: { prior: 'old' } }));
+      await store.set('requested', 'value');
+      expect(commitStatAttempts).toBe(2);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ prior: 'old', requested: 'value' });
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      stat.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('fails with the original stat error when Windows sharing violations outlast the retry budget', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-stat-budget-'));
+    const targetFile = path.join(directory, 'bot-route-applied.v1.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalStat = fsp.stat;
+    const hasPendingTemp = () => fs.readdirSync(directory).some((name) => name.endsWith('.tmp'));
+    let commitStatAttempts = 0;
+    const stat = vi.spyOn(fsp, 'stat').mockImplementation((async (
+      target: Parameters<typeof fsp.stat>[0],
+      options?: Parameters<typeof fsp.stat>[1],
+    ) => {
+      if (target === targetFile && hasPendingTemp()) {
+        commitStatAttempts += 1;
+        throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+      }
+      return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+    }) as typeof fsp.stat);
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(targetFile, JSON.stringify({ version: 1, sessions: { prior: 'old' } }));
+      await expect(store.set('requested', 'value')).rejects.toMatchObject({ code: 'EBUSY' });
+      expect(commitStatAttempts).toBe(5);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ prior: 'old' });
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      stat.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('discards stale bytes and rereads instead of pinning them to a newer inode when an independent writer replaces the file between read and trailing stat', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-race-'));
     const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');

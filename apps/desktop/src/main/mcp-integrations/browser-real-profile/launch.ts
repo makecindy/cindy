@@ -282,6 +282,9 @@ async function startWithSnapshot(
   // below rethrow the host's own error and the backend keeps its identity.
   let refused: unknown;
   let preparedSnapshot: SnapshotResult | undefined;
+  // Set once the Cindy-real config and marker port are live. A guard refusal
+  // after that point must undo them together with the copied snapshot.
+  let realConfigApplied = false;
   const assertGuard = () => {
     try {
       options?.assertBeforeStart?.();
@@ -291,10 +294,6 @@ async function startWithSnapshot(
     }
   };
   const guardedOptions = options?.assertBeforeStart ? { ...options, assertBeforeStart: assertGuard } : options;
-  const discardRefusedCopy = () => {
-    try { preparedSnapshot?.discard?.(); }
-    finally { deps.setLastApplied(null); }
-  };
   const status = await inner.call({ action: 'status', profile: managedProfile });
   // The status probe above is an async gap: a changed profile hold or owner
   // generation must stop the request before anything is written or launched.
@@ -305,6 +304,27 @@ async function startWithSnapshot(
     deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
     deps.setLastApplied(null);
     return inner.call(withActiveBrowserProfile(request, false), guardedOptions);
+  };
+  // A refusal can land after the snapshot published and the real-profile config
+  // (with its remembered CDP port) went live. Leaving that config enabled would
+  // point a later launch at a Cindy-real directory this refusal may have emptied,
+  // so switch back to the isolated profile. Withdraw only this call's snapshot
+  // through its identity-controlled discard: the guard may already belong to a
+  // new owner whose snapshot replaced ours, and a recursive directory delete
+  // would take their files with it. For the same reason, never stop anything
+  // here — a browser the guard protects is not ours to reap.
+  const discardRefusedCopy = () => {
+    try {
+      preparedSnapshot?.discard?.();
+    } finally {
+      try {
+        if (realConfigApplied) {
+          deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
+        }
+      } finally {
+        deps.setLastApplied(null);
+      }
+    }
   };
   if (isOwnLiveManagedBrowser(status.data, runtimeDir)) {
     return inner.call(withActiveBrowserProfile(request, enabled), guardedOptions);
@@ -382,6 +402,7 @@ async function startWithSnapshot(
       executablePath: source.executablePath,
       cdpPort,
     });
+    realConfigApplied = true;
     rememberCopiedLoginsCdpPort(runtimeDir, cdpPort);
   } catch (err) {
     if (refused !== undefined) {
