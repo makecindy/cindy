@@ -140,15 +140,18 @@ function availableName(folders: readonly TeammateFolder[], id: string, parentId:
     folder.id !== id && folder.parentId === parentId && normalizedFolderName(folder.name) === normalized);
 }
 
-function promoteTeammateSubfolders(folders: readonly TeammateFolder[], removed: TeammateFolder): TeammateFolder[] {
-  const remaining = folders.filter(folder => folder.id !== removed.id);
-  const taken = new Set(remaining.filter(folder => folder.parentId === removed.parentId)
+function promoteTeammateFolders(
+  folders: readonly TeammateFolder[],
+  parentId: string | null,
+  shouldPromote: (folder: TeammateFolder) => boolean,
+): TeammateFolder[] {
+  const taken = new Set(folders.filter(folder => folder.parentId === parentId)
     .map(folder => normalizedFolderName(folder.name)));
   // Reserve the children's original names before assigning suffixes in folder order.
-  const childNames = new Set(remaining.filter(folder => folder.parentId === removed.id)
+  const childNames = new Set(folders.filter(shouldPromote)
     .map(folder => normalizedFolderName(folder.name)));
-  return remaining.map(folder => {
-    if (folder.parentId !== removed.id) return folder;
+  return folders.map(folder => {
+    if (!shouldPromote(folder)) return folder;
     const originalName = folder.name.trim();
     let name = originalName;
     if (taken.has(normalizedFolderName(name)) || name.length > MAX_TEAMMATE_FOLDER_NAME_LENGTH) {
@@ -162,7 +165,7 @@ function promoteTeammateSubfolders(folders: readonly TeammateFolder[], removed: 
       }
     }
     taken.add(normalizedFolderName(name));
-    return { ...folder, parentId: removed.parentId, name };
+    return { ...folder, parentId, name };
   });
 }
 
@@ -206,7 +209,8 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
   if (action.type === 'delete') {
     return {
       ...state,
-      folders: promoteTeammateSubfolders(folders, folder),
+      folders: promoteTeammateFolders(folders.filter(item => item.id !== folder.id), folder.parentId,
+        item => item.parentId === folder.id),
       membership: Object.fromEntries(Object.entries(state.membership).filter(([, id]) => id !== folder.id)),
     };
   }
@@ -244,14 +248,14 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
     if (ids.size !== folders.length ||
       Object.values(membership).some(id => !ids.has(id)) ||
       [...pins, ...legacyUnpinned].some(key => typeof key !== 'string' || !key)) return null;
-    const normalizedFolders = [];
+    const liftedIds = new Set<string>();
     for (const folder of folders) {
       const depth = teammateFolderPath(folders, folder.id).length;
       if (!depth) return null;
       // Older builds allowed deeper trees. Lift each overflowing branch intact, preserving all IDs and memberships.
-      normalizedFolders.push(depth > 1 && (depth - 1) % MAX_TEAMMATE_FOLDER_DEPTH === 0
-        ? { ...folder, parentId: null } : folder);
+      if (depth > 1 && (depth - 1) % MAX_TEAMMATE_FOLDER_DEPTH === 0) liftedIds.add(folder.id);
     }
+    const normalizedFolders = liftedIds.size ? promoteTeammateFolders(folders, null, folder => liftedIds.has(folder.id)) : folders;
     return { folders: normalizedFolders, membership, pins, legacyUnpinned };
   } catch { return null; }
 }

@@ -116,6 +116,27 @@ describe('teammate sidebar organization', () => {
     expect(saved).toMatchObject({ membership, pins: ['buddy'], legacyUnpinned: ['another'] });
   });
 
+  it('gives legacy branches distinct root paths while preserving existing roots and records', () => {
+    const entry = (id: string, name: string, parentId: string | null = null) => ({ id, name, parentId, collapsed: false });
+    const folders = [
+      entry('a', 'A'), entry('b', 'B', 'a'), entry('c', 'C', 'b'),
+      entry('lifted-a', 'Docs', 'c'), entry('history', 'History', 'lifted-a'),
+      entry('x', 'X'), entry('y', 'Y', 'x'), entry('z', 'Z', 'y'), entry('lifted-x', 'docs', 'z'),
+      entry('root-docs', 'Docs'), entry('root-suffix', 'Docs (2)'),
+    ];
+    const metadata = { membership: { buddy: 'lifted-a', history: 'history', peer: 'lifted-x' },
+      pins: ['buddy', 'peer'], legacyUnpinned: ['history'] };
+    const saved = parseTeammateOrganization(JSON.stringify({ folders, ...metadata }))!;
+    const path = (id: string) => teammateFolderPath(saved.folders, id).map(folder => folder.name).join(' / ');
+    expect.soft(path('root-docs')).toBe('Docs');
+    expect.soft(path('root-suffix')).toBe('Docs (2)');
+    expect.soft(path('history')).toBe('Docs (3) / History');
+    expect.soft(path('lifted-x')).toBe('docs (4)');
+    expect(saved.folders.map(folder => folder.id)).toEqual(folders.map(folder => folder.id));
+    expect(saved).toMatchObject(metadata);
+    expect(parseTeammateOrganization(JSON.stringify(saved))).toEqual(saved);
+  });
+
   it('imports legacy pin order on demand and preserves membership and explicit unpin', () => {
     const owner = getDataOwnerGeneration();
     const legacy = ['older'];
