@@ -245,6 +245,20 @@ describe('SettingsReader — project settings', () => {
     expect(reader.readGlobalPluginSetting('feishu_bot')).toBe(false);
   });
 
+  it('keeps legacy plugin settings masked when the final current override is cleared', async () => {
+    const settings = { builtinTools: { docs: { enabled: false } }, plugins: { ssh: { enabled: false } } };
+    writeFile(path.join(workingDir, 'builtin-tools-settings.json'), JSON.stringify(settings));
+    writeFile(path.join(workingDir, '.claude', 'settings.json'), JSON.stringify({ xdtMaker: settings }));
+
+    await reader.clearGlobalPluginSetting('docs');
+    await reader.clearProjectPluginSetting(workingDir, 'docs');
+
+    expect(reader.readGlobalPluginSetting('docs')).toBeNull();
+    expect(reader.readProjectPluginSetting(workingDir, 'docs')).toBeNull();
+    expect(reader.readGlobalPluginSetting('ssh')).toBeNull();
+    expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBeNull();
+  });
+
   it('refuses held writes via assertWritable before creating directories or lock files', async () => {
     const freshProject = path.join(workingDir, 'untouched-project');
     const holdErr = () => {

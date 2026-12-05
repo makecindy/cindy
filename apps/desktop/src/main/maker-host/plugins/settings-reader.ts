@@ -219,8 +219,9 @@ export class SettingsReader {
         const clear: string[] = [];
         if (hadBuiltin && builtinTools) {
           delete builtinTools[pluginId];
-          if (Object.keys(builtinTools).length > 0) set.builtinTools = builtinTools;
-          else clear.push('builtinTools');
+          if (Object.keys(builtinTools).length > 0 || Object.keys(legacyPlugins ?? {}).some(id => id !== pluginId)) {
+            set.builtinTools = builtinTools;
+          } else clear.push('builtinTools');
         }
         if (hadLegacy && legacyPlugins) {
           delete legacyPlugins[pluginId];
@@ -309,8 +310,9 @@ export class SettingsReader {
         if (!hadBuiltinOverride && !hadLegacyOverride) return {};
         if (hadBuiltinOverride && builtinTools) {
           delete builtinTools[pluginId];
-          if (Object.keys(builtinTools).length > 0) xdtMaker.builtinTools = builtinTools;
-          else delete xdtMaker.builtinTools;
+          if (Object.keys(builtinTools).length > 0 || Object.keys(legacyPlugins ?? {}).some(id => id !== pluginId)) {
+            xdtMaker.builtinTools = builtinTools;
+          } else delete xdtMaker.builtinTools;
         }
         if (hadLegacyOverride && legacyPlugins) {
           delete legacyPlugins[pluginId];

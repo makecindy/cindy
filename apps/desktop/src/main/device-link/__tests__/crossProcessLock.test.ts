@@ -1230,6 +1230,36 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
   it.each([
     ['advisory', withAdvisoryCrossProcessLock, writeStaleLock],
     ['strict', withCrossProcessLock, writeStaleStrictLock],
+  ] as const)('%s: removes the empty reclaim directory when admission changes during mkdir', async (_tier, withLock, seedStaleLock) => {
+    const lock = path.join(dir, 'reclaim-admission-lock');
+    const gateDirectory = `${lock}.reclaim.d`;
+    await seedStaleLock(lock);
+    const original = fs.readFileSync(lock, 'utf8');
+    let held = false;
+    const admissionError = new Error('profile held');
+    const mkdir = fsp.mkdir;
+    const mkdirSpy = vi.spyOn(fsp, 'mkdir').mockImplementation((async (...args: Parameters<typeof fsp.mkdir>) => {
+      const result = await mkdir(...args);
+      if (args[0] === gateDirectory) held = true;
+      return result;
+    }) as typeof fsp.mkdir);
+    const operation = vi.fn(async () => undefined);
+    try {
+      await expect(withLock(lock, {
+        label: 'reclaim-admission', waitMs: 500,
+        beforeAttempt: () => { if (held) throw admissionError; },
+      }, operation)).rejects.toBe(admissionError);
+      expect(operation).not.toHaveBeenCalled();
+      expect(fs.readFileSync(lock, 'utf8')).toBe(original);
+      expect(fs.existsSync(gateDirectory)).toBe(false);
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['advisory', withAdvisoryCrossProcessLock, writeStaleLock],
+    ['strict', withCrossProcessLock, writeStaleStrictLock],
   ] as const)(
     '%s: aborts with zero post-held mkdir/open/rename/link writes when held flips during legacyReclaimInProgress inside acquire gate',
     async (_tier, withLock, seedStaleLock) => {

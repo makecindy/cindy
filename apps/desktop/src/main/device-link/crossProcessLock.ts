@@ -717,12 +717,12 @@ async function acquireAdvisoryReclaimGate(
       if (await waitForReclaimGatePathRetry(error, deadline)) continue;
       return null;
     }
-    beforeAttempt?.();
     const nonce = crypto.randomUUID();
     const filePath = path.join(dirPath, `gate-${process.pid}-${nonce}.json`);
     let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
     let created = false;
     try {
+      checkAdmission(beforeAttempt);
       // Keep the shared `gate-*` name and complete LockRecord shape so strict
       // and older contenders observe this lightweight recovery gate. The
       // estimated self identity avoids CIM/WMIC on the advisory path; freshness
@@ -902,8 +902,11 @@ async function publishLockRecord(
   const nonce = crypto.randomUUID();
   const candidatePath = `${targetPath}.candidate-${process.pid}-${nonce}.tmp`;
   let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
+  let created = false;
   try {
+    checkAdmission(beforeAttempt);
     handle = await fsp.open(candidatePath, 'wx');
+    created = true;
     checkAdmission(beforeAttempt);
     const record: LockRecord = {
       pid: process.pid,
@@ -934,7 +937,7 @@ async function publishLockRecord(
     await handle?.close().catch(() => undefined);
     throw error;
   } finally {
-    await fsp.rm(candidatePath, { force: true }).catch(() => undefined);
+    if (created) await fsp.rm(candidatePath, { force: true }).catch(() => undefined);
   }
 }
 
@@ -1174,7 +1177,6 @@ async function acquireReclaimGate(
       if (await waitForReclaimGatePathRetry(error, deadline)) continue;
       return null;
     }
-    beforeAttempt?.();
     const filePath = path.join(dirPath, `gate-${process.pid}-${crypto.randomUUID()}.json`);
     let lock: PublishedLock | null = null;
     try {

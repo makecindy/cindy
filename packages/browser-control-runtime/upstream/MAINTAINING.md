@@ -43,8 +43,18 @@ Windows 的 SIGTERM 也会强杀进程，因此先通过 CDP `Browser.close` 请
 重新 stat 明确得到 ENOENT 时使用同一重发现额度；其他非零退出、文件仍存在、权限 / stat
 错误不推断为缺失。显式 `executablePath`（包括 profile 覆盖）不得自动换浏览器；
 不存在或启动失败时原样报告失败，下一次操作可以重试。发现逻辑本身不缓存候选。
-回归在 `src/__tests__/chrome-startup.test.ts`，宿主失败回执与重试见 Desktop 的
-`browser-backend/__tests__/external-chrome-backend.test.ts`。侧边栏和「我的浏览器」不经过
+
+宿主的写入/归属守卫（`assertBeforeStart`）必须穿过真实启动边界，而不只停在外层
+`startInRoute`：`runtime.call(request, options)` 用 AsyncLocalStorage 把守卫装进本次调用，
+复制登录资料包装器在每个 await（状态、端口探测、快照前后）复核，vendored 启动器在
+managed profile 写入（mkdir / decorate）和每次 spawn（bootstrap、正式启动、ENOENT
+重发现重试）前调用 `shim/managed-launch-guard.ts` 的 `assertManagedLaunchAllowed()`。
+守卫拒绝时 runtime 边界重新抛出宿主原始错误（Dispatcher 会把抛出转成 500），桌面后端
+不再发 stop——此时新进程从未启动，stop 可能打到新持有者。普通调用不传守卫，语义不变。
+回归在 `src/__tests__/managed-launch-guard.test.ts`、Desktop 的
+`browser-backend/__tests__/external-chrome-backend-launch-guard.test.ts` 与 `browser-real-profile/__tests__/launch.test.ts`。
+
+侧边栏和「我的浏览器」不经过
 这条托管 Chrome spawn 路径，不改变它们的页面、插件或授权行为。
 
 「使用我的浏览器登录态」目前是**每次冷启动重新复制**，不是首次导入：只在 Agent 浏览器

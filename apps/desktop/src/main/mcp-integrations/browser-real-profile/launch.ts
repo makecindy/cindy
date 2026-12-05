@@ -8,6 +8,7 @@ import {
 } from '../browser-managed-config.js';
 
 import type {
+  BrowserControlCallOptions,
   BrowserControlRequest,
   BrowserControlResult,
   BrowserControlRuntime,
@@ -177,13 +178,16 @@ export function wrapRuntimeWithRealProfile(
   });
 
   return {
-    async call(request: BrowserControlRequest): Promise<BrowserControlResult> {
+    async call(
+      request: BrowserControlRequest,
+      options?: BrowserControlCallOptions,
+    ): Promise<BrowserControlResult> {
       // Vendored open/tabs/snapshot/… call ensureBrowserAvailable() without
       // /start. Consent-on sessions must snapshot before those implicit
       // launches, or the next explicit start short-circuits on our live pid.
       if (shouldPrepareCopiedLogins(request.action, deps.isEnabled())) {
         let prepared = false;
-        const result = await startWithSnapshot(inner, request, {
+        const result = await startWithSnapshot(inner, request, options, {
           ...deps,
           resolveSource,
           snapshot,
@@ -216,7 +220,7 @@ export function wrapRuntimeWithRealProfile(
         return result;
       }
 
-      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()));
+      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()), options);
       if (request.action === 'status' && result.ok) {
         // Do not treat vendored running:false as process-gone. Readiness can
         // drop while Chrome is still alive after stop signals; proving gone is
@@ -261,6 +265,7 @@ export function shouldStopRememberedLeftover(input: {
 async function startWithSnapshot(
   inner: Pick<BrowserControlRuntime, 'call'>,
   request: BrowserControlRequest,
+  options: BrowserControlCallOptions | undefined,
   deps: RealProfileLaunchDeps & {
     resolveSource: () => InstalledChromium;
     snapshot: typeof snapshotRealProfile;
@@ -272,16 +277,31 @@ async function startWithSnapshot(
 ): Promise<BrowserControlResult> {
   const enabled = deps.isEnabled();
   const managedProfile = activeManagedProfileName(enabled);
+  // Local failures (port probing, copied-login snapshot) must not swallow a
+  // revoked host guard as a generic copy error; remember it so the catches
+  // below rethrow the host's own error and the backend keeps its identity.
+  let refused: unknown;
+  const assertGuard = () => {
+    try {
+      options?.assertBeforeStart?.();
+    } catch (err) {
+      refused = err;
+      throw err;
+    }
+  };
   const status = await inner.call({ action: 'status', profile: managedProfile });
+  // The status probe above is an async gap: a changed profile hold or owner
+  // generation must stop the request before anything is written or launched.
+  assertGuard();
   const runtimeDir = deps.getRuntimeDir();
   const revertToIsolated = () => {
     if (runtimeDir) deps.cleanup(runtimeDir);
     deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
     deps.setLastApplied(null);
-    return inner.call(withActiveBrowserProfile(request, false));
+    return inner.call(withActiveBrowserProfile(request, false), options);
   };
   if (isOwnLiveManagedBrowser(status.data, runtimeDir)) {
-    return inner.call(withActiveBrowserProfile(request, enabled));
+    return inner.call(withActiveBrowserProfile(request, enabled), options);
   }
 
   // No live browser is using the previous snapshot. Do not expose stale
@@ -301,7 +321,9 @@ async function startWithSnapshot(
       rememberedCdpPort: readRemembered(runtimeDir),
     })
   ) {
-    const stop = await inner.call({ action: 'stop', profile: managedProfile });
+    assertGuard();
+    const stop = await inner.call({ action: 'stop', profile: managedProfile }, options);
+    assertGuard();
     try {
       assertManagedBrowserStopped({ status, stop });
     } catch (err) {
@@ -315,7 +337,10 @@ async function startWithSnapshot(
   try {
     const pick = deps.pickCdpPort ?? ((preferred: number) => pickManagedCdpPort(preferred));
     cdpPort = await pick(MANAGED_CDP_PORT);
+    // Port probing is another async gap before the copied-login snapshot.
+    assertGuard();
   } catch (err) {
+    if (refused !== undefined) throw refused;
     if (isRealProfileError(err)) return failure(request.action, err.code, err.message);
     return failure(request.action, FOREIGN_AGENT_BROWSER_ERROR, FOREIGN_AGENT_BROWSER_ERROR);
   }
@@ -334,11 +359,15 @@ async function startWithSnapshot(
 
   try {
     const source = deps.resolveSource();
+    // Snapshotting copies login databases into the managed profile: refuse
+    // here when the guard changed during port probing, before any write.
+    assertGuard();
     const result: SnapshotResult = await deps.snapshot({
       source,
       destDir: realProfileDestDir(runtimeDir),
       platform: deps.platform,
     });
+    assertGuard();
     if (!deps.isEnabled()) {
       return revertToIsolated();
     }
@@ -350,6 +379,7 @@ async function startWithSnapshot(
     preparedSnapshot = result;
     rememberCopiedLoginsCdpPort(runtimeDir, cdpPort);
   } catch (err) {
+    if (refused !== undefined) throw refused;
     deps.setLastApplied(null);
     if (isRealProfileError(err)) {
       return failure(request.action, err.code, err.message);
@@ -379,7 +409,8 @@ async function startWithSnapshot(
   };
 
   try {
-    const launched = await inner.call(withActiveBrowserProfile(request, true));
+    assertGuard();
+    const launched = await inner.call(withActiveBrowserProfile(request, true), options);
     if (launched.ok && deps.isEnabled()) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
     } else if (!launched.ok) {

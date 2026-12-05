@@ -111,6 +111,10 @@ export function makerPluginsIpcBindings(
   deps: MakerPluginsDeps,
 ): Record<string, HostIpcBinding> {
   const registry = () => (deps.getPluginRegistry ? deps.getPluginRegistry() : createPluginRegistry());
+  const requireWritableOwner = (owner: HostIpcOwnerStamp) => () => {
+    if (!deps.isOwnerCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
+    deps.assertWritable();
+  };
 
   const refreshGlobalToolEnvironments = async (
     id: string,
@@ -143,25 +147,28 @@ export function makerPluginsIpcBindings(
     },
 
     'maker:plugins:clear-enabled': async ([rawId], ctx) => {
-      deps.assertWritable();
+      const assertWritable = requireWritableOwner(ctx.owner);
+      assertWritable();
       const id = rawId as string;
-      const ok = await registry().clearEnabled(id, { assertWritable: deps.assertWritable });
+      const ok = await registry().clearEnabled(id, { assertWritable });
       if (!ok) {
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
       return refreshGlobalToolEnvironments(id, ctx.owner);
     },
 
-    'maker:plugins:clear-project-enabled': async ([rawWorkingDir, rawId]) => {
-      deps.assertWritable();
+    'maker:plugins:clear-project-enabled': async ([rawWorkingDir, rawId], ctx) => {
+      const assertWritable = requireWritableOwner(ctx.owner);
+      assertWritable();
       const workingDir = rawWorkingDir as string;
       const id = rawId as string;
       const ok = await registry().clearProjectEnabled(id, workingDir, {
-        assertWritable: deps.assertWritable,
+        assertWritable,
       });
       if (!ok) {
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
+      if (GLOBAL_PLUGIN_IDS.has(id)) await refreshGlobalToolEnvironments(id, ctx.owner);
       return undefined;
     },
 
@@ -201,27 +208,30 @@ export function makerPluginsIpcBindings(
     },
 
     'maker:plugins:set-enabled': async ([rawId, rawEnabled], ctx) => {
-      deps.assertWritable();
+      const assertWritable = requireWritableOwner(ctx.owner);
+      assertWritable();
       const id = rawId as string;
       const enabled = rawEnabled as boolean;
-      const ok = await registry().setEnabled(id, enabled, { assertWritable: deps.assertWritable });
+      const ok = await registry().setEnabled(id, enabled, { assertWritable });
       if (!ok) {
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
       return refreshGlobalToolEnvironments(id, ctx.owner);
     },
 
-    'maker:plugins:set-project-enabled': async ([rawWorkingDir, rawId, rawEnabled]) => {
-      deps.assertWritable();
+    'maker:plugins:set-project-enabled': async ([rawWorkingDir, rawId, rawEnabled], ctx) => {
+      const assertWritable = requireWritableOwner(ctx.owner);
+      assertWritable();
       const workingDir = rawWorkingDir as string;
       const id = rawId as string;
       const enabled = rawEnabled as boolean;
       const ok = await registry().setProjectEnabled(id, workingDir, enabled, {
-        assertWritable: deps.assertWritable,
+        assertWritable,
       });
       if (!ok) {
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
+      if (GLOBAL_PLUGIN_IDS.has(id)) await refreshGlobalToolEnvironments(id, ctx.owner);
       return undefined;
     },
   };

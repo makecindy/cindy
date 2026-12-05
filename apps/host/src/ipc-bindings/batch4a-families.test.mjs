@@ -23,6 +23,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
@@ -32,6 +33,7 @@ import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
 import { createHostMcpHarnessRefresher } from './maker-mcp.ts';
+import { makerPluginsIpcBindings } from './maker-plugins.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createHostMcpDuplicateChoices } from '../agent/mcp-duplicate-choices.ts';
 import { createHostPiPackages } from '../agent/pi-packages.ts';
@@ -605,6 +607,12 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   );
   assert.equal(await h.invoke('maker:plugins:clear-project-enabled', projectDir, 'feishu_bot'), undefined);
   assert.equal((await h.invoke('maker:plugins:get-state', 'feishu_bot', projectDir)).projectOverride, null);
+  assert.equal(h.counts().piInvalidatedCount, 2);
+
+  assert.equal(await h.invoke('maker:plugins:set-project-enabled', projectDir, 'computer', false), undefined);
+  assert.equal(await h.invoke('maker:plugins:clear-project-enabled', projectDir, 'computer'), undefined);
+  assert.equal(h.counts().piInvalidatedCount, 4);
+  assert.equal(codexRefreshReasons.length, 4);
 
   // Inline setup submit routes to GhostSetupInteractionBridge.
   const receivedSubmits = [];
@@ -853,11 +861,12 @@ test('P1-1: real Pi package store skips mkdir/spawn on held read, blocks mid-fli
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import net from 'node:net';
-const args = process.argv.slice(2);
+import path from 'node:path';
+const args = [path.basename(process.argv[1]), ...process.argv.slice(2)];
 fs.appendFileSync(${JSON.stringify(spawnLogPath)}, JSON.stringify(args) + '\\n');
 if (args[0] === 'list') {
   fs.writeFileSync(${JSON.stringify(listRanMarker)}, '1');
-  process.stdout.write('User packages:\\n  npm:pi-demo@1.0.0\\n    ${fakePkgDir}\\n');
+  process.stdout.write(${JSON.stringify(['User packages:', '  npm:pi-demo@1.0.0', '    ' + fakePkgDir, ''].join(String.fromCharCode(10)))});
   process.exit(0);
 }
 if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
@@ -865,6 +874,7 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
   const sock = net.connect(port, '127.0.0.1');
   sock.on('close', () => process.exit(0));
   sock.on('error', () => process.exit(0));
+  await new Promise(() => {});
 } else {
   process.exit(0);
 }
@@ -874,6 +884,12 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
 
   let held = true;
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [originalNodeOptions, `--import=${pathToFileURL(fakePiPath).href}`].filter(Boolean).join(' ');
+  t.after(() => {
+    if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = originalNodeOptions;
+  });
   let flipHoldAfterList = false;
   const piAssertWritable = () => {
     if (flipHoldAfterList && fs.existsSync(listRanMarker)) {
@@ -888,7 +904,7 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
   };
   const piPackages = createHostPiPackages({
     userDataDir,
-    piBinaryPath: fakePiPath,
+    piBinaryPath: process.execPath,
     assertWritable: piAssertWritable,
     isProfileHeld: () => held,
   });
@@ -946,10 +962,13 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
   const idlePromise = piPackages.store.whenMutationsIdle().then(() => { idleResolved = true; });
   await Promise.resolve();
   assert.equal(idleResolved, false);
+  const closing = piPackages.close();
   releaseChild();
   const mutateResult = await mutatePromise;
   assert.equal(mutateResult.changed, true);
   await idlePromise;
+  await closing;
+  assert.match(fs.readFileSync(path.join(userDataDir, 'pi-package-home', 'cindy-package-runtime-change-token'), 'utf8'), /^runtime:/);
   assert.equal(idleResolved, true);
   assert.equal(piPackages.store.hasActiveMutation(), false);
   h.assertNoResultMismatch();
@@ -976,6 +995,38 @@ test('P1-3: concurrent maker:plugins project & global saves preserve every updat
   assert.equal((await h.invoke('maker:plugins:get-state', 'ssh')).userOverride?.enabled, false);
   assert.equal((await h.invoke('maker:plugins:get-state', 'docs')).userOverride?.enabled, false);
   h.assertNoResultMismatch();
+});
+
+test('queued plugin writes cannot commit after their ingress owner retires', async () => {
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let currentOwner = owner;
+  let writes = 0;
+  const commit = async ({ assertWritable }) => {
+    currentOwner = { ...owner, ownerGeneration: 3 };
+    assertWritable();
+    writes += 1;
+    return true;
+  };
+  const bindings = makerPluginsIpcBindings({
+    assertWritable: () => {},
+    isOwnerCurrent: ingress => ingress === currentOwner,
+    getPluginRegistry: () => ({
+      setEnabled: (_id, _enabled, options) => commit(options),
+      clearEnabled: (_id, options) => commit(options),
+      setProjectEnabled: (_id, _dir, _enabled, options) => commit(options),
+      clearProjectEnabled: (_id, _dir, options) => commit(options),
+    }),
+  });
+  for (const [channel, args] of [
+    ['maker:plugins:set-enabled', ['docs', false]],
+    ['maker:plugins:clear-enabled', ['docs']],
+    ['maker:plugins:set-project-enabled', ['/project', 'docs', false]],
+    ['maker:plugins:clear-project-enabled', ['/project', 'docs']],
+  ]) {
+    currentOwner = owner;
+    await assert.rejects(() => bindings[channel](args, { owner }), { code: 'OWNER_CHANGED' });
+  }
+  assert.equal(writes, 0);
 });
 
 test('P1-4: maker:browser:open-for-login blocks Chrome start when profileHold or owner switch occurs during status probe', { timeout: TEST_TIMEOUT_MS }, async t => {

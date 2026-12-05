@@ -864,7 +864,7 @@ function tryPublishPiPackageRuntimeChangeToken(
 }
 
 async function persistPiPackageChangeToken(runtimeInvalidation: boolean): Promise<void> {
-  if (isReadProbeHeld()) return;
+  if (isProfileHeld?.() === true) return;
   const scope = runtimeInvalidation ? 'runtime' : 'view';
   const token = `${scope}:${Date.now()}-${process.pid}-${randomUUID()}`;
   // Set each local baseline before its synchronous atomic publication so this

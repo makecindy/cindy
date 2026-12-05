@@ -634,9 +634,35 @@ export class ExternalChromeBackend implements BrowserBackend {
     this.route = undefined;
     this.used = true;
     let started: BrowserControlResult;
+    // The host guard must survive the runtime's own async launch boundary
+    // (reconcile/probe/profile write/spawn), not just the checks above. Record
+    // refusals so a changed profile hold or owner generation keeps the host's
+    // original error instead of becoming a generic start failure.
+    let refusedError: unknown;
+    const guardedStart = assertBeforeStart
+      ? () => {
+          try {
+            assertBeforeStart();
+          } catch (err) {
+            refusedError = err;
+            throw err;
+          }
+        }
+      : undefined;
     try {
-      started = await nextRuntime.call({ action: 'start' });
+      started = await nextRuntime.call(
+        { action: 'start' },
+        guardedStart ? { assertBeforeStart: guardedStart } : undefined,
+      );
     } catch (err) {
+      if (refusedError !== undefined) {
+        // Nothing irreversible ran for this request (the runtime refuses at
+        // its own boundaries); issuing stop could target a browser the new
+        // owner now holds, so only drop the unlaunched runtime state.
+        this.runtimeOwnsNextLaunch = false;
+        this.route = undefined;
+        throw refusedError;
+      }
       await this.stopAndForget(nextRuntime);
       return {
         ok: false,
@@ -644,6 +670,11 @@ export class ExternalChromeBackend implements BrowserBackend {
         errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
         message: redactBrowserProxyText(err),
       };
+    }
+    if (refusedError !== undefined) {
+      this.runtimeOwnsNextLaunch = false;
+      this.route = undefined;
+      throw refusedError;
     }
     if (!started.ok) {
       await this.stopAndForget(nextRuntime);

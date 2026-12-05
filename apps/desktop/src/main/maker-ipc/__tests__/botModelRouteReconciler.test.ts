@@ -788,6 +788,7 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       });
 
       const writerStore = createBotRouteAppliedStore(() => tmpDir);
+      const writerCommit = vi.spyOn(writerStore, 'set');
       const writerReconcile = createBotModelRouteReconciler({
         ownerEpoch: () => 'owner',
         read: sharedRead,
@@ -834,11 +835,14 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
         await reachedPostReadStat;
 
         await writerReconcile.acceptTaskChoice('bot-race');
+        expect(writerCommit).toHaveBeenCalledOnce();
+        await writerCommit.mock.results[0]?.value;
         resolveWriterCommitted();
 
         const firstResult = await readerFirstPreview;
         expect(firstResult).toEqual(taskChoice);
       } finally {
+        resolveWriterCommitted();
         openSpy.mockRestore();
         statSpy.mockRestore();
       }
@@ -1049,6 +1053,44 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       }
       expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
         .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects get() with EAGAIN on damaged or unstable snapshots and preserves task choice without reapplying', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-damaged-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      fs.writeFileSync(targetFile, '{corrupt-json', 'utf8');
+      const store = createBotRouteAppliedStore(() => tmpDir);
+      await expect(store.get('bot-damaged')).rejects.toMatchObject({ code: 'EAGAIN' });
+
+      const chain: BotModelRoute[] = [
+        { harness: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      ];
+      const taskChoice: SessionRuntimeProfile = {
+        agentKind: 'claude-code',
+        model: 'sonnet',
+        providerId: 'sub',
+        effort: 'high',
+        fastMode: false,
+      };
+      const apply = vi.fn(async () => undefined);
+      const reconciler = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: vi.fn(async () => ({
+          chain,
+          current: taskChoice,
+          hasRuntimeOverride: false,
+        })),
+        apply,
+        applied: store,
+      });
+
+      await reconciler('bot-damaged');
+      expect(apply).not.toHaveBeenCalled();
+      expect(await reconciler.preview('bot-damaged')).toEqual(taskChoice);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

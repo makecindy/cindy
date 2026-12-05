@@ -202,8 +202,16 @@ export function createBotModelRouteReconciler(deps: {
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
         const key = configuredKey(state);
-        const previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-          ? '' : configured.get(sessionId) ?? await deps.applied?.get(sessionId).catch(() => undefined);
+        let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
+          ? '' : configured.get(sessionId);
+        if (previous === undefined && deps.applied) {
+          try {
+            previous = await deps.applied.get(sessionId);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+            return;
+          }
+        }
         let commitPick: (() => void) | undefined;
         const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (commit) => { commitPick = commit; });
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
@@ -333,8 +341,16 @@ export function createBotModelRouteReconciler(deps: {
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
       if (!state?.chain.length) return null;
-      const previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-        ? '' : configured.get(sessionId) ?? await deps.applied?.get(sessionId).catch(() => undefined);
+      let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
+        ? '' : configured.get(sessionId);
+      if (previous === undefined && deps.applied) {
+        try {
+          previous = await deps.applied.get(sessionId);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+          previous = configuredKey(state);
+        }
+      }
       const route = await resolveConfiguredRoute(
         sessionId, state,
         previous,

@@ -25,7 +25,7 @@ type SnapshotReadResult =
   | { status: 'loaded'; entries: Map<string, string>; identity: string }
   | { status: 'missing'; entries: Map<string, string> }
   | { status: 'damaged' }
-  | { status: 'unstable'; fallbackEntries: Map<string, string> }
+  | { status: 'unstable' }
   | { status: 'error'; error: unknown };
 
 function formatIdentity(stat: {
@@ -64,7 +64,6 @@ export function createBotRouteAppliedStore(
 
   const readSnapshot = async (dir: string): Promise<SnapshotReadResult> => {
     const file = path.join(dir, FILE);
-    let lastParsed: Map<string, string> | null = null;
 
     for (let attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt += 1) {
       const before = await statIdentity(file);
@@ -97,7 +96,7 @@ export function createBotRouteAppliedStore(
       let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
       let openedIdentity: string;
       let text: string;
-      let pathAfterRead: StatIdentityResult;
+      let pathAfterRead: StatIdentityResult | null = null;
       try {
         handle = await fs.open(file, 'r');
         const statBeforeRead = await handle.stat({ bigint: true });
@@ -107,9 +106,13 @@ export function createBotRouteAppliedStore(
         if (formatIdentity(statAfterRead) !== openedIdentity) {
           continue;
         }
-        // Check path identity while the opened fd still pins the inode so a
+        // On POSIX, check path identity while the opened fd still pins the inode so a
         // concurrent atomic rename cannot recycle the same inode number before verification.
-        pathAfterRead = await statIdentity(file);
+        // On Windows, NTFS refuses MoveFileExW over an open handle (EPERM) and encodes a
+        // sequence number in the 64-bit FileIndex, so close the handle before re-statting.
+        if (process.platform !== 'win32') {
+          pathAfterRead = await statIdentity(file);
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
           continue;
@@ -121,11 +124,16 @@ export function createBotRouteAppliedStore(
         await handle?.close().catch(() => undefined);
       }
 
+      if (pathAfterRead === null) {
+        pathAfterRead = await statIdentity(file);
+      }
+
       if (pathAfterRead.status === 'error') {
         if (loaded?.root === dir) loaded = null;
         return { status: 'error', error: pathAfterRead.error };
       }
       const pathMatches = pathAfterRead.status === 'present' && pathAfterRead.identity === openedIdentity;
+      if (!pathMatches) continue;
 
       const entries = new Map<string, string>();
       try {
@@ -136,7 +144,6 @@ export function createBotRouteAppliedStore(
         }
       } catch {
         // Damaged file: retry if another writer replaced it concurrently; otherwise report damaged without caching.
-        if (!pathMatches) continue;
         const recheck = await statIdentity(file);
         if (recheck.status === 'error') {
           if (loaded?.root === dir) loaded = null;
@@ -147,18 +154,14 @@ export function createBotRouteAppliedStore(
         return { status: 'damaged' };
       }
 
-      if (pathMatches) {
-        loaded = { root: dir, fileIdentity: openedIdentity, entries };
-        return { status: 'loaded', entries, identity: openedIdentity };
-      }
-      // Another writer replaced the file between open/read and path check: discard stale bytes and reread.
-      lastParsed = entries;
+      loaded = { root: dir, fileIdentity: openedIdentity, entries };
+      return { status: 'loaded', entries, identity: openedIdentity };
     }
 
     // Continuous churn across bounded retries: never pin possibly stale bytes in cache,
     // and mark unstable so writers refuse to clobber concurrent updates.
     if (loaded?.root === dir) loaded = null;
-    return { status: 'unstable', fallbackEntries: lastParsed ?? new Map() };
+    return { status: 'unstable' };
   };
 
   return {
@@ -166,7 +169,9 @@ export function createBotRouteAppliedStore(
       const capturedDir = root();
       const snapshot = await readSnapshot(capturedDir);
       if (snapshot.status === 'loaded') return snapshot.entries.get(sessionId);
-      if (snapshot.status === 'unstable') return snapshot.fallbackEntries.get(sessionId);
+      if (snapshot.status === 'damaged' || snapshot.status === 'unstable') {
+        throw Object.assign(new Error(`Bot route applied snapshot is ${snapshot.status}`), { code: 'EAGAIN' });
+      }
       return undefined;
     },
     async set(sessionId: string, key: string): Promise<void> {
@@ -232,7 +237,19 @@ export function createBotRouteAppliedStore(
             );
           }
           assertCurrentOwner();
-          await fs.rename(temp, file);
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              await fs.rename(temp, file);
+              break;
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException)?.code;
+              const transientWin = process.platform === 'win32'
+                && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES');
+              if (!transientWin || attempt >= 4) throw error;
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              assertCurrentOwner();
+            }
+          }
           published = true;
         } finally {
           // Clear cache on publish so the next read binds identity strictly to the on-disk inode.
