@@ -4111,7 +4111,7 @@ class CindyMcpGateway {
         ...(canonicalServerName && this.clients.has(canonicalServerName)
           && !(this.botMemoryFacadeEnabled && canonicalServerName === 'cindy_memory')
           ? { hint: 'This MCP server is registered but currently exposes no tools.' }
-          : ghostEntryAvailable ? {
+          : !canonicalServerName && ghostEntryAvailable ? {
             hint: ghostHint,
             suggested: { server: 'cindy', tool: 'ghost_info', args: { ghost_id: serverName } },
           } : {}),

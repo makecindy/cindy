@@ -195,6 +195,30 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  // #6393 review: a hidden canonical Bot MCP is not a Ghost ID. Unit tier;
+  // previous recovery tests never enabled the production memory facade.
+  it('keeps hidden canonical Bot memory out of Ghost recovery suggestions', async () => {
+    const fetchImpl = vi.fn();
+    const h = gatewayWithFetch(fetchImpl);
+    h.gateway.add('cindy', h.client, [{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    h.gateway.add('cindy_memory', h.client, [{ name: 'call_tool' }], 'Bot memory MCP');
+    const registered: any[] = [];
+    h.gateway.register({ registerTool: (tool: unknown) => registered.push(tool) }, { botMemoryFacade: true });
+    expect(registered.some(tool => tool.name === 'bot_memory')).toBe(true);
+    for (const server of ['cindy_memory', 'Bot memory MCP']) {
+      const result = (await h.list({ server })).details;
+      expect(result.errorCode).toBe('UNKNOWN_SERVER');
+      expect(result.suggested).toBeUndefined();
+      expect(result.hint).toBeUndefined();
+      expect(result.availableServers).not.toContain('Bot memory MCP');
+      expect((await h.list({ server, tool: 'call_tool' })).details.errorCode).toBe('UNKNOWN_TOOL');
+    }
+    expect((await h.list({ server: 'example-ghost' })).details.suggested).toEqual({
+      server: 'cindy', tool: 'ghost_info', args: { ghost_id: 'example-ghost' },
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   // #8053, unit: connectServer used to discard the handshake phase on abort.
   // A shorter request limit distinguishes measured elapsed time from the startup budget.
   it.each(['initialize', 'tools/list'])('diagnoses a stalled custom HTTP %s at startup', async phase => {
