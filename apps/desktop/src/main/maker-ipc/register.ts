@@ -14882,6 +14882,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Idle direct sends never carry internal coordination (that is force-queued).
       const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
+        const interruptedAckAt = Math.max(0, Date.now() - 1);
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
@@ -14930,7 +14931,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentHandoffPending.consume(session.id);
         }
         if (dispatched) {
-          void touchSessionActivityInDb(session.id);
+          await noteDirectInputDispatched(session.id, interruptedAckAt);
         }
         return sendResult;
       } catch (err) {
@@ -14958,6 +14959,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       lane?.inputClientId,
     ];
   };
+
+  /**
+   * Main-side direct sends (Orca idle live dispatch, send_to_session and its lazy
+   * resume) bypass makerSendTransaction. Like ordinary input, a dispatched turn
+   * replaces the previous interruption: acknowledge it with the pre-vendor
+   * timestamp so a failure of the new turn still surfaces.
+   */
+  async function noteDirectInputDispatched(sessionId: string, interruptedAckAt: number): Promise<void> {
+    // Both writes log and swallow their own failures.
+    await Promise.all([
+      touchSessionActivityInDb(sessionId),
+      ackSessionTurnEndedDurable(sessionId, interruptedAckAt),
+    ]);
+  }
 
   /**
    * 来源标签用的发送方身份快照：任务标题、所属伙伴（有则标签显示伙伴名），以及发出本条消息时
@@ -19634,7 +19649,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inputCoordinator.rememberDirectLeadReport(runtime, generation, item, signal),
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
-    onDirectInputDispatched: sessionId => touchSessionActivityInDb(sessionId),
+    onDirectInputDispatched: noteDirectInputDispatched,
     readAutoReviewHistory: sessionId => readAutoReviewHistory(sessionId),
     createId,
     getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId).catch(() => null),
