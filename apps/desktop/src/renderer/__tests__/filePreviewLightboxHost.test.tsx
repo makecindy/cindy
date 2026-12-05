@@ -44,6 +44,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { TextLightbox } from '@/components/chat/TextLightbox';
@@ -212,6 +213,17 @@ it.each(['click', 'Enter', ' '])('opens the structured ACP read target via %s', 
   else fireEvent.keyDown(button, { key });
   await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
   expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
+});
+
+it.each(['notes.txt', 'notes.txt ', ' notes.txt'])('reads the literal ACP filename "%s"', async name => {
+  const files = new Map([['/repo/notes.txt', 'plain'], ['/repo/notes.txt ', 'trailing'], ['/repo/ notes.txt', 'leading']]);
+  readTextFilePreview.mockImplementation(async ({ filePath }) => ({ success: true, data: files.get(filePath), size: 8 }));
+  const acp = readAcpToolPresentation({ acpKind: 'read', acpLocations: [{ path: '  ' }, { path: name }] });
+  render(<Harness message={{ ...mkTool('literal', 'Open file', { path: 'other.txt' }), acp }} />);
+  fireEvent.click(screen.getByRole('button'));
+  const target = '/repo/' + name;
+  await waitFor(() => expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: target }));
+  expect(await screen.findByText(files.get(target)!)).toBeTruthy();
 });
 
 // #15873: the keyed row keeps local disclosure state across a late tool update.

@@ -780,7 +780,7 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
   });
 
   // #15873: the first history page on a controller may already be truncated.
-  it.each([{ locations: [{ path: '/repo/correct.js' }] }, { locations: [] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
+  it.each([{ locations: [{ path: '/repo/correct.js ' }] }, { locations: [] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
     const row = { role: 'tool_use', id: 'm1', clientId: 'c1', sessionId: 's1', toolUseId: 'read',
       content: { toolName: 'File', acpKind: 'read', acpLocations: locations,

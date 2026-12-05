@@ -29,8 +29,8 @@ export function readAcpToolPresentation(content: unknown): AcpToolPresentation |
   if (Array.isArray(record?.acpLocations)) {
     if (record.acpLocations.length === 0) return { ...hints, path: null };
     for (const location of record.acpLocations) {
-      const path = readNonEmptyString(readRecord(location)?.path)?.trim();
-      if (path) return { ...hints, path };
+      const path = readNonEmptyString(readRecord(location)?.path);
+      if (path?.trim()) return { ...hints, path };
     }
   }
   return hints;
