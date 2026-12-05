@@ -16574,7 +16574,7 @@
         "free": "Grátis por tempo limitado",
         "discount": "Poupe {{percent}}%",
         "perMillion": "Preços padrão do modelo",
-        "fixedFx": "Estimativa à taxa fixa de 1 USD = 6,7 CNY",
+        "fixedFx": "Estimativa à taxa de câmbio de referência",
         "subscriptionEstimate": "Estimativa de valor, não uma fatura real",
         "discountedVsStandard": "Com desconto · {{percent}}% abaixo do preço normal"
       },
@@ -17888,6 +17888,7 @@
       "subtitle_many": "{{count}} mensagens selecionadas"
     },
     "errorBanner": {
+      "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "requestFormatError": "A aplicação enviou um pedido inválido, pelo que não foi possível concluir esta resposta.",

@@ -1250,6 +1250,7 @@ import {
   syncXaiSubscriptionUsageForAuthChange,
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
+import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import { startBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
@@ -11672,6 +11673,8 @@ app.on('ready', async () => {
       })().catch((err) => {
         dbClientLog.warn('legacy profile override cleanup threw (non-fatal)', err);
       });
+      // 汇率与账号无关，先读回上次保存的值，让目录返回前的金额换算也用最近的汇率。
+      void hydrateUsdCnyRate();
       // 价格表作用域依赖当前 localDb 用户与 provider-secret owner;必须等用户 DB ready 后再预热。
       void prewarmModelPricing().then(() => retryPendingPiUsageReceipts())
         .catch(error => dbClientLog.warn('Pi usage startup recovery failed', { message: String(error) }));

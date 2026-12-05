@@ -16347,7 +16347,7 @@
         "free": "期間限定無料",
         "discount": "{{percent}}%お得",
         "perMillion": "モデル標準価格",
-        "fixedFx": "固定レート 1 USD = 6.7 CNY による概算",
+        "fixedFx": "参考為替レートによる概算",
         "subscriptionEstimate": "価値の推定であり、実際の請求額ではありません",
         "discountedVsStandard": "割引中 · 標準価格から {{percent}}% お得"
       },
@@ -17656,6 +17656,7 @@
       "failed": "画像を生成できませんでした。もう一度お試しください"
     },
     "errorBanner": {
+      "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
