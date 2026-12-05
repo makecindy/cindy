@@ -588,6 +588,10 @@ async function drainPurgeQueueLocked(
   const base = ownersRoot();
   const keep: PurgeEntry[] = [];
   const purgedKeys = new Set<string>();
+  // 整根清掉的 root:同 root 的文件级条目都被它覆盖。条目数超上限时 readQueue 会把它们
+  // 合并成一条 `root|`,内存表里却还是原来那些文件级 key —— 只删 `root|` 会让它们留下,
+  // 读路径一直被挡,之后每次 drain 还会把重建的缓存整根再删一遍。
+  const purgedRoots = new Set<string>();
   let purged = 0;
   for (const entry of entries) {
     const key = entryKey(entry);
@@ -676,6 +680,7 @@ async function drainPurgeQueueLocked(
       purged += 1;
       purgedKeys.add(key);
       memoryQueue.delete(key);
+      if (purgeWholeRoot) purgedRoots.add(path.resolve(entry.root));
       log.info(`purged leftover device-link mirror cache: ${entry.root}`);
     } catch (err) {
       const retried = { ...entry, attempts: entry.attempts + 1 };
@@ -690,6 +695,13 @@ async function drainPurgeQueueLocked(
   for (const entry of await readQueue()) merged.set(entryKey(entry), entry);
   for (const entry of keep) merged.set(entryKey(entry), entry);
   for (const key of purgedKeys) merged.delete(key);
+  if (purgedRoots.size > 0) {
+    // 本轮自己没清掉的条目(keep)照旧保留;其余同 root 的条目已被整根删除覆盖。
+    const kept = new Set(keep.map(entryKey));
+    const subsumed = (key: string, entry: PurgeEntry) => !kept.has(key) && purgedRoots.has(path.resolve(entry.root));
+    for (const [key, entry] of memoryQueue) if (subsumed(key, entry)) memoryQueue.delete(key);
+    for (const [key, entry] of merged) if (subsumed(key, entry)) merged.delete(key);
+  }
   if (!lockHeld) {
     // 没拿到跨进程锁:删除照做(幂等),但**不动盘上的簿记** —— 整份写回会抹掉另一个实例
     // 刚记下的条目。留给下一次拿到锁的 drain 收拾(review: codex P1)。

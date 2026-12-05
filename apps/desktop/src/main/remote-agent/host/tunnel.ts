@@ -220,7 +220,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
       const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
-      // 只有回包完整交给了 Agent 才算成功；Agent 先放弃（连接关闭）或出错都记为失败。
+      // 只有回包完整交给了 Agent 才算成功；出错记为失败，Agent 先放弃（连接关闭）记为没等到答复。
       const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
@@ -256,7 +256,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         res.writeHead(502, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'REMOTE_AGENT_TUNNEL', message } }));
       } finally {
-        settleHandshake?.('failed');
+        settleHandshake?.(abort.signal.aborted ? 'unanswered' : 'failed');
         release();
         activity.httpFinished();
       }

@@ -791,6 +791,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       getCodexRateLimits: (providerId?: string) => ipcRenderer.invoke('maker:usage:codex-rate-limits', providerId),
       getClaudeSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:claude-subscription', providerId),
       getXaiSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:xai-subscription', providerId),
+      getSubscriptionCapacity: (query: { providerId?: string | null; sessionId?: string | null }) =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       onCodexAccountChanged: (cb: (payload: unknown) => void, providerId?: string) =>
         onProviderUsage('usage:codex-account-changed', 'openai', cb, providerId),
       onClaudeSubscriptionChanged: (cb: (payload: unknown) => void, providerId?: string) =>
@@ -940,6 +942,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    onReceivedNotesChanged: (cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => onPayload(PROVIDER_SHARE_IPC.NOTES_CHANGED, cb),
     command: (command: ProviderShareCommand) => {
       if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))

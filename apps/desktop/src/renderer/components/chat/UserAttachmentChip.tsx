@@ -6,8 +6,8 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -56,20 +56,7 @@ export function UserAttachmentChip({
         if (!open) setSaveMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: saveMenuPos?.x ?? 0,
-            top: saveMenuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={saveMenuPos?.x ?? 0} y={saveMenuPos?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

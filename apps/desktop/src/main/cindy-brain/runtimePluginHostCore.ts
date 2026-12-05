@@ -15,7 +15,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
-import { createRuntimePluginControl } from './runtimeControl.js';
+import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   isPrPublishFallbackEligibleRow,
@@ -315,7 +315,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   function screenGhostControlPoint(
     point: 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result',
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult>;
   function screenGhostControlPoint(
@@ -326,7 +326,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   async function screenGhostControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult> {
     const ownerStamp = getGhostOwnerPushStamp();

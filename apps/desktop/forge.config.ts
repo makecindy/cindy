@@ -25,6 +25,7 @@ import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
 import { stageMacOwnerPromptBundle } from './forge-owner-prompt';
+import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -39,6 +40,14 @@ import {
 const _require = createRequire(__filename);
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
+const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packaged-remote-daemon-'))
+  : undefined;
+const REMOTE_DAEMON_RESOURCE = REMOTE_DAEMON_STAGE ? path.join(REMOTE_DAEMON_STAGE, 'remote-daemon') : undefined;
+if (REMOTE_DAEMON_STAGE) {
+  process.once('exit', () => fs.rmSync(REMOTE_DAEMON_STAGE, { recursive: true, force: true }));
+}
 
 function resolveSourceCommit(): string {
   try {
@@ -937,6 +946,7 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     // 非开源 / source-available / 商业条款组件单列,避免与开源包数量混淆。
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
+  if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
   if (windowsUpdaterRuntimeResource) {
@@ -1625,6 +1635,31 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
     fs.chmodSync(output, 0o755);
     return;
   }
+  if (process.platform === 'linux' && platform === 'linux') {
+    if (arch !== process.arch) {
+      throw new Error('Linux region screenshot helper requires a native architecture build');
+    }
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-linux-screenshot-'));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(__dirname, 'native', 'region-screenshot', 'linux-x11-snapshot', 'build.mjs'), temporary],
+        { stdio: 'inherit' },
+      );
+      if (result.error || result.status !== 0) {
+        throw new Error(
+          `[forge] Linux region screenshot helper build failed: ${result.error?.message ?? result.status}`,
+        );
+      }
+      fs.mkdirSync(dest, { recursive: true });
+      const output = path.join(dest, 'cindy-linux-screenshot-snapshot');
+      fs.copyFileSync(path.join(temporary, 'cindy-linux-screenshot-snapshot'), output);
+      fs.chmodSync(output, 0o755);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+    return;
+  }
   if (process.platform !== 'win32' || platform !== 'win32') return;
   const target =
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
@@ -2297,6 +2332,12 @@ const config: ForgeConfig = {
     prePackage: async (_forgeConfig, platform, arch) => {
       const targetPlatform = requestedTargetPlatform();
       const targetArch = requestedTargetArch();
+      if (REMOTE_DAEMON_RELEASE_DIR && REMOTE_DAEMON_RESOURCE) {
+        await stageRemoteDaemonExtraResource(REMOTE_DAEMON_RELEASE_DIR, REMOTE_DAEMON_RESOURCE, {
+          platform: targetPlatform,
+          arch: targetArch,
+        });
+      }
       stageCindySourceMetadata();
       if (targetPlatform === 'win32') {
         if (targetArch !== 'x64') {
@@ -2611,6 +2652,12 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          // 设备终端窗口：只有窗口外观与本窗口 SSH 会话的读写。
+          entry: 'src/preload/deviceTerminalPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
           entry: 'src/preload/sidebarWindowPreload.ts',
           config: 'vite.preload.config.ts',
@@ -2622,6 +2669,11 @@ const config: ForgeConfig = {
           // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
           // renderer 端 `<webview preload>` 写什么都不认。
           entry: 'src/preload/browserCommentPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/preload/browserPopupSwipePreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',
         },

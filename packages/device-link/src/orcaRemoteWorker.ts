@@ -146,6 +146,38 @@ export interface OrcaRemoteWorkerModelsResult {
     message?: string;
     models: Array<{ id: string; label: string; efforts?: string[] }>;
   }>;
+  /** User-authored custom smart routes on the execution computer (append-only; omitted by older hosts). */
+  customRoutes?: Array<{
+    id: string;
+    name: string;
+    note?: string;
+    models: string[];
+    strategy: string;
+    effort?: string;
+    sources: number;
+    available?: boolean;
+  }>;
+  /** Merged provider routes on the execution computer (append-only; omitted by older hosts). */
+  mergedProviderRoutes?: Array<{
+    id: string;
+    name: string;
+    parentName: string;
+    strategy: string;
+    sources: number;
+  }>;
+  /** Legacy flat model-groups summary (append-only; omitted by older hosts). */
+  modelGroups?: Array<{
+    id: string;
+    name: string;
+    kind?: 'custom' | 'merged_provider';
+    note?: string;
+    models?: string[];
+    effort?: string;
+    parentName?: string;
+    strategy: string;
+    sources: number;
+    available?: boolean;
+  }>;
 }
 
 export interface OrcaRemoteWorkerModel {

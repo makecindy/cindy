@@ -12,6 +12,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type SchedulerToolCategory = 'scheduler';
 
@@ -47,6 +48,7 @@ export interface SchedulerToolSummary {
 
 export class SchedulerToolRegistry {
   private readonly tools = new Map<string, SchedulerToolDef>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
 
   register<T extends z.ZodRawShape>(def: {
     name: string;
@@ -59,6 +61,7 @@ export class SchedulerToolRegistry {
     if (this.tools.has(def.name)) {
       throw new Error(`[cindy_schedulerToolRegistry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as SchedulerToolDef);
   }
 
@@ -124,7 +127,12 @@ export class SchedulerToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了不支持 / 拼错的字段
     // 会"返回成功、实际忽略",误导其以为生效(典型:旧版客户端收到新字段
     // bindToCurrentSession 时静默丢弃)。失败分支已带 schema + hint,agent 可据此自纠重试。
-    const objSchema = z.strictObject(def.inputShape);
+    ensureZodDefaultLocale();
+    let objSchema = this.compiledSchemas.get(def.name);
+    if (!objSchema) {
+      objSchema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, objSchema);
+    }
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       let jsonSchema: unknown;

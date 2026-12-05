@@ -56,7 +56,7 @@ export function taskImageReferences(text: string): TaskImageReference[] {
 /** CommonMark destination for a rewritten reference; bare spaces need `<...>`. */
 export function markdownImageDestination(url: string, alwaysBracket = false): string {
   // CommonMark treats a backslash before punctuation as an escape (e.g. a Windows dot-directory).
-  const destination = url.replace(/[\\<>]/g, '\\$&');
+  const destination = url.replace(/[\\<>]/g, '\\$&').replaceAll('&', '&amp;');
   return alwaysBracket || /[\s()]/.test(destination) ? `<${destination}>` : destination;
 }
 

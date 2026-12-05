@@ -20,6 +20,11 @@ import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
+import {
+  applyLoginCredentialsToVault,
+  readAuthAccountVaultFromStore,
+  writeAuthAccountVaultToStore,
+} from '../../desktop/src/main/authAccountVaultCore.ts';
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.ts';
@@ -245,7 +250,7 @@ export async function runLoginCommand(argv, io = {}) {
     packageRegion: hostPackageRegion(),
     warn: err,
     admitAccount,
-    persistSession: async (record, membership) => {
+    persistSession: async (record, membership, pair) => {
       if (cloudGuest) await initializeCloudHostAccess(userDataDir);
       // The browser step can take minutes: check the desktop and serve again right before committing.
       await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
@@ -266,6 +271,19 @@ export async function runLoginCommand(argv, io = {}) {
             if (!lock.held) throw new Error('Saved account credentials are busy; retry cindy-host login');
             return task();
           }),
+        // §3.4: write the same saved-account vault & passport state as Desktop completeLogin.
+        writeVault: pair ? () => {
+          const vault = readAuthAccountVaultFromStore(store, { recoverInvalidForExplicitLogin: true });
+          applyLoginCredentialsToVault(vault, {
+            pair,
+            realm: region,
+            passportId: pair.membership?.passportId,
+            accountRefreshToken: pair.accountRefreshToken,
+            memberships: [pair.membership],
+            restoreLoggedOutAccount: true,
+          });
+          return writeAuthAccountVaultToStore(store, vault);
+        } : undefined,
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
     },

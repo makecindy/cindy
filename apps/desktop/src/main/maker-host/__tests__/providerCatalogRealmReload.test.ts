@@ -2534,6 +2534,33 @@ describe('provider catalog realm reload', () => {
     }
   });
 
+  // Unit regression for the garbled international Model Studio template name: the existing
+  // non-200 case never emits bytes. Split one UTF-8 character across response events.
+  it('preserves catalog names when network chunks split a UTF-8 character', async () => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const prefix = '{"name":"阿里云';
+    const payload = Buffer.from(prefix + '百炼 Model Studio（国际）"}');
+    const cut = Buffer.byteLength(prefix) + 1;
+    const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      abort: vi.fn(),
+      end: vi.fn(() => {
+        request.emit('response', response);
+        response.emit('data', payload.subarray(0, cut));
+        response.emit('data', payload.subarray(cut));
+        response.emit('end');
+      }),
+    });
+    h.request.mockReturnValueOnce(request);
+    const result = await h.catalogIo!.fetchText!('https://catalog.example.test', 100);
+    expect(JSON.parse(result).name).toBe('阿里云百炼 Model Studio（国际）');
+  });
+
   it('aborts a non-200 catalog body before dropping its timeout', async () => {
     if (!h.catalogIo) {
       const loading = ensureActiveCatalogLoaded();

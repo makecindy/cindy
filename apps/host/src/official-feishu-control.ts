@@ -151,6 +151,7 @@ export function createHostOfficialFeishuControl(ports: Ports) {
   }
 
   return {
+    hasConnection: () => manager.providerBindingIsCurrent(provider) && bindings(snapshot()).length > 0,
     notify,
     rejectIdentity(failure: HookIdentityRejection) { attempt = null; rejection = failure; notify(); },
     prepareStart(hasCachedBinding: boolean) {

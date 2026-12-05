@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type BrowserToolCategory = 'browser';
 
@@ -45,8 +46,18 @@ export interface BrowserToolSummary {
 
 export class BrowserToolRegistry {
   private readonly tools = new Map<string, BrowserToolDef>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
   /** Backend the workflow rules were last tailored to in this server session ('all' = untailored). */
   rulesBackend?: string;
+
+  private schemaFor(def: BrowserToolDef): z.ZodObject<z.ZodRawShape> {
+    let schema = this.compiledSchemas.get(def.name);
+    if (!schema) {
+      schema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, schema);
+    }
+    return schema;
+  }
 
   register<T extends z.ZodRawShape>(def: {
     name: string;
@@ -60,6 +71,7 @@ export class BrowserToolRegistry {
     if (this.tools.has(def.name)) {
       throw new Error(`[browserToolRegistry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as BrowserToolDef);
   }
 
@@ -105,7 +117,8 @@ export class BrowserToolRegistry {
     const def = this.tools.get(name);
     if (!def) return { ok: false, issues: [`unknown tool: ${name}`] };
     const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
-    const parsed = z.strictObject(def.inputShape).safeParse(input ?? {});
+    ensureZodDefaultLocale();
+    const parsed = this.schemaFor(def).safeParse(input ?? {});
     if (parsed.success) return { ok: true, data: parsed.data as Record<string, unknown> };
     return { ok: false, issues: parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`) };
   }
@@ -135,7 +148,8 @@ export class BrowserToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
-    const objSchema = z.strictObject(def.inputShape);
+    ensureZodDefaultLocale();
+    const objSchema = this.schemaFor(def);
     const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
     const parsed = objSchema.safeParse(input ?? {});
     if (!parsed.success) {

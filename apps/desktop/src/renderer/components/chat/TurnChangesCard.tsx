@@ -1,6 +1,6 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -100,7 +100,7 @@ function TurnChangeFileRow({
   );
 }
 
-export function TurnChangesCard({
+export const TurnChangesCard = memo(function TurnChangesCard({
   renderItemKey,
   sessionId,
   changeSet,
@@ -272,7 +272,9 @@ export function TurnChangesCard({
               onClick={() => void applyTurnChange()}
             >
               {applying ? (
-                <LoaderCircle size={15} className="animate-spin" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <LoaderCircle size={15} />
+                </span>
               ) : workspaceState === 'undone' ? (
                 <Redo2 size={15} />
               ) : (
@@ -344,4 +346,4 @@ export function TurnChangesCard({
       )}
     </section>
   );
-}
+});
