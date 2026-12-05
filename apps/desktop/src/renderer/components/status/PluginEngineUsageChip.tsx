@@ -473,42 +473,24 @@ export function PluginEngineUsageChip({
 
   let singleAccountPool: WeightedQuotaPoolResult | null = null;
   if (!mixed && usage.windows?.length) {
-    const selectedWindows = selectPluginWindowsForModel(usage.windows, modelRef, now, {
-      strictModelMatch: false,
-      includeExpired: false,
-    }).windows;
-    const poolWindows = selectedWindows.flatMap((row) => {
-      const windowMinutes = effectivePluginWindowMinutes(row);
-      if (typeof windowMinutes !== 'number' || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return [];
-      return [{
-        label: row.label,
-        remainingPercent: clampPluginQuotaPercent(row.remainingPercent),
-        windowMinutes,
-        resetsAtMs:
-          typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0
-            ? row.resetsAt
-            : null,
-      }];
-    });
-    if (poolWindows.length > 0) {
-      const computed = computeWeightedQuotaPool(
-        [
-          {
-            id: engineKey,
-            name: title,
-            family: `acp-plugin:${engineKey}`,
-            capacity: capacityEstimates ?? undefined,
-            windows: poolWindows,
-          },
-        ],
-        now,
-      );
-      if (
-        computed.shortThrottled
-        || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
-      ) {
-        singleAccountPool = computed;
-      }
+    const computed = computeWeightedQuotaPool(
+      [
+        {
+          id: engineKey,
+          name: title,
+          family: `acp-plugin:${engineKey}`,
+          capacity: capacityEstimates,
+          usage: { plugin: usage },
+          model: modelRef ?? { id: null },
+        },
+      ],
+      now,
+    );
+    if (
+      computed.shortThrottled
+      || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
+    ) {
+      singleAccountPool = computed;
     }
   }
 
