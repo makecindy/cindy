@@ -804,11 +804,12 @@ export class Session {
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments) => {
+      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments, channelReply) => {
         if (this.asyncQuestionAnswerDispatcher) {
+          const answerOrigin = channelReply?.origin ?? origin;
           return attachments?.length
-            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
-            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin, attachments)
+            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin);
         }
         const imageBlocks = (attachments ?? []).map((img) => ({
           type: 'image' as const,
@@ -839,8 +840,13 @@ export class Session {
           }
         }
         if (signal.aborted) return;
-        const result = await this.send(payload, options);
-        if (!result.accepted) throw new Error('Async question answer was not accepted');
+        let cancel: (() => void) | undefined;
+        try {
+          const result = await this.send(payload, channelReply ? {
+            ...options, origin: channelReply.origin, onDispatching: () => { cancel = channelReply.onDispatching(); },
+          } : options);
+          if (!result.accepted) throw new Error('Async question answer was not accepted');
+        } catch (error) { cancel?.(); throw error; }
       },
       dismiss: (requestId, reason, withdrawalReason) => this.fanOutEvent({
         type: 'interaction_dismissed', data: { requestId, reason, resolvedAs: 'deny', ...(withdrawalReason ? { withdrawalReason } : {}) }, source: this.eventSource,

@@ -3783,7 +3783,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz em tempo real",
-          "hint": "Usado em chamadas de voz bidirecionais."
+          "hint": "Usado em chamadas de voz bidirecionais.",
+          "tiers": {
+            "standard": "Padrão",
+            "pro": "Alta qualidade (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível"
+          },
+          "tierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+          "tierActiveHint": "Usando atualmente {{model}}",
+          "tierActiveHintWithPrice": "Usando atualmente {{model}} · cerca de {{price}} / min conforme o uso",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Escolha entre modelos em tempo real compatíveis da Cindy AI ou seus próprios provedores.",
+          "byokGroup": "Chave própria (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntese de voz",
@@ -9454,6 +9466,10 @@
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Pressione f fora de campos de texto (ou no modo Normal) para exibir marcadores de navegação rápida; pressione Esc na caixa de chat para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
           "description": "Configure os atalhos de voz nas configurações de Entrada de voz"
@@ -14926,6 +14942,7 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
+        "estimatedPerMinute": "Cerca de {{price}}/min",
         "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente em torno de {{price}}/min (cobrado pelo uso real de tokens; varia conforme o ritmo e a duração da conversa).",
         "proCostHint": "O nível Pro oferece compreensão falada e seguimento de instruções mais fortes, normalmente em torno de {{price}}/min (cobrado pelo uso real de tokens com tarifa maior que o padrão; varia conforme o ritmo e a duração da conversa).",
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
@@ -15031,6 +15048,7 @@
         "quota": "Cota ou saldo esgotado. Verifique sua conta no provedor ou troque para outro modelo.",
         "send": "Esta mensagem não foi aceita. Seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto permanece na conversa.",
+        "guideOutdated": "As configurações de voz do modelo mudaram. Abra as configurações de voz e tente novamente.",
         "speechTimeout": "Tempo esgotado para a resposta de fala"
       },
       "voiceIdHint": "Insira um ID de voz disponível para esta conta do provedor.",
@@ -16171,6 +16189,7 @@
           "companionDmNew": "Aqui você compartilha a mesma sessão de longa duração com o amigo, então o histórico e a memória são mantidos. Para organizar o contexto, reinicie o amigo no Cindy.",
           "newConversation": "Nova conversa iniciada.",
           "unknownCommand": "Comando desconhecido. Envie /help para ver os comandos disponíveis.",
+          "queueExpired": "[{{receivedAt}}] Esta mensagem do WeChat ficou 30 minutos na fila sem ser processada. Envie a mensagem e os anexos novamente.",
           "overloaded": "Há muitas tarefas do WeChat no momento. Tente de novo mais tarde."
         },
         "preDispatch": {
@@ -17513,6 +17532,9 @@
       "directDoneToast": "{{count}} Worktree(s) limpo(s), liberados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos com segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26811,5 +26833,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permita que seus dispositivos conectados à mesma conta abram um shell interativo neste computador com suas permissões de usuário locais. Nunca disponível para convidados de tarefas compartilhadas. Desativar encerra imediatamente os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a configuração de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Pressione ? ou Esc para fechar. Enter continua enviando mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e rolagem",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Rolar visualização principal para baixo / cima",
+        "scrollHalfPage": "Rolar meia página para baixo / cima",
+        "scrollSidebar": "Rolar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (pressione de novo para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Próxima palavra / anterior / fim da palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro caractere / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Excluir intervalo / linha / até o fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até o fim da linha",
+        "deleteChar": "Excluir sob / antes do cursor / substituir caractere",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   }
 }

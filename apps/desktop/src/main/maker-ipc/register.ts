@@ -31,7 +31,7 @@ import {
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
-import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
+import { accountProviderId, orderableProviderIds, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import {
@@ -334,7 +334,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -391,7 +391,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
 import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -1470,7 +1469,8 @@ import {
   prependHandoffToUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
@@ -1913,7 +1913,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import {
   captureHostWakeRoute,
   channelTurnReservation,
@@ -9507,7 +9507,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
     broadcastChanged: () => { invalidateKimiAccountUsage(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
-    listProviderIds: () => getDesktopSelectableCatalog().providers.map((provider) => provider.id),
+    listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
     getProviderOrder: () => readProviderOrder(),
     stageClearProviderOrder: stageProviderOrderClear,
@@ -13604,12 +13604,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(eq(sessions.id, reviewerSessionId));
     },
     broadcastReviewerCreated: broadcastSessionCreated,
-    persistReviewerPrompt: async ({ reviewerSessionId, sourceSessionId, runId, prompt, sourceAgentKind }) => {
+    persistReviewerPrompt: async ({ reviewerSessionId, sourceSessionId, sourceCardClientId, runId, prompt, sourceAgentKind }) => {
       // The existing "sent by task" label links the Reviewer back to its source.
       // Reviewer tasks are not in the task list, so this is their durable way back.
       const origin = sessionQueueOriginForDispatcher({
         dispatcherSessionId: sourceSessionId,
-        ...(await readSenderIdentity(sourceSessionId)),
+        ...(await readSenderIdentity(sourceSessionId, sourceCardClientId)),
         message: prompt,
       });
       await createDbMessage(reviewerSessionId, {
@@ -14868,30 +14868,52 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       : withCindyMakeProjectUse(app.getPath('userData'), session.workDir, dispatch);
   }
 
+  const liveSenderAnchorCandidates = (sessionId: string): ReadonlyArray<string | null | undefined> => {
+    const liveSession = maker.getSession(sessionId);
+    const lane = readChannelToolScope({ sessionId, sessionInstanceId: liveSession?.instanceId });
+    return [
+      agentInputCoordinatorHolder?.getActiveInputClientId(sessionId),
+      agentInputCoordinatorHolder?.getAcceptedInputProvenance(sessionId)?.retrySourceClientId,
+      lane?.inputClientId,
+    ];
+  };
+
   /**
-   * 来源标签用的发送方身份快照：任务标题，以及该任务所属伙伴（有则标签显示伙伴名）。
-   * 读失败只降级为无标题 / 按普通任务显示，不影响投递。
+   * 来源标签用的发送方身份快照：任务标题、所属伙伴（有则标签显示伙伴名），以及发出本条消息时
+   * 来源任务里对应对话的锚点 clientId。读失败只降级为无标题 / 无锚点，不影响投递。
    */
   async function readSenderIdentity(
     sessionId: string | undefined,
-  ): Promise<{ dispatcherSessionTitle?: string | null; dispatcherBot?: { id: string; name: string } | null }> {
+    explicitMessageClientId?: string,
+  ): Promise<{
+    dispatcherSessionTitle?: string | null;
+    dispatcherBot?: { id: string; name: string } | null;
+    dispatcherMessageClientId?: string;
+  }> {
     if (!sessionId) return {};
     try {
-      const [row] = await getDbClient()
-        .drizzle.select({
+      const db = getDbClient().drizzle;
+      const [[row], dispatcherMessageClientId] = await Promise.all([
+        db.select({
           title: sessions.title,
           botId: botSessionLinks.botId,
           botName: botProfiles.displayName,
         })
-        .from(sessions)
-        .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
-        .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
+          .from(sessions)
+          .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+          .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+          .where(eq(sessions.id, sessionId))
+          .limit(1),
+        readSessionSenderMessageAnchor(db, sessionId, {
+          explicitClientId: explicitMessageClientId,
+          candidateClientIds: liveSenderAnchorCandidates(sessionId),
+        }),
+      ]);
       if (!row) return {};
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
       };
     } catch {
       return {};
@@ -15209,6 +15231,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               title: row?.title ?? originInfo?.senderSessionTitle,
               botId: originInfo?.senderBotId,
               botName: originInfo?.senderBotName,
+              messageClientId: originInfo?.senderMessageClientId,
             }) ?? undefined;
           }
           const sourceAgentDeviceId = meta.agentDeviceId && !meta.remoteHostId ? meta.agentDeviceId : null;
@@ -19636,6 +19659,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const link = await getWorkerLink({ workerId });
       return link ? { leadSessionId: link.leadSessionId, workerSessionId: link.workerSessionId } : null;
     },
+    resolveSenderMessageClientId: async (senderSessionId, candidateOrRemoteClientId) => {
+      if (await orcaRemoteWorkersForHost?.isRemoteWorker(senderSessionId).catch(() => false)) {
+        return sanitizeSourceMessageClientId(candidateOrRemoteClientId);
+      }
+      return readSessionSenderMessageAnchor(tryGetDbClient()?.drizzle, senderSessionId, {
+        candidateClientIds: candidateOrRemoteClientId
+          ? [candidateOrRemoteClientId, ...liveSenderAnchorCandidates(senderSessionId)]
+          : liveSenderAnchorCandidates(senderSessionId),
+      });
+    },
     isSessionRunningError,
     log,
   });
@@ -19810,6 +19843,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       return row?.title ?? '';
     },
+    resolveSenderMessageClientId: (sessionId) =>
+      readSessionSenderMessageAnchor(tryGetDbClient()?.drizzle, sessionId, {
+        candidateClientIds: liveSenderAnchorCandidates(sessionId),
+      }),
     log,
   });
   orcaRemoteWorkersForHost = orcaRemoteWorkers;
@@ -20074,13 +20111,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
+    getActiveInputClientId: (sessionId) => inputCoordinator.getActiveInputClientId(sessionId),
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
-    sendAutoBridgeToLead: async (leadSessionId, message, workerId, _report, reportClientId) => {
+    sendAutoBridgeToLead: async (leadSessionId, message, workerId, _report, reportClientId, sourceMessageClientId) => {
       const result = await dispatchInterAgentMessage({
         targetSessionId: leadSessionId,
         ...(reportClientId ? { reportClientId } : {}),
+        ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
         rawContent: message,
         source: 'worker',
         senderLabel: 'Worker',
@@ -20807,7 +20846,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
-    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath()),
+    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
+      ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, options) => {
@@ -21807,6 +21848,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 origin: {
                   kind: 'session',
                   senderSessionId: remoteSender.senderSessionId,
+                  ...(remoteSender.senderMessageClientId ? { senderMessageClientId: remoteSender.senderMessageClientId } : {}),
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                 },
@@ -25312,72 +25354,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
+  setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
-  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin, attachments) => {
-    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-    const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
-    const inputGeneration = inputCoordinator.getGeneration(session.id);
-    // Stop aborts this boundary without bumping the generation, so capture it before any await.
-    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
-    await inputCoordinator.ensureQueueRestored(session.id);
-    const assertCurrent = () => {
-      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
-      if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
-      if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
-    };
-    const meta = await maker.getSessionMeta(session.id);
-    assertCurrent();
-    if (!meta) throw new Error('Question session is no longer available');
-    const hash = createHash('sha256').update(text);
-    if (attachments?.length) {
-      hash.update('\0');
-      hash.update(JSON.stringify(attachments.map((file) => [
-        file.url ?? '',
-        file.path,
-        file.name,
-        file.size,
-        file.mimeType,
-        file.annotated === true,
-        file.base64 ? file.base64.length : 0,
-      ])));
-    }
-    const digest = hash.digest('hex');
-    // The question card already shows this answer: history keeps the readable copy for
-    // search, previews and older clients, and this identity keeps it out of the conversation.
-    let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
-      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
-      ...(attachments?.length ? { files: attachments } : {}) });
-    item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-    item = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-    );
-    assertCurrent();
-    const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
-    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === origin)) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
-      });
-      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
-      if (outcome === 'steered' || outcome === 'queued') {
-        noteAsyncQuestionReplyClientId(requestId, item.clientId);
-        return;
-      }
-      if (outcome === 'rejected') throw new Error('Question answer was not accepted');
-    }
-    assertCurrent();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
-    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
-    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
-      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
-  };
+  asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    stampOrigin(item, sharedTask) {
+      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
+      item = stampTrustedDeviceLinkQueuedOrigin(
+        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
+        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      );
+      return item;
+    },
+  });
 
   explicitStopImpl = async (sessionId, options) => {
     await inputCoordinator.ensureQueueRestored(sessionId);
@@ -25677,6 +25670,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
       delete origin.autoBridgeBatchCount;
+      const sanitizedAnchor = sanitizeSourceMessageClientId(origin.senderMessageClientId);
+      if (sanitizedAnchor) origin.senderMessageClientId = sanitizedAnchor;
+      else delete origin.senderMessageClientId;
       normalized.origin = origin;
     }
     delete normalized.sharedTaskAuthor;
@@ -26214,6 +26210,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // 「继续任务」durable ack 延后到共享发送事务的 vendor dispatch 成功后：
         // 排队可取消时旧中断提示必须能恢复；accepted 但仍可能 cancelled-before-dispatch
         // 时也不能提前 ack。续跑项本身由 coordinator 插到队首（普通输入仍 FIFO）。
+        // 远端 Orca Lead 派活经 Device Link 到达执行机：wire origin 已被上方清空，这里按
+        // 已认证的 orcaRemoteLead 行重建可信 Lead 来源与对话段锚点（与 Node Host 同口径）。
+        const authenticatedRemoteLead = (() => {
+          if (!deviceLinkInvoke || pluginLink?.sharedTask || parsed.origin?.kind !== 'orca') return null;
+          const lead = parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead);
+          return lead && lead.releasedAt === undefined && lead.leadDeviceId === pluginLink?.controllerDeviceId
+            ? lead
+            : null;
+        })();
+        const queuedForCoordinator: AgentInputQueuedMessage = authenticatedRemoteLead
+          ? {
+              ...queued,
+              sourceDevice: undefined,
+              origin: {
+                kind: 'orca',
+                senderSessionId: `${authenticatedRemoteLead.leadDeviceId}::${authenticatedRemoteLead.leadSessionId}`,
+                senderLabel: 'Lead',
+                ...(parsed.origin?.kind === 'orca' && parsed.origin.senderMessageClientId
+                  ? { senderMessageClientId: parsed.origin.senderMessageClientId }
+                  : {}),
+                displayText:
+                  parsed.origin?.kind === 'orca' && typeof parsed.origin.displayText === 'string'
+                    ? parsed.origin.displayText
+                    : queued.text,
+              },
+            }
+          : queued;
         let duplicate = false;
         const enqueueInput = (input: AgentInputQueuedMessage) => {
           assertCurrentInputGeneration();
@@ -26296,12 +26319,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // built-in placeholder as local plugin input; dispatch reads the
             // actual engine and its route from the Worker session.
             return enqueueInput({
-              ...queued,
-              createOpts: { ...queued.createOpts, agentKind: 'claude-code' },
+              ...queuedForCoordinator,
+              createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
             });
           });
         } else {
-          projection ??= enqueueInput(queued);
+          projection ??= enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {
           if (attachmentOwnerId) {

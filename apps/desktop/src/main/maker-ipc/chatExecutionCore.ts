@@ -606,7 +606,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
+          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+          messageId: source.id, threadRootId: rootId } },
       // A task started again after a restart keeps its own permission and plan mode.
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
@@ -808,7 +809,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live()) throw new Error('STALE_EXECUTOR');
       run.sessionId = sessionId;
       run.releaseToolAuthority = ports.registerToolAuthority(sessionId, {
-        botId: execution.bot_id, mode: 'owner', sourceGroup: { groupId: s.room.id, name: s.room.name },
+        botId: execution.bot_id, mode: 'owner',
+        sourceGroup: { groupId: s.room.id, name: s.room.name, messageId: source.id, ...(threadRootId ? { threadRootId } : {}) },
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
         onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
@@ -845,7 +847,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
+            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+            messageId: source.id, ...(threadRootId ? { threadRootId } : {}) } },
         ...(attachments.length ? { attachments } : {}),
         resumeWithStoredPermissionMode: true,
         assertDispatchCurrent: () => {
@@ -1010,7 +1013,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         run.sessionId = lane.sessionId;
         run.releaseToolAuthority = ports.registerToolAuthority(lane.sessionId, {
           botId: bot.id, mode: execution.access_mode,
-          sourceGroup: { groupId: s.room.id, name: s.room.name },
+          sourceGroup: { groupId: s.room.id, name: s.room.name, ...(source?.id ? { messageId: source.id } : {}), ...(threadRootId ? { threadRootId } : {}) },
           isCurrent: () => current() && running.get(execution.id) === run && !run.settlement,
           validate: () => validateExecutionAuthority(run),
           onDenied: error => postCapabilityNotice(run, error.temporary ? 'GROUP_AUTHORIZATION_UNAVAILABLE' : 'GROUP_AUTHORIZATION_REQUIRED', threadRootId),

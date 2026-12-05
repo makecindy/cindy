@@ -45,6 +45,26 @@ pnpm --filter @cindy/browser-control-runtime test     # contract + SSRF guard
 `_generated/**` is regenerated wholesale; never hand-edit it. To change behavior,
 edit `sync.mjs` (vendor set / import rewrite) or the hand-written `src/shim/*`.
 
+## Launch guard
+
+The desktop host's write/ownership guard (`assertBeforeStart`) must survive the
+real launch boundary, not only the outer `startInRoute`: `runtime.call(request,
+options)` carries it for that call through AsyncLocalStorage, the copied-login
+wrapper re-checks it around every await (status, port probe, snapshot), and the
+vendored launcher consults `shim/managed-launch-guard.ts` before the managed
+profile write (mkdir / decorate) and before every spawn (bootstrap, main launch,
+ENOENT rediscovery retry). A refusal rethrows the host's original error and never
+stops a browser: it was never started, and a stop could hit a successor owner.
+Calls without a guard keep the plain semantics. Regression:
+`src/__tests__/managed-launch-guard.test.ts` and the desktop
+`browser-backend/__tests__/external-chrome-backend-launch-guard.test.ts` /
+`browser-real-profile/__tests__/launch.test.ts`.
+
+When a refusal lands after the copied-login launch enabled the Cindy-real
+profile, the wrapper restores the isolated profile and CDP port and withdraws
+only its own snapshot through the identity-checked discard — never a recursive
+delete of the shared Cindy-real tree.
+
 ## Security note
 
 The SSRF/path-containment *decision logic* is vendored upstream code, not

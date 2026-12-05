@@ -266,6 +266,17 @@ const STUB_BINDINGS_DEPS = {
   broadcastModelFavoritesChanged: () => {},
   broadcastReferenceModelPricingChanged: () => {},
   getUsageService: () => null,
+  getBrowserRuntime: () => null,
+  getCustomMcp: () => null,
+  getMcpDuplicates: () => null,
+  getMcpProviders: () => [],
+  broadcastMcpChanged: () => {},
+  refreshMcpHarnesses: async () => {},
+  getPiPackages: () => null,
+  isBotToolsetAvailable: () => false,
+  invalidatePiEnvironment: () => {},
+  refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
+  getGhostSetupInteractionBridge: () => null,
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
