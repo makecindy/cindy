@@ -235,16 +235,49 @@ test('a result outside the contract is still returned, but logged as result_mism
     detail: 'result[0].title is not part of the contract' }]);
 });
 
+const STUB_BINDINGS_DEPS = {
+  getLiveSession: () => undefined,
+  getContextLiveSession: () => undefined,
+  getUserDataDir: () => os.tmpdir(),
+  getCurrentDbPath: () => null,
+  getCurrentUserId: () => null,
+  resolveDbPathForUser: () => '',
+  isOwnerBoundaryPending: () => false,
+  isOwnerCurrent: () => true,
+  assertWritable: () => {},
+  getCodexHome: () => null,
+  getCodexBinaryPath: () => null,
+  getSelectableCatalog: () => ({ providers: [], modelRegistry: {} }),
+  resolveContextWindowBounds: () => ({
+    providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null,
+    budget: null, budgetCustomized: false, defaultEffectiveWindow: null,
+    maxEffectiveWindow: null, effectiveWindowsReported: true,
+  }),
+  listProviderViews: async () => [],
+  listProviderIds: () => [],
+  withAvailabilityPolicyMutation: async (_providerId, run) => run(),
+  setRemoteProviderInvocationEnabled: async () => {},
+  refreshCustomProviders: async () => {},
+  hasCodexRuntime: () => false,
+  assertReviewSettingsUnlocked: async () => {},
+  updateSessionContextWindowBudget: async () => {},
+  refreshContextSettings: async () => {},
+  broadcastProviderChanged: () => {},
+  broadcastModelFavoritesChanged: () => {},
+  broadcastReferenceModelPricingChanged: () => {},
+  getUsageService: () => null,
+};
+
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
-  const families = createHostIpcFamilyBindings({ getLiveSession: () => undefined });
+  const families = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
   assert.deepEqual(Object.keys(families), Object.keys(HOST_IPC_FAMILIES));
   for (const [family, bindings] of Object.entries(families)) {
     assert.deepEqual(Object.keys(bindings).sort(), HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort(), family);
   }
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   // Every registered entry bound, none left unsupported: the route's own startup check passes.
-  assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER,
-    bindings: createHostIpcBindings({ getLiveSession: () => undefined }) }));
+  assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS) }));
 });
 
 // Type half: the ResultFields tables in ipc-bindings/ stop type checking when the
@@ -253,6 +286,13 @@ test('Host bindings mirror the registry families, and the production table binds
 test('every object in a registered result has a shape table equal to the registry schema', { timeout: TEST_TIMEOUT_MS }, () => {
   const objectTables = (schema, at, out = {}) => {
     if (schema.type === 'array') return objectTables(schema.items, `${at}[]`, out);
+    if (schema.type === 'record') return objectTables(schema.values, `${at}[*]`, out);
+    if (schema.type === 'oneOf') {
+      for (let i = 0; i < schema.variants.length; i += 1) {
+        objectTables(schema.variants[i], `${at}|${i}`, out);
+      }
+      return out;
+    }
     if (schema.type !== 'object') return out;
     out[at] = Object.fromEntries(Object.entries(schema.properties)
       .map(([key, property]) => [key, property.optional ? 'optional' : 'required']));
@@ -282,8 +322,8 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   const live = { listBackgroundTasks: () => tasks, countPendingWakeContinuations: () => 1 };
   let owner = OWNER;
   const events = [];
-  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, log: event => events.push(event),
-    bindings: createHostIpcBindings({ getLiveSession: id => (id === 'running' ? live : undefined) }) });
+  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, assertWritable: () => {}, log: event => events.push(event),
+    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }) });
   const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true, ipcRoute: route, getAuthState: () => ({ ...owner, canEnterApp: true }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

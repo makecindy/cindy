@@ -32,7 +32,8 @@
       "failed": "无法更新 PR 链接"
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 链接",
-    "moveUp": "上移"
+    "moveUp": "上移",
+    "strip": "本任务关联的 PR"
   },
   "paneResize": {
     "label": "分栏宽度",
@@ -59,7 +60,19 @@
     "loadFailed": "未能读取追问。请检查电脑连接；旧版电脑端需要更新后才能使用。",
     "createFailed": "未能创建追问，主任务保持不变。",
     "unsupported": "这台电脑暂不支持追问，请更新电脑端。",
-    "waitForReply": "请等主任务完成第一条回复后再创建追问。"
+    "waitForReply": "请等主任务完成第一条回复后再创建追问。",
+    "close": "关闭侧边追问",
+    "closeShort": "关闭追问",
+    "closeItem": "关闭{{item}}",
+    "closeConfirmTitle": "关闭侧边追问？",
+    "closeConfirmBody": "关闭后将移除这条追问记录，主任务不受影响。",
+    "closePendingBody": "这条追问尚未创建完成，关闭后将丢弃草稿，主任务不受影响。",
+    "closeConfirmAction": "关闭追问",
+    "closePromotedTitle": "关闭并归档这条追问？",
+    "closePromotedBody": "任务列表中的这条追问也会归档。",
+    "closePromotedRunningBody": "任务列表中的这条追问也会归档，协同 Worker 将停止。",
+    "closePromotedAction": "关闭并归档",
+    "closeFailed": "关闭侧边追问失败，请稍后重试。"
   },
   "leaveWhileUploading": {
     "title": "放弃发送？",

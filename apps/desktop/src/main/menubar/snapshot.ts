@@ -12,12 +12,15 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { earliestExpiringPerAccount, expiringLeft, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { ANTIGRAVITY_LOGO } from './logos.js';
+import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
+import { buildMenubarRouting, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -27,7 +30,6 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import {
-  capacityAmountInCurrency,
   capacityGroupPoolKey,
   formatCapacityMoney,
   formatCapacityTokens,
@@ -38,22 +40,27 @@ import {
   type MenubarDetail,
   type MenubarDetailAction,
   type MenubarDetailGroup,
+  type MenubarExpiringItem,
   type MenubarFact,
   type MenubarGate,
   type MenubarLevel,
   type MenubarManageRow,
   type MenubarModelUsage,
   type MenubarPlanCapacity,
-  type MenubarQuotaVerdict,
+  type MenubarQuotaAlert,
+  type MenubarRouting,
   type MenubarSettings,
   type MenubarSourceCell,
-  type MenubarSourceGroup,
   type MenubarStatusTextMode,
   type MenubarStrings,
   type MenubarTask,
   type MenubarUsage,
+  type MenubarUsageBreakdown,
+  type MenubarUsageLens,
   type MenubarUsageScope,
   type MenubarUsageScopeData,
+  type MenubarUsageSlice,
+  type MenubarUsageWindow,
   type MenubarView,
 } from '../../shared/menubarQuota.js';
 
@@ -72,6 +79,14 @@ export interface MenubarWindowInput {
   usedPercent: number;
   resetsAtMs: number | null;
   windowMinutes: number;
+}
+
+/** One Codex quota bucket as the account reports it. */
+export interface MenubarCodexBucketInput {
+  /** Name a model is matched to it by ("GPT-5.3-Codex-Spark"); the account's own bucket may have none. */
+  limitName?: string | null;
+  /** Left out for the account's own bucket: that one is the source's `windows`. */
+  windows?: MenubarWindowInput[];
 }
 
 export interface MenubarCurrencyBalance {
@@ -98,6 +113,12 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
+  /**
+   * Every live Codex bucket by limit id, set when some models are metered apart from the account's
+   * own bucket (a promotion such as GPT-5.3-Codex-Spark). `windows` stays the account's own; only a
+   * routing row read for a model picks among these, the way the model picker does.
+   */
+  codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   /** Currency balances reported by a plugin engine (may accompany or replace percentage windows). */
   balances?: readonly MenubarCurrencyBalance[];
   /** Codex extra credits; null when the account reports none. */
@@ -254,6 +275,16 @@ export interface MenubarUsageScopeInput {
   devices: MenubarUsageDeviceInput[];
   /** Daily value split by model for the iPhone widgets; not sent to the menu bar helper. */
   modelSeries?: MenubarModelSeries;
+  /** The usage chart's tabs; slices without a name are named by the builder. */
+  breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdownInput>>;
+}
+
+/** A built-in harness, `acp`, `auxiliary` or `other` slice leaves `name` to the builder's locale. */
+export type MenubarUsageSliceInput = Omit<MenubarUsageSlice, 'name'> & { name?: string };
+
+export interface MenubarUsageBreakdownInput {
+  slices: MenubarUsageSliceInput[];
+  tokens: number[][];
 }
 
 /** The models with the most tokens in the last 30 days; each day lists theirs, then everything else. */
@@ -279,6 +310,8 @@ export interface MenubarBuildInput {
   moneySymbol: string;
   settings: MenubarSettings;
   sources: MenubarSourceInput[];
+  /** Merged providers and custom routes from smart routing; absent or empty keeps the flat view only. */
+  routes?: readonly MenubarRouteInput[];
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -298,12 +331,6 @@ const RESTORE_HORIZON_MS = 7 * DAY_MS;
 const MIN_PACE_ELAPSED = 0.03;
 /** Up to this many visible cells have room for the full "resets in …" phrase. */
 const ROOMY_CELL_LIMIT = 4;
-/** Above this many measured accounts the macOS panel pools a provider's accounts into one row. */
-const POOL_ACCOUNT_LIMIT = 6;
-/** A provider needs this many measured accounts to be worth a pooled row. */
-const POOL_MIN_MEMBERS = 3;
-/** A pooled row lists up to this many low accounts beneath it; more are summed up in one line. */
-const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
 const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
@@ -750,7 +777,7 @@ class Builder {
       return name.endsWith(suffix) ? name : `${name}${suffix}`;
     }
     if (source.kind === 'balance') return this.t('balance.short');
-    return source.name;
+    return this.sourceTitle(source);
   }
 
   private who(source: MenubarSourceInput): string {
@@ -773,7 +800,7 @@ class Builder {
   private sourceTitle(source: MenubarSourceInput): string {
     if (source.kind === 'subscription') return this.who(source);
     if (source.kind === 'balance') return this.t(source.quota ? 'balance.quotaName' : 'balance.name');
-    return source.name;
+    return this.maskCustomText(source.name) ?? source.name;
   }
 
   // ── Judgment ──────────────────────────────────────────────────────────────
@@ -905,10 +932,11 @@ class Builder {
     }
     if (recommended.kind === 'balance') {
       const primary = this.t(recommended.quota ? 'headline.quota' : 'headline.balance');
+      const hasUsedSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
       return {
         primary,
-        secondary: sentence([this.t('headline.subscriptionsUsed'), ...parts]),
-        alert: true,
+        secondary: hasUsedSubscriptions ? sentence([this.t('headline.subscriptionsUsed'), ...parts]) : null,
+        alert: hasUsedSubscriptions,
       };
     }
     return {
@@ -918,118 +946,211 @@ class Builder {
     };
   }
 
-  // ── Verdict and pooled rows (macOS panel) ─────────────────────────────────
+  // ── Routing ───────────────────────────────────────────────────────────────
 
   /**
-   * Says whether anything needs the user before any number does. The colored states name
-   * what the rows beneath show in color; the all-clear stays quiet.
+   * Windows of `source` that govern `models`: an engine's pool for them, Claude's own weekly limit
+   * for that model, and for Codex the bucket each model draws on (`matchCodexBucketForModel`, as the
+   * model picker reads it) rather than the account's own when a promotion meters the model apart.
    */
-  private quotaVerdict(cells: MenubarSourceCell[]): MenubarQuotaVerdict {
-    const displayIds = new Set(this.visibleSubscriptions().filter(source => source.family === 'bailian-personal').map(source => source.id));
-    const measured = cells.filter((cell) => cell.fill !== null && !displayIds.has(cell.id));
-    const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
-    // A reading from a computer that cannot be reached stays listed but says nothing about now.
-    const reachable = measured.filter((cell) => !cell.stale);
-    // A used-up window that credits or the account's own balance keep working is neither
-    // "used up" nor "running low".
-    const onCredits = reachable.some((cell) => cell.reserve) || this.visible.some((source) => this.balanceBacked(source));
-    const recommended = this.recommended();
-    if (!recommended && !onCredits) {
-      const state = this.unusable();
-      if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
-      if (state === 'empty' && displayIds.size) return { text: this.headline().primary, level: 'normal', detail: null, count: null };
-      if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
-      // The headline's second line already says which reset comes first; here it names only a
-      // reset that brings quota back to this computer.
-      return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
+  private windowsFor(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): MenubarWindowInput[] {
+    if (source.family === 'plugin') {
+      const rows = new Map<PluginQuotaWindow, MenubarWindowInput>(source.windows.map((window) => [{
+        label: window.displayLabel ?? window.label ?? '',
+        remainingPercent: 100 - window.usedPercent,
+        ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+        windowMinutes: window.windowMinutes,
+        ...(window.models !== undefined ? { models: window.models } : {}),
+      }, window]));
+      const kept = new Set<MenubarWindowInput>();
+      for (const model of models) {
+        const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
+          strictModelMatch: true,
+          includeExpired: false,
+        });
+        for (const row of picked.windows) kept.add(rows.get(row)!);
+      }
+      return source.windows.filter((window) => kept.has(window));
     }
-    const subscriptionsMeasured = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
-    if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
-      return {
-        text: this.t('headline.subscriptionsUsed'),
-        level: 'error',
-        detail: this.t(recommended.quota ? 'headline.quota' : 'headline.balance'),
-        count,
-      };
-    }
-    const low = measured.filter((cell) => cell.low);
-    if (low.length > 0) {
-      const only = low.length === 1 ? low[0]! : null;
-      // Empty accounts are past "running low": say so, and when a single one is back if known.
-      const used = low.every((cell) => cell.fill === 0);
-      const backAtMs = only && used ? only.resetsAtMs ?? null : null;
-      return {
-        text: !only
-          ? this.t(used ? 'verdict.usedMany' : 'verdict.low', { n: low.length })
-          : backAtMs !== null
-            ? this.t('headline.restore', { name: only.name, duration: this.duration(backAtMs - this.input.nowMs) })
-            : this.t(used ? 'verdict.usedOne' : 'headline.soon', { name: only.name }),
-        level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
-        detail: null,
-        count,
-      };
-    }
-    const n = reachable.length;
-    const text = n === 1
-      ? this.t('verdict.fineOne', { name: reachable[0]!.name })
-      : n === 2
-        ? this.t('verdict.fineBoth')
-        : this.t('verdict.fineAll', { n });
-    return { text, level: 'normal', detail: null, count: null };
+    const buckets = source.family === 'codex' ? source.codexBuckets : undefined;
+    // The account's own bucket, or no bucket for the model at all: the account's reading stands.
+    const windows = buckets
+      ? [...new Set(models.flatMap((model) =>
+          matchCodexBucketForModel(buckets, model.id.replace(/^chatgpt\//, ''), this.input.nowMs)?.windows ?? source.windows))]
+      : source.windows;
+    return windows.filter((window) =>
+      (window.resetsAtMs === null || window.resetsAtMs > this.input.nowMs)
+      && (window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name }))));
+  }
+
+  /** Governing window for `source` narrowed to `models`: tightest among the weekly/limit window and matched scoped windows. */
+  private routedLimit(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): WindowState | null {
+    if (models.length === 0) return null;
+    const state = subscriptionState({ ...source, focusModels: undefined, windows: this.windowsFor(source, models) }, this.input.nowMs);
+    const candidates = [
+      ...(state.limit ? [state.limit] : []),
+      ...state.windows.filter((item) => item.window.kind === 'scoped'),
+    ];
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs);
+    return candidates[0]!;
   }
 
   /**
-   * Pools a provider's accounts into one row once the list is long. Marks the member cells
-   * and returns the rows; a short list, or a provider with a couple of accounts, stays flat.
+   * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
+   * tube (the weekly window); with them only the windows governing those models count, and a
+   * per-model weekly limit caps the number, so "Fable · Anthropic" never reads fuller than Fable can run.
    */
-  private pool(cells: MenubarSourceCell[]): MenubarSourceGroup[] {
-    const byId = new Map(cells.map((cell) => [cell.id, cell]));
-    const measured = cells.filter((cell) => cell.fill !== null);
-    if (measured.length <= POOL_ACCOUNT_LIMIT) return [];
-    const pools = new Map<string, { source: MenubarSubscriptionInput; members: MenubarSourceCell[] }>();
-    for (const source of this.visibleSubscriptions()) {
-      const cell = byId.get(source.id);
-      // An unreachable computer's reading keeps its own row, where its age shows: a short bar
-      // in the pooled row would pass an old level off as quota available now.
-      if (!cell || cell.fill === null || cell.stale) continue;
-      const id = `pool:${source.family}:${source.brand}`;
-      const entry = pools.get(id) ?? { source, members: [] };
-      entry.members.push(cell);
-      pools.set(id, entry);
-    }
-    const groups: MenubarSourceGroup[] = [];
-    for (const [id, { source, members }] of pools) {
-      if (members.length < POOL_MIN_MEMBERS) continue;
-      for (const cell of members) cell.groupId = id;
-      const low = members.filter((cell) => cell.low);
-      let summary: MenubarSourceGroup['summary'] = null;
-      if (low.length > POOL_LISTED_LOW) {
-        const resets = low.map((cell) => cell.resetsAtMs ?? null).filter((at): at is number => at !== null);
-        const used = low.every((cell) => cell.fill === 0);
-        const text = low.length === members.length
-          ? this.t(used ? 'pool.usedAll' : 'pool.lowAll')
-          : this.t(used ? 'pool.used' : 'pool.low', { n: low.length });
-        summary = {
-          text: resets.length ? `${text} · ${this.t('pool.nextReset')}` : text,
-          when: resets.length ? this.shortDuration(Math.min(...resets) - this.input.nowMs) : '',
-          level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
-        };
+  private routedReading(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): {
+    cell: MenubarSourceCell;
+    remaining: number | null;
+    backed: boolean;
+  } {
+    if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
+    const limit = models === undefined ? undefined : this.routedLimit(source, models);
+    const cell = this.withLow(this.cell(source, false, roomy, limit), source);
+    return {
+      cell,
+      remaining: source.lastSeenAtMs ? null : limit === undefined ? this.remaining(source) : limit?.remaining ?? null,
+      backed: this.keptWorking(cell, source),
+    };
+  }
+
+  /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
+  private providerLabel(source: MenubarSourceInput): string | null {
+    if (source.kind !== 'subscription' || source.shared) return null;
+    const base = this.customProviderName(source) ?? this.customLabel(source) ?? source.brand;
+    if (!source.device) return base;
+    const suffix = ` · ${source.device.name}`;
+    return base.endsWith(suffix) ? base : `${base}${suffix}`;
+  }
+
+  /** Provider + account label and expiring model-pool metadata for the expiring focus layer. */
+  private expiringMeta(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
+    title: string;
+    subtitle?: string;
+    detailGroupId?: string;
+  } {
+    if (source.kind !== 'subscription') return { title: this.sourceTitle(source) };
+    const account = this.who(source);
+    const provider = this.customProviderName(source) ?? source.brand;
+    const title = account.toLowerCase().includes(provider.toLowerCase()) || account.toLowerCase() === source.brand.toLowerCase()
+      ? account
+      : `${provider} · ${account}`;
+    const state = this.state(source);
+    const governing = models === undefined ? state.limit : this.routedLimit(source, models);
+    const pools = groupPoolWindows(source.family, state.windows);
+    let detailGroupId: string | undefined;
+    let subtitle: string | undefined;
+    if (pools && governing) {
+      const targetRaw = governing.window.displayLabel ?? governing.window.label ?? '';
+      const matched = pools.find((pool) =>
+        pool.entries.some((entry) =>
+          entry.state.window === governing.window
+          || (targetRaw && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw && entry.state.window.windowMinutes === governing.window.windowMinutes)));
+      if (matched) {
+        detailGroupId = matched.id;
+        subtitle = matched.name;
       }
-      // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
-      // a hair above 10, which would color the pool milder than every one of its members.
-      const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
-      const fill = percent / 100;
-      groups.push({
-        id,
-        logoSvg: source.logoSvg,
-        name: source.brand,
-        fill,
-        level: levelOf(percent),
-        summary,
-        accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,
-      });
     }
-    return groups;
+    if (!subtitle && governing?.window.kind === 'scoped' && governing.window.label?.trim()) {
+      subtitle = governing.window.label.trim();
+    }
+    if (!subtitle && source.plan?.trim()) {
+      subtitle = source.plan.trim();
+    }
+    return {
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(detailGroupId ? { detailGroupId } : {}),
+    };
+  }
+
+  private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
+    const routes = this.input.routes ?? [];
+    if (this.input.gate || routes.length === 0) return undefined;
+    const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
+    return buildMenubarRouting(routes, {
+      nowMs: this.input.nowMs,
+      t: this.t,
+      settings: this.input.settings,
+      visible: this.visible,
+      routable: this.ordered.filter((source) => this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id))),
+      read: (source, models) => this.routedReading(source, models, roomy),
+      shortDuration: (ms) => this.shortDuration(ms),
+      displayName: (name) => this.maskCustomText(name) ?? name,
+      providerName: (source) => this.providerLabel(source),
+      expiringMeta: (source, models) => this.expiringMeta(source, models),
+      flat,
+      quotaAlert: (tubes) => this.quotaAlert(tubes),
+      routeLogo: MENUBAR_ROUTE_LOGO,
+    });
+  }
+
+  // ── Quota alert (macOS panel) ─────────────────────────────────────────────
+
+  /**
+   * What needs the user among the tubes on screen: nothing left, only the Cindy balance left, or
+   * tubes used up. The 2026-12-02 verdict line folded into the pill beside the expiring one
+   * (owner decision 2026-12-04): its all-clear is gone, and in the routing tree it reads one layer
+   * at a time, so a merged provider or a route warns as a whole rather than for one account that
+   * smart routing already steps around. Unreachable computers' readings say nothing about now.
+   * Running low is not called out (owner decision 2026-12-05): the tube's own color says it.
+   */
+  private quotaAlert(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined {
+    // A display-only account (Bailian's console quota) is shown but Cindy never runs on it.
+    const live = tubes.filter(({ cell, source }) =>
+      cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && source.family === 'bailian-personal'));
+    if (live.length === 0) return undefined;
+    // Used up with nothing keeping it working: credits, or the account's own balance.
+    const empty = ({ cell }: MenubarAlertTube) => cell.low === true && cell.fill === 0;
+    const sentence = (items: readonly string[]) => this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) });
+    const resetsAt = ({ cell }: MenubarAlertTube) =>
+      typeof cell.resetsAtMs === 'number' && cell.resetsAtMs > this.input.nowMs ? cell.resetsAtMs : null;
+    const restore = (tube: MenubarAlertTube, atMs: number) =>
+      this.t('headline.restore', { name: tube.title, duration: this.duration(atMs - this.input.nowMs) });
+    if (live.every(empty)) {
+      const next = live
+        .map((tube) => ({ tube, atMs: resetsAt(tube) }))
+        .filter((entry): entry is { tube: MenubarAlertTube; atMs: number } => entry.atMs !== null)
+        .sort((a, b) => a.atMs - b.atMs)[0];
+      return {
+        level: 'error',
+        badge: this.t('alert.none'),
+        detail: sentence([next ? restore(next.tube, next.atMs) : this.t('headline.waitReset')]),
+      };
+    }
+    const subscriptions = live.filter(({ cell }) => cell.kind === 'subscription');
+    const left = live.filter((tube) => !empty(tube));
+    if (subscriptions.length > 0 && subscriptions.every(empty) && left.every(({ cell }) => cell.kind === 'balance')) {
+      const wallet = left[0]?.source;
+      return {
+        level: 'error',
+        badge: this.t('headline.subscriptionsUsed'),
+        detail: this.t(wallet?.kind === 'balance' && wallet.quota ? 'headline.quota' : 'headline.balance'),
+      };
+    }
+    const used = live.filter(empty);
+    if (used.length === 0) return undefined;
+    return {
+      level: used.some(({ cell }) => cell.level === 'error') ? 'error' : 'warn',
+      badge: this.t('alert.used', { n: used.length }),
+      detail: sentence(used.map((tube) => {
+        const atMs = resetsAt(tube);
+        return atMs !== null ? restore(tube, atMs) : this.t('alert.usedOne', { name: tube.title });
+      })),
+    };
+  }
+
+  /** Used up yet still running, read from a reachable computer: credits or the account's own balance pay for it. */
+  private keptWorking(cell: MenubarSourceCell, source: MenubarSourceInput): boolean {
+    return cell.fill !== null && !cell.stale && (cell.reserve || this.balanceBacked(source));
+  }
+
+  /** Marks a cell `low`: colored, read from a reachable computer, and not kept working by credits or a balance. */
+  private withLow(cell: MenubarSourceCell, source: MenubarSourceInput): MenubarSourceCell {
+    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)) cell.low = true;
+    return cell;
   }
 
   // ── Cells ─────────────────────────────────────────────────────────────────
@@ -1037,12 +1158,7 @@ class Builder {
   private cells(): MenubarSourceCell[] {
     const recommended = this.recommended();
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
-    return this.visible.map((source) => {
-      const cell = this.cell(source, source === recommended, roomy);
-      // Low: colored, read from a computer that is reachable, and not kept working by credits or a balance.
-      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !this.balanceBacked(source)) cell.low = true;
-      return cell;
-    });
+    return this.visible.map((source) => this.withLow(this.cell(source, source === recommended, roomy), source));
   }
 
   /** A quota counts down to its reset like a subscription; a wallet says how long it lasts. */
@@ -1055,14 +1171,15 @@ class Builder {
     return days === null ? '' : this.t(roomy ? 'cell.lastsDays' : 'cell.lastsDaysShort', { n: days });
   }
 
-  private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean): MenubarSourceCell {
+  private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean, modelLimit?: WindowState | null): MenubarSourceCell {
     const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
+      const name = this.sourceTitle(source);
       return {
         ...base,
         emphasized: false,
-        name: source.name,
+        name,
         value: null,
         valueUnit: null,
         valueLabel: label,
@@ -1071,7 +1188,7 @@ class Builder {
         reserve: false,
         when: this.t(source.billing === 'api' ? 'cell.noBalance' : 'cell.unknown'),
         whenLevel: 'normal',
-        accessibilityLabel: this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name: source.name }),
+        accessibilityLabel: this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name }),
       };
     }
     if (source.kind === 'balance') {
@@ -1098,10 +1215,10 @@ class Builder {
             : this.t('a11y.balanceDays', { amount, n: days }),
       };
     }
-    const state = this.state(source);
+    const limit = modelLimit === undefined ? this.state(source).limit : modelLimit;
     const name = this.who(source);
-    if (!state.limit || state.remaining === null) {
-      const balance = this.primaryBalance(source);
+    if (!limit) {
+      const balance = modelLimit === undefined ? this.primaryBalance(source) : null;
       if (balance) {
         const seenAtMs = source.lastSeenAtMs ?? null;
         const formatted = this.currencyMoney(balance.amount, balance.currency);
@@ -1134,19 +1251,18 @@ class Builder {
         level: 'normal',
         fill: null,
         reserve: false,
-        when: this.t('cell.noData'),
+        when: this.t(modelLimit === null ? 'routing.unreadable' : 'cell.noData'),
         whenLevel: 'normal',
         accessibilityLabel: this.t('a11y.noData', { name: `${source.brand} ${name}`.trim() }),
       };
     }
-    const remaining = state.remaining;
+    const remaining = limit.remaining;
     const level = levelOf(remaining);
     const reserve = remaining <= 0 && (source.creditsUnlimited || (source.credits ?? 0) > 0);
     // Keep the narrow tube header readable, including fractional and unlimited credits.
     const creditValue = source.creditsUnlimited ? '∞' : new Intl.NumberFormat(this.input.locale, {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
-    const limit = state.limit;
     // Read together with the percentage above: "90% · resets in 6d 7h", for the window shown.
     // An unreachable computer's reading says how old it is instead of a countdown.
     const seenAtMs = source.lastSeenAtMs ?? null;
@@ -1161,6 +1277,8 @@ class Builder {
     const unusedAtReset = seenAtMs === null && limit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
     const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
+    const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
+      && limit.window.resetsAtMs !== null && limit.window.resetsAtMs > this.input.nowMs;
     return {
       ...base,
       name,
@@ -1174,6 +1292,7 @@ class Builder {
       whenLevel,
       resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
+      ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
       accessibilityLabel: reserve
         ? `${this.t('a11y.reserve', { name: `${source.brand} ${name}` })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
@@ -1297,10 +1416,11 @@ class Builder {
   private paygDetail(source: MenubarPaygInput): MenubarDetail {
     const api = source.billing === 'api';
     const hidden = this.isHidden(source);
+    const name = this.sourceTitle(source);
     return {
       id: source.id,
       logoSvg: source.logoSvg,
-      title: source.name,
+      title: name,
       plan: api ? this.t('detail.apiKey') : this.t('detail.subscription'),
       rings: [{ fraction: 0, color: 'ink3' }],
       bigValue: '—',
@@ -1309,7 +1429,7 @@ class Builder {
       bigCompact: false,
       bigCaption: this.t(api ? 'detail.noBalance' : 'detail.unknownRemaining'),
       legend: [],
-      sayPrimary: this.t(api ? 'say.payg' : 'say.plan', { name: source.name }),
+      sayPrimary: this.t(api ? 'say.payg' : 'say.plan', { name }),
       saySecondary: this.t(api ? 'say.paygSub' : 'say.planSub'),
       facts: [
         { label: this.t('fact.billing'), value: this.t(api ? 'fact.perUse' : 'fact.subscription'), sub: this.t('fact.connected') },
@@ -1735,10 +1855,6 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
-  private displayCurrency(): 'USD' | 'CNY' {
-    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
-  }
-
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
     if (source.capacity.length >= 2) {
@@ -1768,12 +1884,11 @@ class Builder {
   private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
     const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
     const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
-    const currency = this.displayCurrency();
     if (estimate.status === 'ready' && estimate.fullUsd !== null) {
-      const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
+      const fullText = formatCapacityMoney(estimate.fullUsd, this.input.locale);
       const remainingText =
         estimate.remainingUsd !== null
-          ? formatCapacityMoney(estimate.remainingUsd, currency, this.input.locale)
+          ? formatCapacityMoney(estimate.remainingUsd, this.input.locale)
           : null;
       const tokensText =
         estimate.fullTokens !== null ? formatCapacityTokens(estimate.fullTokens) : null;
@@ -1811,7 +1926,6 @@ class Builder {
   }
 
   private planCapacities(): MenubarPlanCapacity[] {
-    const currency = this.displayCurrency();
     const localSubs = this.visible.filter(
       (source): source is MenubarSubscriptionInput =>
         source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
@@ -1841,14 +1955,14 @@ class Builder {
         const remainingPct = est.remainingPercent ?? this.remaining(source) ?? 0;
         const remainingFraction = clamp(remainingPct / 100, 0, 1);
         if (est.status === 'ready' && est.fullUsd !== null) {
-          const fullValue = capacityAmountInCurrency(est.fullUsd, currency);
+          // 满额估算按海外官方美元参考价算，固定以美元展示。
+          const fullValue = Math.max(0, est.fullUsd);
           const remainingValue =
             est.remainingUsd !== null
-              ? capacityAmountInCurrency(est.remainingUsd, currency)
+              ? Math.max(0, est.remainingUsd)
               : fullValue * remainingFraction;
           const remainingText = formatCapacityMoney(
             est.remainingUsd ?? est.fullUsd * remainingFraction,
-            currency,
             this.input.locale,
           );
           const tokensText = est.fullTokens !== null ? formatCapacityTokens(est.fullTokens) : null;
@@ -1874,7 +1988,7 @@ class Builder {
               ready: true,
               fullValue,
               remainingValue,
-              valueLabel: formatCapacityMoney(est.fullUsd, currency, this.input.locale),
+              valueLabel: formatCapacityMoney(est.fullUsd, this.input.locale),
               meta,
               remainingFraction,
             },
@@ -1931,7 +2045,8 @@ class Builder {
         summary.push(`${dailyAverage} ${this.tokens(monthTokens / Math.max(1, monthDays.length))} ${tokenUnit}`);
       }
       scopes[scope] = {
-        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        daily: data.daily, models: data.models, note: '', ...this.usageDevicesNote(scope, data.devices),
+        ...(data.breakdowns ? { breakdowns: this.usageBreakdowns(data.breakdowns) } : {}),
         monthSummary: summary,
         monthLine: summary.join(' · '),
       };
@@ -1944,21 +2059,40 @@ class Builder {
     };
   }
 
-  private usageNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): string {
-    const lines: string[] = [];
-    if (scope === 'all' && devices.length > 1) {
-      const list = devices
-        .map((device) =>
-          device.isSelf
-            ? this.t('usage.deviceSelf', { name: device.name })
-            : device.syncedAtMs
-              ? this.t('usage.deviceSynced', { name: device.name, date: this.dateFormat.format(device.syncedAtMs) })
-              : this.t('usage.deviceNotSynced', { name: device.name }),
-        )
-        .join(this.t('usage.deviceJoiner'));
-      lines.push(this.t('usage.allDevices', { list }));
-    }
-    return lines.join('\n');
+  private usageBreakdowns(input: NonNullable<MenubarUsageScopeInput['breakdowns']>): NonNullable<MenubarUsageScopeData['breakdowns']> {
+    const name = (id: string): string => {
+      if (id === 'other') return this.t('ui.other');
+      if (id === 'auxiliary') return this.input.uiStrings['harness.auxiliary'] || this.t('ui.other');
+      if (id === 'claude-code' || id === 'codex' || id === 'pi') return this.harnessName(id);
+      // A plugin engine whose name neither its usage nor this computer knows.
+      return this.harnessName('acp');
+    };
+    const map = (windows: Record<MenubarUsageWindow, MenubarUsageBreakdownInput>) => Object.fromEntries(
+      Object.entries(windows).map(([window, breakdown]) => [window, {
+        slices: breakdown.slices.map((slice) => ({ ...slice, name: slice.name || name(slice.id) })),
+        tokens: breakdown.tokens,
+      }]),
+    ) as Record<MenubarUsageWindow, MenubarUsageBreakdown>;
+    return { models: map(input.models), engines: map(input.engines) };
+  }
+
+  /**
+   * Which devices the all-devices total covers and how fresh each is. A tooltip, not part of the
+   * note on the page: the list grows with every device and crowded the bottom of the usage page
+   * (owner decision, 2026-12-05).
+   */
+  private usageDevicesNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): { devicesNote?: string } {
+    if (scope !== 'all' || devices.length <= 1) return {};
+    const list = devices
+      .map((device) =>
+        device.isSelf
+          ? this.t('usage.deviceSelf', { name: device.name })
+          : device.syncedAtMs
+            ? this.t('usage.deviceSynced', { name: device.name, date: this.dateFormat.format(device.syncedAtMs) })
+            : this.t('usage.deviceNotSynced', { name: device.name }),
+      )
+      .join(this.t('usage.deviceJoiner'));
+    return { devicesNote: this.t('usage.allDevices', { list }) };
   }
 
   // ── Manage & status ───────────────────────────────────────────────────────
@@ -2021,11 +2155,62 @@ class Builder {
     };
   }
 
+  private flatExpiring(sources: readonly MenubarSourceCell[]): {
+    headlineExpiringPercent: number;
+    headlineExpiringBadge: string;
+    headlineExpiringDetail: string;
+    expiringItems: MenubarExpiringItem[];
+  } | null {
+    const byId = new Map(this.visible.map((source) => [source.id, source]));
+    const sharedIds = new Set(
+      this.visible
+        .filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription' && Boolean(source.shared))
+        .map((source) => source.id),
+    );
+    const items = sources.flatMap((cell) => {
+      if (sharedIds.has(cell.id) || cell.stale || cell.unusedAtReset !== true || cell.whenLevel === 'normal') return [];
+      if (typeof cell.expiringPercent !== 'number' || typeof cell.resetsAtMs !== 'number' || cell.resetsAtMs <= this.input.nowMs) return [];
+      const source = byId.get(cell.id);
+      const meta = source ? this.expiringMeta(source) : { title: cell.name };
+      return [{
+        key: cell.id,
+        remaining: cell.expiringPercent,
+        resetsAt: cell.resetsAtMs,
+        item: {
+          id: cell.id,
+          cell: { ...cell, id: `exp:${cell.id}`, emphasized: false },
+          title: meta.title || cell.name,
+          ...(meta.subtitle ? { subtitle: meta.subtitle } : {}),
+          detailId: cell.id,
+          ...(meta.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+          resetsAtMs: cell.resetsAtMs,
+        },
+      }];
+    });
+    const unique = earliestExpiringPerAccount(items)
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+    const percent = expiringLeft(unique);
+    if (percent === null || unique.length === 0) return null;
+    const count = unique.length;
+    return {
+      headlineExpiringPercent: percent,
+      headlineExpiringBadge: this.t('routing.expiringBadge', { count, n: count }),
+      headlineExpiringDetail: this.t('headline.sentence', { text: this.t('routing.expiring', { count, n: count }) }),
+      expiringItems: unique.map((entry) => entry.item),
+    };
+  }
+
   build(): MenubarView {
     const headline = this.headline();
     const tasks = this.tasks();
+    const routing = this.routing(headline);
     const sources = this.cells();
-    const sourceGroups = this.pool(sources);
+    const expiring = this.flatExpiring(sources);
+    const byId = new Map(this.visible.map((source) => [source.id, source]));
+    const quotaAlert = this.input.gate ? undefined : this.quotaAlert(sources.map((cell) => {
+      const source = byId.get(cell.id);
+      return { cell, title: source ? this.expiringMeta(source).title : cell.name, ...(source ? { source } : {}) };
+    }));
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
@@ -2036,9 +2221,12 @@ class Builder {
       headlinePrimary: headline.primary,
       headlineSecondary: headline.secondary,
       headlineAlert: headline.alert,
+      providersLabel: this.t('routing.scopeMerged'),
+      expiringLabel: this.t('routing.expiringShort'),
+      ...(expiring ?? {}),
+      ...(quotaAlert ? { quotaAlert } : {}),
       sources,
-      ...(this.input.gate ? {} : { quotaVerdict: this.quotaVerdict(sources) }),
-      ...(sourceGroups.length ? { sourceGroups } : {}),
+      ...(routing ? { routing } : {}),
       details: this.details(),
       taskSummary: tasks.summary,
       tasks: tasks.tasks,

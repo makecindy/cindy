@@ -1457,7 +1457,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             onSelectCommit={selectCommitSource}
             onRefreshCommits={commitsState.refresh}
           />}
-          {!(svn && currentCapped) && <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          {!(svn && currentCapped) && <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
           </span>}
@@ -2101,7 +2101,7 @@ function CommitOrPushDropdown({
           <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
             {branchLabel}
           </span>
-          <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
           </span>
@@ -4852,7 +4852,7 @@ function FileRow({
             {t(`rightSidebar.review.status.${diff.kind}`, { defaultValue: diff.kind })}
           </Badge>
         )}
-        <span className="shrink-0 font-mono text-11 tabular-nums">
+        <span className="shrink-0 text-11 tabular-nums">
           <span className="text-[var(--diff-add-fg)]">+{diff.additions}</span>{' '}
           <span className="text-[var(--diff-del-fg)]">-{diff.deletions}</span>
         </span>

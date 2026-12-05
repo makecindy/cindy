@@ -1,5 +1,6 @@
 import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
 import type { EngineKind } from '@cindy/maker-core';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { WorkerOwnedWorktree } from '../../shared/orca-worker-project';
 import type { OrcaRemoteWorkerRuntime } from './orcaRemoteWorkerRuntime.js';
@@ -120,6 +121,8 @@ export interface OrcaDiagnosticsDeps {
   readActiveTeam(leadSessionId: string): Promise<OrcaDiagnosticTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaDiagnosticWorkerSnapshot[]>;
   getSessionStatus(sessionId: string): string;
+  /** Read the existing authority; never expose request text, inputs or answer handles. */
+  readSessionActivity?(sessionId: string): Promise<Pick<SessionActivitySnapshot, 'phase' | 'interactionKind'> | null>;
   getWorkerFlowStatus(sessionId: string): Promise<{
     isWorking: boolean;
     willQueue: boolean;
@@ -149,6 +152,11 @@ export function withRemoteWorkerDiagnostics(
   if (!remote) return local;
   return {
     ...local,
+    async readSessionActivity(id) {
+      // A proxy has no local Agent activity. Do not report its local idle state
+      // as evidence that the execution computer has no pending interaction.
+      return remote.isRemote(id) ? null : (local.readSessionActivity?.(id) ?? null);
+    },
     getSessionStatus(id) {
       if (!remote.isRemote(id)) return local.getSessionStatus(id);
       if (!remote.isReachable(id)) return 'unreachable';
@@ -183,11 +191,18 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
   const worktree = worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
   const sessionStatus = deps.getSessionStatus(worker.sessionId);
   const flow = await deps.getWorkerFlowStatus(worker.sessionId);
+  // The persisted device identity is available even while remote runtime
+  // restoration is pending or failed; proxy-local activity is never evidence.
+  const activity = worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
+  const waitingForUser = activity ? activity.phase === 'needs-interaction' : null;
   return {
     worker_id: worker.id,
     session_id: worker.sessionId,
     status: worker.status,
     session_status: sessionStatus,
+    activity_phase: activity?.phase ?? null,
+    waiting_for_user: waitingForUser,
+    interaction_kind: waitingForUser ? activity?.interactionKind ?? null : null,
     idle_ms: idleMs(worker),
     restored_from_storage: sessionStatus === 'not_running',
     is_working: flow.isWorking,
@@ -291,6 +306,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
 }>> {
   const worker = await findDiagnosticWorker(deps, leadSessionId, workerId);
   if (!worker) {
@@ -304,6 +322,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
   };
 }
 
@@ -318,6 +339,9 @@ export async function readOrcaWorkerOutputReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
   result: string;
   turnError: {
     message: string;
@@ -346,6 +370,9 @@ export async function readOrcaWorkerOutputReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
     result: await deps.readLatestAssistantMessage(worker.session_id),
     turnError: safe
       ? {

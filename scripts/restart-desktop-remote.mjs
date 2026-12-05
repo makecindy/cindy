@@ -92,6 +92,25 @@ const closeDarwinTerminalTtyScript = Object.freeze([
   'my closeMatchingTerminalTab(item 1 of argv)',
   'end run',
 ]);
+const closeDarwinGhosttyTtyScript = Object.freeze([
+  'on closeMatchingGhosttyTerminal(targetTty)',
+  'tell application "Ghostty"',
+  'set terminalList to get every terminal',
+  'repeat with targetTerminal in terminalList',
+  'try',
+  'if (tty of targetTerminal) is targetTty then',
+  'close targetTerminal',
+  'return "closed"',
+  'end if',
+  'end try',
+  'end repeat',
+  'end tell',
+  'return ""',
+  'end closeMatchingGhosttyTerminal',
+  'on run argv',
+  'return my closeMatchingGhosttyTerminal(item 1 of argv)',
+  'end run',
+]);
 const launchDarwinTerminalScript = Object.freeze([
   'on run argv',
   'set devCommand to item 1 of argv',
@@ -117,6 +136,30 @@ const launchDarwinTerminalScript = Object.freeze([
   'end if',
   'end tell',
   'end repeat',
+  'end run',
+]);
+const launchDarwinGhosttyScript = Object.freeze([
+  'on run argv',
+  'set scriptPath to item 1 of argv',
+  'set tabTitle to item 2 of argv',
+  'tell application "Ghostty"',
+  'set cfg to new surface configuration',
+  // 脚本必须由 /bin/zsh 解释，不能交给用户为 Ghostty 配置的交互 shell；同时要让外层 shell
+  // 在脚本结束后立刻退出，标签页才会关闭。不能用 surface 的 command 模式：实测设置 command
+  // 后 Ghostty 会保留已退出进程的表面，wait after command 置 false 也不生效。
+  'set initial input of cfg to "/bin/zsh -li " & quoted form of scriptPath & " ; exit" & linefeed',
+  'if (count of windows) > 0 then',
+  'set targetTab to new tab in front window with configuration cfg',
+  'else',
+  'set targetWindow to new window with configuration cfg',
+  'set targetTab to selected tab of targetWindow',
+  'end if',
+  'try',
+  'if tabTitle is not "" then set name override of targetTab to tabTitle',
+  'end try',
+  'end tell',
+  // 标记“标签页已创建”：创建之后再出错不能再回退到 Terminal.app，否则会重复启动。
+  'return "created"',
   'end run',
 ]);
 
@@ -878,8 +921,85 @@ export function readDesktopDevLogTail(logPath, maxLines = 40) {
   return lines.slice(-maxLines);
 }
 
-function osascriptCloseDarwinTerminalTtyArgs(ttyPath) {
+export const DARWIN_TERMINAL_BACKEND_ENV = 'CINDY_DEV_TERMINAL';
+const GHOSTTY_LAUNCH_TIMEOUT_MS = 10_000;
+
+export function defaultDarwinGhosttyAppPaths(homeDir = os.homedir()) {
+  return [
+    '/Applications/Ghostty.app',
+    ...(homeDir ? [path.join(homeDir, 'Applications', 'Ghostty.app')] : []),
+  ];
+}
+
+export function hasGhosttyApp({
+  existsSync = fs.existsSync,
+  appPaths = defaultDarwinGhosttyAppPaths(),
+} = {}) {
+  return appPaths.some((appPath) => existsSync(appPath));
+}
+
+export function resolveDarwinTerminalBackend({
+  env = process.env,
+  existsSync = fs.existsSync,
+  appPaths = defaultDarwinGhosttyAppPaths(),
+} = {}) {
+  const raw = readEnvIgnoreCase(env, DARWIN_TERMINAL_BACKEND_ENV);
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!normalized || normalized === 'auto') {
+    return {
+      backend: hasGhosttyApp({ existsSync, appPaths }) ? 'ghostty' : 'terminal',
+      explicit: false,
+    };
+  }
+  if (normalized === 'terminal' || normalized === 'terminal.app') {
+    return { backend: 'terminal', explicit: true };
+  }
+  if (normalized === 'ghostty') {
+    if (!hasGhosttyApp({ existsSync, appPaths })) {
+      throw new Error(
+        `${DARWIN_TERMINAL_BACKEND_ENV}=ghostty was requested, but Ghostty.app was not found in /Applications or ~/Applications.`,
+      );
+    }
+    return { backend: 'ghostty', explicit: true };
+  }
+  throw new Error(
+    `Unsupported ${DARWIN_TERMINAL_BACKEND_ENV}="${raw}" (expected auto, ghostty, or terminal).`,
+  );
+}
+
+export function formatDarwinTerminalTabTitle({
+  rootDir: targetRoot = rootDir,
+  mode = 'remote',
+  env = process.env,
+} = {}) {
+  let title;
+  if (env?.CINDY_PERSONAL_MONITOR_DIR && env?.CINDY_PERSONAL_GENERATION) {
+    title = 'Cindy Personal · Desktop';
+  } else {
+    const parts = ['Cindy Dev'];
+    const isolatedName = sanitizeIsolationName(env?.XDT_ISOLATED_NAME);
+    if (isolatedName) {
+      parts.push(isolatedName);
+    } else if (env?.XDT_ISOLATED === '1') {
+      parts.push('isolated');
+    } else {
+      const checkoutName = path.basename(path.resolve(targetRoot));
+      if (checkoutName) parts.push(checkoutName);
+    }
+    if (mode === 'local') parts.push('local');
+    title = parts.join(' · ');
+  }
+  return title.replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+export function osascriptCloseDarwinTerminalTtyArgs(ttyPath) {
   return closeDarwinTerminalTtyScript
+    .flatMap((line) => ['-e', line])
+    .concat(ttyPath);
+}
+
+export function osascriptCloseDarwinGhosttyTtyArgs(ttyPath) {
+  return closeDarwinGhosttyTtyScript
     .flatMap((line) => ['-e', line])
     .concat(ttyPath);
 }
@@ -888,6 +1008,22 @@ export function osascriptLaunchDarwinTerminalArgs(command) {
   return launchDarwinTerminalScript
     .flatMap((line) => ['-e', line])
     .concat(command);
+}
+
+export function osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle = '') {
+  return launchDarwinGhosttyScript
+    .flatMap((line) => ['-e', line])
+    .concat(String(scriptPath ?? ''), String(tabTitle ?? ''));
+}
+
+export function runningDarwinTerminalBackends(processes) {
+  const backends = new Set();
+  for (const proc of processes ?? []) {
+    const cmd = normalize(String(proc?.command ?? ''));
+    if (cmd.includes('ghostty.app/contents/macos/ghostty')) backends.add('ghostty');
+    if (cmd.includes('terminal.app/contents/macos/terminal')) backends.add('terminal');
+  }
+  return backends;
 }
 
 function darwinTtyPath(tty) {
@@ -900,13 +1036,48 @@ function darwinTerminalTtysForProcesses(processes) {
   return [...new Set(processes.map((proc) => darwinTtyPath(proc.tty)).filter(Boolean))];
 }
 
-function closeDarwinTerminalTtys(ttys) {
-  if (process.platform !== 'darwin' || ttys.length === 0) return;
+export function closeDarwinTerminalTtys(ttys, {
+  platform = process.platform,
+  processes = null,
+  runCommand = run,
+  logger = console,
+} = {}) {
+  if (platform !== 'darwin' || ttys.length === 0) return;
+
+  let runningBackends;
+  if (Array.isArray(processes)) {
+    runningBackends = runningDarwinTerminalBackends(processes);
+  } else {
+    try {
+      runningBackends = runningDarwinTerminalBackends(scanRestartProcessTable({ platform, runCommand }));
+    } catch (error) {
+      // 读不到进程表就无法确认哪个终端还开着；此时访问 Terminal 会在它已关闭时把多余窗口重新拉起，
+      // 所以宁可跳过本轮清理，只记录原因。
+      const detail = error?.message ?? 'unknown error';
+      logger.warn(`==> Skipped macOS terminal cleanup: cannot read the process table (${detail})`);
+      return;
+    }
+  }
+  if (runningBackends.size === 0) return;
 
   for (const ttyPath of ttys) {
-    const result = run('osascript', osascriptCloseDarwinTerminalTtyArgs(ttyPath));
-    if (result.status !== 0 && result.stderr.trim()) {
-      console.warn(`==> Failed to close Terminal tab for ${ttyPath}: ${result.stderr.trim()}`);
+    let closed = false;
+    if (runningBackends.has('ghostty')) {
+      const result = runCommand('osascript', osascriptCloseDarwinGhosttyTtyArgs(ttyPath), {
+        timeout: GHOSTTY_LAUNCH_TIMEOUT_MS,
+      });
+      if (!result.error && result.status === 0 && String(result.stdout ?? '').trim() === 'closed') {
+        closed = true;
+      } else if (result.error || (result.status !== 0 && String(result.stderr ?? '').trim())) {
+        const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
+        logger.warn(`==> Failed to close Ghostty tab for ${ttyPath}: ${detail}`);
+      }
+    }
+    if (!closed && runningBackends.has('terminal')) {
+      const result = runCommand('osascript', osascriptCloseDarwinTerminalTtyArgs(ttyPath));
+      if (result.status !== 0 && String(result.stderr ?? '').trim()) {
+        logger.warn(`==> Failed to close Terminal tab for ${ttyPath}: ${String(result.stderr ?? '').trim()}`);
+      }
     }
   }
 }
@@ -1393,6 +1564,77 @@ export function devEnvPrefix(env = process.env, platform = process.platform) {
     .join(' ') + ' ';
 }
 
+export function launchDarwinDevTerminal(command, {
+  mode = 'remote',
+  rootDir: targetRoot = rootDir,
+  env = process.env,
+  dir = os.tmpdir(),
+  existsSync = fs.existsSync,
+  appPaths = defaultDarwinGhosttyAppPaths(),
+  runCommand = run,
+  spawnCommand = spawn,
+  logger = console,
+} = {}) {
+  const { backend, explicit } = resolveDarwinTerminalBackend({ env, existsSync, appPaths });
+  const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
+  const sourceCommand = darwinTerminalSourceCommand(scriptPath);
+  // osascript 在命令真正被终端读取之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
+  // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
+  const removeScript = () => {
+    try {
+      fs.rmSync(scriptPath, { force: true });
+    } catch {
+      // 尽力清理，失败不影响启动结果判断。
+    }
+  };
+
+  const launchTerminalApp = () => {
+    const child = spawnCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', removeScript);
+    child.on('exit', (code) => {
+      if (code !== 0) removeScript();
+    });
+    child.unref();
+    if (child.pid === undefined) {
+      removeScript();
+      throw new Error('Failed to open Terminal.app');
+    }
+    logger.log(`==> Opened desktop ${mode} dev in a new Terminal window.`);
+  };
+
+  if (backend === 'ghostty') {
+    const tabTitle = formatDarwinTerminalTabTitle({ rootDir: targetRoot, mode, env });
+    const result = runCommand(
+      'osascript',
+      osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle),
+      { timeout: GHOSTTY_LAUNCH_TIMEOUT_MS },
+    );
+    // AppleScript 只在标签页创建成功后返回 created；创建之后再失败不能回退，否则会重复开一个终端。
+    const tabCreated = String(result.stdout ?? '').trim() === 'created';
+    const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
+    if (tabCreated) {
+      if (result.error || result.status !== 0) {
+        logger.warn(`==> Ghostty tab opened, but osascript exited abnormally: ${detail}`);
+      }
+      logger.log(`==> Opened desktop ${mode} dev in a Ghostty tab (${tabTitle}).`);
+      return { backend: 'ghostty', fallback: false, scriptPath, tabTitle };
+    }
+    if (explicit) {
+      removeScript();
+      throw new Error(`Failed to open Ghostty tab (${detail})`);
+    }
+    logger.warn(`==> Ghostty AppleScript launch failed (${detail}); falling back to Terminal.app.`);
+    launchTerminalApp();
+    return { backend: 'terminal', fallback: true, scriptPath, tabTitle: null };
+  }
+
+  launchTerminalApp();
+  return { backend: 'terminal', fallback: false, scriptPath, tabTitle: null };
+}
+
 function launchInSystemTerminal(mode, startupArgs) {
   if (process.platform === 'win32') {
     const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
@@ -1419,31 +1661,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     fs.rmSync(logPath, { force: true });
     fs.rmSync(`${logPath}.fifo`, { force: true });
     const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
-    const { scriptPath, args } = prepareDarwinTerminalLaunch(command);
-    // osascript 在 do script 之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
-    // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
-    const removeScript = () => {
-      try {
-        fs.rmSync(scriptPath, { force: true });
-      } catch {
-        // 尽力清理，失败不影响启动结果判断。
-      }
-    };
-    const child = spawn('osascript', args, {
-      detached: true,
-      stdio: 'ignore',
-      env: stripNonInteractiveAgentEnv(process.env),
-    });
-    child.on('error', removeScript);
-    child.on('exit', (code) => {
-      if (code !== 0) removeScript();
-    });
-    child.unref();
-    if (child.pid === undefined) {
-      removeScript();
-      throw new Error('Failed to open Terminal.app');
-    }
-    console.log(`==> Opened desktop ${mode} dev in a new Terminal window.`);
+    launchDarwinDevTerminal(command, { mode });
     console.log(`==> Dev terminal output is also written to ${logPath}`);
     return logPath;
   }

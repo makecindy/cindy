@@ -33,6 +33,7 @@ import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 
 const NOW = Date.UTC(2026, 9, 11, 3, 0, 0);
 const nowSec = NOW / 1000;
@@ -223,6 +224,105 @@ describe('collectMenubarInputs', () => {
       scope === 'local' ? { ...input, days: [] } : input }));
     expect(view.usage.scopes.all.monthSummary).toEqual(['1.0K tokens', 'Recorded spend $4.25']);
     expect(view.usage.scopes.local.monthSummary).toEqual(['1.0K tokens', 'Daily avg 33 tokens']);
+  });
+
+  // Owner request 2026-12-05, unit: the usage page charts models first and its engine tab names
+  // each plugin engine. Real entries: collectMenubarInputs -> buildMenubarView. Rows written
+  // before Cindy recorded the engine carry only the model; they read as the generic plugin engine
+  // and stayed apart from the same engine's newer rows. Minimal failing input: one such row whose
+  // model only the installed Antigravity offers, beside a recorded Antigravity row. Every day of
+  // every range must add up to the day's total in both tabs, or the chart and the total disagree.
+  it('charts models per range and names plugin engines, including rows recorded before engines were', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' as const }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const,
+    };
+    const input = usage([]);
+    const codex = input.modelDaily[0];
+    const row = (overrides: Partial<UsageHistoryPayload['modelDaily'][number]>) => ({ ...codex, ...overrides });
+    input.modelDaily = [
+      codex,
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 3000 }),
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 500, providerId: engine.providerId, engineName: 'Antigravity' }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 150 }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 50, providerId: 'acp-plugin:gone:engine' }),
+      ...['m1', 'm2', 'm3', 'm4'].map((model, i) => row({ agentKind: 'claude-code', model, tokens: 100 - i * 10 })),
+      row({ agentKind: 'auxiliary', model: codex.model, tokens: 50 }),
+      row({ day: '2026-08-20', model: 'old-heavy', tokens: 99_999 }),
+      row({ day: '2026-10-08', agentKind: 'claude-code', model: 'm1', tokens: 7 }),
+    ];
+    const view = await panel(deps({ listPluginEngines: () => [engine], readUsage: async () => input }));
+    const scope = view.usage.scopes.all;
+    const { models, engines } = scope.breakdowns!;
+    const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
+    const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+    // Auxiliary requests stack apart in both tabs instead of adding to the model they used.
+    const auxiliary = rawMainString('usageHistory.auxiliary.label', 'en');
+    expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink2', 'ink3']);
+    expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
+    expect(models['30'].slices.slice(-2).map(slice => slice.name)).toEqual([rawMainString('menubar.ui.other', 'en'), auxiliary]);
+    expect(today(models['30'])).toEqual([3500, 1000, 200, 100, 90, 150, 50]);
+    expect(models['90'].slices[0].id).toBe('model:old-heavy');
+    expect(models['30'].slices.map(slice => slice.id)).not.toContain('model:old-heavy');
+    // An engine known only by its id (uninstalled, recorded without a name) joins the generic one.
+    expect(engines['30'].slices.map(slice => [slice.name, slice.color])).toEqual([
+      ['Codex', 'codex'], ['Claude Code', 'claude'], ['Pi', 'pi'], ['Antigravity', 'acp'],
+      [rawMainString('menubar.harness.acp', 'en'), 'model5'], [auxiliary, 'ink3'],
+    ]);
+    expect(today(engines['30'])).toEqual([1000, 340, 0, 3500, 200, 50]);
+    for (const range of ['7', '30', '90'] as const) {
+      const days = scope.daily.slice(-Number(range)).map(day => sum(day.tokens));
+      expect(models[range].tokens.map(sum)).toEqual(days);
+      expect(engines[range].tokens.map(sum)).toEqual(days);
+    }
+    // A past day lands on its own row: 2026-10-08 is the fourth of the last seven days.
+    const m1 = models['7'].slices.findIndex(slice => slice.id === 'model:m1');
+    expect(models['7'].tokens.map(day => day[m1])).toEqual([0, 0, 0, 7, 0, 0, 100]);
+  });
+
+  // Owner request 2026-12-05, unit, review follow-up: one plugin engine reads as one slice however
+  // its rows were recorded. Real entries: collectMenubarInputs -> buildMenubarView. The history
+  // stores a model the catalog does not know without its effort suffix, runs through another
+  // computer's model as `…@<provider>`, accounts taken out of the engine as `…~<suffix>`, and
+  // older rows without the engine name. Minimal failing inputs: each row below on its own; any of
+  // them appearing as an extra "plugin engine" or a second Antigravity.
+  it('credits every kind of plugin engine row to the engine that ran it', async () => {
+    const view = (key: string, name: string, models: string[], extra: object = {}) => ({
+      key, providerId: 'acp-plugin:' + key, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
+      availability: { state: 'available' as const }, models: models.map(id => ({ id, displayName: id })),
+      permissionModes: [], defaultPermissionMode: 'ask' as const, ...extra,
+    });
+    const agy = view('agy:agy', 'Antigravity', ['zeta-9-pro-high', 'shared-model'], { disabledModels: [{ id: 'zeta-old', displayName: 'Zeta Old' }] });
+    const dsh = view('dsh:dsh', 'DSH', ['shared-model']);
+    const account = view('agy:agy~aaaaaaaa', 'Antigravity · alpha', ['zeta-account'], { accountProviderOf: 'agy:agy' });
+    const input = usage([]);
+    const acp = (tokens: number, model: string, providerId?: string, engineName?: string) =>
+      ({ ...input.modelDaily[0], agentKind: 'acp' as const, model, tokens, ...(providerId ? { providerId } : {}), ...(engineName ? { engineName } : {}) });
+    input.modelDaily = [
+      acp(1, 'zeta-9-pro'),
+      acp(2, 'shared-model'),
+      acp(4, 'zeta-old'),
+      acp(8, 'zeta-account'),
+      acp(16, 'gpt-x', 'acp-plugin:agy:agy@openai'),
+      acp(32, 'zeta-9-pro', 'acp-plugin:agy:agy~bbbbbbbb'),
+      acp(64, 'gone-model', 'acp-plugin:gone:x', 'Gone'),
+      acp(128, 'old-model', 'acp-plugin:old:z', 'Old Engine'),
+      acp(256, 'old-model', 'acp-plugin:old:z'),
+      acp(512, 'lost-model', 'acp-plugin:lost:y'),
+      acp(1024, 'shared-model', undefined, 'Antigravity'),
+      acp(2048, 'gpt-x', 'acp-plugin:agy:agy~aaaaaaaa@openai'),
+      acp(4096, 'gpt-x', 'acp-plugin:agy:agy~bbbbbbbb@openai'),
+      acp(8192, 'zeta-old', undefined, 'DSH'),
+    ];
+    const result = await panel(deps({ listPluginEngines: () => [agy, dsh, account], readUsage: async () => input }));
+    const engines = result.usage.scopes.all.breakdowns!.engines['30'];
+    const today = engines.tokens.at(-1)!;
+    const plugin = String(rawMainString('menubar.harness.acp', 'en'));
+    // Plugin engines rank by tokens, one slice each.
+    expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
+      ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
+    ]);
   });
 
   // Unit (#13768): the overview and widget consume the same account slots before
@@ -448,6 +548,41 @@ describe('collectMenubarInputs', () => {
     })),
   };
 
+  it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
+    'keeps an unreadable route row without counting its saved account when it has %s',
+    async (state) => {
+      const fallback = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId: 'default' };
+      const config: ModelGroupsConfig = {
+        sourceRoutes: state === 'removed merged provider' ? [] : [
+          { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', sources: [{ providerId: 'openai' }] },
+        ],
+        routes: [{
+          id: 'daily', name: 'Daily', strategy: 'expiring', candidates: [
+            { ...fallback, merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+            { ...fallback, model: 'gpt-5.5-mini', accountId: 'extra' },
+          ],
+        }],
+      };
+      if (state !== 'removed model') config.routes.push({
+        id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+        candidates: [{ ...fallback, off: state === 'disabled members' }],
+      });
+      const routing = (await panel(deps({
+        listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+        readSubscriptionPool: async () => pool,
+        readRoutes: () => config,
+      }))).routing!;
+      const route = routing.nodes['r:daily'];
+      expect(route.cell.value).toBe('65');
+      expect(route.childIds).toHaveLength(2);
+      expect(JSON.parse(JSON.stringify(routing.nodes[route.childIds[0]]))).toMatchObject({
+        cell: { logoSvg: expect.stringMatching(/<svg/), value: null, fill: null },
+        childIds: [],
+      });
+    },
+  );
+
   it('shows each pooled account with its own plan, quota and running marker', async () => {
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'wrong@example.com' } } as never)],
@@ -459,6 +594,78 @@ describe('collectMenubarInputs', () => {
         windows: [{ usedPercent: 90 }], resetCredits: { count: 2 } },
       { id: 'openai:account:extra', providerId: 'openai', account: 'extra@example.com', plan: 'Pro', consuming: true,
         windows: [{ usedPercent: 35 }], resetCredits: null },
+    ]);
+  });
+
+  // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs 读到的智能路由配置，经 buildMenubarView 成为面板的两个范围。
+  // - 规则依据：面板只画新任务真能用到的来源——隐藏的路由、路由里关掉的成员不出现；
+  //   自定义路由里引用合并的供应商的那一行，按该供应商在这个模型上的真实成员读余量。
+  // - 现有覆盖缺口：snapshot.test 从已整理好的路由输入开始，不经过配置和账号池到来源的对应。
+  // - 最小失败输入：一个两账号的池、一条自动合并路由（含一个关掉的成员）、一条引用它的自定义路由、各一条隐藏的。
+  // - tier：unit（依赖全部注入，无 I/O）。
+  it('turns the smart-routing config into the merged and custom scopes, without hidden routes or members switched off', async () => {
+    const strategy: ModelGroupsConfig['routes'][number]['strategy'] = 'expiring';
+    const account = (accountId: string) => ({ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId });
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', strategy, auto: true, sources: [
+          { providerId: 'openai', accountId: 'default' }, { providerId: 'openai', accountId: 'extra' },
+          { providerId: 'openai', accountId: 'benched', off: true },
+        ] },
+        { id: 'auto:hidden', name: 'Hidden provider', strategy, auto: true, hidden: true, sources: [{ providerId: 'openai' }] },
+      ],
+      routes: [
+        { id: 'daily', name: 'Daily', strategy, candidates: [
+          { ...account('default'), merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5-mini', off: true },
+        ] },
+        { id: 'tucked', name: 'Tucked away', strategy, hidden: true, candidates: [account('default')] },
+        // What the runtime adds on read: the merged provider expanded on one model.
+        { id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+          candidates: [account('default'), account('extra'), { ...account('benched'), off: true }] },
+      ],
+    };
+    const collectDeps = deps({
+      listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+      readSubscriptionPool: async () => pool,
+      readRoutes: () => config,
+    });
+    const collected = await collectMenubarInputs(collectDeps);
+    expect(collected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [{ providerId: 'openai', accountId: 'default', name: 'OpenAI' }, { accountId: 'extra' }] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [{ name: 'OpenAI', model: { id: 'gpt-5.5' }, members: [{ accountId: 'default' }, { accountId: 'extra' }] }] },
+    ]);
+    expect(collected.routes).toHaveLength(2);
+    const routing = (await panel(collectDeps)).routing!;
+    expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
+    // default has 10% left, extra 65%: the provider reads their average, and so does the route's only row.
+    const openai = routing.nodes['m:auto:openai'];
+    expect(openai.cell.value).toBe('38');
+    expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
+    const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
+    expect(row.cell.value).toBe('38');
+    expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
+    expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
+    // No routes at all: the view carries no routing and the panel stays the flat list.
+    expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
+    // Plugin engine model display names resolve on custom routes instead of raw wire ids.
+    const agyRoute: ModelGroupsConfig = {
+      routes: [{ id: 'expert', name: 'Expert', strategy, candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+      ] }],
+    };
+    const agyCollected = await collectMenubarInputs(deps({
+      listPluginEngines: () => [{
+        key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'cindy-antigravity-acp',
+        name: 'Antigravity', reportsUsage: true, availability: { state: 'ready' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      } as never],
+      readRoutes: () => agyRoute,
+    }));
+    expect(agyCollected.routes).toMatchObject([
+      { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
     ]);
   });
 

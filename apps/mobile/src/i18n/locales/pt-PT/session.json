@@ -32,7 +32,8 @@
       "failed": "Não foi possível atualizar as ligações de PR"
     },
     "urlPlaceholder": "Ligação de PR do GitHub ou MR do GitLab",
-    "moveUp": "Mover para cima"
+    "moveUp": "Mover para cima",
+    "strip": "PRs associados a esta tarefa"
   },
   "paneResize": {
     "label": "Largura da coluna",
@@ -59,7 +60,19 @@
     "loadFailed": "Não foi possível carregar as conversas laterais. Verifique a ligação ao computador; as versões mais antigas da aplicação para computador precisam de uma atualização.",
     "createFailed": "Não foi possível criar uma conversa lateral. A tarefa principal não foi alterada.",
     "unsupported": "Este computador ainda não suporta conversas laterais. Atualize a aplicação para computador.",
-    "waitForReply": "Aguarde pela primeira resposta concluída da tarefa principal antes de criar uma conversa lateral."
+    "waitForReply": "Aguarde pela primeira resposta concluída da tarefa principal antes de criar uma conversa lateral.",
+    "close": "Fechar conversa lateral",
+    "closeShort": "Fechar",
+    "closeItem": "Fechar {{item}}",
+    "closeConfirmTitle": "Fechar esta conversa lateral?",
+    "closeConfirmBody": "Fechar remove esta conversa lateral. A tarefa principal não muda.",
+    "closePendingBody": "Esta conversa lateral ainda não terminou de ser criada. Fechar descarta o rascunho sem afetar a tarefa principal.",
+    "closeConfirmAction": "Fechar conversa lateral",
+    "closePromotedTitle": "Fechar e arquivar esta conversa lateral?",
+    "closePromotedBody": "A tarefa correspondente na lista de tarefas também será arquivada.",
+    "closePromotedRunningBody": "A tarefa correspondente na lista de tarefas também será arquivada e os seus Workers serão parados.",
+    "closePromotedAction": "Fechar e arquivar",
+    "closeFailed": "Não foi possível fechar a conversa lateral. Tente novamente."
   },
   "leaveWhileUploading": {
     "title": "Descartar esta mensagem?",

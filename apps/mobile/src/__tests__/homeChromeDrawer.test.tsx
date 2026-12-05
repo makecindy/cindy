@@ -93,6 +93,7 @@ vi.mock('react-native-reanimated', async () => {
   };
 });
 
+vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('react-native-screens', async () => {
   const { createElement } = await import('react');
   return {

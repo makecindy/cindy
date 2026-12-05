@@ -85,6 +85,24 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        // Account-switch & in-Host login routes return sanitized `{ error: CODE }` (S5).
+        // Preserve fixed uppercase error codes in `[CODE]` format so renderer handlers
+        // (e.g. RUNNING_TURNS_CONFIRMATION_REQUIRED §8.5) can react deterministically.
+        if (path.startsWith('/api/auth/accounts/') && text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: unknown } | null;
+            if (typeof parsed?.error === 'string' && /^[A-Z0-9_]{2,64}$/.test(parsed.error)) {
+              if (parsed.error === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+                throw createIpcError('PRECONDITION_FAILED', 'HOST_PROFILE_IN_USE_BY_DESKTOP');
+              }
+              const err = new Error(`[${parsed.error}] ${parsed.error}`) as Error & { code?: string };
+              err.code = parsed.error;
+              throw err;
+            }
+          } catch (inner) {
+            if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
+          }
+        }
         throw new Error(text || `host ${path} failed (${response.status})`);
       }
       return text ? JSON.parse(text) : null;
@@ -461,10 +479,19 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
   }
 }
 
+export interface HostDelegatedSyncHandle {
+  readonly ready: Promise<void>;
+  /** Re-fetch the current owner's synchronous mirror from the Host. */
+  refresh(): Promise<void>;
+  /** Drop cached per-account data immediately on account switch (§8.6). */
+  clear(): void;
+}
+
 /**
  * The renderer reads the visibility-owner claim **synchronously** at boot, so the
  * host value is fetched once and replayed from memory instead of doing network
- * I/O inside a sendSync handler.
+ * I/O inside a sendSync handler. Returns a handle so client mode can clear and
+ * refresh the cached value whenever the Host switches accounts (§8.6).
  */
 export function registerHostDelegatedSync(input: {
   readonly channel: string;
@@ -472,14 +499,42 @@ export function registerHostDelegatedSync(input: {
   readonly client: HostClient;
   /** Host response → the synchronous value the renderer expects. */
   readonly map?: (response: unknown) => unknown;
+  /** Value returned while cleared / before the first fetch resolves. */
+  readonly fallback?: unknown;
   readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
-}): Promise<void> {
-  return input.client.request(input.path).then((response) => {
-    const value = input.map ? input.map(response) : response;
+}): HostDelegatedSyncHandle {
+  let installed = false;
+  let hasValue = false;
+  let current: unknown = input.fallback;
+  let generation = 0;
+
+  const ensureListener = () => {
+    if (installed) return;
+    installed = true;
     input.ipcMain.on(input.channel, (event) => {
-      event.returnValue = value;
+      event.returnValue = hasValue ? current : input.fallback;
     });
-  });
+  };
+
+  const refresh = (): Promise<void> => {
+    const token = ++generation;
+    return input.client.request(input.path).then((response) => {
+      if (token !== generation) return;
+      current = input.map ? input.map(response) : response;
+      hasValue = true;
+      ensureListener();
+    });
+  };
+
+  const clear = () => {
+    generation += 1;
+    hasValue = false;
+    current = input.fallback;
+  };
+
+  ensureListener();
+  const ready = refresh().catch(() => undefined);
+  return { ready, refresh, clear };
 }
 
 /**
@@ -503,7 +558,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
-  readonly onPluginPush?: (channel: string, payload: unknown) => void;
+  readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
   readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -533,7 +588,7 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       } else if (payload?.type === 'auth_changed') {
         input.onAuthChanged?.(payload);
       } else if (payload?.type === 'plugin_push') {
-        input.onPluginPush?.(payload.channel, payload.payload);
+        input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {
