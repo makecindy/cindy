@@ -64,7 +64,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
-import { formatAbsolute, useRelativeTime } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from './MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { buildTurnUsageTooltipLines } from '@/lib/turnUsageTooltip';
@@ -349,7 +350,6 @@ export function MessageActionBar({
     finally { setMenuActionPending(false); }
   };
 
-  const relText = useRelativeTime(createdAt, { hovered });
   const absText = formatAbsolute(createdAt);
   const Icon = copied ? Check : Copy;
 
@@ -527,7 +527,7 @@ export function MessageActionBar({
     </Popover>
   );
 
-  const timeText = relText && (
+  const timeText = absText && (
     <Tooltip.Root key="time">
       <Tooltip.Trigger asChild>
         <time
@@ -545,7 +545,7 @@ export function MessageActionBar({
             'text-[var(--settings-section-desc)] cursor-default',
           )}
         >
-          {relText}
+          <MessageRelativeTimeText createdAt={createdAt} live={hovered} />
         </time>
       </Tooltip.Trigger>
       {absText && (

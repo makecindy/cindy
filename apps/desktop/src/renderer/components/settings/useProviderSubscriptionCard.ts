@@ -2,7 +2,8 @@ import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { ProviderView } from '@cindy/model-providers';
@@ -121,12 +122,7 @@ export function useProviderSubscriptionCard(
   );
   const claude = useClaudeSubscriptionUsage(source === 'claude', providerId, options);
   const xai = useXaiSubscriptionUsage(source === 'xai', providerId, options);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   useEffect(() => {
     if (!options.live && source === 'xai' && !isXaiWeeklyUsageCurrent(xai, nowMs)) requestXaiSubscriptionRefresh(providerId);
   }, [source, xai, nowMs, providerId, options.live]);
@@ -167,12 +163,7 @@ function useRemoteProviderSubscriptionCard(
   const limits = useRemoteCodexRateLimits(groupLive && source === 'codex' ? deviceId : null, providerId);
   const claude = useRemoteClaudeSubscriptionUsage(source === 'claude' ? deviceId : null, providerId, liveObservation);
   const xai = useRemoteXaiSubscriptionUsage(source === 'xai' ? deviceId : null, providerId, liveObservation);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   if (source === 'codex') {
     const account = selectRemoteCodexAccountUsage(codex, 'app-server');
     if (!groupLive) {
