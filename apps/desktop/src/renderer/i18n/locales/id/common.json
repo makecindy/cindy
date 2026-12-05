@@ -9652,7 +9652,8 @@
         "exported": "Berkas .cindy untuk “{{name}}” sudah diekspor",
         "exportFailed": "Gagal mengekspor “{{name}}”, coba lagi",
         "projectDisabled": "“{{name}}” dinonaktifkan di proyek ini",
-        "projectEnabled": "“{{name}}” di proyek ini kembali mengikuti pengaturan global"
+        "projectEnabled": "“{{name}}” di proyek ini kembali mengikuti pengaturan global",
+        "updateScheduled": "Menjadwalkan pembaruan “{{name}}” setelah tugas aktif selesai"
       },
       "panelError": {
         "crashed": "Plugin ini mengalami crash",
@@ -9771,7 +9772,11 @@
         "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
         "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui.",
         "runningEngineTasksWarning": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui akan memulai ulang engine dan menghentikan sementara tugas-tugas tersebut.",
-        "confirmUpdateRunningEngine": "Hentikan dan perbarui"
+        "confirmUpdateRunningEngine": "Hentikan dan perbarui",
+        "runningEngineTasksWarningDeferrable": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui sekarang akan menghentikannya, atau Anda dapat memperbarui otomatis setelah tugas selesai.",
+        "deferUpdateAfterTasks": "Perbarui setelah tugas",
+        "updateScheduled": "Dijadwalkan",
+        "updateScheduledAria": "“{{name}}” dijadwalkan diperbarui ke versi {{version}} setelah tugas aktif selesai"
       },
       "trust": {
         "official": "Plugin resmi Cindy",

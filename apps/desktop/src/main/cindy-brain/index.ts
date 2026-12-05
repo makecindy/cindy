@@ -267,7 +267,7 @@ async function requestPluginHostToolCall(id: string, payload: unknown, current: 
     paceIdlePoll: async (input) => {
       const res = await getHostToolPollGuard().pace(input);
       if (res.isIdlePoll) idlePollRequest = true;
-      else noteGhostRuntimeActivity(input.pluginId);
+      else noteGhostAutonomousActivity(input.pluginId);
       return res;
     },
     recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
@@ -501,6 +501,7 @@ import {
   configurePluginHarnessRegistry,
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
+  onPluginEngineTurnActivity,
   PLUGIN_USAGE_WORKER_FAILURE,
   reconcilePluginHarnesses,
 } from './pluginHarnesses.js';
@@ -3048,7 +3049,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
       spawn: (ghost) => getGhostRuntime().spawnForTool(ghost),
       sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
-      onActivity: noteGhostRuntimeActivity,
+      onActivity: noteGhostInteractiveActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',
           { id: callId, operation: toolName, sessionId, context: ghost });
@@ -3064,15 +3065,43 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
 }
 
 const ghostLastActivityAt = new Map<string, number>();
+const ghostLastInteractiveActivityAt = new Map<string, number>();
+const ghostLastAutonomousActivityAt = new Map<string, number>();
 
 export function noteGhostRuntimeActivity(ghostId: string, at = Date.now()): void {
   const prev = ghostLastActivityAt.get(ghostId) ?? 0;
   if (at >= prev) ghostLastActivityAt.set(ghostId, at);
 }
 
+/** Records user/agent/engine-driven plugin interaction for idle-upgrade cooldown. */
+export function noteGhostInteractiveActivity(ghostId: string, at = Date.now()): void {
+  noteGhostRuntimeActivity(ghostId, at);
+  const prev = ghostLastInteractiveActivityAt.get(ghostId) ?? 0;
+  if (at >= prev) ghostLastInteractiveActivityAt.set(ghostId, at);
+}
+
+/** Records plugin-initiated autonomous work (short burst-gap grace, does not reset full cooldown). */
+export function noteGhostAutonomousActivity(ghostId: string, at = Date.now()): void {
+  noteGhostRuntimeActivity(ghostId, at);
+  const prev = ghostLastAutonomousActivityAt.get(ghostId) ?? 0;
+  if (at >= prev) ghostLastAutonomousActivityAt.set(ghostId, at);
+}
+
 export function getGhostLastActivityAt(ghostId: string): number | null {
   return ghostLastActivityAt.get(ghostId) ?? null;
 }
+
+export function getGhostLastUpgradeActivityAt(ghostId: string): number | null {
+  return ghostLastInteractiveActivityAt.get(ghostId) ?? null;
+}
+
+export function getGhostLastAutonomousActivityAt(ghostId: string): number | null {
+  return ghostLastAutonomousActivityAt.get(ghostId) ?? null;
+}
+
+onPluginEngineTurnActivity((ghostId) => {
+  noteGhostInteractiveActivity(ghostId);
+});
 
 /** Additional in-flight plugin runtime activity beyond pipe/errand/cindy/engine probes. */
 export function hasAdditionalGhostActivity(ghostId: string): boolean {
@@ -3269,7 +3298,7 @@ export function setGhostErrandRunner(runner: GhostErrandRunner | null): void {
 
 /** 宿主确认的面板/卡片点击。派活只在这之后才切任务。 */
 export function noteGhostUserGesture(ghostId: string): void {
-  noteGhostRuntimeActivity(ghostId);
+  noteGhostInteractiveActivity(ghostId);
   getGhostErrandSlot().noteUserGesture(ghostId);
 }
 
@@ -3327,7 +3356,8 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
     nodeRuntimeBrokerSingleton = new GhostNodeRuntimeBroker({
       getGhost: findGhostForInstanceId,
-      onActivity: noteGhostRuntimeActivity,
+      onActivity: noteGhostInteractiveActivity,
+      onAutonomousActivity: noteGhostAutonomousActivity,
       startBlockedReason: libraryRestartRequiredReason,
       // 更新/卸载等因旧进程迟迟不退而失败：旧版本仍在原位，进程真正退出后回到它该在的状态。
       onStopSettledLate: (instanceId) => {
@@ -5079,31 +5109,34 @@ export function createWindowGhostInstallConsentPrompt(
   contents: WebContents,
   onDecision?: (confirmed: boolean) => void,
 ): GhostInstallConsentPrompt {
-  const prompt: GhostInstallConsentPrompt = (request) => {
-    if (contents.isDestroyed()) return Promise.reject(new Error('窗口已关闭'));
+  const buildTarget = () => {
     trackInstallConsentRequester(contents);
     const ownerStamp = getGhostOwnerPushStamp();
-    return installConsentWindowBridge.request(
-      {
-        id: contents.id,
-        send: (payload) => {
-          if (contents.isDestroyed()) return false;
-          sendGhostContentsPush(
-            contents,
-            GHOST_INSTALL_CONSENT_REQUEST_CHANNEL,
-            payload,
-            ownerStamp,
-          );
-          return true;
-        },
-        dismiss: (requestId) => {
-          if (contents.isDestroyed()) return;
-          sendGhostContentsPush(contents, GHOST_INSTALL_CONSENT_DISMISSED_CHANNEL, { requestId });
-        },
+    return {
+      id: contents.id,
+      send: (payload: Parameters<typeof sendGhostContentsPush>[2]) => {
+        if (contents.isDestroyed()) return false;
+        sendGhostContentsPush(
+          contents,
+          GHOST_INSTALL_CONSENT_REQUEST_CHANNEL,
+          payload,
+          ownerStamp,
+        );
+        return true;
       },
-      request,
-      { onDecision },
-    );
+      dismiss: (requestId: string) => {
+        if (contents.isDestroyed()) return;
+        sendGhostContentsPush(contents, GHOST_INSTALL_CONSENT_DISMISSED_CHANNEL, { requestId });
+      },
+    };
+  };
+  const prompt: GhostInstallConsentPrompt = (request) => {
+    if (contents.isDestroyed()) return Promise.reject(new Error('窗口已关闭'));
+    return installConsentWindowBridge.request(buildTarget(), request, { onDecision });
+  };
+  prompt.requestOutcome = (request) => {
+    if (contents.isDestroyed()) return Promise.reject(new Error('窗口已关闭'));
+    return installConsentWindowBridge.requestOutcome(buildTarget(), request, { onDecision });
   };
   return prompt;
 }
@@ -10624,7 +10657,7 @@ export function registerGhostIpc(): void {
     if (!ghost || !ghost.enabled) return { state: 'off' };
     const runtimeId = installedGhostStoragePart(ghost);
     if (runtime.stateOf(runtimeId) === 'fused') return { state: 'fused' };
-    noteGhostRuntimeActivity(runtimeId);
+    noteGhostInteractiveActivity(runtimeId);
     const spawned = await runtime.spawn(ghost);
     return { state: spawned.ok ? spawned.state : runtime.stateOf(runtimeId) };
   });
@@ -11228,7 +11261,20 @@ export function registerGhostIpc(): void {
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
     const type = (payload as { type?: unknown } | null)?.type;
-    if (type !== 'host-tool-request') noteGhostRuntimeActivity(id);
+    if (type !== 'host-tool-request') {
+      if (
+        type === 'ui-state-update' ||
+        type === 'recommendations-update' ||
+        type === 'host-request' ||
+        type === 'session-state-request' ||
+        type === 'change-checks-request' ||
+        type === 'change-check-result'
+      ) {
+        noteGhostRuntimeActivity(id);
+      } else {
+        noteGhostAutonomousActivity(id);
+      }
+    }
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
     if (type === 'session-state-request') {
@@ -11670,18 +11716,24 @@ export function registerGhostIpc(): void {
   // 安装／更新确认框的回答只认发起安装的那个窗口(按 webContents id 绑定)。
   ipcMain.handle('ghosts:install-consent:resolve', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const p = raw as { requestId?: unknown; confirmed?: unknown } | null;
+    const p = raw as { requestId?: unknown; confirmed?: unknown; deferAfterEngineTurns?: unknown } | null;
     if (
       !p ||
       typeof p.requestId !== 'string' ||
       p.requestId.length === 0 ||
       p.requestId.length > 128 ||
-      typeof p.confirmed !== 'boolean'
+      typeof p.confirmed !== 'boolean' ||
+      (p.deferAfterEngineTurns !== undefined && typeof p.deferAfterEngineTurns !== 'boolean')
     ) {
       throwIpcError('INVALID_PARAMS', 'invalid plugin install confirmation');
     }
     return {
-      handled: installConsentWindowBridge.resolve(event.sender.id, p.requestId, p.confirmed),
+      handled: installConsentWindowBridge.resolve(
+        event.sender.id,
+        p.requestId,
+        p.confirmed,
+        p.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : undefined,
+      ),
     };
   });
 

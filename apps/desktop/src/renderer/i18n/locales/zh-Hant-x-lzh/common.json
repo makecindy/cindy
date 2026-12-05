@@ -9605,7 +9605,8 @@
         "exported": "已輸「{{name}}」之 .cindy 卷",
         "exportFailed": "輸「{{name}}」未成，請再試",
         "projectDisabled": "已於此案停用「{{name}}」",
-        "projectEnabled": "「{{name}}」於此案復從全域之設"
+        "projectEnabled": "「{{name}}」於此案復從全域之設",
+        "updateScheduled": "已排定於目下差事畢後更新「{{name}}」"
       },
       "panelError": {
         "crashed": "此法器崩矣",
@@ -9724,7 +9725,11 @@
         "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
         "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。",
         "runningEngineTasksWarning": "目下有 {{count}} 樁差事正用此法器之引擎。更新將重啟引擎並中斷諸差事。",
-        "confirmUpdateRunningEngine": "中斷差事並更新"
+        "confirmUpdateRunningEngine": "中斷差事並更新",
+        "runningEngineTasksWarningDeferrable": "目下有 {{count}} 樁差事正用此法器之引擎。即刻更新將中斷諸差事，亦可待差事畢後自動更新。",
+        "deferUpdateAfterTasks": "差事畢後更新",
+        "updateScheduled": "待更新",
+        "updateScheduledAria": "「{{name}}」將於目下差事畢後更新至 v{{version}}"
       },
       "trust": {
         "official": "Cindy 官方法器",

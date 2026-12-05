@@ -9766,7 +9766,8 @@
         "exported": "Se exportó el archivo .cindy de “{{name}}”",
         "exportFailed": "No se pudo exportar “{{name}}”; inténtalo de nuevo",
         "projectDisabled": "Se deshabilitó “{{name}}” para este proyecto",
-        "projectEnabled": "“{{name}}” ahora sigue la configuración global en este proyecto"
+        "projectEnabled": "“{{name}}” ahora sigue la configuración global en este proyecto",
+        "updateScheduled": "Se programó la actualización de “{{name}}” para cuando terminen las tareas activas"
       },
       "panelError": {
         "crashed": "Este complemento falló",
@@ -9885,7 +9886,11 @@
         "sourceChangedIsolated": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar.",
         "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar.",
         "runningEngineTasksWarning": "Tareas activas usando el motor de este complemento: {{count}}. Al actualizar se reiniciará el motor y se interrumpirán esas tareas.",
-        "confirmUpdateRunningEngine": "Interrumpir y actualizar"
+        "confirmUpdateRunningEngine": "Interrumpir y actualizar",
+        "runningEngineTasksWarningDeferrable": "Tareas activas usando el motor de este complemento: {{count}}. Actualizar ahora las interrumpirá; también puedes actualizar automáticamente cuando terminen.",
+        "deferUpdateAfterTasks": "Actualizar al terminar",
+        "updateScheduled": "Programada",
+        "updateScheduledAria": "“{{name}}” se actualizará a v{{version}} cuando terminen las tareas activas"
       },
       "trust": {
         "official": "Complemento oficial de Cindy",

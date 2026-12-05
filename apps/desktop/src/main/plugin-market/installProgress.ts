@@ -55,6 +55,17 @@ export function createPluginInstallProgress(
       if (prompt.uiCapabilityApproval !== undefined) {
         reported.uiCapabilityApproval = prompt.uiCapabilityApproval;
       }
+      if (prompt.requestOutcome) {
+        const inner = prompt.requestOutcome;
+        reported.requestOutcome = async (request) => {
+          setAwaitingConsent(true);
+          try {
+            return await inner(request);
+          } finally {
+            setAwaitingConsent(false);
+          }
+        };
+      }
       return reported;
     },
     installing: () => reporter.setPhase('installing'),

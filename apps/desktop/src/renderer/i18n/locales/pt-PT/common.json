@@ -9766,7 +9766,8 @@
         "exported": "Ficheiro .cindy de «{{name}}» exportado",
         "exportFailed": "Não foi possível exportar «{{name}}» — tente novamente",
         "projectDisabled": "«{{name}}» desativado neste projeto",
-        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto"
+        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto",
+        "updateScheduled": "Atualização de «{{name}}» agendada para quando as tarefas ativas terminarem"
       },
       "panelError": {
         "crashed": "Este plugin falhou",
@@ -9885,7 +9886,11 @@
         "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; ligue novamente as suas contas após a atualização.",
         "marketSourceChanged": "Esta atualização muda para a versão do mercado de plugins. As contas e os dados existentes são arquivados separadamente. Ligue novamente as suas contas após a atualização.",
         "runningEngineTasksWarning": "Tarefas ativas a usar o motor deste plugin: {{count}}. A atualização reinicia o motor e interrompe essas tarefas.",
-        "confirmUpdateRunningEngine": "Interromper e atualizar"
+        "confirmUpdateRunningEngine": "Interromper e atualizar",
+        "runningEngineTasksWarningDeferrable": "Tarefas ativas a usar o motor deste plugin: {{count}}. Atualizar agora interrompe essas tarefas, ou pode atualizar automaticamente quando terminarem.",
+        "deferUpdateAfterTasks": "Atualizar após tarefas",
+        "updateScheduled": "Agendada",
+        "updateScheduledAria": "«{{name}}» será atualizado para v{{version}} quando as tarefas ativas terminarem"
       },
       "trust": {
         "official": "Plugin oficial de Cindy",

@@ -9667,7 +9667,8 @@
         "exported": ".cindy-Datei für „{{name}}“ exportiert",
         "exportFailed": "„{{name}}“ konnte nicht exportiert werden — versuche es erneut",
         "projectDisabled": "„{{name}}“ für dieses Projekt deaktiviert",
-        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung"
+        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung",
+        "updateScheduled": "Aktualisierung von „{{name}}“ nach Abschluss aktiver Aufgaben geplant"
       },
       "panelError": {
         "crashed": "Dieses Plugin ist abgestürzt",
@@ -9786,7 +9787,11 @@
         "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
         "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
         "runningEngineTasksWarning": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Beim Aktualisieren wird die Engine neu gestartet und diese Aufgaben werden unterbrochen.",
-        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren"
+        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren",
+        "runningEngineTasksWarningDeferrable": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Sofortiges Aktualisieren unterbricht diese Aufgaben; alternativ kann automatisch nach deren Abschluss aktualisiert werden.",
+        "deferUpdateAfterTasks": "Nach Aufgaben aktualisieren",
+        "updateScheduled": "Geplant",
+        "updateScheduledAria": "„{{name}}“ wird nach Abschluss aktiver Aufgaben auf v{{version}} aktualisiert"
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",

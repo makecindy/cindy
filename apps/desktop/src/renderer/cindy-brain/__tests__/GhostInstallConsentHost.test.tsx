@@ -9,10 +9,10 @@ import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostIns
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn() }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: mocks.confirm }),
+  useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
 }));
 
 vi.mock('react-i18next', async () => {
@@ -642,6 +642,47 @@ describe('GhostInstallConsentHost', () => {
     expect(text).not.toContain('settings.ghosts.contribution.noReleaseNotes');
     contentView.unmount();
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('running-engine-1', true));
+  });
+
+  it.each([
+    ['confirm', true, { deferAfterEngineTurns: true }] as const,
+    ['tertiary', true, undefined] as const,
+    ['cancel', false, undefined] as const,
+  ])('offers three-button deferrable dialog and maps %s accurately', async (choice, expectedConfirmed, expectedOpts) => {
+    mocks.confirmThree.mockReset().mockResolvedValueOnce(choice);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: `defer-engine-${choice}`,
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 1,
+        allowDeferAfterEngineTurns: true,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.16',
+          previousVersion: '0.7.15',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirmThree).toHaveBeenCalledTimes(1));
+    const options = mocks.confirmThree.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.deferUpdateAfterTasks');
+    expect(options.tertiaryText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    expect(contentView.container.textContent).toContain('settings.ghosts.installConsent.runningEngineTasksWarningDeferrable');
+    contentView.unmount();
+    if (expectedOpts) {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed, expectedOpts));
+    } else {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed));
+    }
   });
 });
 

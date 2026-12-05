@@ -9605,7 +9605,8 @@
         "exported": "\"{{name}}\"의 .cindy 파일을 내보냈습니다",
         "exportFailed": "\"{{name}}\"을(를) 내보내지 못했습니다. 다시 시도하세요",
         "projectDisabled": "이 프로젝트에서 \"{{name}}\"을(를) 껐습니다",
-        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다"
+        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다",
+        "updateScheduled": "현재 작업이 끝난 뒤 \"{{name}}\"을(를) 업데이트하도록 예약했습니다"
       },
       "panelError": {
         "crashed": "이 플러그인이 충돌했습니다",
@@ -9724,7 +9725,11 @@
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
         "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
         "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
-        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트",
+        "runningEngineTasksWarningDeferrable": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 지금 업데이트하면 작업이 중단되며, 작업이 끝난 뒤 자동으로 업데이트할 수도 있습니다.",
+        "deferUpdateAfterTasks": "작업 후 업데이트",
+        "updateScheduled": "업데이트 예정",
+        "updateScheduledAria": "\"{{name}}\"은(는) 현재 작업이 끝나면 v{{version}}(으)로 업데이트됩니다"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",

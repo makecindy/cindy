@@ -9766,7 +9766,8 @@
         "exported": "Fichier .cindy de « {{name}} » exporté",
         "exportFailed": "Impossible d'exporter « {{name}} » : réessayez",
         "projectDisabled": "« {{name}} » désactivé pour ce projet",
-        "projectEnabled": "« {{name}} » suit désormais le paramètre global dans ce projet"
+        "projectEnabled": "« {{name}} » suit désormais le paramètre global dans ce projet",
+        "updateScheduled": "Mise à jour de « {{name}} » planifiée à la fin des tâches actives"
       },
       "panelError": {
         "crashed": "Ce plugin a planté",
@@ -9885,7 +9886,11 @@
         "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
         "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
         "runningEngineTasksWarning": "Tâches actives utilisant le moteur de ce plugin : {{count}}. La mise à jour redémarre le moteur et interrompt ces tâches.",
-        "confirmUpdateRunningEngine": "Interrompre et mettre à jour"
+        "confirmUpdateRunningEngine": "Interrompre et mettre à jour",
+        "runningEngineTasksWarningDeferrable": "Tâches actives utilisant le moteur de ce plugin : {{count}}. Mettre à jour maintenant les interrompt ; vous pouvez aussi mettre à jour automatiquement une fois terminées.",
+        "deferUpdateAfterTasks": "Mettre à jour après",
+        "updateScheduled": "Planifiée",
+        "updateScheduledAria": "« {{name}} » sera mis à jour vers v{{version}} à la fin des tâches actives"
       },
       "trust": {
         "official": "Plugin Cindy officiel",
