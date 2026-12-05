@@ -315,6 +315,10 @@ function isOwnerScopeCurrent(scope: OwnerScope): boolean {
   }
 }
 
+function assertSessionReadOwnerCurrent(scope: OwnerScope): void {
+  if (!isOwnerScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+}
+
 async function withStatusWriteLock<T>(
   db: DbClient['drizzle'],
   sessionId: string,
@@ -1385,7 +1389,7 @@ export function registerSessionIpc(
       const loadRows = async () => {
         if (ids?.length === 0) return [];
         const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
-        if (!isOwnerScopeCurrent(ownerScope)) return [];
+        assertSessionReadOwnerCurrent(ownerScope);
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1419,6 +1423,7 @@ export function registerSessionIpc(
               loadRows,
             )
           : await loadRows();
+      assertSessionReadOwnerCurrent(ownerScope);
       // 未发送任务只出现在本机任务列表里，手机 / 其它电脑在它第一次发送后才看到。
       // 在 single-flight 之外过滤：同一次查询可能同时供本机与控制端使用。
       const result = isDeviceLinkInvoke()
@@ -1470,9 +1475,8 @@ export function registerSessionIpc(
     // the registry pushes `interruptedTurnStartedAt` back if that continuation fails.
     const ownerScope = captureOwnerScope();
     const rows = await listInterruptedPendingRows();
-    return isOwnerScopeCurrent(ownerScope)
-      ? rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId)
-      : [];
+    assertSessionReadOwnerCurrent(ownerScope);
+    return rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId);
   });
 
   // 启动「继续上次中断的任务」弹窗:同一批中断会话,附中断时间与中断那一轮最后一次
@@ -1633,7 +1637,7 @@ export function registerSessionIpc(
       selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
     ]);
-    if (!isOwnerScopeCurrent(ownerScope)) return [];
+    assertSessionReadOwnerCurrent(ownerScope);
     return rows.map((row) => {
       const projected = projectSessionReadResult(row, opts.resolveContextWindow);
       return {
@@ -1661,7 +1665,8 @@ export function registerSessionIpc(
         selectSessionWithCount(dbClient.drizzle, sid, true),
         isSessionImAttachedInDb(dbClient.drizzle, sid),
       ]);
-      if (!row || !isOwnerScopeCurrent(ownerScope)) throwIpcError('NOT_FOUND', 'Session 不存在');
+      assertSessionReadOwnerCurrent(ownerScope);
+      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
       const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
       const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
       // A restarted host has no runtime memory. Reuse this single-session read's
@@ -1690,6 +1695,7 @@ export function registerSessionIpc(
           loadSession,
         )
       : await loadSession();
+    assertSessionReadOwnerCurrent(ownerScope);
     return { ...result };
   });
 

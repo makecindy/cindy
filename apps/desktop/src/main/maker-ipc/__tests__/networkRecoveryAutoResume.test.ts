@@ -22,6 +22,7 @@ import {
   type SavedNetworkRecoveryWait,
 } from '../networkRecoveryStore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
+import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -688,12 +689,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
 
     const saved = new Map<string, SavedNetworkRecoveryWait>();
     let token: number | null = null;
-    const row = { id: sessionId, status: 'active', workingDir: '/tmp/project', model: 'gpt-5', activeTurnStartedAt: 5_000 };
+    const row = { id: sessionId, source: 'desktop', status: 'active', workingDir: '/tmp/project', model: 'gpt-5', activeTurnStartedAt: 5_000 };
+    const noteDispatchStarting = vi.fn();
     const bindings = {
       agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
       sessionTurnActivityTracker: { isSessionInTurn: () => false },
       hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
+      readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
       randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
       NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
@@ -721,6 +724,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const entry = new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as
       Record<typeof connectivity, (id: string) => Promise<boolean>>;
     expect(await entry[connectivity](sessionId)).toBe(pause === 'restore');
+    if (connectivity === 'online' && pause === 'restore') {
+      expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
+    } else {
+      expect(noteDispatchStarting).not.toHaveBeenCalled();
+    }
     if (pause === 'restore') {
       if (connectivity === 'offline') {
         expect(saved.get(sessionId)?.startupInterruptedAt).toBe(row.activeTurnStartedAt);

@@ -428,6 +428,18 @@ async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
   return handler({ sender: { id: 7 } }, body);
 }
 
+it('rejects an interrupted-alert read from a retired owner and allows a fresh read to find the alert', async () => {
+  h.captureOwnerScope = true;
+  h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(1000, 'cc-local');
+  const handler = h.handlers.get('local-db:sessions:interrupted-pending')!;
+  const staleRead = handler({});
+  h.ownerCurrent = false;
+  await expect(staleRead).rejects.toThrow('[PRECONDITION_FAILED]');
+
+  h.ownerCurrent = true;
+  await expect(handler({})).resolves.toEqual(['cc-local']);
+});
+
 beforeEach(() => {
   // Exercise the real worktree lookup without constructing electron-store in this Node fixture.
   // Each case owns its registry; the separate safe-directory cleanup store is never used here.
