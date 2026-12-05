@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
+  invalidateChangedBailianCodingBinding,
   mutateBailianPersonalUsage,
   setBailianCodingUsageAdapter,
   setBailianPersonalUsageAdapter,
@@ -107,6 +108,64 @@ describe('Bailian Coding Plan binding', () => {
     setAccountUsageFetch(fetcher);
     await readProviderAccountUsage({ providerId: provider.id });
     expect(fetcher).toHaveBeenCalledWith('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan', expect.anything());
+  });
+
+  it.each([false, true])('cleans up OAuth that finishes after a key change (first cleanup fails: %s)', async (cleanupFails) => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let active = false;
+    let failNextActiveDisconnect = cleanupFails;
+    const adapter = {
+      connect: vi.fn(async () => {
+        started.resolve();
+        await finish.promise;
+        active = true;
+        return { status: 'ready' as const, stale: false, snapshot: {
+          kind: 'bailian-coding-quota' as const, level: 'pro', fetchedAt: 1, windows: [],
+        } };
+      }),
+      read: vi.fn(async () => loggedOut),
+      disconnect: vi.fn(async () => {
+        if (active && failNextActiveDisconnect) {
+          failNextActiveDisconnect = false;
+          return { status: 'unavailable', error: 'unknown' } as const;
+        }
+        active = false;
+        return loggedOut;
+      }),
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const connecting = mutateBailianPersonalUsage('coding', 'connect');
+    await started.promise;
+    modelKey = 'replacement-test-key';
+    invalidateChangedBailianCodingBinding();
+    expect(adapter.disconnect).toHaveBeenCalledTimes(2);
+    finish.resolve();
+    const result = await connecting;
+    expect(adapter.disconnect).toHaveBeenCalledTimes(3);
+    expect(result.status).toBe('unavailable');
+    if (cleanupFails) {
+      const blocked = { bailianCodingBinding: { state: 'disconnect-required' } };
+      expect(result).toMatchObject(blocked);
+      await expect(readProviderAccountUsage({ providerId: 'coding' })).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'connect')).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    } else {
+      expect(result).toMatchObject(loggedOut);
+      expect(result.bailianCodingBinding).toBeUndefined();
+    }
+    expect(active).toBe(false);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
   });
 
   it('does not publish account quota until confirmed, then hides it after the model key changes', async () => {

@@ -230,7 +230,22 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
       if (!current()) return unavailable('no-credentials');
       codingBinding = binding;
       const result = await adapter.connect(owner);
-      if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+      if (!current() || codingBinding !== binding) {
+        // Invalidation may have tried disconnecting before the CLI session existed.
+        const cleaned = await adapter.disconnect(owner);
+        if (cleaned.status !== 'unavailable' || cleaned.error !== 'no-credentials') {
+          if (bailianCodingAdapter === adapter && JSON.stringify(ownerStampReader()) === owner &&
+              (!codingBinding || codingBinding === binding)) {
+            const replacementStamp = currentCodingBindingStamp(request.providerId);
+            if (replacementStamp) {
+              codingBinding = { ...binding, stamp: replacementStamp, disconnectRequired: true };
+              return disconnectRequired();
+            }
+          }
+        }
+        if (codingBinding === binding) codingBinding = undefined;
+        return unavailable('no-credentials');
+      }
       if (result.status !== 'ready') {
         binding.disconnectRequired = true;
         const cleaned = await adapter.disconnect(owner);
