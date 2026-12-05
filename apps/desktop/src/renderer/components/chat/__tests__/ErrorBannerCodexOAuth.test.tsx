@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { ErrorBanner } from '../ErrorBanner';
@@ -404,6 +405,21 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     rerender(banner);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
+    { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
+    expect(screen.getByText(update
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(update
+      ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
 
   // Unit regression: startup account errors need actionable copy, not replyFailed.

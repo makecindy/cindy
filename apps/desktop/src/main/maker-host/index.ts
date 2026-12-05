@@ -460,7 +460,11 @@ import {
   mapCodexAppServerModelsToCatalog,
 } from './codex-model-discovery.js';
 import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
-import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
+import {
+  createProjectSkillLinksPrepHandoff,
+  prepareSharedProjectSkillLinks,
+  type ProjectSkillLinksPrepHandoffToken,
+} from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
   DESKTOP_CAPABILITY_ROUTING_POLICY,
@@ -499,6 +503,8 @@ const AGENT_APP_UPDATE_TURN_DRAIN_MS = 2 * 60 * 1000;
 const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
 // Maker copies start options for every runtime, including rebuilds of one task.
 const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
+const projectSkillLinksPrepHandoff = createProjectSkillLinksPrepHandoff();
+const pendingProjectSkillLinksTokens = new WeakMap<object, ProjectSkillLinksPrepHandoffToken>();
 let botRuntimeResourcePreflight:
   | ((opts: MakerSessionCreateOpts) => Promise<BotProfileRuntimeSnapshot | null>)
   | null = null;
@@ -709,8 +715,8 @@ let _codexCredentialChangeGuard: CodexLocalCredentialChangeGuard | null = null;
  * maker-ipc → maker-host,故用 setter 注入而非反向 import。回调自身不抛错、
  * busy 时立即返回,不会卡住会话创建。
  */
-let _beforeLocalCodexSessionStartHook: (() => Promise<void>) | null = null;
-export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<void>) | null): void {
+let _beforeLocalCodexSessionStartHook: (() => Promise<boolean>) | null = null;
+export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<boolean>) | null): void {
   _beforeLocalCodexSessionStartHook = hook;
 }
 
@@ -1093,8 +1099,7 @@ export function getMaker(): Maker {
 
     // 图片送进模型前的 last-mile resize (省 vision token)。host 注入 logger
     // 让 sharp 失败 / 超时 / LRU 淘汰等告警进项目日志, 而不是默默丢黑洞。
-    // 阈值/缓存策略走 image-resizer.ts 的默认 (1568px / WebP q=85 / ≤500KB
-    // 跳过 / 200MB 全局 LRU / 并发 2 / 5s 超时)。
+    // 预览预算、并发与缓存策略由共享 resizer 管理。
     configureDefaultImageResizer({
       logger: desktopMakerLogger.child('image-resizer'),
     });
@@ -2547,17 +2552,24 @@ export function getMaker(): Maker {
       routedAccount: readModelGroupRoutedAccount,
     });
 
-    const buildBotRuntimeDeps = (skillLinksChanged = false): BotProfileRuntimeDeps => ({
+    const buildBotRuntimeDeps = (): BotProfileRuntimeDeps => ({
       getUserName: () => getAuthState().user?.name,
       prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
       listSkills: async ({ agentKind: engineKind, workingDir, remoteHostId }) => {
         if (!_maker) throw new Error('Maker is not ready while hydrating Bot runtime');
         const agentKind = companionToolAgentKind(engineKind);
-        const result = await _maker.listAgentSkills(agentKind, {
+        const fetchSkills = (forceReload: boolean) => _maker!.listAgentSkills(agentKind, {
           workingDir,
           remoteHostId,
-          forceReload: agentKind === 'codex' && skillLinksChanged,
+          forceReload,
         });
+        // Route local Codex hydration through the shared reload barrier so it forces
+        // a reload only while this workingDir is still dirty, joins or reuses a
+        // sibling refresh when already completed, and acknowledges its own refresh
+        // so the immediately following onBeforeStart barrier does not scan again.
+        const result = agentKind === 'codex' && !remoteHostId && workingDir
+          ? await projectSkillLinksPrepHandoff.trackCodexSkillsReload(workingDir, fetchSkills)
+          : await fetchSkills(false);
         return markCindyOfficialSkills(result.skills, remoteHostId);
       },
       listMcpServers: (input) => listBotRuntimeMcpServers({
@@ -2822,12 +2834,18 @@ export function getMaker(): Maker {
             // arrived during preparation or through another local instance.
             assertPrecreatedSessionNotCancelled(sessionId);
           }
-          let skillLinksChanged = false;
+          let preparedSkillLinksDir: string | null = null;
           if (!createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
-            skillLinksChanged = result.changed;
+            preparedSkillLinksDir = createOpts.workingDir;
+            if (result.changed) {
+              // Links are already on disk: mark this workingDir dirty immediately so
+              // any concurrent or subsequent Codex startup reloads skills/list even if
+              // this startup is later cancelled during bot profile hydration.
+              projectSkillLinksPrepHandoff.markCodexReloadNeeded(createOpts.workingDir);
+            }
             for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir: createOpts.workingDir,
@@ -2840,14 +2858,16 @@ export function getMaker(): Maker {
           // 取了会先写一次再被覆盖,平白多一次赋值和一条读不懂的重复逻辑。
           const botRuntimeSnapshot = await hydrateBotProfileRuntime(
             createOpts,
-            buildBotRuntimeDeps(skillLinksChanged),
+            buildBotRuntimeDeps(),
           );
           if (botRuntimeSnapshot) {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
+          let ranAsyncPostLinkPrep = Boolean(botRuntimeSnapshot);
           // A group's Cindy task starts with Cindy's 「群协作」 Skill, mounted for that task alone
           // (bot-group-chat.md §9). A missing Skill never keeps the task from starting.
           if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+            ranAsyncPostLinkPrep = true;
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });
               return null;
@@ -2872,30 +2892,62 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
+            // Offer the skip-scan token only when no slow async preparation (Bot
+            // hydration or group Skill mounting) ran after prepareSharedProjectSkillLinks,
+            // so external Skills added during that window are still linked and
+            // force-reloaded for Codex in onBeforeStart.
+            pendingProjectSkillLinksTokens.set(
+              opts,
+              projectSkillLinksPrepHandoff.offerPreparedScan(createOpts.agentKind, preparedSkillLinksDir),
+            );
+          }
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
+          // Consume immediately before any await so an aborted/throwing pre-start
+          // hook cannot leave this session's skip-scan token behind.
+          const scanAlreadyPrepared = !remoteHostId && workingDir
+            ? projectSkillLinksPrepHandoff.consumePreparedScan(agentKind, workingDir)
+            : false;
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
           // 兑现(其它会话全空闲才会真的重启;仍 busy 则放行,残余窗口见
           // deferredCodexRestart.ts 模块注释)。
-          if (agentKind === 'codex' && !remoteHostId) {
-            await _beforeLocalCodexSessionStartHook?.();
-          }
+          const restartMayHaveInvalidatedScan = agentKind === 'codex' && !remoteHostId
+            && await _beforeLocalCodexSessionStartHook?.();
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
-          const result = await prepareSharedProjectSkillLinks({ workingDir });
-          for (const warning of result.warningsToReport) {
-            desktopMakerLogger.warn('shared project skill link warning', {
-              workingDir,
-              warning,
-            });
+          // Rescan when no skip-scan token was handed off (e.g. after Bot hydration,
+          // group Skill mount, or a pending Codex restart). Classic isolated Bot
+          // skillPolicy snapshots stay intentionally frozen at hydrateBotProfileRuntime
+          // (with their persisted botRuntimeSnapshots fingerprints); this rescan
+          // updates links/catalog for project-mode Bots, ordinary/group tasks, and
+          // subsequent starts.
+          if (!scanAlreadyPrepared || restartMayHaveInvalidatedScan) {
+            const result = await prepareSharedProjectSkillLinks({ workingDir });
+            if (result.changed) {
+              projectSkillLinksPrepHandoff.markCodexReloadNeeded(workingDir);
+            }
+            for (const warning of result.warningsToReport) {
+              desktopMakerLogger.warn('shared project skill link warning', {
+                workingDir,
+                warning,
+              });
+            }
           }
-          // Codex app-server 会按 cwd 缓存 skills/list；本轮新建链接后必须在
-          // startSession 前失效缓存，确保首个 session 就能使用刚共享的 Skill。
-          if (agentKind === 'codex' && result.changed) {
-            await codexAgent.listAgentSkills({ workingDir, forceReload: true });
+          // Codex app-server 会按 cwd 缓存 skills/list；新建链接后必须在
+          // startSession 前完成 forceReload，且同目录并发启动共享同一轮 reload 等待。
+          if (agentKind === 'codex') {
+            await projectSkillLinksPrepHandoff.ensureCodexSkillsReloaded(workingDir, async () => {
+              await codexAgent.listAgentSkills({ workingDir, forceReload: true });
+            });
           }
         },
         onStartSucceeded: async (sessionId, opts) => {
+          const pendingToken = pendingProjectSkillLinksTokens.get(opts);
+          if (pendingToken) {
+            projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
+            pendingProjectSkillLinksTokens.delete(opts);
+          }
           const createOpts = opts as MakerSessionCreateOpts;
           markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
           if (createOpts.orcaRole === 'worker') {
@@ -2917,6 +2969,11 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          const pendingToken = pendingProjectSkillLinksTokens.get(options);
+          if (pendingToken) {
+            projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
+            pendingProjectSkillLinksTokens.delete(options);
+          }
           const lease = worktreeRuntimeLeases.get(options);
           if (lease && !runtimeMayBeAlive) {
             await releaseWorktreeRuntimeLease(lease).catch((error) => {

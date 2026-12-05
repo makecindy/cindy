@@ -27,7 +27,12 @@ vi.mock('node:child_process', async (original) => ({
 }));
 vi.mock('node:fs/promises', () => ({ default: mocks.fs }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-import { resetDevSnapshotBinaryCacheForTest, resolveSnapshotBinary, SnapshotHelper } from '../snapshotHost';
+import {
+  isLinuxX11SnapshotSupported,
+  resetDevSnapshotBinaryCacheForTest,
+  resolveSnapshotBinary,
+  SnapshotHelper,
+} from '../snapshotHost';
 
 // 测试价值：真实 SnapshotHelper 请求入口在管道断开/超时时降级，不让 Cindy 崩溃。
 // 原先没有 helper 覆盖；最小失败输入是 stdin error 事件，unit 使用内存流和假时钟。
@@ -170,12 +175,16 @@ describe('snapshot helper failure isolation', () => {
     await expect(outside).resolves.toBeNull();
   });
 
-  // Unit: the production start entry on unsupported platforms must keep screen
-  // capture optional, without attempting to spawn the Windows helper binary,
-  // and report capability availability from live helper state rather than platform checks.
-  it('does not start a native helper on an unsupported platform', async () => {
+  // Unit: the production start entry on unsupported platforms (e.g. Linux Wayland
+  // or without a local X11 DISPLAY) must keep screen capture optional, without
+  // attempting to spawn a native helper binary, and report capability availability
+  // from live helper state rather than platform checks.
+  it('does not start a native helper on an unsupported platform or Wayland', async () => {
     expect(helper.isAvailable()).toBe(true);
-    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' } },
+    }));
     mocks.spawn.mockClear();
     const unsupported = await SnapshotHelper.start();
     expect(mocks.spawn).not.toHaveBeenCalled();
@@ -185,6 +194,82 @@ describe('snapshot helper failure isolation', () => {
     unsupported.dispose();
     helper.dispose();
     expect(helper.isAvailable()).toBe(false);
+  });
+
+  // Big Item A (PR1): Linux X11 snapshot helper availability, local-DISPLAY gating,
+  // window-at / scroll-target / scroll exclusion protocol, and dev-mode build.
+  // Gap: existing tests treated all Linux sessions as unsupported.
+  // Minimal failing input: `platform: 'linux'` with `DISPLAY: ':0'` and no Wayland env.
+  // Tier: unit (in-memory streams and mocked fs/exec).
+  it('starts the Linux X11 snapshot helper only on pure local X11 and forwards exclusions', async () => {
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0' })).toBe(true);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':97.0' })).toBe(true);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: '192.168.1.5:0' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', {})).toBe(false);
+
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      resourcesPath: { value: 'resources' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    const linuxChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null,
+      kill: vi.fn(),
+    });
+    mocks.spawn.mockClear();
+    mocks.spawn.mockReturnValue(linuxChild);
+
+    const linuxHelper = await SnapshotHelper.start();
+    try {
+      expect(mocks.spawn).toHaveBeenCalledWith(
+        expect.stringContaining('cindy-linux-screenshot-snapshot'),
+        [],
+        expect.any(Object),
+      );
+      const captured = [
+        { handle: 101, pid: 2001, rect: [0, 0, 400, 300] as [number, number, number, number] },
+        { handle: 102, pid: 2002, rect: [20, 20, 200, 200] as [number, number, number, number] },
+      ];
+      const hitPromise = linuxHelper.windowAt(captured, 50, 50, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'window-at',
+        x: 50,
+        y: 50,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 1, hwnd: 102 }) + '\n');
+      await expect(hitPromise).resolves.toBe(captured[1]);
+
+      const scrollTargetPromise = linuxHelper.scrollTarget(captured, 50, 50, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'scroll-target',
+        x: 50,
+        y: 50,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 2, hwnd: 102, pid: 2002 }) + '\n');
+      await expect(scrollTargetPromise).resolves.toBe(captured[1]);
+
+      const scrollPromise = linuxHelper.scroll(captured[1], 50, 50, -80, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'scroll',
+        hwnd: 102,
+        pid: 2002,
+        x: 50,
+        y: 50,
+        delta: -80,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 3, ok: true }) + '\n');
+      await expect(scrollPromise).resolves.toBe(true);
+    } finally {
+      linuxHelper.dispose();
+    }
   });
 
   // Native video now supplies bytes instead of geometry. A truncated or oversized
@@ -315,6 +400,39 @@ describe('snapshot helper failure isolation', () => {
       expect(built).toContain('region-screenshot');
       await expect(resolveSnapshotBinary(false)).resolves.toBe(built);
       expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
+
+  // 依据：评审 #14401 (PRRT_kwDOTgdRUs696lyR / PRRT_kwDOTgdRUs696uxR) 指出 Linux 源码模式下
+  // process.execPath 是 Electron 而非 Node，直接用它运行 build.mjs 会挂死到超时。
+  // 覆盖缺口：已有 dev 构建测试跑在 win32，未校验 Linux 源码构建使用的解释器。
+  // 最小失败输入：platform='linux' + DISPLAY=':0' + execPath='/opt/cindy/electron' + 缓存缺失。
+  // tier: unit。
+  it('runs the Linux X11 snapshot build script with node instead of Electron process.execPath', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      arch: { value: 'x64' },
+      execPath: { value: '/opt/cindy/electron' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+    try {
+      const built = await resolveSnapshotBinary(true);
+      expect(built).toContain('cindy-linux-screenshot-snapshot');
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+      const [command, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+      expect(command).toBe('node');
+      expect(command).not.toBe('/opt/cindy/electron');
+      expect(args[0]).toMatch(/linux-x11-snapshot[\\/]build\.mjs$/);
+      expect(args[1]).toContain('region-screenshot');
     } finally {
       mocks.app.isPackaged = true;
       resetDevSnapshotBinaryCacheForTest();

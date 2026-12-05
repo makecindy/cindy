@@ -7,7 +7,8 @@
  * - 现有覆盖缺口：新模块，远程桌面 controller 测试不覆盖离开时的遮罩生命周期。
  * - 最小失败输入：主人解锁后仍有任务运行（不应立即重新遮罩）；遮罩建立失败（必须放弃常亮）；
  *   PR #9190 review：遮罩建立中接入显示器、建立中放行 Agent 输入、锁屏失败、远程会话撤罩；
- *   在已锁屏时启动（2026-11-06 实测：没有锁屏事件，测试版在锁屏后面一直常亮）。
+ *   在已锁屏时启动（2026-11-06 实测：没有锁屏事件，测试版在锁屏后面一直常亮）；
+ *   2026-12-05 用户决定：只有本机有人碰隐私屏才锁屏，关闭设置、接入显示器不再强制锁屏。
  * - tier：unit，内存 fake，无 Electron / 原生进程。
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -35,6 +36,7 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
     events: [] as string[],
     showFails: false,
     lockFails: false,
+    extendFails: false,
   };
   const deps: AwayGuardDeps = {
     enabled: () => state.enabled,
@@ -47,6 +49,10 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
     showMasks: async () => {
       if (state.showFails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       state.events.push('show');
+    },
+    coverNewDisplays: async () => {
+      if (state.extendFails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      state.events.push('extend');
     },
     lockAndHideMasks: async () => {
       state.events.push('lock');
@@ -122,14 +128,33 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(true);
   });
 
-  it('locks before removing the masks when the setting is turned off', async () => {
+  // User decision 2026-12-05 (docs/product-rules/privacy-screen.md): only someone touching
+  // the privacy screen locks. Turning the setting off used to lock before the masks went;
+  // now the system's own sleep and lock take over and the cover waits for them (unit).
+  it('hands the display back to the system when turned off, covered until it locks', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS);
     state.enabled = false;
     await guard.tick();
-    expect(state.events).toEqual(['show', 'lock']);
+    expect(state.events).toEqual(['show']);
     expect(state.awake).toBe(false);
+    expect(guard.inputShielded).toBe(true);
+    await away(AWAY_MS * 3);
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(false);
+    // Turned on again: the display is held awake once more, the same cover stays.
+    state.enabled = true;
+    await away(1_000);
+    expect(state.awake).toBe(true);
+    state.enabled = false;
+    await away(1_000);
+    expect(state.awake).toBe(false);
+    // The system locks by itself: the cover goes, nothing was locked by Cindy.
+    state.locked = true;
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide']);
     expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
   });
 
   it('stays covered and awake while nothing is running', async () => {
@@ -208,30 +233,37 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
-  it('locks for a display added while covered, even while the masks are still going up', async () => {
-    let finishShow = () => {};
-    const { state, guard, away } = setup();
-    await away(AWAY_MS);
-    await guard.displaysChanged();
-    expect(state.events).toEqual(['show', 'lock']);
-    state.locked = false;
-    state.events = [];
-    const slow = setup({
-      showMasks: () =>
-        new Promise<void>((resolve) => {
-          finishShow = resolve;
-        }),
-    });
-    const ticking = slow.away(AWAY_MS);
-    // Masks are still loading and the helper is not consuming input yet.
-    expect(slow.guard.masked).toBe(true);
-    expect(slow.guard.inputShielded).toBe(false);
-    await slow.guard.displaysChanged();
-    finishShow();
-    await ticking;
-    expect(slow.state.events).toEqual(['lock']);
-    expect(slow.guard.inputShielded).toBe(false);
-  });
+  // 2026-12-05: a display added while covered (an external monitor waking up, a projector)
+  // used to lock; it is covered too, and only a display that cannot be covered locks.
+  it.each([false, true])(
+    'covers a display added while covered, even while the masks are still going up (cannot cover: %s)',
+    async (extendFails) => {
+      let finishShow = () => {};
+      const { state, guard, away } = setup();
+      state.extendFails = extendFails;
+      await away(AWAY_MS);
+      await guard.displaysChanged();
+      expect(state.events).toEqual(extendFails ? ['show', 'lock'] : ['show', 'extend']);
+      expect(guard.inputShielded).toBe(!extendFails);
+      const slow = setup({
+        showMasks: () =>
+          new Promise<void>((resolve) => {
+            finishShow = resolve;
+          }),
+      });
+      slow.state.extendFails = extendFails;
+      const ticking = slow.away(AWAY_MS);
+      // Masks are still loading and the helper is not consuming input yet.
+      expect(slow.guard.masked).toBe(true);
+      expect(slow.guard.inputShielded).toBe(false);
+      await slow.guard.displaysChanged();
+      expect(slow.state.events).toEqual([]);
+      finishShow();
+      await ticking;
+      expect(slow.state.events).toEqual([extendFails ? 'lock' : 'extend']);
+      expect(slow.guard.inputShielded).toBe(!extendFails);
+    },
+  );
 
   it('keeps covering through a remote desktop session', async () => {
     // A session alone does not prove anyone protects this screen (view-only, plugin screens).
@@ -246,8 +278,8 @@ describe('AwayGuardController', () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS);
     state.lockFails = true;
-    state.enabled = false;
-    await guard.tick();
+    state.extendFails = true;
+    await guard.displaysChanged();
     expect(state.events).toEqual(['show', 'lock']);
     // The service keeps the masks up until macOS locks; the controller frees the display.
     expect(state.awake).toBe(false);
@@ -270,13 +302,16 @@ describe('AwayGuardController', () => {
   // 2026-11-11: remote exits must cover even with the automatic setting off.
   // Existing idle/preview tests did not cover a persistent remote-exit cover (unit).
   // Standalone vitest duration: 1.60 s on 2026-11-11.
+  // 2026-12-05: with the setting off the display is not held awake: the system's own sleep
+  // and lock apply behind the cover (the setting on keeps it awake, tested above).
   it('keeps remote exit covered with automatic protection off until the system locks', async () => {
     const { state, guard, away } = setup();
     state.enabled = false;
     await guard.coverRemoteExit();
+    expect(state.awake).toBe(false);
     await away(AWAY_GUARD_PREVIEW_MS + AWAY_MS);
     expect(state.events).toEqual(['show']);
-    expect(state.awake).toBe(true);
+    expect(state.awake).toBe(false);
     expect(guard.inputShielded).toBe(true);
     state.locked = true;
     await guard.tick();
@@ -312,7 +347,8 @@ describe('AwayGuardController', () => {
     expect(shows).toBe(1);
     expect(guard.inputShielded).toBe(true);
     expect(state.events).toEqual([]);
-    expect(state.awake).toBe(true);
+    // The setting is off: the adopted cover leaves sleep and lock to the system.
+    expect(state.awake).toBe(false);
   });
 
   it('reports a failed remote cover for the caller to lock and permits a later retry', async () => {

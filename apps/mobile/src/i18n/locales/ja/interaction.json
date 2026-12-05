@@ -181,6 +181,7 @@
     "readError": "巻き戻しプレビューを読み込めませんでした。再同期してからやり直してください。",
     "noFilesNote": "このメッセージ以降にプロジェクトファイルの変更はありません。続行すると後のチャットが削除されます。",
     "conversationOnlyNote": "利用できる Git の保存ポイントがないため、プロジェクトファイルを復元できません。続行するとこのメッセージ以降のチャットが削除され、ファイルは以前の状態に戻りません。",
+    "queuedBatchMessages": "このターンの以下のメッセージがまとめて取り消されます：",
     "gitSafetyDisabledNote": "Git の安全な保存ポイントが無効なため、プロジェクトファイルを復元できません。パソコンの設定で有効にしてください。続行するとこのメッセージ以降のチャットが削除されます。",
     "moreFiles": "他に {{count}} 件のファイル",
     "stats": "{{count}} 件のファイル · +{{insertions}} / -{{deletions}} 行",
@@ -213,6 +214,17 @@
     "fromWorkerNamed": "Worker「{{role}}」からのメッセージ",
     "fromWorker": "Worker からのメッセージ",
     "fromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker の報告 {{count}} 件",
+      "task": "別のタスク",
+      "autoDone": "Worker の完了後に自動で返送",
+      "autoFailed": "Worker が異常終了 · 自動で返送",
+      "openTask": "タスクを開く",
+      "expand": "全文を表示",
+      "collapse": "折りたたむ"
+    },
     "emptyMessageBody": "（空のメッセージ）"
   },
   "contextSheet": {

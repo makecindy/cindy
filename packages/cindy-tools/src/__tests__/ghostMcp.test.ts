@@ -889,7 +889,7 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     expect(JSON.stringify(payload)).not.toMatch(/externalLink|storageKey|console\.example\.com/);
   });
 
-  it("host 回调抛错 → INTERNAL,不抛穿", async () => {
+  it("宿主故障（回调抛错）→ INTERNAL,不抛穿", async () => {
     const result = await handleGhostCall(
       fakeDeps({
         callGhostTool: async () => Promise.reject(new Error("pipe broke")),
@@ -2167,6 +2167,9 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     // ghost_call 仍保留自身基线描述(去重不等于把描述删空)。
     expect(callDesc).toContain("调用某个插件(Ghost)提供的工具。");
     expect(callDesc).toContain("ghost_info 或 ghost_list");
+    // 插件交卷失败与宿主故障是两个码：模型必须能按 message 自纠，不能笼统当成系统故障。
+    expect(callDesc).toContain("PLUGIN_TOOL_ERROR");
+    expect(callDesc).toContain("插件已执行并交卷失败");
     // PR #6731 权限协议：原生审核读取真实注册的工具/参数说明；不能因
     // “之后还有确认卡”的错误承诺放行。旧测试只覆盖 Full Access 总说明，
     // 漏掉 Auto 与四个参数入口。unit：核验模型可见协议，而非扫描源码。
@@ -2563,6 +2566,53 @@ describe('personal community author MCP transport', () => {
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  // Unit, #11351: the SDK used to strip a misplaced arguments field before dispatch.
+  it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
+    const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
+    const { client, close } = await connected(fakeDeps({ callGhostTool }));
+    const invoke = (fields: Record<string, unknown>) => client.callTool({
+      name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', ...fields },
+    });
+    try {
+      const { tools } = await client.listTools();
+      const schema = tools.find(tool => tool.name === 'ghost_call')?.inputSchema;
+      expect.soft(schema?.additionalProperties).toBe(false);
+      for (const field of ['params', 'parameters']) {
+        expect.soft((await invoke({ [field]: {} })).isError).toBe(true);
+      }
+      for (const fields of [{ arguments: {} }, { args: {}, arguments: null }]) {
+        const result = await invoke(fields);
+        expect(result).toMatchObject({ isError: true, content: [
+          { type: 'text', text: expect.stringMatching(/arguments.*use.*args/i) },
+        ] });
+      }
+      expect(callGhostTool).not.toHaveBeenCalled();
+
+      // A bridge may serialize the contents of args as JSON (#12445).
+      expect((await invoke({ args: '{}' })).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: {} }));
+
+      const setupStep = { id: 's', requirement_refs: ['r'], title: 'Connect', description: 'Connect account', action_id: 'a' };
+      const handoff = {
+        namespace: 'local', grant_only: true, attachments: ['attachment'], dir: '/in', save_dir: '/out',
+        setup_plan: { assessment_revision: 1, steps: [setupStep] },
+      };
+      expect((await invoke(handoff)).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({
+        namespace: 'local', grantOnly: true, attachments: ['attachment'], dir: '/in', saveDir: '/out',
+        setupPlan: expect.objectContaining({ assessmentRevision: 1 }),
+      }));
+
+      const nested = { arguments: { command: ['events'] }, params: {}, parameters: {} };
+      for (const fields of [{}, { args: nested }]) {
+        expect((await invoke(fields)).isError).toBeFalsy();
+        expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: fields.args ?? {} }));
+      }
+    } finally {
+      await close();
+    }
+  });
 
   // Unit: the real MCP catalog pins the startup definition and sends only the
   // approved target and validated arguments to the shared ghost_call handler.

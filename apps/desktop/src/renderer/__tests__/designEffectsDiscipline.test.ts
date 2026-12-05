@@ -40,6 +40,7 @@ const SHADOW_REGISTRY: Registry = {
 };
 
 const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
+  'components/chat/AgentMessage.tsx': { count: 1, reason: 'Agent 汇报折叠正文的边缘渐隐遮罩（§2 collapsed-body masks）' },
   'components/chat/ChatAudioCard.tsx': { count: 1, reason: '没有封面的音频占位（2026-11-07 用户裁决保留）' },
   'components/chat/GhostToolCard.tsx': { count: 1, reason: 'GhostTool 闪光（exceptions/color.md §15.4）' },
   'components/chat/JumpToBottomChip.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },

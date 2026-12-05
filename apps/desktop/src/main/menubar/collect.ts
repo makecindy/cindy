@@ -1,5 +1,6 @@
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../shared/stepFunPlanUsage.js';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -14,31 +15,36 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
  */
 
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { actualSourceIdForModel, type ProviderView } from '@cindy/model-providers';
+import { type ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
   ClaudeSubscriptionUsageSnapshot,
   XaiSubscriptionUsageSnapshot,
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
+import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
+import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { usageModelResolver } from '../usage/usageModelCatalog.js';
 import { ANTIGRAVITY_LOGO, familyLogo, logoForKind, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
+import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
   topModels,
   type MenubarBalanceInput,
+  type MenubarCodexBucketInput,
   type MenubarHarness,
   type MenubarPaygInput,
   type MenubarQuotaPeriod,
@@ -95,6 +101,7 @@ export interface MenubarCollectDeps {
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readStepFunPlan?(providerId: string): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
@@ -107,10 +114,14 @@ export interface MenubarCollectDeps {
   readPluginEnginePool?(providerId: string): Promise<SubscriptionPoolView>;
   /** Models of the local execution leases for this exact account, not aggregate token history. */
   readLocalPluginAccountQuotaModels?(engineKey: string, accountId: string, nowMs: number): readonly string[];
+  /** Local API-equivalent capacity estimates for a single-account (non-pooled) local source. */
+  readSubscriptionCapacity?(source: MenubarSubscriptionInput, nowMs: number): readonly SubscriptionCapacityEstimate[];
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
-  readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
+  readPluginEngineUsage?(key: string, providerId: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
   readRemoteSubscriptions?(): Promise<MenubarSubscriptionInput[]>;
+  /** Effective smart-routing config (merged providers expanded); absent or null keeps the flat view. */
+  readRoutes?(): Promise<ModelGroupsConfig | null> | ModelGroupsConfig | null;
   /** Full per-account pool summaries on the user's other computers (routing metadata, not rendered in menubar). */
   readRemoteRoutingPools?(): Promise<QuotaRoutingPoolSummary[]> | QuotaRoutingPoolSummary[];
   /** Null when the account has no Cindy balance (organization accounts, signed out). */
@@ -125,6 +136,8 @@ export interface MenubarCollectDeps {
 
 export interface MenubarCollected {
   sources: MenubarSourceInput[];
+  /** Merged providers and custom routes for the routing tree; empty when the user has none. */
+  routes?: MenubarRouteInput[];
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -142,9 +155,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
   };
 
-  const [providers, pluginEngines, balance, localUsage, allUsage, remote, remotePools] = await Promise.all([
+  const [providers, pluginEngines, routeConfig, balance, localUsage, allUsage, remote, remotePools] = await Promise.all([
     safe('providers', () => deps.listProviders(), [] as ProviderView[]),
     safe('plugin-engines', async () => (await deps.listPluginEngines?.()) ?? [], [] as readonly PluginEngineView[]),
+    safe('routes', async () => (await deps.readRoutes?.()) ?? null, null as ModelGroupsConfig | null),
     safe('balance', () => deps.readBalance(), null),
     safe('usage:local', () => deps.readUsage('local'), null),
     safe('usage:all', () => deps.readUsage('all'), null),
@@ -152,7 +166,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     safe('remote-pools', async () => (await deps.readRemoteRoutingPools?.()) ?? [], [] as QuotaRoutingPoolSummary[]),
   ]);
 
-  const modelNames = modelDisplayNames(providers);
+  const modelNames = modelDisplayNames(providers, pluginEngines);
   const sources: MenubarSourceInput[] = [];
   const localPools: QuotaRoutingPoolSummary[] = [];
   if (balance) sources.push(balanceSource(balance));
@@ -179,6 +193,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         }
         return accounts;
       }
+    }
+    if (isStepFunPlanProvider(provider)) {
+      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readStepFunPlan?.(provider.id) ?? null, null);
+      return stepFunPlanSource(provider, result, deps.nowMs);
     }
     if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
       && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
@@ -237,7 +255,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         accountId => deps.readLocalPluginAccountQuotaModels?.(engine.accountProviderOf ?? engine.key, accountId, deps.nowMs) ?? [],
       );
     }
-    const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
+    const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key, engine.providerId), null);
     return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
   });
   for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {
@@ -276,6 +294,21 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
   const distinct = distinctLocalSubscriptions(sources);
+  if (deps.readSubscriptionCapacity) {
+    for (const source of distinct) {
+      if (
+        source.kind === 'subscription' &&
+        !source.pooled &&
+        !source.device &&
+        !source.shared &&
+        !source.capacity?.length &&
+        source.windows.length > 0
+      ) {
+        const capacity = deps.readSubscriptionCapacity(source, collectedAt);
+        if (capacity.length > 0) source.capacity = capacity;
+      }
+    }
+  }
   sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
 
   let updatedAtMs: number | null = null;
@@ -284,8 +317,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
   }
 
+  const routes = routeConfig
+    ? menubarRouteInputs(routeConfig, { providers, pluginEngines, modelName: (id) => modelNames.get(usageModelIdentity(id)) ?? null })
+    : [];
   return {
     sources,
+    ...(routes.length > 0 ? { routes } : {}),
     tasks,
     usage,
     updatedAtMs,
@@ -446,30 +483,8 @@ function accountIdentity(provider: ProviderView): string | null {
   return identity && identity.trim() ? identity.trim() : null;
 }
 
-const GENERATED_SUBSCRIPTION_BRANDS = ['OpenAI', 'Anthropic', 'Claude', 'xAI', 'Grok'] as const;
-
 function isGeneratedUserSubscriptionName(name: string, identities: readonly string[]): boolean {
-  if (/^(?:openai|anthropic|claude|xai|grok)(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i.test(name)) return true;
-  const lower = name.toLowerCase();
-  for (const identity of identities) {
-    for (const brand of GENERATED_SUBSCRIPTION_BRANDS) {
-      const base = `${brand} · ${identity}`.slice(0, 50);
-      const baseLower = base.toLowerCase();
-      if (
-        lower === baseLower ||
-        (lower.startsWith(baseLower) && /^ \((?:[2-9]|[1-9]\d+)\)$/.test(name.slice(base.length)))
-      ) {
-        return true;
-      }
-    }
-  }
-  if (
-    identities.length === 0 &&
-    /^(?:openai|anthropic|claude|xai|grok)\s*·\s*\S+@\S+(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i.test(name)
-  ) {
-    return true;
-  }
-  return false;
+  return isGeneratedSubscriptionProviderName(name, identities);
 }
 
 /**
@@ -515,6 +530,14 @@ function windowFromCodex(window: RateLimitWindow | null | undefined, nowMs: numb
   };
 }
 
+/** A Codex bucket's live windows, shortest first. */
+function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarWindowInput[] {
+  return [bucket?.primary, bucket?.secondary]
+    .map((window) => windowFromCodex(window, nowMs))
+    .filter((window): window is MenubarWindowInput => window !== null)
+    .sort((a, b) => a.windowMinutes - b.windowMinutes);
+}
+
 export function codexSource(
   provider: ProviderView,
   payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
@@ -528,11 +551,17 @@ export function codexSource(
         ? { [full.limitId ?? 'codex']: full }
         : null;
   // Only the account's generic bucket describes the account; model promotions never stand in.
-  const bucket = matchCodexBucketForModel(appBuckets, undefined, nowMs) ?? full?.webSnapshot ?? null;
-  const windows = [bucket?.primary, bucket?.secondary]
-    .map((window) => windowFromCodex(window, nowMs))
-    .filter((window): window is MenubarWindowInput => window !== null)
-    .sort((a, b) => a.windowMinutes - b.windowMinutes);
+  const own = matchCodexBucketForModel(appBuckets, undefined, nowMs);
+  const bucket = own ?? full?.webSnapshot ?? null;
+  const windows = codexWindows(bucket, nowMs);
+  // A promotion's bucket is kept beside it: a routing row for that model reads its own bucket.
+  const live = Object.entries(appBuckets ?? {}).filter(([, item]) => !isCodexBucketStale(item, nowMs));
+  const codexBuckets = live.some(([, item]) => item !== own)
+    ? Object.fromEntries(live.map(([id, item]): [string, MenubarCodexBucketInput] => [id, {
+        limitName: item.limitName ?? null,
+        ...(item === own ? {} : { windows: codexWindows(item, nowMs) }),
+      }]))
+    : null;
   const credits = bucket?.credits ?? full?.credits ?? null;
   const balance = credits?.balance != null ? Number(credits.balance) : NaN;
   const creditAmount = !credits || credits.unlimited
@@ -552,6 +581,7 @@ export function codexSource(
     account: accountIdentity(provider),
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
+    ...(codexBuckets ? { codexBuckets } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
@@ -668,6 +698,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
       accountKeys: [...(source.accountKeys ?? []), ...(account.accountKey ? [`${source.family}:verified:${account.accountKey}`] : []), ...(identity ? [`${source.family}:identity:${identity.toLowerCase()}`] : [])],
       pooled: true,
       consuming: account.running > 0,
+      ...(signedIn && account.capacity?.length ? { capacity: account.capacity } : {}),
       resetCredits: null,
     };
   });
@@ -798,29 +829,14 @@ export function consumingSourceIds(
   const ids = new Set<string>();
   for (const task of tasks) {
     if (!task.running) continue;
-    const explicit = task.providerId?.trim() || null;
+    const sourceId = sessionProviderSource({
+      providerId: task.providerId, model: task.routeModel, agentKind: task.routeAgentKind,
+    }, providers, pluginEngines);
+    if (!sourceId) continue;
     if (isPluginEngineKind(task.routeAgentKind)) {
-      if (explicit && pluginEngines.some((engine) => engine.providerId === explicit)) ids.add(explicit);
+      ids.add(sourceId);
       continue;
     }
-    let resolved: string | null = null;
-    if (task.routeModel) {
-      try {
-        resolved = actualSourceIdForModel(
-          providers as ProviderView[],
-          explicit,
-          task.routeModel,
-          dbToMakerAgentKind(task.routeAgentKind),
-        );
-      } catch {
-        // A provider view missing its runtime map only costs the ripple, never the whole read.
-        resolved = null;
-      }
-    }
-    // An explicit provider the catalog no longer offers this model on is still what the
-    // session sends to; keep marking it.
-    const sourceId = resolved ?? explicit;
-    if (!sourceId) continue;
     const provider = providers.find((candidate) => candidate.id === sourceId);
     if (!provider) {
       if (pluginEngines.some((engine) => engine.providerId === sourceId)) ids.add(sourceId);
@@ -880,18 +896,25 @@ function emptyScope(days: readonly string[], devices: MenubarUsageScopeInput['de
 }
 
 /** Catalog display names by usage key, so usage reads "GPT-6 Astra" rather than a wire id. */
-export function modelDisplayNames(providers: readonly ProviderView[]): Map<string, string> {
+export function modelDisplayNames(
+  providers: readonly ProviderView[],
+  pluginEngines: readonly PluginEngineView[] = [],
+): Map<string, string> {
   const names = new Map<string, string>();
+  const keep = (id: string, rawName: string | undefined) => {
+    const key = usageModelIdentity(id);
+    const name = rawName?.trim();
+    // Providers may brand the same model ("Codex GPT-6.1 Sol"); the plainest name wins.
+    const current = names.get(key);
+    if (name && usageModelIdentity(name) !== key && (!current || name.length < current.length)) names.set(key, name);
+  };
   for (const provider of providers) {
     for (const models of Object.values(provider.models ?? {})) {
-      for (const model of models ?? []) {
-        const key = usageModelIdentity(model.id);
-        const name = model.name?.trim();
-        // Providers may brand the same model ("Codex GPT-6.1 Sol"); the plainest name wins.
-        const current = names.get(key);
-        if (name && usageModelIdentity(name) !== key && (!current || name.length < current.length)) names.set(key, name);
-      }
+      for (const model of models ?? []) keep(model.id, model.name);
     }
+  }
+  for (const engine of pluginEngines) {
+    for (const model of engine.models ?? []) keep(model.id, model.displayName);
   }
   return names;
 }
@@ -1034,10 +1057,20 @@ async function collectTasks(
   }
   const meta = new Map((usage?.tasks ?? []).filter((task) => task.deviceId === 'local').map((task) => [task.sessionId, task]));
   const rates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
+  const acpRates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
   for (const row of usage?.modelDaily ?? []) {
-    if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
+    if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
     const model = usageModelIdentity(row.model);
+    if (row.agentKind === 'acp') {
+      if (!row.acpHasEstimate || row.acpMissingPrice) continue;
+      const acpKey = JSON.stringify([usageEngineKey('acp', row.providerId), model]);
+      const acpRate = acpRates.get(acpKey) ?? { money: 0, tokens: 0, harness: 'acp' };
+      acpRate.money += finite(row.money?.amount);
+      acpRate.tokens += finite(row.tokens);
+      acpRates.set(acpKey, acpRate);
+      continue;
+    }
     const rate = rates.get(model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
     rate.tokens += finite(row.tokens);
@@ -1070,9 +1103,13 @@ async function collectTasks(
         const title = row?.title?.trim() || info?.title?.trim() || '';
         if (!title && !model) return null;
         const tokens = tokensBySession.get(sessionId) ?? 0;
+        const providerId = row?.providerId ?? info?.providerId ?? null;
         const identity = resolveModel(model);
-        const rate = rates.get(identity.model);
-        const harness = harnessOf(row?.agentKind ?? rate?.harness);
+        const nonAcpRate = rates.get(identity.model);
+        const acpRate = acpRates.get(JSON.stringify([usageEngineKey('acp', providerId ?? undefined), identity.model]));
+        const inferredAgent = row?.agentKind ?? (providerId?.startsWith('acp-plugin:') ? 'acp' : undefined);
+        const harness = harnessOf(inferredAgent ?? nonAcpRate?.harness ?? acpRate?.harness);
+        const rate = harness === 'acp' ? acpRate : nonAcpRate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1080,7 +1117,7 @@ async function collectTasks(
           harness,
           model: info?.modelLabel ?? identity.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
-          valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
+          valueToday: rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,
           running,
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,
@@ -1201,6 +1238,7 @@ export function pluginEnginePoolSources(
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
       pooled: true,
       consuming: account.running > 0,
+      ...(account.capacity?.length ? { capacity: account.capacity } : {}),
       ...(focusModels?.length ? { focusModels: pluginQuotaModelRefs(engine, focusModels) } : {}),
     }];
   });
@@ -1275,5 +1313,18 @@ export function bailianPersonalSource(provider: ProviderView, result: ProviderAc
     logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', account: null, plan: null,
     windows: [{ kind: 'period', label: 'monthly', usedPercent: quota.usedPercent, resetsAtMs: quota.resetsAt, windowMinutes: 0 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
+  };
+}
+
+export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
+    logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
+    windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
+      kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
+      resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+    })),
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };
 }

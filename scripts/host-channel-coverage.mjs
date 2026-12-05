@@ -29,6 +29,7 @@
  *   node scripts/host-channel-coverage.mjs --json <file>   # also write the raw inventory
  *   node scripts/host-channel-coverage.mjs --usage <file>  # rank backend gaps by another usage report
  *   node scripts/host-channel-coverage.mjs --stdout        # print instead of writing the doc
+ *   node scripts/host-channel-coverage.mjs --check         # verify CI invariants (0 unresolved, 0 rejected window channels) without writing
  *
  * The ranking defaults to the committed fixture-tour report (USAGE_REL_PATH);
  * how to record a new one is in apps/desktop/scripts/host-client-usage-tour.mjs.
@@ -58,8 +59,8 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
-    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
-    module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar)\b/,
+    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
+    module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar|windowMaximizedStateIpc)\b/,
   },
   {
     owner: 'B',
@@ -149,7 +150,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
   { owner: 'A', reason: '插件、技能与 MCP', channel: /^(ghosts:|ghost-pipe|forge-oidc|maker:(plugins|plugin-setup|mcp|runtime-plugins|pi-packages)|plugin-market|plugin-publisher|plugin-contributions|skillhub)/ },
-  { owner: 'A', reason: '设备互联与远程执行', channel: /^(device-link|direct-link|file-peer|shared-task|self-hosted-relay|local-agent|maker:(remote-resources|shared-task|remote-ssh|provider-share))/ },
+  { owner: 'A', reason: '设备互联与远程执行', channel: /^(device-link|direct-link|agent-net-rtc|file-peer|shared-task|self-hosted-relay|local-agent|maker:(remote-resources|shared-task|remote-ssh|provider-share))/ },
   { owner: 'A', reason: 'git 与工作树', channel: /^(git-context|git-review|worktree|remote-precreated-worktree|maker:git-safety)/ },
   { owner: 'A', reason: '记忆、学习与钩子', channel: /^(maker:(memory|maker-memory|hook-control)|learn:)/ },
   { owner: 'A', reason: '附件与媒体库', channel: /^(chat-attachment|cindy-media|image-cache|media:)/ },
@@ -401,10 +402,7 @@ export function createConstResolver(checker, wrapperArguments = () => null) {
   return { literalStrings, constValues };
 }
 
-export function collectInventory() {
-  const sources = listMainSources();
-  const service = createService(sources);
-  const program = service.getProgram();
+export function scanIpcRegistrations(program, service, sources) {
   const checker = program.getTypeChecker();
   const unresolved = [];
   const registrations = [];
@@ -419,6 +417,64 @@ export function collectInventory() {
   const isIpcReceiver = (expr) => {
     const name = checker.typeToString(checker.getTypeAtLocation(expr));
     return /^(Electron\.)?IpcMain$/.test(name) || name === 'IpcHandlerRegistry';
+  };
+
+  const unwrapExpr = (expr) => {
+    let current = expr;
+    while (current && (ts.isParenthesizedExpression(current) || ts.isAsExpression(current)
+      || ts.isSatisfiesExpression?.(current) || ts.isTypeAssertionExpression(current))) {
+      current = current.expression;
+    }
+    return current;
+  };
+
+  /** True when a type can carry arbitrary string keys not enumerated by `getPropertiesOfType`. */
+  const isOpenObjectType = (type) => Boolean(
+    (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never))
+    || type.getStringIndexType()
+    || ((type.isUnion() || type.isIntersection()) && type.types.some((member) => isOpenObjectType(member))),
+  );
+
+  /**
+   * Enumerate all static property names of a closed object (or union of closed objects).
+   * Returns `null` when the type (or any union member) is open/dynamic so callers fail closed.
+   */
+  const closedObjectPropertyNames = (type) => {
+    if (isOpenObjectType(type)) return null;
+    if (type.isUnion()) {
+      const names = new Set();
+      for (const member of type.types) {
+        const memberNames = closedObjectPropertyNames(member);
+        if (memberNames === null) return null;
+        for (const name of memberNames) names.add(name);
+      }
+      return [...names];
+    }
+    return checker.getPropertiesOfType(type).map((p) => p.getName());
+  };
+
+  /** Property names of an object literal, including string/computed keys and closed spread objects. */
+  const objectLiteralKeys = (obj) => {
+    const keys = [];
+    let complete = true;
+    for (const property of obj.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const spreadType = checker.getTypeAtLocation(property.expression);
+        const spreadNames = closedObjectPropertyNames(spreadType);
+        if (spreadNames === null) complete = false;
+        else if (spreadNames.length) keys.push(...spreadNames);
+        continue;
+      }
+      const name = property.name;
+      if (!name) { complete = false; continue; }
+      if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) keys.push(name.text);
+      else if (ts.isComputedPropertyName(name)) {
+        const values = constValues(name.expression);
+        if (values) keys.push(...values);
+        else complete = false;
+      } else complete = false;
+    }
+    return complete && keys.length ? keys : null;
   };
 
   /** Property names of the value an `Object.entries(x)` / `Object.keys(x)` loop iterates. */
@@ -436,16 +492,19 @@ export function collectInventory() {
     if (callee.expression.getText() !== 'Object' || !['entries', 'keys'].includes(callee.name.text)) return null;
     const target = source.arguments[0];
     if (!target) return null;
-    const names = checker.getPropertiesOfType(checker.getTypeAtLocation(target)).map((p) => p.getName());
-    return names.length ? names : returnedObjectKeys(target);
+    const targetType = checker.getTypeAtLocation(target);
+    const names = closedObjectPropertyNames(targetType);
+    return names?.length ? names : declaredObjectKeys(target);
   };
 
-  /** Keys of `x` when `const x = makeHandlers()` returns an object literal behind a Record<string, …> type. */
-  const returnedObjectKeys = (target) => {
+  /** Keys of `x` when `const x: Record<string, …> = { … }` or `const x = makeHandlers()` hides literal keys behind an index signature. */
+  const declaredObjectKeys = (target) => {
     if (!ts.isIdentifier(target)) return null;
     const decl = checker.getSymbolAtLocation(target)?.valueDeclaration;
-    const init = decl && ts.isVariableDeclaration(decl) ? decl.initializer : undefined;
-    if (!init || !ts.isCallExpression(init)) return null;
+    const init = decl && ts.isVariableDeclaration(decl) ? unwrapExpr(decl.initializer) : undefined;
+    if (!init) return null;
+    if (ts.isObjectLiteralExpression(init)) return objectLiteralKeys(init);
+    if (!ts.isCallExpression(init)) return null;
     let callee = checker.getSymbolAtLocation(init.expression);
     if (callee && callee.flags & ts.SymbolFlags.Alias) callee = checker.getAliasedSymbol(callee);
     const fn = callee?.valueDeclaration;
@@ -454,16 +513,14 @@ export function collectInventory() {
     let complete = true;
     const visit = (node) => {
       if (ts.isFunctionLike(node) && node !== fn) return;
-      if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression)) {
-        for (const property of node.expression.properties) {
-          const name = property.name;
-          if (!name) { complete = false; continue; }
-          if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) keys.push(name.text);
-          else if (ts.isComputedPropertyName(name)) {
-            const values = constValues(name.expression);
-            if (values) keys.push(...values);
-            else complete = false;
-          } else complete = false;
+      if (ts.isReturnStatement(node) && node.expression) {
+        const returned = unwrapExpr(node.expression);
+        if (returned && ts.isObjectLiteralExpression(returned)) {
+          const found = objectLiteralKeys(returned);
+          if (found) keys.push(...found);
+          else complete = false;
+        } else {
+          complete = false;
         }
       }
       ts.forEachChild(node, visit);
@@ -479,8 +536,22 @@ export function collectInventory() {
     const index = fn.parameters.indexOf(parameter);
     let nameNode;
     if ((ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name) nameNode = fn.name;
-    else if ((ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && fn.parent) {
-      if (ts.isVariableDeclaration(fn.parent) || ts.isPropertyAssignment(fn.parent)) nameNode = fn.parent.name;
+    else if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+      let child = fn;
+      let holder = fn.parent;
+      while (holder) {
+        if (ts.isParenthesizedExpression(holder)) { child = holder; holder = holder.parent; continue; }
+        if (ts.isBinaryExpression(holder)
+          && (holder.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+            || holder.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+          && holder.right === child) {
+          child = holder;
+          holder = holder.parent;
+          continue;
+        }
+        break;
+      }
+      if (holder && (ts.isVariableDeclaration(holder) || ts.isPropertyAssignment(holder))) nameNode = holder.name;
     }
     if (!nameNode) return null;
     const sf = nameNode.getSourceFile();
@@ -500,6 +571,55 @@ export function collectInventory() {
     return args;
   };
 
+  /**
+   * Resolve property `propName` on a call-site object argument.
+   * Returns:
+   * - `string[]` when statically resolved to known literal value(s),
+   * - `undefined` ONLY when `arg` is a provably closed object that omits `propName`,
+   * - `null` when `propName` cannot be statically proven (open/dynamic/computed/depth limit).
+   */
+  const objectPropertyValues = (arg, propName, depth = 0) => {
+    if (depth > 4 || !arg) return null;
+    const unwrapped = unwrapExpr(arg);
+    if (ts.isObjectLiteralExpression(unwrapped)) {
+      // Later properties override earlier ones, matching JS object spread semantics.
+      let resolved = undefined;
+      for (const prop of unwrapped.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          const fromSpread = objectPropertyValues(prop.expression, propName, depth + 1);
+          if (fromSpread === null) resolved = null;
+          else if (fromSpread !== undefined) resolved = fromSpread;
+        } else if (ts.isPropertyAssignment(prop)) {
+          if (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)) {
+            if (prop.name.text === propName) resolved = constValues(prop.initializer) ?? null;
+          } else if (ts.isComputedPropertyName(prop.name)) {
+            const keys = constValues(prop.name.expression);
+            if (!keys) resolved = null;
+            else if (keys.includes(propName)) resolved = constValues(prop.initializer) ?? null;
+          } else {
+            resolved = null;
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          if (prop.name.text === propName) resolved = constValues(prop.name) ?? null;
+        } else {
+          resolved = null;
+        }
+      }
+      return resolved;
+    }
+    const type = checker.getTypeAtLocation(unwrapped);
+    const propSym = checker.getPropertyOfType(type, propName);
+    if (!propSym) {
+      const partialUnion = type.isUnion() && type.types.some((member) => Boolean(checker.getPropertyOfType(member, propName)));
+      return isOpenObjectType(type) || partialUnion ? null : undefined;
+    }
+    const literal = literalStrings(checker.getTypeOfSymbolAtLocation(propSym, unwrapped));
+    if (literal) return literal;
+    const decl = propSym.valueDeclaration;
+    if (decl && ts.isPropertyAssignment(decl)) return constValues(decl.initializer) ?? null;
+    return null;
+  };
+
   const parameterOf = (expr) => {
     if (!ts.isIdentifier(expr)) return undefined;
     const decl = checker.getSymbolAtLocation(expr)?.valueDeclaration;
@@ -512,6 +632,30 @@ export function collectInventory() {
     if (parameter && !literalStrings(checker.getTypeAtLocation(expr)) && depth < 3) {
       const args = wrapperArguments(parameter);
       if (args && args.length) return args.flatMap((arg) => resolveChannel(arg, depth + 1));
+    }
+    if (ts.isPropertyAccessExpression(expr) && depth < 3 && !literalStrings(checker.getTypeAtLocation(expr))) {
+      const baseParam = parameterOf(expr.expression);
+      if (baseParam) {
+        const args = wrapperArguments(baseParam);
+        if (args && args.length) {
+          const propName = expr.name.text;
+          const paramProp = checker.getPropertyOfType(checker.getTypeAtLocation(expr.expression), propName);
+          const isOptional = Boolean(paramProp && (paramProp.flags & ts.SymbolFlags.Optional));
+          const resolved = [];
+          let sawUnresolved = false;
+          for (const arg of args) {
+            const values = objectPropertyValues(arg, propName);
+            if (values === undefined) {
+              if (isOptional) continue;
+              sawUnresolved = true;
+              break;
+            }
+            if (values && values.length) resolved.push({ values, site: arg });
+            else { sawUnresolved = true; break; }
+          }
+          if (resolved.length && !sawUnresolved) return resolved;
+        }
+      }
     }
     const direct = constValues(expr);
     if (direct) return [{ values: direct, site: expr }];
@@ -618,11 +762,23 @@ export function collectInventory() {
     visit(sf);
   }
 
+  return { registrations, unresolved, adapters, constValues };
+}
+
+export function collectInventory() {
+  const sources = listMainSources();
+  const service = createService(sources);
+  const program = service.getProgram();
+  const checker = program.getTypeChecker();
+  const { registrations, unresolved, adapters, constValues } = scanIpcRegistrations(program, service, sources);
   const bootstrap = program.getSourceFile(path.join(mainRoot, 'bootstrap-electron.ts'));
+  const clientRegistrars = [...clientModeRegistrars(bootstrap)].sort();
+  const embeddedRegistrars = [...embeddedOnlyRegistrars(bootstrap, new Set(clientRegistrars))].sort();
   return {
     registrations, unresolved, adapters,
     contract: readContract(program, checker, constValues),
-    clientRegistrars: [...clientModeRegistrars(bootstrap)].sort(),
+    clientRegistrars,
+    embeddedRegistrars,
   };
 }
 
@@ -739,6 +895,58 @@ export function clientModeRegistrars(sf) {
   visit(sf);
   if (!found) throw new Error('client-mode branch (`if (hostClientMode)`) of registerMakerIpcsAfterSplash not found');
   return names;
+}
+
+/**
+ * Registrar functions called only on embedded-only paths in `bootstrap-electron.ts`
+ * (the post-return body of `registerMakerIpcsAfterSplash` or `if (!hostClientMode)`
+ * blocks) and never on shared or client-mode paths. Used by `--check` to catch live
+ * source regressions where a window-class channel is moved out of client mode or
+ * newly added on an embedded-only path even if committed snapshots are older.
+ */
+export function embeddedOnlyRegistrars(sf, clientRegistrars = clientModeRegistrars(sf)) {
+  const embedded = new Set();
+  const reachable = new Set(clientRegistrars);
+  const collectCalls = (node, target) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) target.add(node.expression.text);
+    ts.forEachChild(node, (child) => collectCalls(child, target));
+  };
+  const isNegatedHostClientMode = (expr) => ts.isPrefixUnaryExpression(expr)
+    && expr.operator === ts.SyntaxKind.ExclamationToken
+    && ts.isIdentifier(expr.operand)
+    && expr.operand.text === 'hostClientMode';
+  const walk = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+      && node.name.text === 'registerMakerIpcsAfterSplash' && node.initializer
+      && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+      && ts.isBlock(node.initializer.body)) {
+      let afterClientReturn = false;
+      for (const stmt of node.initializer.body.statements) {
+        if (!afterClientReturn && ts.isIfStatement(stmt) && ts.isIdentifier(stmt.expression)
+          && stmt.expression.text === 'hostClientMode') {
+          collectCalls(stmt.thenStatement, reachable);
+          if (stmt.elseStatement) collectCalls(stmt.elseStatement, embedded);
+          afterClientReturn = true;
+          continue;
+        }
+        collectCalls(stmt, afterClientReturn ? embedded : reachable);
+      }
+      return;
+    }
+    if (ts.isIfStatement(node) && isNegatedHostClientMode(node.expression)) {
+      collectCalls(node.thenStatement, embedded);
+      if (node.elseStatement) walk(node.elseStatement);
+      return;
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) reachable.add(node.expression.text);
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  const onlyEmbedded = new Set(['registerMakerIpcsAfterSplash']);
+  for (const name of embedded) {
+    if (!reachable.has(name)) onlyEmbedded.add(name);
+  }
+  return onlyEmbedded;
 }
 
 /** Channels the client proxies to cindy-host, read from the same sources the client uses. */
@@ -946,8 +1154,9 @@ export function hostFamilies(hostRows, usage) {
     .sort((a, b) => (b.calls ?? 0) - (a.calls ?? 0) || b.total - a.total || a.domain.localeCompare(b.domain));
 }
 
-export function summarize({ registrations, unresolved, adapters = [], contract, clientRegistrars = [] }, usage, clientUsage = null) {
+export function summarize({ registrations, unresolved, adapters = [], contract, clientRegistrars = [], embeddedRegistrars = [] }, usage, clientUsage = null) {
   const registrars = new Set(clientRegistrars);
+  const embeddedOnly = new Set(embeddedRegistrars);
   const channels = new Map();
   for (const registration of registrations) {
     const key = `${registration.kind}:${registration.channel}`;
@@ -989,7 +1198,10 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
   const counts = usageCounts(usage);
   for (const row of rows) {
     row.used = counts.get(channelKey(row.kind, row.channel)) ?? 0;
-    if (isWindowClass(row)) row.clientBehavior = clientBehavior(row, clientUsage, usage, registrars);
+    if (isWindowClass(row)) {
+      row.skippedInClientSource = Boolean(!row.perWebContents && row.enclosing && embeddedOnly.has(row.enclosing) && !registrars.has(row.enclosing));
+      row.clientBehavior = clientBehavior(row, clientUsage, usage, registrars);
+    }
   }
   let usedTotals = null;
   if (usage) {
@@ -1218,6 +1430,31 @@ function readReport(explicit, fallbackRel) {
   return { report, source: `\`${rel}\`（${report.source}；${report.mode} 模式，${report.startedAt.slice(0, 10)}）` };
 }
 
+/**
+ * CI drift guard invariants for Host client-mode channel coverage.
+ * Returns a list of human-readable violations; empty means healthy.
+ */
+export function checkCoverageInvariants(summary) {
+  const issues = [];
+  if (summary.unresolved.length > 0) {
+    const sites = summary.unresolved.map((e) => `${e.file}:${e.line} ${e.expression}`).join('\n  ');
+    issues.push(`unresolved IPC channel registrations (${summary.unresolved.length}):\n  ${sites}`);
+  }
+  const skippedInSource = (summary.rows ?? [])
+    .filter((row) => isWindowClass(row) && row.skippedInClientSource)
+    .map((row) => `${row.kind}:${row.channel} (embedded-only registrar: ${row.enclosing})`);
+  if (skippedInSource.length > 0) {
+    issues.push(`window-class IPC channels skipped on client-mode source path (${skippedInSource.length}): ${skippedInSource.join(', ')}`);
+  }
+  const rejectedWindow = (summary.rows ?? [])
+    .filter((row) => isWindowClass(row) && !row.skippedInClientSource && REJECTED.has(row.clientBehavior))
+    .map((row) => `${row.kind}:${row.channel} (${row.clientBehavior})`);
+  if (rejectedWindow.length > 0) {
+    issues.push(`window-class IPC channels rejected in client mode (${rejectedWindow.length}): ${rejectedWindow.join(', ')}`);
+  }
+  return issues;
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const started = Date.now();
@@ -1228,8 +1465,16 @@ if (isMain) {
   const markdown = renderMarkdown(summary, { usageSource: usage.source, clientSource: clientUsage.source });
   const jsonPath = option('--json');
   if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify({ ...summary, contract: [...inventory.contract].sort() }, null, 2)}\n`);
+  const checkOnly = flag('--check');
   if (flag('--stdout')) process.stdout.write(markdown);
-  else fs.writeFileSync(path.join(repoRoot, DOC_REL_PATH), markdown);
+  else if (!checkOnly) fs.writeFileSync(path.join(repoRoot, DOC_REL_PATH), markdown);
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
+  if (checkOnly) {
+    const issues = checkCoverageInvariants(summary);
+    if (issues.length) {
+      console.error(`[host-channel-coverage] --check FAILED:\n- ${issues.join('\n- ')}`);
+      process.exitCode = 1;
+    }
+  }
 }

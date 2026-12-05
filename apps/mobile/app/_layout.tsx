@@ -13,6 +13,8 @@ import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
+import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
+import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -116,6 +118,8 @@ import {
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
@@ -123,6 +127,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -233,6 +238,7 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
       prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
@@ -245,6 +251,14 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.initialized) markStartupOtaLaunchSuccess();
   }, [auth.initialized]);
+
+  // 同步启动图退场态，并在已登录且无登录/深链意图阻塞时检查冷热更后的移动端专属更新公告。
+  useMobileReleaseNotice({
+    splashActive,
+    authenticated: auth.isAuthenticated,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+    blockedByIntent: Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin),
+  });
 
   useEffect(() => {
     if (!auth.initialized) return;
@@ -658,6 +672,7 @@ function RootLayout() {
               >
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
+                <MobileUpdateNoticeSheet />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

@@ -50,6 +50,8 @@ export async function openSession<T = void>(input: {
   hiddenAt?: number;
   /** Unsent task opened while the user types: project git bootstrap waits for the first send. */
   deferGitInit?: boolean;
+  /** Resolve omitted provider/effort from the catalog only, never the local New Maker draft. */
+  ignoreLocalDraftDefaults?: boolean;
   assertCurrent?: () => void;
   /** Host may check the selected runtime before creating the workspace or row. */
   admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
@@ -85,8 +87,9 @@ export async function openSession<T = void>(input: {
   // 所以仍交给宿主的准入(pluginEngineSessionAdmission)，那台是否开放这个引擎照旧由那台在启动时核对。
   let selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
     ? input.body
-    // Companions have their own saved route, even when its provider or effort is unset.
-    : await admitModel({ ...input.body }, input.source === 'bot' ? null : undefined);
+    // Companions and remote callers resolve omitted routes from the catalog only,
+    // never borrowing the local New Maker draft.
+    : await admitModel({ ...input.body }, input.source === 'bot' || input.ignoreLocalDraftDefaults ? null : undefined);
   assertCurrent();
   if (input.admitRuntime) {
     selected = await input.admitRuntime(id, selected);

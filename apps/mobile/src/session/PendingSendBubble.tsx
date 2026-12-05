@@ -343,6 +343,7 @@ export function PendingSendBubble({
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
+  const accepted = item.phase === 'accepted';
   const mutateFailed = (action: 'retry' | 'delete') => {
     if (item.unsentGeneration) {
       actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
@@ -500,7 +501,7 @@ export function PendingSendBubble({
         </View>
       ) : null}
       <View style={styles.bubbleRow}>
-        {!queued ? <Pressable
+        {!queued && !accepted ? <Pressable
           accessibilityHint={item.hint ?? undefined}
           accessibilityLabel={item.source
             ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })

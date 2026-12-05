@@ -3256,6 +3256,7 @@ function renderWorkGroupChild(
     subagentModelByToolUseId: ReadonlyMap<string, string>;
     userTurnUsageDetailsByAssistantId: ReadonlyMap<string, TurnUsageDetails>;
   },
+  highlightClientId?: string | null,
 ): ReactNode {
   if (item.type === 'agent_task') {
     return (
@@ -3279,7 +3280,13 @@ function renderWorkGroupChild(
   // 工作组里的中间过程文字不挂 assistantAvatar:折叠块里逐条画脸只会变噪音,
   // 过程区外层与最终回复各显示一次头像，展开明细不重复。
   return (
-    <div data-message-client-id={item.message.clientId}>
+    <div
+      data-message-client-id={item.message.clientId}
+      className={cn(
+        CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+        highlightClientId === item.message.clientId && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+      )}
+    >
       <MessageItem
         pluginUi={props.pluginUi}
         message={item.message}
@@ -3330,6 +3337,9 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   companionAvatar,
   startsUnread = false,
   groupTimestamp,
+  focusClientId,
+  focusRequestKey,
+  highlightClientId,
 }: {
   item: Extract<RenderItem, { type: 'work_group' }>;
   context: WorkGroupRenderContext;
@@ -3338,7 +3348,18 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   companionAvatar?: ReactNode;
   startsUnread?: boolean;
   groupTimestamp?: number;
+  focusClientId?: string | null;
+  focusRequestKey?: string | null;
+  highlightClientId?: string | null;
 }) {
+  const summary = !item.teammateJournal && item.key.startsWith('work-summary-');
+  const foldedChildCount = item.children.length - (item.openTail ?? 0);
+  const expandRequestKey = summary && focusRequestKey && item.children.some((child, index) => (
+    index < foldedChildCount && child.type === 'message' && child.message.role === 'assistant'
+      && child.message.clientId === focusClientId
+  ))
+    ? focusRequestKey
+    : undefined;
   // 完成态外层时间线可包含内层 work_group。递归只负责形状映射,
   // 具体折叠 / 直接详情逻辑全部复用 WorkGroupBlock。
   const toWorkGroupChild = (child: WorkGroupChildItem): WorkGroupChild => {
@@ -3369,7 +3390,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
     return {
       kind: 'rendered',
       key: child.key,
-      renderNode: () => renderWorkGroupChild(child, context),
+      renderNode: () => renderWorkGroupChild(child, context, highlightClientId),
     };
   };
   const childItems = item.children.map(toWorkGroupChild);
@@ -3386,6 +3407,9 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       compact={compact}
       deferred={item.deferred}
       fitHeader={Boolean(companionAvatar)}
+      summary={summary}
+      openTail={item.openTail}
+      expandRequestKey={expandRequestKey}
       journal={item.teammateJournal}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>
@@ -4072,6 +4096,12 @@ export function MessageStream({
   // 镜像 ref：unmount cleanup / ResizeObserver / 落定回调里读最新值（闭包会 stale）。
   const visibleRenderItemsRef = useRef(visibleRenderItems);
   visibleRenderItemsRef.current = visibleRenderItems;
+  const focusRequestKey = focusMessageClientId ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}` : null;
+  const pendingFocusRequestKey = lastAppliedFocusRef.current !== focusRequestKey ? focusRequestKey : null;
+  const focusAnchorClientId = pendingFocusRequestKey ? focusMessageClientId : highlightMessageClientId;
+  const focusedRenderItemKey = useMemo(() => focusAnchorClientId
+    ? renderItemKeyForClientId(allRenderItems, focusAnchorClientId)
+    : null, [allRenderItems, focusAnchorClientId]);
   // Keep complex/stateful cards alive. Plain historical message bodies (and
   // settled collapsed thinking blocks) can be replaced by measured-height
   // placeholders without browser display locking. Derive from
@@ -4543,9 +4573,6 @@ export function MessageStream({
   }, [cancelFocusJump, settleFocusJump]);
 
   useLayoutEffect(() => {
-    const focusRequestKey = focusMessageClientId
-      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
-      : null;
     if (!focusMessageClientId || !focusRequestKey) {
       setHighlightMessageClientId(null);
       lastAppliedFocusRef.current = null;
@@ -4570,7 +4597,7 @@ export function MessageStream({
     ) {
       return;
     }
-    const targetKey = renderItemKeyForClientId(allRenderItems, focusMessageClientId);
+    const targetKey = focusedRenderItemKey;
     if (!targetKey) {
       lastMissingFocusRef.current = {
         clientId: focusMessageClientId,
@@ -4638,7 +4665,8 @@ export function MessageStream({
   }, [
     allRenderItems,
     focusMessageClientId,
-    focusMessageRequestId,
+    focusRequestKey,
+    focusedRenderItemKey,
     visibleRenderItems,
     beginProgrammaticScroll,
     cancelFocusJump,
@@ -7264,7 +7292,7 @@ export function MessageStream({
               ref={scrollRef}
               data-scroll-container=""
               onCopy={copyChatSelection}
-              className="h-full w-full overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable_both-edges]"
+              className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
               onPointerDownCapture={() => refreshViewportAnchor()}
               onKeyDownCapture={() => refreshViewportAnchor()}
@@ -7451,6 +7479,9 @@ export function MessageStream({
                           key={item.key}
                           item={item}
                           context={workGroupRenderContext}
+                          focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
+                          focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
                           startsUnread={botUnreadBoundaryKey === item.key}
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           // 伙伴聊天与普通任务同一套工作过程：运行中露最近 3 条活动与计时，
@@ -7929,6 +7960,7 @@ const MessageItem = memo(function MessageItem({
             dispatchRoute={message.dispatchRoute}
             sourcePlugin={message.sourcePlugin}
             delivery={message.delivery}
+            queuedBatchHeadClientId={message.queuedBatchHeadClientId}
             goalBadge={message.goalBadge}
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}

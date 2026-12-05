@@ -460,6 +460,38 @@ describe('SSH stdout buffer overflow guard', () => {
     await expect(transport.writeLine('{"type":"request"}')).resolves.toBeUndefined();
   });
 
+  // 测试价值:stdout 分帧把无换行块延后拼接(大帧逐块重扫是 O(长度²))。锁住两点:
+  // 跨多块的帧与 close 时的未换行尾帧按原顺序产出;每块都远小于上限、只有累计
+  // 超限的未终止行仍触发超限丢弃并在下一个 \n 后恢复。上一条用例只发单个超大块,
+  // 覆盖不到累计计数。最小失败输入:257 个 64 KiB 无换行块;tier unit。
+  it('frames lines spread over newline-free chunks and enforces the limit on their accumulated length', async () => {
+    const execStream = vi.fn();
+    const { handlers, handle } = fakeChannel();
+    execStream.mockResolvedValue(handle);
+    const transport = createSshPiTransport({
+      remoteHost: { id: 'test-host', execStream } as unknown as RemoteHost,
+      binaryPath: '/remote/pi', args: ['--mode', 'rpc'], cwd: '/remote/workdir', env: {},
+      logger: fakeLogger() as never,
+    });
+    const lines: string[] = [];
+    const oversized: unknown[] = [];
+    transport.onLine((line) => lines.push(line));
+    transport.onOversizedFrame?.(() => oversized.push(true));
+    await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+
+    const frame = Buffer.from(`{"m":"${'你好'.repeat(3000)}"}\n`, 'utf8');
+    for (let offset = 0; offset < frame.length; offset += 7) handlers.onStdoutBytes!(frame.subarray(offset, offset + 7));
+    expect(lines).toEqual([`{"m":"${'你好'.repeat(3000)}"}`]);
+
+    const block = Buffer.alloc(64 * 1024, 0x62);
+    for (let i = 0; i < 257; i += 1) handlers.onStdoutBytes!(block);
+    expect(oversized).toHaveLength(1);
+    handlers.onStdoutBytes!(Buffer.concat([block, Buffer.from('\n{"ok":2}\n{"tail":')]));
+    handlers.onStdoutBytes!(Buffer.from('3}'));
+    handlers.onClose!({ code: 0, signal: null });
+    expect(lines.slice(1)).toEqual(['{"ok":2}', '{"tail":3}']);
+  });
+
   it('does not trip the guard on legitimately large line-framed output', async () => {
     const execStream = vi.fn();
     const host = { id: 'test-host', execStream } as unknown as RemoteHost;
