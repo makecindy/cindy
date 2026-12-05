@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
+import { createResponsesCustomToolFunctionAdapter } from '../cindy/custom-tool-function-adapter';
 
 async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
   const output: Buffer[] = [];
@@ -562,6 +563,36 @@ describe('request-owned Responses compatibility', () => {
     expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
       .toEqual(doneName === null ? [unrelated] : [unrelated, restored]);
     expect(frames.at(-1).response.output).toEqual([unrelated, restored]);
+  });
+
+  it.each([
+    { label: 'output_item.done', itemDone: true, direct: false },
+    { label: 'response.completed', itemDone: false, direct: false },
+    { label: 'active call cleanup', itemDone: true, direct: true },
+  ])('does not match calls without identity ($label)', async ({ itemDone, direct }) => {
+    const adapter = direct ? createResponsesCustomToolFunctionAdapter(['exec']) : createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 5) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, arguments: '' };
+    const unrelated = { type: 'function_call', name: 'ordinary', arguments: '{}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      ...(itemDone ? [{ type: 'response.output_item.done', output_index: 0, item: unrelated }] : []),
+      ...(direct ? [{ type: 'response.function_call_arguments.done', output_index: 0, arguments: '{"input":"text(1)"}' }] : []),
+      { type: 'response.completed', response: { output: [unrelated, { ...item, arguments: '{"input":"text(2)"}' }] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(5, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    if (itemDone) {
+      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(unrelated);
+    }
+    if (direct) {
+      expect(frames).toContainEqual(expect.objectContaining({ type: 'response.custom_tool_call_input.done', input: 'text(1)' }));
+    }
+    expect(frames.at(-1).response.output).toEqual([unrelated, { type: 'custom_tool_call', name: 'exec', input: 'text(2)' }]);
   });
 
   it('releases nameless completed calls before accepting more active calls', async () => {

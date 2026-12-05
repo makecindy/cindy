@@ -263,7 +263,7 @@ class CustomToolResponseTransform extends Transform {
 
   private rewriteItem(item: unknown, call?: AdaptedCall, completed?: CompletedInput) {
     if (!isObject(item) || item.type !== 'function_call') return null;
-    const sameCall = call && call.key === callKey(item) ? call : undefined;
+    const sameCall = call?.key !== undefined && call.key === callKey(item) ? call : undefined;
     const namedSpec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
     const spec = namedSpec ?? sameCall?.spec ?? completed?.spec;
     if (!spec) return null;
@@ -392,9 +392,9 @@ class CustomToolResponseTransform extends Transform {
         }
       }
       let changed = false;
-      const output = event.response.output.map((item, outputIndex) => {
+      const output = event.response.output.map((item) => {
         const key = terminal && isObject(item) ? callKey(item) : undefined;
-        const active = terminal ? (key === undefined ? this.calls.get(outputIndex) : activeByKey.get(key)) : undefined;
+        const active = key === undefined ? undefined : activeByKey.get(key);
         const next = this.rewriteItem(item, active, key === undefined ? undefined : this.completedInputs.get(key));
         if (!next) return item;
         changed = true;
