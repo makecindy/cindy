@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { CompanionShortcutBindings } from '../CompanionShortcutBindings';
 
 const h = vi.hoisted(() => ({
@@ -53,4 +54,6 @@ it('opens the bound main chat on keydown and yields during recording', () => {
   });
   press('KeyJ');
   expect(screen.getByRole('status').textContent).toBe('/bots/alpha/session/main-alpha');
+  act(() => { expect(dispatchForwardedAppShortcut('open-companion:beta')).toBe(true); });
+  expect(screen.getByRole('status').textContent).toBe('/bots/beta/session/main-beta');
 });

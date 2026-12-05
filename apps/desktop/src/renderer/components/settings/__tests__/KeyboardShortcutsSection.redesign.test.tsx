@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { findVoiceInputAppShortcutConflict } from '@/voice-input/appShortcutConflict';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -26,8 +27,8 @@ const storeState = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/bots/botStore', () => ({
-  useBotProfiles: () => ['A', 'B'].map(id => ({
-    id, name: `Buddy ${id}`, status: 'active',
+  useBotProfiles: () => ['A', 'B', 'Paused'].map(id => ({
+    id, name: `Buddy ${id}`, status: id === 'Paused' ? 'paused' : 'active',
     sessions: [{ id: `main-${id}`, role: 'canonical', status: 'active' }],
   })),
 }));
@@ -142,7 +143,11 @@ describe('KeyboardShortcutsSection redesign', () => {
         onAuthStateChange: vi.fn(() => () => {}),
         appShortcuts: {
           setOverride,
-          clearOverride: vi.fn(async () => ({ overrides: {} })),
+          clearOverride: vi.fn(async (id: AppShortcutId) => {
+            delete storeState.overrides[id];
+            storeState.listeners.forEach(listener => listener());
+            return { overrides: storeState.overrides };
+          }),
           resetAll: vi.fn(async () => ({ overrides: {} })),
           setRecording: vi.fn(),
         },
@@ -197,6 +202,33 @@ describe('KeyboardShortcutsSection redesign', () => {
     });
     expect(getEffectiveAppShortcuts(storeState.overrides, 'win32').get('switch-session-1'))
       .toEqual([expect.objectContaining({ ctrl: true, code: 'Digit1' })]);
+  });
+
+  // #15778, unit. Unavailable targets must still release their saved keys from
+  // the customized list, including keys reserved by the voice recorder.
+  it('clears paused and deleted Buddies separately and keeps other bindings', () => {
+    storeState.platform = 'win32';
+    const combo = (code: string) => ({ code, ctrl: true, alt: true, meta: false, shift: false });
+    storeState.overrides = {
+      'open-companion:Paused': combo('KeyJ'), 'open-companion:Deleted': combo('KeyL'),
+      'open-companion:A': combo('KeyU'), 'rename-task': combo('KeyY'),
+    };
+    const voiceConflict = (code: string) => findVoiceInputAppShortcutConflict({
+      trigger: 'keyboard', code, key: code.slice(-1),
+      modifiers: { meta: false, ctrl: true, alt: true, shift: false, fn: false },
+    }, Array.from(getEffectiveAppShortcuts(storeState.overrides, 'win32'), ([id, combos]) => ({ id, combos })));
+    render(<KeyboardShortcutsSection />);
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.shortcuts.filter.customizedWithCount' }));
+    for (const [label, id, code] of [
+      ['Buddy Paused', 'Paused', 'KeyJ'], ['settings.imBot.replyTarget.missingCompanion', 'Deleted', 'KeyL'],
+    ]) {
+      expect(voiceConflict(code)).toBe(`open-companion:${id}`);
+      const name = 'settings.shortcuts.deleteAria:' + label;
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(screen.queryByRole('button', { name })).toBeNull();
+      expect(voiceConflict(code)).toBeNull();
+    }
+    expect(storeState.overrides).toEqual({ 'open-companion:A': combo('KeyU'), 'rename-task': combo('KeyY') });
   });
 
   it('offers one-click conflict replacement when recording collides with another rebindable shortcut', async () => {

@@ -23,6 +23,15 @@ export default {
       await page.getByRole('button', { name: await ui.t('settings.shortcuts.cancel'), exact: true }).click();
       assert.match(await a.innerText(), /J$/);
       assert.match(await b.innerText(), /L$/);
+      await page.getByRole('radio', { name: await ui.t('settings.shortcuts.filter.customizedWithCount', { count: 3 }) }).click();
+      const removed = await ui.t('settings.imBot.replyTarget.missingCompanion');
+      const clear = page.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name: removed }), exact: true });
+      await clear.scrollIntoViewIfNeeded();
+      await ui.capture('unavailable-buddy-binding');
+      await clear.click();
+      await clear.waitFor({ state: 'detached' });
+      assert.match(await a.innerText(), /J$/);
+      assert.match(await b.innerText(), /L$/);
       await ui.capture('buddy-bindings');
       return;
     }

@@ -61,6 +61,7 @@ import {
   SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
   comboToElectronAccelerator,
+  companionIdFromShortcut,
   companionShortcutId,
   isCompanionShortcutId,
   createAppShortcutComboFromEvent,
@@ -179,7 +180,7 @@ export function KeyboardShortcutsSection({
       globalFailures: getAppShortcutGlobalFailures(),
     }),
   );
-  const { overrides, globalFailures } = JSON.parse(snapshotJson) as {
+  const { overrides, globalFailures } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
     overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
     globalFailures: AppShortcutId[];
   };
@@ -300,16 +301,14 @@ export function KeyboardShortcutsSection({
 
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();
-  const companionNames = useMemo(() => new Map(withoutShadowedBots(profiles, cloud)
+  const availableCompanions = useMemo(() => new Set(withoutShadowedBots(profiles, cloud)
     .filter(bot => botOpenRoute(bot).state)
-    .map(bot => [companionShortcutId(bot.id), bot.name] as const)), [profiles, cloud]);
-  const platformDefs = useMemo(
-    () =>
-      [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionNames.keys(), getAppShortcutDefinition)].filter((def) =>
-        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
-      ),
-    [companionNames, linuxX11, platform],
-  );
+    .map(bot => companionShortcutId(bot.id))), [profiles, cloud]);
+  const platformDefs = useMemo(() => {
+    const companionIds = new Set([...availableCompanions, ...Object.keys(overrides).filter(isCompanionShortcutId)]);
+    return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)]
+      .filter(def => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11));
+  }, [availableCompanions, overrides, linuxX11, platform]);
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
   const customizedCount = useMemo(
@@ -319,10 +318,13 @@ export function KeyboardShortcutsSection({
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => {
-      const name = isCompanionShortcutId(def.id) && companionNames.get(def.id);
-      return name || t(def.labelKey, { defaultValue: def.id });
+      if (isCompanionShortcutId(def.id)) {
+        const botId = companionIdFromShortcut(def.id);
+        return profiles.find(bot => bot.id === botId)?.name || t('settings.imBot.replyTarget.missingCompanion');
+      }
+      return t(def.labelKey, { defaultValue: def.id });
     },
-    [companionNames, t],
+    [profiles, t],
   );
 
   const voiceShortcut = getVoiceInputSettings().shortcut;
@@ -639,6 +641,7 @@ export function KeyboardShortcutsSection({
     const customized = def.id in overrides;
     const combos = getAppShortcutCombos(def.id);
     const hasBinding = combos.length > 0;
+    const unavailable = isCompanionShortcutId(def.id) && !availableCompanions.has(def.id);
     const deleteButton = (
       <Button
         data-setting-id={controlSetting.id}
@@ -646,9 +649,9 @@ export function KeyboardShortcutsSection({
         tone="quiet"
         size="sm"
         type="button"
-        disabled={!hasBinding}
-        onClick={() => handleDeleteOne(def.id)}
-        className={cn(iconButtonClass, !hasBinding && 'pointer-events-none')}
+        disabled={!hasBinding && !unavailable}
+        onClick={() => isCompanionShortcutId(def.id) ? handleResetOne(def.id) : handleDeleteOne(def.id)}
+        className={cn(iconButtonClass, !hasBinding && !unavailable && 'pointer-events-none')}
         aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
       >
         <Trash2 size={15} aria-hidden />
@@ -697,7 +700,7 @@ export function KeyboardShortcutsSection({
               )}
             </div>
             <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-              {t(def.descriptionKey, { defaultValue: '' })}
+              {unavailable ? t('bots.directMessage.unavailable') : t(def.descriptionKey, { defaultValue: '' })}
             </p>
             {yieldedMessage && !isRecording && !conflict && !rowError && (
               <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
@@ -705,7 +708,7 @@ export function KeyboardShortcutsSection({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {customized && !isRecording && def.rebindable && (
+            {customized && !isRecording && def.rebindable && !unavailable && (
               <RestoreDefaultButton
                 data-setting-id={controlSetting.id}
                 label={t('settings.shortcuts.reset')}
@@ -734,6 +737,11 @@ export function KeyboardShortcutsSection({
                 >
                   {t('settings.shortcuts.cancel')}
                 </Button>
+              </>
+            ) : unavailable ? (
+              <>
+                <Kbd>{combos.map(c => formatAppShortcutCombo(c, platform)).join(' / ') || t('settings.shortcuts.none')}</Kbd>
+                {deleteButton}
               </>
             ) : !def.rebindable ? (
               <span
