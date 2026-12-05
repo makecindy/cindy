@@ -25826,6 +25826,7 @@
     "ready": "已連線",
     "signedOut": "須登入",
     "unavailable": "狀態暫不可得",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "限額已盡",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",

@@ -108,7 +108,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:subagent-model-settings:get': 'd5a7a556909eb5c7',
   'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
   'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
-  'maker:subscription-accounts': 'eda0b72bc7b9dea4',
+  'maker:subscription-accounts': '7958ead89bca6f31',
   'maker:usage:account': 'c0ca3acf0faf705d',
   'maker:usage:claude-subscription': '8817d098961dfe77',
   'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',

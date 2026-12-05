@@ -310,6 +310,7 @@ export function SubscriptionAccountsSection({
     }
   }, [providerId, cache, plugin]);
   const retryNotice = useRef<string | null>(null);
+  const statusReadOnly = plugin && view?.pluginEngine?.statusReadOnly === true;
   // An account sent to the browser to verify: coming back to Cindy checks it again right away.
   const verifying = useRef<string | null>(null);
   const retry = (target: true | string) => {
@@ -631,6 +632,8 @@ export function SubscriptionAccountsSection({
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
                   ? t('providerGroup.member.status.paused')
+                  : statusReadOnly && account.status === 'unavailable'
+                  ? t('subscriptionAccounts.statusUnconfirmed')
                   : account.status === 'ready'
                     ? account.running > 0
                       ? running
@@ -809,7 +812,7 @@ export function SubscriptionAccountsSection({
                                   size="sm"
                                   aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
                                   onClick={() => {
-                                    verifying.current = account.id;
+                                    if (!statusReadOnly) verifying.current = account.id;
                                     void window.electronAPI.openExternal(account.verificationUrl!);
                                   }}
                                 >
@@ -817,7 +820,7 @@ export function SubscriptionAccountsSection({
                                 </Button>
                               </Tip>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
+                            {!statusReadOnly && account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
                                 loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}

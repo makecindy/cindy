@@ -25826,6 +25826,7 @@
     "ready": "已连接",
     "signedOut": "需要登录",
     "unavailable": "无法获取状态",
+    "statusUnconfirmed": "状态待确认",
     "limited": "配额已用完",
     "remove": "移出账号",
     "removeTitle": "移出 {{name}}？",

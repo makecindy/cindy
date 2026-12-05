@@ -25973,6 +25973,7 @@
     "ready": "Verbunden",
     "signedOut": "Anmeldung erforderlich",
     "unavailable": "Status nicht verfügbar",
+    "statusUnconfirmed": "Status unbestätigt",
     "limited": "Kontingent ausgeschöpft",
     "remove": "Konto entfernen",
     "removeTitle": "{{name}} entfernen?",

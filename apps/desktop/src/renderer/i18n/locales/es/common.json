@@ -26275,6 +26275,7 @@
     "ready": "Conectada",
     "signedOut": "Requiere iniciar sesión",
     "unavailable": "Estado no disponible",
+    "statusUnconfirmed": "Estado sin confirmar",
     "limited": "Cuota agotada",
     "remove": "Quitar cuenta",
     "removeTitle": "¿Quitar {{name}}?",

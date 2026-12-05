@@ -25826,6 +25826,7 @@
     "ready": "接続済み",
     "signedOut": "ログインが必要",
     "unavailable": "状態を取得できません",
+    "statusUnconfirmed": "ステータス未確認",
     "limited": "クォータ上限に到達",
     "remove": "アカウントを外す",
     "removeTitle": "{{name}} を外しますか？",

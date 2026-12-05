@@ -1832,7 +1832,7 @@ function projectPluginEnginePool(
   pool: PluginEnginePoolConfig,
   accounts: PluginEngineAccountConfig[],
   taskId: string | undefined,
-  includeCapacity = true,
+  statusReadOnly = false,
 ): SubscriptionPoolView {
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
   return {
@@ -1841,11 +1841,12 @@ function projectPluginEnginePool(
     strategy: providerStrategy(pool, ref.suffix),
     ...(taskId !== undefined ? { boundAccountId: bound?.accountId ?? null } : {}),
     accounts: displayedPluginEngineAccounts(state, ref.engineKey, accounts, ref.suffix, bound?.accountId)
-      .map(account => accountView(state, ref, account, includeCapacity)),
+      .map(account => accountView(state, ref, account, !statusReadOnly)),
     pluginEngine: {
       engineKey: ref.engineKey,
       methods: engine.methods.map(method => ({ ...method })),
       ...(ref.suffix ? { separate: true as const } : {}),
+      ...(statusReadOnly ? { statusReadOnly: true as const } : {}),
     },
   };
 }
@@ -1874,7 +1875,7 @@ export function readPluginEnginePoolSnapshot(providerId: string, taskId?: string
   }
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  return projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId, false);
+  return projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId, true);
 }
 
 export function readPluginEngineSessionAccountSnapshot(
@@ -1883,9 +1884,9 @@ export function readPluginEngineSessionAccountSnapshot(
 ): PluginEngineSessionAccountView {
   const state = cachedAccountRuntime();
   const ref = resolvePluginEngineProvider(providerId);
-  if (!ref || !readPublishedPluginHarness(ref.engineKey)?.accounts?.methods.length) {
-    return { providerId, state: 'unavailable' };
-  }
+  const engine = ref && readPublishedPluginHarness(ref.engineKey);
+  if (!ref || !engine) return { providerId, state: 'unavailable' };
+  if (!engine.accounts?.methods.length) return { providerId, state: 'legacy' };
   const binding = readPluginEngineTaskAccount(ref.engineKey, keys.sessionId, keys.nativeSessionId)
     ?? (keys.nativeSessionId ? { accountId: 'default' } : undefined);
   if (!binding) return { providerId, state: 'unassigned' };

@@ -26276,6 +26276,7 @@
     "ready": "Conectada",
     "signedOut": "Login necessário",
     "unavailable": "Status indisponível",
+    "statusUnconfirmed": "Status não confirmado",
     "limited": "Cota esgotada",
     "remove": "Remover conta",
     "removeTitle": "Remover {{name}}?",

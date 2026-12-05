@@ -138,6 +138,7 @@ const POOL_VIEW: HostIpcSchema = {
         engineKey: bounded(256),
         methods: { type: 'array', items: { type: 'json' }, maxItems: 32 },
         separate: { type: 'boolean', optional: true },
+        statusReadOnly: { type: 'boolean', literal: true, optional: true },
       },
     },
   },

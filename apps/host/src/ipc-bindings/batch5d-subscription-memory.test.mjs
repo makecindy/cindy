@@ -356,12 +356,13 @@ test('plugin pool and bound session reads never start account or quota probes', 
     approvedHarnesses: ['engine'],
   };
   const probes = [];
+  let identityOnly = false;
   configurePluginHarnessRegistry({
     listGhosts: () => { probes.push('roster'); return [ghost]; },
     isAvailable: () => true,
     readAvailability: () => ({ harnesses: [{
       id: 'engine', available: true, reportsUsage: true,
-      accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+      accounts: { methods: identityOnly ? [] : [{ id: 'google', label: 'Google', kind: 'browser' }] },
     }] }),
     uiLocale: () => 'en',
     ownerScopeKey: activeOwnerScopeKey,
@@ -381,6 +382,7 @@ test('plugin pool and bound session reads never start account or quota probes', 
   reconcilePluginHarnesses([ghost]);
   const pool = await h.invokeSubscription({ action: 'read', providerId });
   assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
+  assert.equal(pool.pluginEngine.statusReadOnly, true);
   assert.equal(pool.accounts[0].status, 'unavailable');
   assert.equal(fs.existsSync(ownerScopedUserDataPath('plugin-engine-accounts.json')), false);
 
@@ -404,11 +406,33 @@ test('plugin pool and bound session reads never start account or quota probes', 
   // Seed existing evidence through the normal embedded refresh path and verify
   // the same Host endpoint can reuse it without calling either worker port.
   await readPluginEnginePoolView(providerId);
+  const cachedAt = Date.now();
   const confirmed = h.fingerprint();
   probes.length = 0;
   const cached = await h.invokeSubscription({ action: 'read', providerId, retryStatus: 'default' });
   assert.equal(cached.accounts[0].status, 'ready');
+  assert.equal(cached.pluginEngine.statusReadOnly, true);
   assert.equal(cached.accounts[0].identity, 'plugin@example.test');
+  assert.deepEqual(probes, []);
+  assert.deepEqual(h.fingerprint(), confirmed);
+
+  const clock = t.mock.method(Date, 'now', () => cachedAt + 61_000);
+  try {
+    const expired = await h.invokeSubscription({ action: 'read', providerId });
+    assert.equal(expired.accounts[0].status, 'unavailable');
+    assert.equal(expired.pluginEngine.statusReadOnly, true);
+    assert.deepEqual(probes, []);
+    assert.deepEqual(h.fingerprint(), confirmed);
+  } finally {
+    clock.mock.restore();
+  }
+
+  identityOnly = true;
+  reconcilePluginHarnesses([ghost]);
+  const identityOnlyPool = await h.invokeSubscription({ action: 'read', providerId });
+  assert.deepEqual(identityOnlyPool.pluginEngine.methods, []);
+  assert.deepEqual(await h.invokeSubscription({ action: 'session', providerId, sessionId: 'plugin-task' }),
+    { providerId, state: 'legacy' });
   assert.deepEqual(probes, []);
   assert.deepEqual(h.fingerprint(), confirmed);
 

@@ -121,6 +121,6 @@ export const MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS: HostIpcResultFields = {
       providerId: 'required', kind: 'optional', configured: 'required', strategy: 'required',
       boundAccountId: 'optional', accounts: 'required', defaultAdded: 'optional', pluginEngine: 'optional',
     },
-    'result|2.pluginEngine': { engineKey: 'required', methods: 'required', separate: 'optional' },
+    'result|2.pluginEngine': { engineKey: 'required', methods: 'required', separate: 'optional', statusReadOnly: 'optional' },
   },
 };

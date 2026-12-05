@@ -769,6 +769,20 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
   });
 
+  it('shows unconfirmed plugin status without offering an active probe for read-only pools', async () => {
+    const view = pluginView([]);
+    if (!view.pluginEngine) throw new Error('Expected a plugin engine fixture');
+    view.pluginEngine.statusReadOnly = true;
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.statusUnconfirmed')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'read', providerId });
+  });
+
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {
     const command = vi.fn(async () => pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]));
     (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;

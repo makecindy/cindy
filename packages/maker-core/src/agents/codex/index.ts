@@ -653,6 +653,13 @@ function isLocalReviewHostKey(key: string): boolean {
   return key.startsWith(LOCAL_REVIEW_HOST_PREFIX);
 }
 
+function isLocalMemorySessionHostKey(key: string): boolean {
+  return !key.startsWith('remote:') &&
+    !isLocalControlPlaneHostKey(key) &&
+    !isLocalForkHostKey(key) &&
+    !isLocalReviewHostKey(key);
+}
+
 /** Explicit custom windows need a static catalog, so each such session gets its own app-server. */
 const LOCAL_CUSTOM_CONTEXT_HOST_PREFIX = 'local-custom-context:';
 
@@ -17814,7 +17821,7 @@ assertRouteCurrent();
   readAppliedMemoryStatus(): MemoryStatus | null {
     let enabled: boolean | undefined;
     for (const [key, host] of this.hosts) {
-      if (!host.activeSubscriptions || key.startsWith('remote:')) continue;
+      if (!host.activeSubscriptions || !isLocalMemorySessionHostKey(key)) continue;
       const applied = this.memoryOverridePushedByHost.get(key);
       if (!applied || applied.process !== host.writerCandidate || (enabled !== undefined && enabled !== applied.enabled)) {
         return null;
@@ -17868,13 +17875,7 @@ assertRouteCurrent();
     if (this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return { effective: 'next-session' };
     // 立即 push, 让所有 live thread 通过 server 端 reload_user_config 拿到新值
     try {
-      const localSessionHosts = Array.from(this.hosts.entries()).filter(
-        ([key]) =>
-          !key.startsWith('remote:') &&
-          !isLocalControlPlaneHostKey(key) &&
-          !isLocalForkHostKey(key) &&
-          !isLocalReviewHostKey(key),
-      );
+      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key]) => isLocalMemorySessionHostKey(key));
       if (localSessionHosts.length === 0) {
         log.info('setMemory ◀ no live app-server, will apply on next session');
         return { effective: 'next-session' };
