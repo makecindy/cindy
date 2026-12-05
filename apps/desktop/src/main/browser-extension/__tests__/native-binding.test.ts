@@ -1015,6 +1015,10 @@ describe('native-binding · 回滚所有权', () => {
     const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
     const binary = path.join(root, 'cindy-browser-native');
     const successor = JSON.stringify({ path: path.join(dir, 'external-writer-binary') });
+    const server = net.createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as net.AddressInfo).port;
 
     let allow = true;
     const realRename = fs.rename;
@@ -1031,7 +1035,7 @@ describe('native-binding · 回滚所有权', () => {
     const binding = createNativeBinding({ hostName: HOST, binaryDir, root, profiles,
       platform: 'darwin', arch: 'arm64' });
     try {
-      expect(await binding.install(18852, [EXT], {
+      expect(await binding.install(port, [EXT], {
         admit: () => { if (!allow) throw new Error('revoked after the first manifest rename'); },
       })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
     } finally {
@@ -1043,7 +1047,7 @@ describe('native-binding · 回滚所有权', () => {
     // 外部已不指向我们:共享注册与本次新建的 binary 一并撤回。
     await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
     await expect(fs.access(binary)).rejects.toThrow();
-    await expect(fs.access(path.join(root, 'connections', '18852.json'))).rejects.toThrow();
+    await expect(fs.access(path.join(root, 'connections', port + '.json'))).rejects.toThrow();
     expect(binding.status()).toBe('unavailable');
   });
 

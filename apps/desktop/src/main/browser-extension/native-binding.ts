@@ -103,13 +103,13 @@ export function createNativeBinding(options: NativeBindingOptions): NativeBindin
 
   /** Owner/signature check plus the caller's admission, in one refusal code. */
   function assertAdmission(request?: NativeInstallRequest): void {
-    options.assertCurrent?.();
     try {
       options.admit?.();
       request?.admit?.();
     } catch (error) {
       throw new Error('NATIVE_ADMISSION_REFUSED', { cause: error });
     }
+    options.assertCurrent?.();
   }
 
   interface CommittedFileIdentity {
@@ -591,7 +591,6 @@ $values = @(foreach ($key in $keys) {
         return !!current && current.dev === entry.dev && current.ino === entry.ino
           && current.path === binary;
       };
-      const otherLive = await hasOtherLiveConnections();
       // (a) The Windows registry is the only proof those keys no longer name us.
       const registryStillOurs = await rollbackRegistry();
       // (b) External browser manifests are outside the Cindy lock: once written they are left
@@ -613,12 +612,7 @@ $values = @(foreach ($key in $keys) {
           await fs.rm(registration.file, { force: true }).catch(() => undefined);
         }
       }
-      // (e) The binary survives while any registration still points at it.
-      if (createdBinary && !binaryExistedBefore && !otherLive && !registryStillOurs &&
-          !(await anyManifestReferencesBinary())) {
-        await removeOwnBinary(createdBinary);
-      }
-      // (f) The connection file is ours alone; settle it last.
+      // (e) Settle our connection first so its listening port cannot pin an unpublished binary.
       const restoreConfig = committedConfig;
       if (restoreConfig && await connectionStillOurs(restoreConfig)) {
         if (restoreConfig.previousBytes) {
@@ -630,6 +624,11 @@ $values = @(foreach ($key in $keys) {
         }
         // Keep tracking the file while it still carries our token (close must clean it up).
         if (config === restoreConfig.file && !(await fileHasOurToken(restoreConfig.file))) config = null;
+      }
+      // (f) The binary survives while another live connection or registration still needs it.
+      if (createdBinary && !binaryExistedBefore && !registryStillOurs &&
+          !(await hasOtherLiveConnections()) && !(await anyManifestReferencesBinary())) {
+        await removeOwnBinary(createdBinary);
       }
     }
 

@@ -24,6 +24,7 @@
  */
 
 import crypto from 'node:crypto';
+import { renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
@@ -69,7 +70,7 @@ export interface BrowserExtensionSlotDeps {
    * Caller-owned admission (owner, profile hold, revocation). Re-checked before every
    * native registration and cache publication step.
    */
-  assertAdmission?(): void;
+  assertAdmission(): void;
   getGhost(id: string): InstalledGhost | null;
   /** 把转交事件投到插件逻辑页;false = 逻辑页不在线。 */
   sendToGhost(ghostId: string, payload: unknown): boolean | Promise<boolean>;
@@ -202,7 +203,8 @@ export class GhostBrowserExtensionSlot {
     } catch (error) {
       this.updating.delete(instanceId);
       resume?.release();
-      if (entry?.native?.status() === 'unavailable') this.scheduleNativeRetry(entry);
+      if (entry?.native && (entry.nativeRetryAt !== undefined || entry.native.status() === 'unavailable'))
+        this.scheduleNativeRetry(entry);
       throw error;
     }
     return () => {
@@ -219,7 +221,7 @@ export class GhostBrowserExtensionSlot {
 
   /** Boolean form of the admission check for write sites that own their own cleanup. */
   private admits(assertAdmission?: () => void): boolean {
-    try { this.deps.assertAdmission?.(); assertAdmission?.(); return true; } catch { return false; }
+    try { this.deps.assertAdmission(); assertAdmission?.(); return true; } catch { return false; }
   }
 
   private start(instanceId: string, ghost: InstalledGhost, ownerScopeKey: string): void {
@@ -248,10 +250,10 @@ export class GhostBrowserExtensionSlot {
             }),
             confirmTakeover: () => this.deps.confirmNativeTakeover?.(ghost) ?? Promise.resolve(false),
             // Re-checked inside the binding before every registration/write.
-            admit: this.deps.assertAdmission ? () => this.deps.assertAdmission?.() : undefined,
+            admit: () => this.deps.assertAdmission(),
             assertCurrent: () => {
               const current = this.deps.getGhost(instanceId);
-              if (this.disposed || !current?.enabled || current.approval.state !== 'approved' ||
+              if (this.disposed || this.updating.has(instanceId) || !current?.enabled || current.approval.state !== 'approved' ||
                 entrySignature(current, this.deps.ownerScopeKey()) !== entrySignature(ghost, ownerScopeKey))
                 throw new Error('PLUGIN_CHANGED');
             },
@@ -341,6 +343,7 @@ export class GhostBrowserExtensionSlot {
     clearTimeout(entry.nativeRetryTimer);
     entry.nativeRetryTimer = undefined;
     if (!result.ok && result.reason === 'ADMISSION_REFUSED') {
+      entry.nativeRetryBlocked = false;
       entry.nativeRetryAt = (this.deps.now ?? Date.now)() + 30_000;
       this.scheduleNativeRetry(entry);
       return;
@@ -386,7 +389,7 @@ export class GhostBrowserExtensionSlot {
       await entry.nativeRetry;
       return;
     }
-    if (entry.nativeRetryBlocked || entry.native.status() !== 'unavailable') return;
+    if (entry.nativeRetryBlocked || (entry.nativeRetryAt === undefined && entry.native.status() !== 'unavailable')) return;
     const now = (this.deps.now ?? Date.now)();
     if (now < (entry.nativeRetryAt ?? 0)) {
       this.scheduleNativeRetry(entry);
@@ -665,25 +668,26 @@ export class GhostBrowserExtensionSlot {
         if (entry.nativeRetry === install) entry.nativeRetry = undefined;
       }
     }
-    const current = this.deps.getGhost(instanceId);
-    if (!admitted() || this.updating.has(instanceId) || !current || entrySignature(current, this.deps.ownerScopeKey()) !== entry.signature) return false;
-    if (mayProvidePageControl(current)) {
+    if (!admitted() || this.updating.has(instanceId) || !this.isLive(entry)) return false;
+    if (mayProvidePageControl(entry.ghost)) {
       const file = path.join(entry.cacheDir, '.page-control.json');
       const temp = file + '.' + crypto.randomUUID() + '.tmp';
+      let committed = false;
       try {
         await fs.mkdir(entry.cacheDir, { recursive: true, mode: 0o700 });
         if (!admitted() || !this.isLive(entry)) return false;
         await fs.writeFile(temp, JSON.stringify({ instanceId, source: entry.source }), { mode: 0o600 });
-        if (entry.closing || this.updating.has(instanceId) || this.deps.policyDir() !== entry.cacheDir) return false;
+        if (!this.isLive(entry) || this.updating.has(instanceId) || this.deps.policyDir() !== entry.cacheDir) return false;
         // The write crossed an await, and the rename is the visible commit.
         if (!admitted()) return false;
-        await fs.rename(temp, file);
+        renameSync(temp, file);
+        committed = true;
       } finally {
         // Only this activation's own temporary file is ever removed.
-        await fs.rm(temp, { force: true });
+        if (!committed) await fs.rm(temp, { force: true });
       }
     }
-    return admitted();
+    return true;
   }
 
   getPageControl(): UserBrowserPageControl | null {
