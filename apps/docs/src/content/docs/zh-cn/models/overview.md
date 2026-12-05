@@ -8,8 +8,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
+  - "packages/maker-core/src/agents/codex/env-builder.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
+verified: 2026-12-05
+verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -20,3 +23,17 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+## 复用已有的 Codex 登录
+
+如果这台电脑的 Codex 已经登录，可以在 **设置 → 模型供应商** 中打开订阅账号添加按钮旁的 **更多添加方式**，选择 **连接已有登录…**。核对弹窗中的账号和目录，再点 **连接**；需要指定其他配置目录时，点 **选择其他目录…**。
+
+这会让 Cindy 与终端共用所选账号的配置，不是只复制一次登录凭据。在没有单独历史目录的执行路径中，Cindy 创建的任务可能写入同一个 Codex 历史目录，并出现在原生 Codex 的最近会话（Recents）中。任务的工作目录与历史存储目录不同；使用远程工作区或换一个项目目录，并不保证历史隔离。
+
+如果发现任务出现在原生 Recents 中：
+
+1. 先核对订阅账号的接入方式，区分手动连接已有登录与升级后沿用的账号；无法确认时如实说明，不仅凭账号名判断。
+2. 用一条不含敏感内容的新任务，区分仍在写入的新增历史与之前留下的记录。
+3. 若希望复用登录但隔离历史，请在反馈中说明这一需求。不要为清除 Recents 手动删除或搬移 Codex 状态库、会话文件或整个配置目录，以免影响原生任务和旧会话恢复。
+
+反馈只需包含 Cindy 版本、接入经过和新任务是否可见；无需提交凭据、完整目录或会话正文。
