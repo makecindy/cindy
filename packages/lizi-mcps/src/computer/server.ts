@@ -512,6 +512,9 @@ async function resolveReplayBoundPath(
   return resolved;
 }
 
+/** Diff rows that take text (AX/UIA/AT-SPI roles, password marks): never carried without a full read. */
+const TEXT_ENTRY_ROW = /secure|password|密码|text ?field|text ?area|search ?field|combo ?box|web ?area|\bedit\b|\bentry\b|\bdocument\b|\bterminal\b/i;
+
 export function createComputerMcpServer(
   deps: ComputerMcpDeps,
   options: ComputerMcpServerOptions = {},
@@ -1186,14 +1189,16 @@ export function createComputerMcpServer(
         ? read.data as Record<string, unknown>
         : undefined;
       const { snapshot_id: _snapshotId, elements: _elements, ...evidence } = data ?? {};
-      const carried = data && baseline?.driverSnapshotId
-        ? carriedSnapshotId(data, baseline.driverSnapshotId)
+      const carry = data && baseline?.driverSnapshotId
+        ? carriedSnapshot(data, baseline.driverSnapshotId)
         : undefined;
-      const snapshotId = carried && baseline
-        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carried)
+      const carried = carry?.snapshotId;
+      const snapshotId = carry && baseline
+        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carry.snapshotId, carry)
         : undefined;
       if (snapshotId && carried) {
         const unchanged = data?.since_status === 'no_change';
+        const structural = (carry.added.length + carry.removed.length) > 0;
         return {
           ...read,
           data: { ...evidence, snapshot_id: carried },
@@ -1202,37 +1207,59 @@ export function createComputerMcpServer(
           ...(unchanged ? { no_visible_change: true } : {}),
           hint: unchanged
             ? `Nothing in the observed rows changed after this action. Rows do not show selection or focus, so a selection change is not visible here; for any other expected change the input may not have taken effect (or changed something outside this view): check before sending it again. Rows keep their [N]; use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N.`
-            : `Only row values changed; every row keeps its [N]. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`,
+            : structural
+              ? `Rows were added or removed (listed in tree_diff) without shifting the others: unchanged and + rows have the [N] shown, - rows are gone. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`
+              : `Only row values changed; every row keeps its [N]. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`,
         };
       }
-      // Rows were added, removed or shifted (or the driver could not diff): this
-      // read is evidence only. Strip driver snapshot_id / structured elements so
-      // callers cannot copy an unregistered id into a later element_token.
+      // The driver's diff header invites its new tokens, which Cindy has not
+      // registered here; drop that sentence so the evidence does not contradict
+      // the hint below (bench 2026-12-05: agents followed it into STALE_SNAPSHOT).
+      if (typeof evidence.tree_diff === 'string') {
+        evidence.tree_diff = evidence.tree_diff.replace(/[ \t]*Use element_tokens\b[^\n]*/, '');
+      }
+      // Rows shifted, a text-entry row appeared, or the diff was incomplete or
+      // impossible: this read is evidence only. Strip driver snapshot_id /
+      // structured elements so callers cannot copy an unregistered id into a later
+      // element_token.
       return {
         ...read,
         data: data ? evidence : read.data,
         reusable_snapshot: false,
         next_step: "get_window_state",
-        hint: "Post-action evidence only: rows were added, removed or reindexed (or no diff against your last read was possible), so earlier indices do not carry over and snapshot_id is omitted. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
+        hint: "Post-action evidence only: rows were reindexed, a new text-entry row appeared, or the diff against your last read was incomplete or impossible, so earlier indices do not carry over and snapshot_id is omitted. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
       };
     }
     return read;
   }
 
   /**
-   * The driver's new snapshot id when its diff against `since` proves every row
-   * kept its index: no change, or only changed values with nothing added,
-   * removed or reindexed. Anything else (fallback reads, counts missing) is not
+   * The driver's new snapshot id when its diff against `since` proves every
+   * unchanged row kept its index: no change, changed values, or added/removed
+   * rows with nothing reindexed. Added and removed rows count only when the diff
+   * lists every one of them and no added row is text entry: an added row has no
+   * frame or password mark to check typing against, so a new field needs a full
+   * read. Anything else (fallback reads, counts missing, a reindex) is not
    * carried, so an index can never silently move to another element.
    */
-  function carriedSnapshotId(data: Record<string, unknown>, since: string): string | undefined {
+  function carriedSnapshot(
+    data: Record<string, unknown>,
+    since: string,
+  ): { snapshotId: string; added: number[]; removed: number[] } | undefined {
     const snapshotId = data.snapshot_id;
     if (data.since !== since || typeof snapshotId !== 'string' || snapshotId.length === 0) return undefined;
-    if (data.since_status === 'no_change') return snapshotId;
+    if (data.since_status === 'no_change') return { snapshotId, added: [], removed: [] };
     if (data.since_status !== 'diff' || typeof data.tree_diff !== 'string') return undefined;
+    if (/^reindexed:/m.test(data.tree_diff)) return undefined;
     const counts = data.diff_counts as Record<string, unknown> | undefined;
-    if (counts?.added !== 0 || counts.removed !== 0) return undefined;
-    return /^reindexed:/m.test(data.tree_diff) ? undefined : snapshotId;
+    const lines = data.tree_diff.split('\n');
+    const addedRows = lines.filter((line) => line.startsWith('+ '));
+    const removedRows = lines.filter((line) => line.startsWith('- '));
+    if (counts?.added !== addedRows.length || counts.removed !== removedRows.length) return undefined;
+    if (addedRows.some((line) => TEXT_ENTRY_ROW.test(line))) return undefined;
+    const indexOf = (line: string) => /^[+-] \[(\d+)\]/.exec(line)?.[1];
+    const indices = (rows: string[]) => rows.map(indexOf).filter((n): n is string => n !== undefined).map(Number);
+    return { snapshotId, added: indices(addedRows), removed: indices(removedRows) };
   }
 
   function invalidateWindowSnapshot(

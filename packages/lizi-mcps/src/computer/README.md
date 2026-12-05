@@ -195,16 +195,25 @@ The changes are general routing rules, not answers to benchmark items.
   thrown `outcomeUnknown`, partial input and `suspected_noop` still stop it.
 - **Carried-forward postcheck.** The automatic read after an action asks the
   driver for a diff against the session's latest observation of that window
-  (`since: <driver snapshot>`). When the driver answers `no_change`, or a diff with
-  zero added and zero removed rows and no `reindexed:` line, every row keeps its
-  index, so the tracker re-registers the previous tokens, frames and secure-field
-  metadata under the new driver snapshot (`WindowSnapshotTracker.carryForward`).
-  The postcheck then returns a usable `snapshot_id` and `reusable_snapshot: true`;
-  `no_visible_change: true` marks `no_change`, with a hint that text rows do not
-  show selection or focus. Anything else (rows added, removed or reindexed, a
-  fallback read, another baseline, or a window already re-read) stays evidence
-  only. Carry-forward never runs when another read has claimed the window since
-  the action invalidated it.
+  (`since: <driver snapshot>`). When the driver answers `no_change`, or a diff
+  with no `reindexed:` line, every unchanged row keeps its index, so the tracker
+  re-registers the previous tokens, frames and secure-field metadata under the new
+  driver snapshot (`WindowSnapshotTracker.carryForward`). Added and removed rows
+  are allowed only when the diff lists every one of them (`+`/`-` lines match
+  `diff_counts`) and no added row is text entry (text field/area, search field,
+  combo box, web area, secure/password, UIA Edit/Document, AT-SPI entry): removed
+  indices lose their token, frame and secure mark, added indices become
+  addressable by token without a frame, so typing into a new field still needs a
+  full read. The postcheck then returns a usable `snapshot_id` and
+  `reusable_snapshot: true`; `no_visible_change: true` marks `no_change`, with a
+  hint that text rows do not show selection or focus. Anything else (a reindex, an
+  added text-entry row, unlisted rows, a fallback read, another baseline, or a
+  window already re-read) stays evidence only, and its `tree_diff` loses the
+  driver's "Use element_tokens …" sentence, which names tokens Cindy has not
+  registered. On the fixed build, Calculator's AllClear → Clear swap (`+ [8]` /
+  `- [8]`) sent two of four bench tasks into `STALE_SNAPSHOT` through that sentence.
+  Carry-forward never runs when another read has claimed the window since the
+  action invalidated it.
 - **No second read after an attached one.** An unconfirmed driver action ends
   with `next_call: get_window_state`. When the result already holds a usable
   read of that window (an `observe` observation or a carried postcheck), Cindy
