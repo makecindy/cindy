@@ -33,6 +33,7 @@ import {
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
+import type { DesktopActiveOrgSplash } from '../shared/orgSplash';
 import { REMOTE_PLUGIN_SETTINGS_STATUS } from '../shared/remotePluginSettings.js';
 import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
@@ -225,6 +226,7 @@ import {
   type TerminateAgentProcessRequest,
   type TerminateAgentProcessResult,
 } from '../shared/processMonitor';
+import { MENUBAR_DEVICE_ICON_PREFS_CHANNEL } from '../shared/menubarDeviceIcons';
 import { RESOURCE_USAGE_WINDOW_OPEN_CHANNEL } from '../shared/resourceUsageWindow';
 import {
   APP_ATTENTION_COUNT_CHANNEL,
@@ -495,11 +497,15 @@ type VoiceInputModelSelectionWire = {
 };
 type VoiceInputModelSelectionResultWire = {
   selection: VoiceInputModelSelectionWire;
+  defaultAsrProvider?: VoiceInputProviderKind;
   asrProfiles: Array<{
     id: VoiceInputProviderKind;
     model: string;
+    displayName?: string;
+    source?: 'cindy' | 'byok' | 'local';
     mode: VoiceInputAsrMode;
     auth: 'api-key' | 'codex' | 'local';
+    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKind;
@@ -820,6 +826,7 @@ const fanOutTelegramBotStatusChange = createIpcFanOut('telegramBot:status-change
 const fanOutDingTalkBotStatusChange = createIpcFanOut('dingtalkBot:status-change');
 const fanOutDingTalkBotOwnerChange = createIpcFanOut('dingtalkBot:owner-change');
 const fanOutWecomBotStatusChange = createIpcFanOut('wecomBot:status-changed');
+const fanOutWecomBotRegistrationStatus = createIpcFanOut('wecomBot:registration-status');
 // Personal WeChat: main owns auth/polling and broadcasts a credential-free state snapshot.
 const fanOutWechatBotStateChange = createIpcFanOut('wechatBot:state-changed');
 const fanOutWechatChannelSettingsChange = createIpcFanOut('wechatBot:channel-settings-changed');
@@ -1226,6 +1233,7 @@ interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  updateSource?: 'background' | 'status-only';
 }
 
 type ComputerDriverPermissionGrantResult = ComputerDriverInstallResult & { continueToScreenRecording?: boolean };
@@ -1235,9 +1243,12 @@ interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
   checkError?: { kind: 'rate_limited' | 'network' };
+  /** The latest background update in this app run. */
+  autoUpdated?: { fromVersion: string; version: string; at: number; permissionsNeedAttention: boolean };
 }
 
 const appDisplayVersionInfo = ipcRenderer.sendSync('get-app-display-version-info') as {
@@ -2805,6 +2816,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * 模式)。sendSync——renderer bootstrap 在首帧前判定「真首启」用,异步赶不上。 */
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
+  /** 企业定制启动图同步缓存读取(sendSync，首帧直出用；未配置或个人空间返回 null)。 */
+  authGetOrgSplashSync: (): DesktopActiveOrgSplash | null =>
+    (ipcRenderer.sendSync('auth:get-org-splash-sync') as DesktopActiveOrgSplash | null) ?? null,
   authInitialize: (): Promise<{
     user: unknown;
     mode: 'signed-out' | 'local' | 'cloud';
@@ -3218,6 +3232,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () =>
         ipcRenderer.removeListener('botImConnection:feishu-registration-status', wrapped);
     },
+    wecomRegistrationBegin: (payload: {
+      botId: string;
+    }): Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult> =>
+      ipcRenderer.invoke('botImConnection:wecom-registration-begin', payload),
+    wecomRegistrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(
+        'botImConnection:wecom-registration-cancel',
+        runId === undefined ? undefined : { runId },
+      ),
+    onWecomRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ): (() => void) => {
+      const wrapped = (
+        _event: unknown,
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => listener(payload);
+      ipcRenderer.on('botImConnection:wecom-registration-status', wrapped);
+      return () =>
+        ipcRenderer.removeListener('botImConnection:wecom-registration-status', wrapped);
+    },
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ): (() => void) => {
@@ -3285,6 +3321,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:get-status'),
     setConfig: (payload: {
       botId: string;
@@ -3304,6 +3341,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:set-config', payload),
     reconnect: (): Promise<{
       status:
@@ -3314,6 +3352,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:reconnect'),
     disconnect: (): Promise<{
       status:
@@ -3324,7 +3363,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:disconnect'),
+    setLifecycleAnnouncement: (enabled: boolean): Promise<{ ok: true; lifecycleAnnouncement: boolean }> =>
+      ipcRenderer.invoke('wecomBot:set-lifecycle-announcement', { enabled }),
+    registrationBegin: (): Promise<{
+      ok: boolean;
+      scode?: string;
+      verificationUrl?: string;
+      qrPageUrl?: string;
+      expiresIn?: number;
+      runId?: number;
+      error?: string;
+    }> => ipcRenderer.invoke('wecomBot:registration-begin'),
+    registrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('wecomBot:registration-cancel', runId === undefined ? undefined : { runId }),
+    onRegistrationStatus: fanOutWecomBotRegistrationStatus,
     onStatusChange: fanOutWecomBotStatusChange,
   },
 
@@ -3403,8 +3457,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * fire-and-forget。
    */
   syncNewMakerDraft: (snapshot: {
+    appDefaultModelRequestId?: string;
     ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -3422,6 +3479,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         effortByModel: Record<string, string>;
         fastByModel: Record<string, boolean | 'ultrafast'>;
       }
+    >;
+    agentDeviceModelMemory?: Record<
+      string,
+      Record<
+        string,
+        {
+          effortByModel: Record<string, string>;
+          fastByModel: Record<string, boolean | 'ultrafast'>;
+        }
+      >
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
@@ -3850,12 +3917,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /**
      * 聊天流文件取回:远端绝对路径 → 本地缓存副本(fetch-到缓存-再操作)。
      * 进度沿用 onTransferProgress,按 requestId 关联请求。失败按 code 分流:
-     * OUTSIDE_WORKDIR(SSH workdir 外,明确占位)/ NOT_FOUND / FETCH_FAILED。
+     * FORBIDDEN / OUTSIDE_WORKDIR / NOT_FOUND / FETCH_FAILED。
      */
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3863,7 +3930,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<{ ok: true; url: string }> => ipcRenderer.invoke('maker:html-preview:open', params),
     cancelHtmlPreview: (requestId: string): Promise<{ ok: true }> => ipcRenderer.invoke('maker:html-preview:cancel', requestId),
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3871,7 +3940,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     > => ipcRenderer.invoke('maker:chat-file:fetch', params),
@@ -3880,7 +3949,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 进度沿用 onTransferProgress,按 requestId 关联请求。
      */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3892,6 +3963,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3908,12 +3980,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ),
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }> =>
+    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }> =>
       ipcRenderer.invoke('maker:chat-file:stat', params),
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }): Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }> =>
+      ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
 
   // ── Project-wide text search (rg-backed, NDJSON stream) ──
@@ -4681,6 +4761,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   notificationSetAppAttentionCount: (
     snapshot: import('../shared/sessionAttention').AppAttentionSnapshot,
   ): Promise<void> => ipcRenderer.invoke(APP_ATTENTION_COUNT_CHANNEL, snapshot),
+  menubarSetDeviceIconPrefs: (
+    prefs: import('../shared/menubarDeviceIcons').MenubarDeviceIconPrefs,
+  ): Promise<void> => ipcRenderer.invoke(MENUBAR_DEVICE_ICON_PREFS_CHANNEL, prefs),
   notificationMarkSessionAttention: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('notification:mark-session-attention', sessionId),
   // intent:'explicit' = 用户真实看到了内容(报错 banner 聚焦驻留 / 全部标为已读等);
@@ -4800,6 +4883,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'public-group'; address: string }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
+        | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
   ): (() => void) =>
@@ -4873,6 +4957,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         // Main resolves engineKey from the plugin harness registry (`${installedGhostStoragePart}:${harnessId}`);
         // reject malformed keys and strip any extra fields at the context-bridge boundary.
         callback({ type: 'plugin-engine-settings', engineKey: p.engineKey });
+      } else if (p.type === 'device-management') {
+        // Carries nothing; any extra field is dropped here.
+        callback({ type: 'device-management' });
       } else if (p.type === 'settings' && (p.tab === 'voice-input' || p.tab === 'providers' || p.tab === 'remote-control' || p.tab === 'builtin-tools' || p.tab === 'im-bot')) {
         // connect 只对 providers 页有意义;主进程已做 id 白名单,这里按纵深防御
         // 原样复用同一规则。字段存在但不合法时丢弃整个 payload,不降级成半执行。
@@ -4952,6 +5039,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'public-group'; address: string }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
     | { type: 'plugin-engine-settings'; engineKey: string }
+    | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
@@ -5371,6 +5459,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     filePath: string;
     maxSize?: number;
   }): Promise<{ bytes: Uint8Array; size: number }> => ipcRenderer.invoke('read-file-bytes', params),
+
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }): Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
   // File header peek IPC (F-FI-8 fallback inference)
   peekFileHeader: (params: {

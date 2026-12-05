@@ -323,7 +323,21 @@ export const FEISHU_CARD_REPLY = Symbol('official-feishu-card-reply');
 /** Same-process model source prefix; cannot be supplied by JSON or survive queue persistence. */
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
+/** Host-owned quiet-archive intent attached to a preset-silent queued turn. */
+export interface QuietTurnArchiveInput {
+  /** Host epoch ms when the silent task or turn started. */
+  startedAtMs: number;
+  /** True when the session was newly created exclusively for this silent dispatch. */
+  createdForSilentDispatch: boolean;
+  /** Prior `archived_at` when an archived task is restored for a quiet turn. */
+  priorArchivedAt?: number | null;
+}
+
 export interface AgentInputQueuedMessage {
+  /** Host-owned preset silence flag: suppresses completion notifications, unread dot, list bump and inbox entry. */
+  silent?: true;
+  /** Host-owned auto-archive intent when a preset-silent turn finishes silently (never puts task into Pending). */
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   /** Absolute start deadline of a session delivery, preserved across queue restore. */
   expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
@@ -689,8 +703,9 @@ export function queuedMessageRetryToken(queued: AgentInputQueuedMessage): string
 
 /**
  * 队列崩溃恢复快照不能持久化跨设备引用正文、瞬时 Bot 状态或尚未落库的
- * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后正文保留
- * fail-closed 标记，Bot 状态必须重新查询，手动恢复不能冒充自动继续。
+ * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后引用只保留
+ * 快照标记（被控端不在本机重新解析，只把链接文字发给 Agent），Bot 状态必须
+ * 重新查询，手动恢复不能冒充自动继续。
  */
 export function sanitizeQueuedMessageForPersistence(
   item: AgentInputQueuedMessage,

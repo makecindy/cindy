@@ -1200,6 +1200,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       APPDATA_TOKEN: 'secret',
       PATH_KEY: 'secret',
       XDT_TEST_TOKEN: 'secret',
@@ -1213,6 +1215,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       // 新旧协议标记恒注入:Python 客户端凭它在 import 期做 fd 级 stdout 接管。
       CINDY_SCRIPT_PROTOCOL: '1',
       XDT_MAKER_SCRIPT_PROTOCOL: '1',

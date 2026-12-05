@@ -87,7 +87,7 @@ export function useChatSessionFileValue(
     sessionId ? getSessionDeviceId(sessionId) : undefined,
   );
   return useMemo<ChatSessionFileContextValue>(() => {
-    const origin = resolveSessionFileOrigin(deviceId, remoteHostId);
+    const origin = resolveSessionFileOrigin(deviceId, remoteHostId, sessionId);
     return {
       sessionId,
       workingDir,

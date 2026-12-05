@@ -370,13 +370,14 @@ async function peerRequest(
   pathname: string,
   body: unknown,
   credential?: string,
+  preSend?: () => void,
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: base,
+      baseUrl: preSend ? () => { preSend(); return base; } : base,
       // 不带本区域 Access Token，也不因对方区域的 401 刷新或登出本区域账号。
       token: null,
       skipAutoRefresh: true,
@@ -964,7 +965,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -987,7 +988,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -999,6 +1000,14 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
   const preSend = () => options?.preSend?.();
   try {
     preSend();
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
+      }
+      return client.invoke(peerKey, { channel, args }, timeoutMs,
+        { ...options, preSend });
+    }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
     const open = async () => {
@@ -1008,7 +1017,7 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
         protocolVersion: 1,
         appVersion: app.getVersion(),
         capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
-      });
+      }, undefined, { preSend });
       preSend();
     };
     if (!client.isLinkReady(peerKey)) await open();
@@ -1072,12 +1081,19 @@ export const __testing = {
 };
 
 /** Same peer credential as the existing cross-region share, never the home region's access token. */
-export async function crossRegionAvailabilityRequest(shareId: string, action: string, body: unknown): Promise<unknown> {
+export async function crossRegionAvailabilityRequest(
+  shareId: string,
+  action: string,
+  body: unknown,
+  preSend?: () => void,
+): Promise<unknown> {
+  preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend);
+  preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;
 }

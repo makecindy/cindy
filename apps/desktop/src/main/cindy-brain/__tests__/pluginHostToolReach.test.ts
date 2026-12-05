@@ -21,6 +21,7 @@ const TASK_ONLY_SETTINGS = new Set([
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',
+  'request_phone_diagnostic_logs',
 ]);
 const pluginContext: Parameters<typeof createXdtHelperMcpServer>[1] = {
   agentKind: 'claude-code', workingDir: '',
@@ -77,6 +78,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
 
 const INPUTS: Record<string, Record<string, unknown>> = {
   create_project: { name: 'Fixture project' },
+  update_project_info: { project_key: 'local:/repo', field: 'notificationsMuted', value: false },
   snooze_sessions: { until: 'indefinite' },
   import_session: { attachment_ref: `handoff:${UUID}` },
   set_session_runtime: { model: 'fixture', expected_generation: 0 },

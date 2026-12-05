@@ -110,6 +110,8 @@ import {
   useSessionSnooze,
 } from './sidebar/SessionSnoozeAction';
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from './hooks/useProjectInfo';
 import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 
 const log = createLogger('SessionContentHeader');
@@ -629,9 +631,20 @@ export function SessionContentHeader({
     t,
   ]);
 
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const projectNotificationsMuted = isSessionProjectNotificationsMuted(
+    session,
+    remoteProjectInfo,
+    { localSnapshot: localProjectInfo },
+  );
+
   const handleToggleMute = useCallback(() => {
     if (remoteWritesBlocked || isArchived || isEmpty || session.deviceLinkDeviceId) {
       if (remoteWritesBlocked) showRemoteWriteBlockedToast();
+      return;
+    }
+    if (projectNotificationsMuted) {
+      toast.info(t('projectSettings.alreadyMutedByProject'));
       return;
     }
     const nextMuted = session.notificationsMuted !== true;
@@ -646,7 +659,7 @@ export function SessionContentHeader({
         );
       })
       .catch(() => toast.error(t('ccAgent.sidebar.muteNotificationsFailed')));
-  }, [isArchived, isEmpty, remoteWritesBlocked, session, showRemoteWriteBlockedToast, t]);
+  }, [isArchived, isEmpty, projectNotificationsMuted, remoteWritesBlocked, session, showRemoteWriteBlockedToast, t]);
 
   useEffect(() => {
     if (!canShowTaskMenu) return;

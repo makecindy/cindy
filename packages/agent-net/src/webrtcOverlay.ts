@@ -36,6 +36,12 @@ export const RTC_FRAME_PING = 0x01;
 export const RTC_FRAME_PONG = 0x02;
 export const RTC_FRAME_ACTIVE = 0x03;
 
+// Noise wire tags from agent-net-core (secure.rs and admission.rs).
+function isNoiseHandshakeDatagram(datagram: Uint8Array): boolean {
+  const type = datagram[0];
+  return datagram.byteLength > 0 && (type === 0x81 || type === 0x82 || type === 0x83);
+}
+
 export type AgentNetRtcRoute = 'direct' | 'turn';
 
 export interface AgentNetIceServer {
@@ -489,6 +495,8 @@ export class AgentNetWebRtcOverlay {
    * Returns `true` if handed to WebRTC, `false` if caller must send over Relay.
    */
   send(deviceId: string, datagram: Uint8Array): boolean {
+    // A suspended peer can leave an apparently active RTC path blackholed until keepalive expires.
+    if (isNoiseHandshakeDatagram(datagram)) return false;
     const peer = this.peers.get(deviceId);
     if (
       !peer ||
