@@ -15,6 +15,19 @@ import { pluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
 
 const readCodexUsage = vi.hoisted(() => vi.fn());
 vi.mock('../../subscription-accounts/runtime.js', () => ({ readCachedSubscriptionPoolUsage: readCodexUsage }));
+// Task bindings (`kind|task:<id>` → account) and accounts placed in another provider.
+const accounts = vi.hoisted(() => ({ bindings: new Map<string, string>(), placed: new Map<string, string>() }));
+vi.mock('../../subscription-accounts/store.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readAccountBinding: (key: string, kind: string) => {
+    const accountId = accounts.bindings.get(`${kind}|${key}`);
+    return accountId ? { accountId } : undefined;
+  },
+}));
+vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  accountProviderId: (kind: string, accountId: string) => accounts.placed.get(`${kind}|${accountId}`) ?? kind,
+}));
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
@@ -39,6 +52,8 @@ import {
   recordSubscriptionCapacityTurn,
   markLocalCapacityTurnInFlight,
   clearLocalCapacityTurnInFlight,
+  observeCodexCapacityQuota,
+  settleLocalCapacityTurn,
 } from '../subscriptionCapacityRuntime.js';
 
 describe('SubscriptionCapacityStore & runtime extraction', () => {
@@ -50,6 +65,9 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
 
   afterEach(() => {
     readCodexUsage.mockReset();
+    accounts.bindings.clear();
+    accounts.placed.clear();
+    vi.useRealTimers();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -277,13 +295,13 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(active()?.baselineUsedPercent).toBe(0);
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples).toHaveLength(0);
 
+    // The turn ends and its usage is recorded afterwards; the next reading pairs with it.
+    settleLocalCapacityTurn(sessionId);
     expect(recordSubscriptionCapacityTurn({
       sessionId, agentKind: 'pi', providerId, model: 'grok', billingRoute: 'subscription', atMs: now + 2_000,
       money: { amount: 40, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 240_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
-    // A settled turn clears its marker before the usage is recorded; the next reading pairs with it.
-    clearLocalCapacityTurnInFlight(sessionId);
     observeXaiCapacityQuota(providerId, usedPercentAt(8, now + 3_000), now + 3_000, store);
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples)
       .toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
@@ -293,6 +311,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     observeXaiCapacityQuota(providerId, usedPercentAt(11, now + 4_000), now + 4_000, store);
     expect(active()?.baselineUsedPercent).toBe(8);
 
+    // Closing the task drops its marker at once.
     clearLocalCapacityTurnInFlight(sessionId);
     observeXaiCapacityQuota(providerId, usedPercentAt(12, now + 5_000), now + 5_000, store);
     expect(active()?.baselineUsedPercent).toBe(12);
@@ -324,6 +343,107 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       'openai', { ...generic, secondary: { ...generic.secondary, usedPercent: 17 } }, now + 2_000, store,
     );
     expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(17);
+  });
+
+  it('holds an ended turn on its own account until the turn is recorded', () => {
+    // Turn usage is recorded after async price lookups. A quota reading in that gap booked the
+    // turn's own Δp as external use and left its spend for the next segment; meanwhile a turn on
+    // one account held the baseline of every other account of the same kind.
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'settling-turn.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    vi.useFakeTimers({ now });
+    const resetSec = Math.floor((now + 5 * 86_400_000) / 1000);
+    const claudeAt = (utilization: number) => ({ sevenDay: { utilization, resetsAt: resetSec } });
+    const active = (accountId: string) => store.readPoolRecords(`anthropic:${accountId}`)[0];
+    accounts.bindings.set('anthropic|task:on-work', 'work');
+    accounts.bindings.set('anthropic|task:unrecorded', 'work');
+    observeClaudeCapacityQuota('default', claudeAt(10), now, store);
+    observeClaudeCapacityQuota('work', claudeAt(20), now, store);
+
+    markLocalCapacityTurnInFlight('on-work', 'anthropic', 'claude-opus-5-5', 'claude-code');
+    // Another device spends the default account meanwhile: that baseline moves on.
+    observeClaudeCapacityQuota('default', claudeAt(14), now + 1_000, store);
+    expect(active('default')?.active?.baselineUsedPercent).toBe(14);
+
+    settleLocalCapacityTurn('on-work');
+    observeClaudeCapacityQuota('work', claudeAt(26), now + 2_000, store);
+    expect(active('work')?.active).toMatchObject({ baselineUsedPercent: 20, segmentTurns: 0 });
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'on-work', agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+      billingRoute: 'subscription', atMs: now + 3_000,
+      money: { amount: 30, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observeClaudeCapacityQuota('work', claudeAt(26), now + 4_000, store);
+    expect(active('work')?.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
+
+    // An ended turn that never records holds only for a bounded time.
+    markLocalCapacityTurnInFlight('unrecorded', 'anthropic', 'claude-opus-5-5', 'claude-code');
+    settleLocalCapacityTurn('unrecorded');
+    observeClaudeCapacityQuota('work', claudeAt(30), now + 5_000, store);
+    expect(active('work')?.active?.baselineUsedPercent).toBe(26);
+    vi.setSystemTime(now + 5_000 + 2 * 60_000 + 1);
+    observeClaudeCapacityQuota('work', claudeAt(30), now + 5_000 + 2 * 60_000 + 1, store);
+    expect(active('work')?.active?.baselineUsedPercent).toBe(30);
+  });
+
+  it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {
+    // A task on a created provider's account runs on the built-in 'openai' route; reading the
+    // account's quota through that route found nothing once it was disconnected, and the turn
+    // was dropped.
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'placed-codex.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 12);
+    const generic = {
+      limitId: 'codex', secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt: now / 1000 + 604_800 },
+    };
+    accounts.placed.set('openai|work', 'openai-sub-0000aaaa');
+    accounts.bindings.set('openai|task:codex-work', 'work');
+    readCodexUsage.mockImplementation((providerId: string, accountId: string) =>
+      providerId === 'openai-sub-0000aaaa' && accountId === 'work' ? { codex: { buckets: { codex: generic } } } : null);
+    observeCodexCapacityQuota('work', generic, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'codex-work', agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5',
+      billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    expect(store.readPoolRecords('openai:work')[0]?.active?.segmentUsd).toBe(15);
+  });
+
+  it('does not book an ACP turn to the Claude account of a provider left on its task', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'acp-provider.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 12);
+    observeClaudeCapacityQuota('default', { sevenDay: { utilization: 10, resetsAt: now / 1000 + 86_400 } }, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'acp-task', agentKind: 'acp', providerId: 'anthropic', model: 'gemini-3-pro',
+      billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(false);
+    expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
+  });
+
+  it('dates a cached plugin reading by when its source was checked', () => {
+    // A reading taken during a turn but delivered after the turn was recorded was stamped with the
+    // delivery time and paired the turn's spend with only part of its quota use.
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'cached-plugin-reading.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 12);
+    const window = { label: 'Gemini Models · Weekly', remainingPercent: 60, resetsAt: now + 6 * 86_400_000 };
+    const reading = (remainingPercent: number, updatedAt: number) => ({
+      updatedAt, windows: [{ ...window, remainingPercent }],
+    });
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', reading(60, now), now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'plugin-turn', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'gemini-3-pro', billingRoute: 'subscription', atMs: now + 60_000,
+      money: { amount: 10, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', reading(54, now + 30_000), now + 90_000, store);
+    expect(store.readPoolRecords('plugin:antigravity:agy:default')[0]?.samples).toHaveLength(0);
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', reading(50, now + 120_000), now + 120_000, store);
+    expect(store.readPoolRecords('plugin:antigravity:agy:default')[0]?.samples)
+      .toMatchObject([{ deltaPercent: 10, usd: 10, fullUsd: 100 }]);
   });
 
   it('reads the native Grok estimate and discards it durably when the signed-in account changes', () => {

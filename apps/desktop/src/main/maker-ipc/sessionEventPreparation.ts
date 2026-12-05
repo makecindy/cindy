@@ -26,8 +26,8 @@ import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordina
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import {
-  clearLocalCapacityTurnInFlight,
   markLocalCapacityTurnInFlight,
+  settleLocalCapacityTurn,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   backgroundTurnPredatesSessionClear,
@@ -401,7 +401,7 @@ export function prepareSessionEvent(
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
-      clearLocalCapacityTurnInFlight(session.id);
+      settleLocalCapacityTurn(session.id);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -475,14 +475,14 @@ export function prepareSessionEvent(
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
     // The turn is about to be recorded; until then a quota rise may be its own consumption.
-    if (!isContinuationBoundary && !isSilentStopDone) clearLocalCapacityTurnInFlight(session.id);
+    if (!isContinuationBoundary && !isSilentStopDone) settleLocalCapacityTurn(session.id);
   }
   // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
-    clearLocalCapacityTurnInFlight(session.id);
+    settleLocalCapacityTurn(session.id);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在
