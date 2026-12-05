@@ -175,6 +175,10 @@ describe('plugin engine account pool', () => {
     expect(await read()).toMatchObject({ identity: 'b@example.com', plan: 'Pro', status: 'unavailable' });
     h.status.set(B, { ...b, plan: 'Ultra' });
     expect((await read())?.plan).toBe('Ultra');
+    h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    expect((await read())?.plan).toBeUndefined();
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
     h.status.set(B, { ...b, verification: { url: 'https://example.com/check' } });
     expect((await read())?.authIssue).toBe('verification-required');
     h.status.delete(B);
@@ -942,18 +946,19 @@ describe('plugin engine account pool', () => {
   // other@example.com after a re-login.
   it('names the expected account on a mismatch and refuses a sign-in the signed-in CLI cannot switch', async () => {
     h.files.clear();
-    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' }, plan: 'Pro' });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === 'default')?.lastConfirmedIdentity)
       .toBe('me@example.com'));
     h.login.mockImplementationOnce(async () => {
-      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' } });
+      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' }, plan: 'Other' });
       return { ok: true };
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
       .rejects.toThrow('account_mismatch');
 
     const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(view.accounts.find(account => account.id === 'default')?.plan).toBeUndefined();
     expect(view.accounts.find(account => account.id === 'default')).toMatchObject({
       identity: 'me@example.com', signedInIdentity: 'other@example.com', authIssue: 'account-mismatch', status: 'signed-out',
     });
@@ -972,6 +977,7 @@ describe('plugin engine account pool', () => {
     const after = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k3', methodId: 'api-key', secret: 'sk' });
     expect(after.accounts.find(account => account.id === 'default')).toMatchObject({ identity: 'me@example.com', status: 'ready' });
     expect(after.accounts.find(account => account.id === 'default')?.authIssue).toBeUndefined();
+    expect(after.accounts.find(account => account.id === 'default')?.plan).toBeUndefined();
   });
 
   // Greptile review of #13824: cancel used to miss a re-login while its status pre-read was pending.
