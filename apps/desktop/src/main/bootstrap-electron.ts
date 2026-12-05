@@ -24,6 +24,7 @@ import { registerTaskMigrationIpc } from './task-migration/service';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
+import { initMenubarDeviceIconPrefs } from './menubar/deviceIconsIpc.js';
 import { initMenubarService, stopMenubarService } from './menubar/service.js';
 import { WindowsQuotaPanel } from './quota-overview/windowsPanel.js';
 import { startDesktopWidgets } from './quota-overview/desktopWidgets.js';
@@ -6080,6 +6081,11 @@ const registerIpcHandlers = () => {
     }, sessionId);
   });
 
+  // 菜单栏 / 托盘设备页的设备图标跟随 App 里的设置:主窗口把用户自选图标同步过来。
+  initMenubarDeviceIconPrefs({
+    getWindow: () => getWindow() ?? null,
+    onChange: refreshQuotaPanelsControlState,
+  });
   // macOS 菜单栏余量:原生 helper 在 Agent Island 之后启动,复用它的任务活动订阅。
   initMenubarService({
     openNewTask: () => {
