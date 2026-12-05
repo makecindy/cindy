@@ -239,7 +239,7 @@ export function PoolQuotaSummaryBanner({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="font-medium text-[var(--text-primary)]">
+          <span className={cn('font-medium', QUOTA_TEXT_COLOR_CLASSES[level] ?? 'text-[var(--text-primary)]')}>
             {t('quotaCard.remainingPercent', { percent: left })}
           </span>
           {tokensText && (
@@ -247,7 +247,7 @@ export function PoolQuotaSummaryBanner({
           )}
         </div>
         {hasLockedCycle && pool.cycleRemainingPercent !== null && (
-          <span className={cn('text-11', QUOTA_TEXT_COLOR_CLASSES[level])}>
+          <span className={cn('text-11', QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(pool.cycleRemainingPercent)])}>
             {t('modelGroups.balance.cycleRemaining', { percent: pool.cycleRemainingPercent })}
           </span>
         )}
@@ -262,7 +262,8 @@ export function PoolQuotaSummaryBanner({
         className="mt-2 flex h-[7px] w-full gap-1.5"
       >
         {pool.members.map((member) => {
-          const memberLeft = Math.round(Math.max(0, Math.min(100, member.usableNowPercent)));
+          const remaining = pool.shortThrottled ? member.usableNowPercent : member.cycleRemainingPercent;
+          const memberLeft = Math.round(Math.max(0, Math.min(100, remaining)));
           const memberLevel = remainingQuotaLevel(memberLeft);
           const memberRecovery = memberRecoveryTargetPercent(member, nowMs);
           const showMemberRecovery = memberRecovery !== null && memberRecovery > memberLeft + 0.5;
@@ -270,7 +271,7 @@ export function PoolQuotaSummaryBanner({
             member.name,
             t('modelGroups.balance.memberShare', { percent: member.sharePercent }),
             t('quotaCard.remainingPercent', { percent: memberLeft }),
-            member.lockedByShortPercent > 0
+            pool.shortThrottled && member.lockedByShortPercent > 0
               ? t('modelGroups.balance.cycleRemaining', { percent: member.cycleRemainingPercent })
               : null,
           ].filter(Boolean);

@@ -201,15 +201,16 @@ it("does not mistake an old host's missing task binding for permission to use an
 
 // User report: allocation ambiguity/busy capacity must not erase known quota.
 it('keeps separate pool quotas, excludes paused accounts, and expires each window', async () => {
-  const account = (identity: string, used: number, paused = false) => ({ identity,
+  const account = (identity: string, used: number, paused = false, accountKey?: string) => ({ identity, accountKey,
     status: 'ready', paused, running: identity === 'busy' ? 4 : 0, limit: 4,
     usage: { codex: { buckets: { codex: { secondary: { ...window(15), usedPercent: used } } } } },
   });
   h.invoke.mockResolvedValue({ providerId: 'openai', configured: true,
-    accounts: [account('busy',66),account('ready',20),account('paused',1,true)] });
+    accounts: [account('busy',66,false,'verified-a'),account('ready',20,false,'verified-a'),account('paused',1,true)] });
   await mount();
   expect(view.quotas.openai.remaining).toBeUndefined();
   expect(view.quotas.openai.members?.map(member => [member.accountIdentity, member.remaining])).toEqual([['busy',34],['ready',80]]);
+  expect(view.quotas.openai.members?.map(member => member.accountKey)).toEqual(['verified-a','verified-a']);
   await advance(16000);
   expect(view.quotas.openai.members?.map(member => member.remaining)).toEqual([undefined, undefined]);
 });

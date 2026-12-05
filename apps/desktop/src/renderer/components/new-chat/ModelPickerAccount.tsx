@@ -25,6 +25,7 @@ import {
 
 export interface ModelPickerAccountInfo {
   identity?: string;
+  accountKey?: string;
   plan?: string | null;
   planTier?: string;
   planDisplayName?: string;
@@ -41,6 +42,20 @@ interface ModelPickerAccount extends ModelPickerAccountInfo {
 
 // Unknown/ambiguous selection must not fall back to the CLI default account.
 const UNASSIGNED: ModelPickerAccount = { usage: null };
+
+function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccountInfo {
+  return {
+    identity: account.identity?.trim() || undefined,
+    accountKey: account.accountKey,
+    plan: account.plan,
+    planTier: account.planTier,
+    planDisplayName: account.planDisplayName,
+    planType: account.planType,
+    usage: account.usage ?? null,
+    ...(account.capacity?.length ? { capacity: account.capacity } : {}),
+  };
+}
+
 // Keyed by provider id: built-in subscriptions and, since 2026-11-13, providers Cindy created for
 // subscription accounts (each shows its own accounts).
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
@@ -155,28 +170,11 @@ function ScopedModelPickerAccount({
                   account === undefined
                     ? null
                     : account && (pool.boundAccountId || members.length <= 1)
-                      ? {
-                          kind,
-                          identity: account.identity?.trim() || undefined,
-                          plan: account.plan,
-                          planTier: account.planTier,
-                          planDisplayName: account.planDisplayName,
-                          planType: account.planType,
-                          usage: account.usage ?? null,
-                          ...(account.capacity?.length ? { capacity: account.capacity } : {}),
-                        }
+                      ? { kind, ...pickerAccountInfo(account) }
                       : {
                           ...UNASSIGNED,
                           kind,
-                          members: members.map((member) => ({
-                            identity: member.identity?.trim() || undefined,
-                            plan: member.plan,
-                            planTier: member.planTier,
-                            planDisplayName: member.planDisplayName,
-                            planType: member.planType,
-                            usage: member.usage ?? null,
-                            ...(member.capacity?.length ? { capacity: member.capacity } : {}),
-                          })),
+                          members: members.map(pickerAccountInfo),
                         },
                 ] as const;
               } catch (error) {

@@ -47,6 +47,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
           const capacity = 'capacity' in member ? member.capacity : undefined;
           return {
             id,
+            dedupeKey: 'accountKey' in member ? member.accountKey : undefined,
             name: identity,
             family: quotaProviderId,
             plan,

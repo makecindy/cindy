@@ -2383,6 +2383,7 @@ export function UnifiedModelPickerSheet(
     const weightedPool = computeWeightedQuotaPool(
       quota.members.map((member, index) => ({
         id: member.id ?? String(index),
+        dedupeKey: member.accountKey,
         name: member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
         family: member.source === 'codex' ? 'openai' : member.source === 'claude' ? 'anthropic' : member.source,
         plan: member.plan ?? null,

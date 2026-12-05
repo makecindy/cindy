@@ -50,6 +50,7 @@ type QuotaValue = {
   source: QuotaSource;
   raw: unknown;
   id?: string;
+  accountKey?: string;
   accountIdentity?: string | null;
   plan?: string | null;
   capacity?: SubscriptionCapacityEstimate[];
@@ -359,6 +360,7 @@ export function useMobileModelQuotas(
                   return {
                     source,
                     ...(typeof member?.id === "string" ? { id: member.id } : {}),
+                    ...(typeof member?.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
                     accountIdentity: member?.identity?.trim() || null,
                     ...(typeof plan === "string" && plan.trim() ? { plan: plan.trim() } : {}),
                     ...(capacity ? { capacity } : {}),

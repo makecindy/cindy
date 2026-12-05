@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelAccountQuotaStatus, modelQuotaWarning } from '@/components/new-chat/modelAccountQuotaStatus';
 import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/new-chat/ModelPickerAccount';
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
-import { ModelPoolQuotaSummary } from '@/components/new-chat/ModelPoolQuota';
+import { ModelPoolQuotaSummary, useModelPoolQuota } from '@/components/new-chat/ModelPoolQuota';
 import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
@@ -212,6 +212,22 @@ describe('provider weekly quota identity and windows', () => {
     expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('50%');
     expect(button.querySelector('[data-weekly-remaining="50"]')).not.toBeNull();
   });
+  it('counts a verified login once in the picker quota pool without hiding its slots', async () => {
+    const account = (id: string, accountKey: string, utilization: number) => ({
+      id, accountKey, identity: 'Same label', paused: false, status: 'ready', running: 0, limit: 4,
+      usage: { claude: { sevenDay: { utilization, resetsAt: Date.now() / 1000 + 6 * 86400 } } },
+    });
+    const accounts = [account('first', 'verified-a', 0), account('duplicate', 'verified-a', 0), account('second', 'verified-b', 100)];
+    const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts });
+    Object.assign(window, { electronAPI: { subscriptionAccounts: { command, onChanged: () => () => {} } } });
+    const { result } = renderHook(() => useModelPoolQuota('anthropic'), {
+      wrapper: ({ children }) => <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={null}>{children}</ModelPickerAccountProvider>,
+    });
+    await act(async () => {});
+    expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 50 });
+    expect(result.current?.members).toHaveLength(3);
+  });
+
   // Retaining a snapshot is allowed only within its scope. Existing rail tests
   // do not hold a pool read across a device/task/owner change (unit regression).
   it.each(['device', 'task', 'owner'] as const)('hides retained quota after a %s change and rejects the old reply', async change => {
