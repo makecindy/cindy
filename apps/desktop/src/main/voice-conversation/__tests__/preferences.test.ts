@@ -608,6 +608,22 @@ it('persists server-switchable realtime tiers without snapshotting modelId and d
     }).realtimeSelection,
   ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
 
+  // Speed-only customization (voice left at default) must still apply; an
+  // empty voice means "not customized", not "old voice no longer supported".
+  let speedOnlySettings = normalizeVoiceInputSettings({});
+  speedOnlySettings = normalizeVoiceInputSettings({
+    ...speedOnlySettings,
+    ...updateGlobalRealtimeTierPreference(speedOnlySettings, 'pro', { speed: 0.9 }),
+  });
+  expect(speedOnlySettings.realtimeTierVoicePreferences).toEqual({ pro: { speed: 0.9 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: speedOnlySettings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 0.9 });
+
   // Same-vendor upgrade that still supports the chosen voice keeps the user's speed.
   const gptNext: RealtimeVoiceModel = { ...gptPro, id: 'gpt-realtime-2.2', name: 'GPT Realtime 2.2' };
   settings = normalizeVoiceInputSettings({

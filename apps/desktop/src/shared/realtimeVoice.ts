@@ -114,15 +114,18 @@ export function guidedRealtimeOutput(
   if (!guide) return {};
   const range = guide.speed;
   const voiceSupported = guide.voices.some((option) => option.id === voice);
+  const voiceCustomized = voice.trim().length > 0;
   return {
     voice: voiceSupported ? voice : guide.defaultVoiceId,
-    // An unsupported voice means the tier now points at a different vendor's
-    // model, so the saved speed belongs to the old model and must not follow.
+    // A non-empty but unsupported voice means the tier now points at a different
+    // vendor's model, so the saved speed belongs to the old model and must not
+    // follow. An empty voice means the user never customized it, and a
+    // speed-only preference still applies.
     ...(range
       ? {
-          speed: voiceSupported
-            ? Math.max(range.min, Math.min(range.max, speed ?? range.default))
-            : range.default,
+          speed: voiceCustomized && !voiceSupported
+            ? range.default
+            : Math.max(range.min, Math.min(range.max, speed ?? range.default)),
         }
       : {}),
   };
