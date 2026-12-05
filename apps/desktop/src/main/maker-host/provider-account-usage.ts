@@ -161,7 +161,7 @@ type BailianUsageAdapter = {
 };
 let bailianUsageAdapter: BailianUsageAdapter | undefined;
 let bailianCodingAdapter: BailianUsageAdapter | undefined;
-let codingBinding: { providerId: string; stamp: string; confirmed: boolean; confirmationId: string } | undefined;
+let codingBinding: { providerId: string; stamp: string; confirmed: boolean; confirmationId: string; disconnectRequired?: boolean } | undefined;
 let codingConnecting = false;
 export function setBailianCodingUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianCodingAdapter = adapter;
@@ -210,6 +210,9 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   }
   const current = () => currentCodingBindingStamp(request.providerId) === stamp;
   if (codingConnecting) return unavailable('updating');
+  if (action === 'connect' && codingBinding?.stamp === stamp && codingBinding.disconnectRequired) {
+    return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
+  }
   if (action === 'connect') {
     codingConnecting = true;
     const binding = { providerId: request.providerId, stamp, confirmed: false, confirmationId: randomUUID() };
@@ -235,13 +238,20 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   const binding = codingBinding;
   if (!binding || binding.stamp !== stamp) return unavailable('no-credentials');
   if (action === 'disconnect') {
-    codingBinding = undefined;
-    return { ...await adapter.disconnect(owner), dashboardUrl };
+    binding.disconnectRequired = true;
+    const result = await adapter.disconnect(owner);
+    if (codingBinding !== binding || !current()) return unavailable('no-credentials');
+    if (result.status === 'unavailable' && result.error === 'no-credentials') {
+      codingBinding = undefined;
+      return { ...result, dashboardUrl };
+    }
+    return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
   }
+  if (binding.disconnectRequired) return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
   if (action === 'confirm' && !binding.confirmed && binding.confirmationId === confirmationId) binding.confirmed = true;
   if (!binding.confirmed) return { ...unavailable('bailian-confirmation-required'), bailianCodingBinding: { state: 'pending', confirmationId: binding.confirmationId } };
   const result = await adapter.read(owner, request.forceRefresh === true);
-  if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+  if (!current() || codingBinding !== binding || binding.disconnectRequired) return unavailable('no-credentials');
   if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
   return { ...result, dashboardUrl, ...(codingBinding === binding ? { bailianCodingBinding: { state: 'confirmed' as const } } : {}) };
 }

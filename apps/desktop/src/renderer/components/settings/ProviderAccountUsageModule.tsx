@@ -67,7 +67,7 @@ export function ProviderAccountUsageModule({
   if (!bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const codingBinding = usage.result?.bailianCodingBinding;
-  const codingError = usage.result?.status === 'unavailable' ? usage.result.error : bailianFailure;
+  const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
   const errorText = bailianCoding
     ? codingError === 'bailian-confirmation-required' ? null
       : codingError === 'official-cli-missing' ? t('providerAccountUsage.bailian.cliMissing')
@@ -143,7 +143,9 @@ export function ProviderAccountUsageModule({
             ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm', codingBinding.confirmationId)}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
             : codingBinding?.state === 'confirmed'
               ? <Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
-              : <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>}
+              : codingBinding?.state !== 'disconnect-required'
+                ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
+                : null}
           {codingBinding &&
             <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
         </div>}

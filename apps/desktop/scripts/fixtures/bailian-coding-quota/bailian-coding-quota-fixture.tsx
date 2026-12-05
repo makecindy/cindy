@@ -14,7 +14,10 @@ void mountPage({
     maker: {
       onBailianQuotaChanged: subscription('bailian'),
       onProvidersChanged: subscription('providers'),
-      fetchProviderAccountUsage: async () => ctx.data.pending
+      setBailianQuotaConnection: async () => ({ status: 'unavailable', error: 'official-cli-missing' }),
+      fetchProviderAccountUsage: async () => ctx.data.cliMissing
+        ? { status: 'unavailable', error: 'no-credentials' }
+        : ctx.data.pending
         ? { status: 'unavailable', error: 'bailian-confirmation-required', bailianCodingBinding: { state: 'pending', confirmationId: '00000000-0000-4000-8000-000000000001' } }
         : ctx.data.failed
         ? { status: 'unavailable', error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' } }

@@ -17,9 +17,15 @@ export default {
     narrow: { about: 'Confirmed connection at 320px', viewport: { width: 320, height: 740 }, data: {} },
     pending: { about: 'No quota before explicit confirmation', data: { pending: true } },
     failed: { about: 'An authorized connection can disconnect after a failed refresh', data: { failed: true } },
+    'cli-missing': { about: 'Connecting without the official CLI shows the installation hint', data: { cliMissing: true } },
   },
   async check(page, ui) {
     const settings = page.getByTestId('provider-usage-module');
+    if (ui.case === 'cli-missing') {
+      await settings.getByRole('button', { name: await ui.t('providerAccountUsage.bailian.connect') }).click();
+      await settings.getByText(await ui.t('providerAccountUsage.bailian.cliMissing'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'failed') {
       await settings.getByRole('button', { name: await ui.t('providerAccountUsage.bailian.disconnect') }).waitFor();
       await settings.getByRole('button', { name: await ui.t('providerAccountUsage.kimi.refresh') }).waitFor();

@@ -128,7 +128,7 @@ export type ProviderAccountUsageResult = (
     }
 ) & {
   /** Local Coding Plan OAuth session state. The confirmation id is single-use. */
-  bailianCodingBinding?: { state: 'confirmed' } | { state: 'pending'; confirmationId: string };
+  bailianCodingBinding?: { state: 'confirmed' | 'disconnect-required' } | { state: 'pending'; confirmationId: string };
   /** 本次实际查询端点对应的官方看板；同样随鉴权等失败结果返回。 */
   dashboardUrl?: string;
 };
