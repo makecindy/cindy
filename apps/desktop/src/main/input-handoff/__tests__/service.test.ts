@@ -8,6 +8,7 @@ import {
 import { INPUT_HANDOFF_MAX_PER_TASK, InputHandoffService, buildInputHandoffContinuation, type InputHandoffServiceDeps } from '../service.js';
 import { readInputHandoffSetting } from '../botPolicy.js';
 import { fakeDesktop, type FakeStage } from './fakeDesktop.js';
+import type { HostWakeRoute } from '../../maker-ipc/channelTurnSignal.js';
 
 const services: InputHandoffService[] = [];
 afterEach(() => services.splice(0).forEach((s) => s.cleanupAll()));
@@ -16,7 +17,9 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
   const desktop = fakeDesktop({ start });
   const snapshots: InputHandoffSnapshot[] = [];
   const continued: string[] = [];
+  const continuedRoutes: Array<HostWakeRoute | undefined> = [];
   const notified: InputHandoffSnapshot[] = [];
+  let routeNow: HostWakeRoute | undefined;
   let clock = 0;
   const service = new InputHandoffService({
     broadcast: (_channel, payload) => {
@@ -26,8 +29,10 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
     createDriver: () => desktop.driver,
     hostPid: 1,
     remoteInputAvailable: () => true,
-    continueAgent: async (_session, _request, message) => {
+    captureWakeRoute: () => routeNow,
+    continueAgent: async (_session, _request, message, route) => {
       continued.push(message);
+      continuedRoutes.push(route);
     },
     notifyOwner: (_session, snapshot) => notified.push(snapshot),
     describeDevice: (deviceId) => (deviceId === 'phone-1' ? { name: 'Synthetic Phone', platform: 'mobile' } : {}),
@@ -37,7 +42,8 @@ function harness(start?: FakeStage, qrFromPicture?: InputHandoffServiceDeps['qrF
   });
   services.push(service);
   const latest = () => snapshots[snapshots.length - 1];
-  return { desktop, service, snapshots, latest, continued, notified, advance: (ms: number) => { clock += ms; } };
+  return { desktop, service, snapshots, latest, continued, continuedRoutes, notified,
+    advance: (ms: number) => { clock += ms; }, routeNow: (route: HostWakeRoute | undefined) => { routeNow = route; } };
 }
 
 async function startReady(h: ReturnType<typeof harness>, sessionId = 'task') {
@@ -356,6 +362,23 @@ describe('代输入 requests the agent makes', () => {
 });
 
 describe('代输入 continuation for the agent', () => {
+  // Regression (2026-12-05, official Telegram): the result answers where the turn that asked was
+  // answered, so the route is the one current as the agent asks, not when the owner finishes.
+  // Production entry: InputHandoffService start → done; minimal input: another route by then. Unit.
+  it('continues along the route captured when the agent asked', async () => {
+    const h = harness();
+    const asked = { sessionId: 'task' } as unknown as HostWakeRoute;
+    h.routeNow(asked);
+    const requestId = await startReady(h);
+    h.routeNow(undefined);
+    const step = h.latest();
+    const email = step.controls.find((c) => c.kind === 'text')!;
+    await h.service.submit(requestId, { expectedRevision: step.revision, values: { [email.id]: 'owner@example.test' }, action: { kind: 'submit' } });
+    await vi.waitFor(() => expect(h.latest().stepNumber).toBe(2));
+    h.service.resolve(requestId, { kind: 'input_handoff', action: 'done', expectedRevision: h.latest().revision });
+    await vi.waitFor(() => expect(h.continuedRoutes).toEqual([asked]));
+  });
+
   it('asks the owner to unlock a locked computer instead of retrying on its own', () => {
     const text = buildInputHandoffContinuation({ status: 'failed', reason: 'failure', steps: 0, failure: 'screen_locked' });
     expect(text).toContain('failure=screen_locked');

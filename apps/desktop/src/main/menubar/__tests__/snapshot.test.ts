@@ -4,7 +4,7 @@ import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
-import type { MenubarRouteInput, MenubarRouteMemberInput } from '../routing';
+import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   buildMenubarView,
   isLowOnEverything,
@@ -1201,21 +1201,92 @@ describe('buildMenubarView routing tree', () => {
     expect(nodes['r:daily'].expiringItems).toBeUndefined();
   });
 
+  // The remote account most recently used Claude, while the open provider is Google Gemini.
+  it('reads the Gemini pool for each computer, its reset, the merged total and the account detail', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const parent = { id: 'auto:antigravity', name: 'Google Gemini' };
+    const sources = [{ providerId }, { providerId, agentDeviceId: 'mini' }];
+    const gemini = 'gemini-4-neon';
+    const routes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [gemini, fable.id].map(model => ({
+        id: model, name: model, parent, strategy: 'expiring',
+        candidates: sources.map(source => ({ ...source, agentKind: 'acp', model })),
+      })),
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const accounts = sources.map(({ agentDeviceId }, index) => {
+      const account = pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: [gemini], remainingPercent: index ? 80 : 4, resetsAt: NOW + 3 * DAY, windowMinutes: 10080 },
+          { label: 'Gemini Models · 5h', models: [gemini], remainingPercent: 91, resetsAt: NOW + HOUR, windowMinutes: 300 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 23, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+        ],
+      }, NOW);
+      return { ...account, focusModels: [{ id: fable.id }], ...(agentDeviceId
+        ? { id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } } : {}) };
+    });
+    const nodes = routed(accounts, routes).routing!.nodes;
+    const merged = nodes['m:auto:antigravity'];
+    expect(merged.cell.value).toBe('42');
+    expect(merged.childIds.map(id => nodes[id].cell.value)).toEqual(['4', '80']);
+    for (const id of merged.childIds) {
+      expect(nodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
+    }
+    const remote = accounts[1]!;
+    for (const view of [routed(accounts, routes, { hidden: [accounts[0]!.id] }), routed([remote], [])]) {
+      expect(view.routing?.scopes[0]?.nodeIds).toEqual(['a:' + remote.id]);
+      expect(view.routing?.nodes['a:' + remote.id]).toMatchObject({
+        cell: { value: '80', resetsAtMs: NOW + 3 * DAY },
+        detailGroupId: 'gemini models',
+      });
+    }
+  });
+
+  // A legacy peer reports only labels. Once its Gemini window expires, the surviving pool
+  // must not become an account-wide weekly quota just because it is the only one left.
+  it.each([
+    { label: 'Claude and GPT models · weekly', expected: null },
+    { label: 'Gemini Models · weekly', expected: '23' },
+    { label: 'weekly', expected: '23' },
+  ])('reads a lone legacy Antigravity window named "$label" for the Gemini member', ({ label, expected }) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const source = pluginEngineSource({ key: 'agy', name: 'Google Gemini', providerId }, {
+      updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 51, resetsAt: NOW, windowMinutes: 300 },
+        { label, remainingPercent: 23, resetsAt: NOW + DAY, windowMinutes: 10080 },
+      ],
+    }, NOW);
+    const remote = { ...source, id: 'remote:mini:' + providerId, device: { id: 'mini', name: 'Mac mini' } };
+    const nodes = routed([codex('local', 10), remote], [{
+      kind: 'merged', id: 'auto:antigravity', name: 'Google Gemini', members: [
+        member('codex-local'), member(providerId, undefined, {
+          agentDeviceId: 'mini', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        }),
+      ],
+    }]).routing!.nodes;
+    const [localId, remoteId] = nodes['m:auto:antigravity'].childIds;
+    expect(nodes[localId].cell.value).toBe('90');
+    expect(nodes[remoteId].cell.value).toBe(expected);
+    if (expected === null) expect(nodes[remoteId].cell.resetsAtMs).toBeUndefined();
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
-    const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
-      { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+    const providerId = 'acp-plugin:antigravity:agy';
+    const engine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
+      { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
       { kind: 'week', label: 'Claude and GPT models', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 },
     ] };
     const routing = routed([codex('anthropic', 50, { providerId: 'anthropic' }), engine], [{
       kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
-      members: [member('anthropic'), member('plugin:antigravity', undefined, { models: [fable], partial: true })],
+      members: [member('anthropic'), member(providerId, undefined, { models: [fable], partial: true })],
     }]).routing!;
-    expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
-    // Inside the provider it reads the Claude pool (44% left, expiring in 14h); on its own it reads its tightest pool (8% left, 4d).
+    expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:' + providerId]);
     const provider = routing.nodes['m:auto:anthropic'];
     expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 44, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
-    expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
+    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '44', when: '14h' } });
+    expect(routing.nodes['a:' + providerId].detailGroupId).toBeUndefined();
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota expiring unused.',

@@ -20,7 +20,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -48,6 +48,7 @@ import {
 import { DocsPathError, readInputFileWithinLimit, resolveSessionRoot, prepareOutputPath } from '../cindy-docs/_paths.js';
 import { RENDER_PDF_MAX_HTML_BYTES } from '../cindy-docs/render_pdf.js';
 import { MAX_XLSX_ZIP_ENTRIES, _testHooks } from '../cindy-docs/read_sheet.js';
+import * as sheetRuntime from '../cindy-docs/readSheetRuntimeDeps.js';
 import { DOCS_THEMES } from '../cindy-docs/themes.js';
 import type {
   DocsMcpDeps,
@@ -947,6 +948,29 @@ describe('make_pptx', () => {
 });
 
 describe('read_sheet', () => {
+  // #15782（unit）：普通读值用例无法发现校验范围被逐格展开。用一个带
+  // 下拉校验的单元格，经 MCP 读取真实文件，在 worker 内检测校验解析器是否被调用。
+  it('读取带下拉校验的单元格时跳过校验解析器', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Sheet');
+    sheet.getCell('B2').value = 'yes';
+    sheet.getCell('B2').dataValidation = { type: 'list', formulae: ['"yes,no"'] };
+    await workbook.xlsx.writeFile(path.join(workdir, 'validation.xlsx'));
+
+    const runtime: { readonly READ_SHEET_RUNTIME_PACKAGES: readonly string[] } = sheetRuntime;
+    const parser = fileURLToPath(new URL('./fixtures/exceljsWithoutValidationParser.cjs', import.meta.url));
+    _testHooks.terminateActiveWorker();
+    vi.spyOn(runtime, 'READ_SHEET_RUNTIME_PACKAGES', 'get').mockReturnValue(['jszip', parser]);
+    try {
+      const result = await callTool(await connect(), 'read_sheet', {
+        path: 'validation.xlsx', startRow: 2, startColumn: 2, maxRows: 1, maxColumns: 1,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, rows: [['yes']] });
+    } finally {
+      _testHooks.terminateActiveWorker();
+    }
+  });
+
   it('读回自己刚生成的 xlsx,支持按名与按序号选表', async () => {
     const client = await connect();
     await callTool(client, 'make_xlsx', {

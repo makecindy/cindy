@@ -3,7 +3,7 @@ import { app, powerMonitor } from 'electron';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { createComputerRuntime } from './computer.js';
-export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
+export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverAutoUpdateOutcome, ComputerDriverAutoUpdateRecord, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
 export const {
   openComputerUseSessions,
   setCaptureBarrier,
@@ -32,6 +32,8 @@ export const {
   extractCurlOutputPath,
   matchAssetSizeByFilename,
   updateComputerDriver,
+  autoUpdateComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   getComputerDriverAppIcon,
   resetComputerDriverAppIconCacheForTests,
   cancelComputerDriverPermissionGrant,

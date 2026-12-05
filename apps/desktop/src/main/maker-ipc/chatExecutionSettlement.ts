@@ -230,13 +230,14 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, () => {
                   assertCurrent();
                   if (run.execution.access_mode === 'chat') throw new Error('ATTACHMENT_UNAVAILABLE');
-                }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id);
+                }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id,
+                run.execution.access_mode === 'chat' ? null : run.workingDir);
                 // Authorize media preparation before it reads any local bytes. A text-only
                 // result needs just the delivery check below, even if all links were omitted.
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
-                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload) };
+                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls) };
                 contentText = pending.reply.text;
                 // Keep the notice inside the existing text budget, including on
                 // retries. It describes omitted references, not a failed turn.

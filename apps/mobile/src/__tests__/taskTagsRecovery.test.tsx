@@ -7,6 +7,9 @@ vi.mock("@/session/SessionProjectMoveSheet", () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
 }));
+vi.mock("@/session/SessionContextHeader", () => ({
+  SessionContextHeader: () => null,
+}));
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   compact: null as any,

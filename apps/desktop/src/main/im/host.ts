@@ -132,6 +132,22 @@ export async function postForm(
   }
 }
 
+/** JSON GET: 企微扫码建机器人等协议共用的出口(经 Electron net.fetch 走系统代理)。 */
+export async function getJson(
+  url: string,
+): Promise<{ status: number; body: unknown }> {
+  const res = await net.fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  const text = await res.text();
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown };
+  } catch {
+    return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
+  }
+}
+
 const host: IMHost = {
   accountScope: imHostAccountScope,
   paths: {
@@ -181,6 +197,7 @@ const host: IMHost = {
     },
   },
   httpPostForm: postForm,
+  httpGetJson: getJson,
   createLogger,
 };
 
@@ -268,6 +285,7 @@ export const dingtalkIm = createDingTalkIM(host, {
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
 export const wecomIm: WecomIM = createWecomIM(host, {
+  shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   // 「群聊」总表里勾了「群成员也能提问」的群(按群现读)。
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });

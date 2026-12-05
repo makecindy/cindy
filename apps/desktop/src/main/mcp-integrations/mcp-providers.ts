@@ -61,6 +61,7 @@ import { t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
 import { resolveHelperSurface } from './helperSurface.js';
+import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
@@ -149,6 +150,7 @@ import {
   resolveSessionRuntimeRoute,
   confirmTaskAction,
   requestMcpSetupForSession,
+  requestPhoneDiagnosticLogs,
 } from '../maker-ipc/register.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
@@ -347,11 +349,18 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return { kind: 'plugin' as const, pluginId: plugin.caller.pluginId };
     }
     const dbClient = tryGetDbClient();
-    const [row] = dbClient
-      ? await dbClient.drizzle.select({ title: sessions.title }).from(sessions)
-        .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
-      : [];
-    return { sessionId: dispatcherSessionId, ...(row?.title ? { title: row.title } : {}) };
+    const [[row], messageClientId] = await Promise.all([
+      dbClient
+        ? dbClient.drizzle.select({ title: sessions.title }).from(sessions)
+          .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
+        : Promise.resolve([]),
+      readSessionSenderMessageAnchor(dbClient?.drizzle, dispatcherSessionId),
+    ]);
+    return {
+      sessionId: dispatcherSessionId,
+      ...(row?.title ? { title: row.title } : {}),
+      ...(messageClientId ? { messageClientId } : {}),
+    };
   };
   const remoteSessionControl = deps.historyRemote
     ? createRemoteSessionControl({
@@ -557,14 +566,24 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     const dbClient = tryGetDbClient();
     const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
     if (!dbClient || (!sessionId && !plugin)) throw new Error('Account data caller unavailable');
-    const assertAccess = async () => {
-      plugin?.assertCurrent();
-      if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
-      if (sessionId && await resolveHelperSurface(dbClient, sessionId) === 'restricted')
-        throw new Error('Account data is unavailable for this task');
+    const assertDbCurrent = () => {
       if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
     };
-    await assertAccess();
+    const assertAccess = async () => {
+      plugin?.assertCurrent();
+      assertDbCurrent();
+      if (sessionId) {
+        if (await resolveHelperSurface(dbClient, sessionId) === 'restricted')
+          throw new Error('Account data is unavailable for this task');
+        assertDbCurrent();
+      }
+    };
+    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
+    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
+    // before `operation()` prevents any microtask yield between that check and
+    // entering the account-data operation.
+    if (sessionId) await assertAccess();
+    else assertDbCurrent();
     const result = await operation(assertAccess);
     await assertAccess();
     return result;
@@ -1138,6 +1157,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       appUpdate: createAgentAppUpdateCallbacks((sessionId, sessionInstanceId) =>
         deps.isCurrentLocalSessionInstance?.(sessionId, sessionInstanceId) === true),
       logger: createLogger('mcp/cindy_helper'),
+      phoneDiagnostics: (context, purpose) => {
+        if (!context.sessionId || !deps.isCurrentLocalSessionInstance?.(context.sessionId, context.sessionInstanceId))
+          return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
+        return requestPhoneDiagnosticLogs(context.sessionId, purpose);
+      },
       // 代输入: Host-owned card; values never return through this tool.
       inputHandoff: {
         start: async (context, request) => {

@@ -10,7 +10,6 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
-import { DEFAULT_USAGE_CURRENCY } from '../../../shared/regionalMoney';
 
 function estimateTooltip(
   estimate: SubscriptionCapacityEstimate,
@@ -39,12 +38,11 @@ function estimateValueText(
   locale: string | undefined,
   t: ReturnType<typeof useTranslation>['t'],
 ): { text: string; ready: boolean } {
-  const currency = DEFAULT_USAGE_CURRENCY;
   if (estimate.status === 'ready' && estimate.fullUsd !== null) {
-    const full = formatCapacityMoney(estimate.fullUsd, currency, locale);
+    const full = formatCapacityMoney(estimate.fullUsd, locale);
     const remaining =
       estimate.remainingUsd !== null
-        ? formatCapacityMoney(estimate.remainingUsd, currency, locale)
+        ? formatCapacityMoney(estimate.remainingUsd, locale)
         : null;
     const tokens =
       estimate.fullTokens !== null && estimate.fullTokens > 0

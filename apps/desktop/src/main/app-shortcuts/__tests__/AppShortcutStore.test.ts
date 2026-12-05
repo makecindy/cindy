@@ -51,6 +51,21 @@ afterEach(() => {
 });
 
 describe('AppShortcutStore', () => {
+  // #15768 / unit. Dynamic profile IDs must round-trip through the actual
+  // override file and participate in the same conflict checks after restart.
+  it('reloads both Windows Buddy keys and rejects another action taking either binding', () => {
+    const store = makeStore('win32');
+    const first = combo('KeyJ', { ctrl: true, alt: true });
+    const second = combo('KeyL', { ctrl: true, alt: true });
+    expect(store.setOverride('open-companion:a', first)).toBeNull();
+    expect(store.setOverride('open-companion:b', second)).toBeNull();
+    const reopened = makeStore('win32');
+    expect(reopened.getEffectiveCombos('open-companion:a')).toEqual([first]);
+    expect(reopened.getEffectiveCombos('open-companion:b')).toEqual([second]);
+    expect(reopened.setOverride('rename-task', second)).toBe('conflict');
+    expect(reopened.setOverride('open-companion:b', first)).toBe('conflict');
+  });
+
   it('Host edits share native conflict checks, preserve hidden overrides and reject a stale form', async () => {
     const store = makeStore('darwin');
     fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { 'save-file': null }, future: true }));

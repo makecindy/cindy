@@ -1,4 +1,5 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -1198,8 +1199,12 @@ export function TodaySpendChip({
     usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge) ? sessionAccount : null, t,
   );
   const readsTaskAccountUsage = taskAccount?.replacesUsage === true;
+  // Created subscription providers (`subscriptionPool`) and synthetic `sroute:*` entries do not
+  // own per-provider `maker:usage:*` readers; created pools are read through the task account pool.
+  const hasPerProviderUsageReader =
+    !selectedQuotaProvider?.subscriptionPool && !isSourceRouteProviderId(providerId);
   const shouldReadLocalCodexAccountUsage =
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage;
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader;
   // 会话金额只由已发生的 turn 决定，不由当前选中的 provider/模型决定。实际费用从
   // session ledger 读取，订阅价值从消息明细重建，再统一汇总成“本对话”投影。
   const sessionUsage = useSessionUsageMoney(sessionId, sessionInitialMoney, sessionInitialCostUsd, sessionInitialUsdApproximate);
@@ -1228,7 +1233,10 @@ export function TodaySpendChip({
   );
   // device-link 远程 codex / chatgpt-bridge:账号所在电脑的权威组合 payload 镜像,选槽 / 选桶
   // 与本机同口径在消费点执行(selectRemoteCodexAccountUsage)。
-  const remoteCodexDeviceId = isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage ? accountDeviceId : null;
+  const remoteCodexDeviceId =
+    isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage && hasPerProviderUsageReader
+      ? accountDeviceId
+      : null;
   const liveRemoteCodex = Boolean(remoteCodexDeviceId && !isChatgptBridge && !isProviderShareAgentDeviceId(remoteCodexDeviceId));
   const remoteCodexAccountPayload = useRemoteCodexAccountUsage(
     remoteCodexDeviceId,
@@ -1262,7 +1270,7 @@ export function TodaySpendChip({
     failed: codexQuotaReadFailed,
     refreshing: codexQuotaRefreshing,
   } = useCodexRateLimits(
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage,
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader,
     providerId ?? 'openai',
   );
   const manualReset = useCodexRateLimitReset(codexRateLimits, refreshCodexRateLimits, providerId ?? 'openai');
@@ -1302,11 +1310,18 @@ export function TodaySpendChip({
   // 优先(不消耗 Claude 订阅额度),此时不读。device-link 远程会话 / 远程 Agent 读账号所在
   // 电脑的镜像,本机快照与其无关(额度事实在那台),两个 hook 的 enabled 互斥。
   const localClaudeSubscriptionUsage = useClaudeSubscriptionUsage(
-    isClaudeSubscription && !isSubscriptionBridge && !isDeviceLinkRemote && !readsTaskAccountUsage,
+    isClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !isDeviceLinkRemote &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader,
     providerId ?? 'anthropic',
   );
   const remoteClaudeSubscriptionUsage = useRemoteClaudeSubscriptionUsage(
-    isDeviceLinkRemoteClaudeSubscription && !isSubscriptionBridge && !readsTaskAccountUsage
+    isDeviceLinkRemoteClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader
       ? accountDeviceId
       : null,
     providerId ?? 'anthropic',
@@ -1807,6 +1822,7 @@ export function TodaySpendChip({
     // 悬念期催刷按账号所在分路:device-link 远程 / 远程 Agent 催账号所在电脑(经隧道,那台
     // 节流兜底),本机催本机(按所选供应商账号,#4197);不得拿本机通道替远程会话催刷(账号不同)。
     if (isChatgptBridge || (isDeviceLinkRemote && usesCodexQuotaForm)) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemote) {
         if (accountDeviceId)
           requestRemoteCodexAccountRefresh(accountDeviceId, providerId ?? 'openai');
@@ -1821,6 +1837,7 @@ export function TodaySpendChip({
         requestXaiSubscriptionRefresh(providerId ?? 'xai');
       }
     } else if (isClaudeSubscription && !usesCodexQuotaForm) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemoteClaudeSubscription && accountDeviceId) {
         requestRemoteClaudeSubscriptionRefresh(accountDeviceId, providerId ?? 'anthropic');
       } else if (!isDeviceLinkRemote) {
@@ -1837,6 +1854,8 @@ export function TodaySpendChip({
     accountDeviceId,
     usesCodexQuotaForm,
     usesXaiQuotaForm,
+    hasPerProviderUsageReader,
+    readsTaskAccountUsage,
     providerId,
     windowLabelNowMs,
   ]);
@@ -1990,7 +2009,6 @@ export function TodaySpendChip({
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,
-          DEFAULT_USAGE_CURRENCY,
           formatterLocale,
           t,
         );

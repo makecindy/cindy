@@ -18,6 +18,10 @@ import {
 import { MAX_DEVICE_NAME_LENGTH } from './deviceName';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
+import {
+  forgetMobileDeviceCustomIcon,
+  recordMobileDeviceIconMetadata,
+} from './mobileDeviceIconStore';
 
 type ApiFetch = <T>(path: string, options: ApiFetchOptions) => Promise<T>;
 const DEVICE_TIMEOUT_MS = 8_000;
@@ -116,6 +120,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           if (!isCurrent()) return;
           const next = reconcileListedDevices(result.devices, devicesRef.current);
           devicesRef.current = next;
+          recordMobileDeviceIconMetadata(next);
           setDevices(next);
           setLoading(false);
           settleRefreshWaiters(next);
@@ -290,6 +295,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           .filter((item) => item.deviceId !== target.deviceId),
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
+      void forgetMobileDeviceCustomIcon(target.deviceId);
       setDeleteTarget(null);
       return true;
     } catch (cause) {
