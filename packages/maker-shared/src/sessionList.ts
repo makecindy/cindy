@@ -1,5 +1,4 @@
 import { messageContentToPreview } from './messageNormalize.js';
-import { isHookSchedulerOrigin } from './messageSource.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
@@ -1022,16 +1021,6 @@ export function isTeammateRoutineSession(session: RemoteSessionListItem['session
  */
 export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
   return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
-}
-
-/** 判断一条 user 消息的 agentMeta 是否属于真实自动化发出的消息（排除复用 scheduler 形态的官方 IM hook）。 */
-export function isAutomationSentUserMeta(agentMeta: unknown): boolean {
-  if (!agentMeta || typeof agentMeta !== 'object' || Array.isArray(agentMeta)) return false;
-  const record = agentMeta as { origin?: unknown; hookSource?: unknown };
-  if (record.hookSource != null) return false;
-  const origin = record.origin;
-  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
-  return (origin as { kind?: unknown }).kind === 'scheduler' && !isHookSchedulerOrigin(origin);
 }
 
 /**

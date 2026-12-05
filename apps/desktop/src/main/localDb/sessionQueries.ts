@@ -123,6 +123,13 @@ export const IM_SESSION_CHANNEL_SQL = sql<string | null>`${sql.raw(SESSION_LIST_
 
 export const LAST_USER_TURN_FROM_AUTOMATION_SQL = sql<number>`${sql.raw(SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL)}`.as('last_user_turn_from_automation');
 
+/** The same persisted origin as sessions:list, for a single session push. */
+export async function readLastUserTurnFromAutomation(client: DbClient, sessionId: string): Promise<boolean | undefined> {
+  const [row] = await client.drizzle.select({ lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  return row && Boolean(row.lastUserTurnFromAutomation);
+}
+
 function sessionReadSelection(includePluginSession: boolean) {
   return {
     session: sessions,

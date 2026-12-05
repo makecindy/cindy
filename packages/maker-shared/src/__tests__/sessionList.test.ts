@@ -12,7 +12,6 @@ import {
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
   isAutomationHiddenSidebarSession,
-  isAutomationSentUserMeta,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1412,19 +1411,8 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
 });
 
 // Unit: unified hideAutomations classifier aligns with "Sent by automation task" turns and older-host active follow-ups
-// while keeping official IM hooks, canonical companion chats, and human-replied tasks visible.
-describe('isAutomationSentUserMeta / isAutomationHiddenSidebarSession', () => {
-  it.each([
-    ['scheduler origin', { origin: { kind: 'scheduler', scheduleId: 'sched-1' } }, true],
-    ['anonymous scheduler origin', { origin: { kind: 'scheduler' } }, true],
-    ['official IM hook origin', { origin: { kind: 'scheduler', scheduleId: 'hook:slack:team' }, hookSource: { im: 'slack' } }, false],
-    ['hook scheduleId without hookSource', { origin: { kind: 'scheduler', scheduleId: 'hook:telegram:1' } }, false],
-    ['session origin', { origin: { kind: 'session', senderSessionId: 's1' } }, false],
-    ['human message without origin', null, false],
-  ] as const)('classifies user meta %s', (_label, meta, expected) => {
-    expect(isAutomationSentUserMeta(meta)).toBe(expected);
-  });
-
+// while keeping canonical companion chats and human-replied tasks visible.
+describe('isAutomationHiddenSidebarSession', () => {
   it('hides automation-generated, automation-sent, and older-host active follow-up tasks without hiding human or canonical chats', () => {
     const activeRun = { hasActiveFollowUp: true, latestRunAt: 1_700_000_000_000 };
     const unrunFollowUp = { hasActiveFollowUp: true, latestRunAt: 0 };

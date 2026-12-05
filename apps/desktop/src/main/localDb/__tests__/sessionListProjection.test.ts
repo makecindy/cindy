@@ -538,6 +538,13 @@ describe('session list projection backfill SQL', () => {
       insertSession.run('official-slack-hook', 'desktop', null);
       insertMsg.run('m8', 'official-slack-hook', 'user', '"hi from slack"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'hook:slack:team1' }, hookSource: { im: 'slack' } }), null, 10);
 
+      insertSession.run('hook-prefix-only', 'desktop', null);
+      insertMsg.run('prefix', 'hook-prefix-only', 'user', '"hook"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'hook:telegram:1' } }), null, 10);
+      insertSession.run('hook-meta-only', 'desktop', null);
+      insertMsg.run('hook-meta', 'hook-meta-only', 'user', '"hook"', JSON.stringify({ origin: { kind: 'scheduler' }, hookSource: { im: 'slack' } }), null, 10);
+      insertSession.run('scheduler-without-id', 'desktop', null);
+      insertMsg.run('no-id', 'scheduler-without-id', 'user', '"cron"', JSON.stringify({ origin: { kind: 'scheduler' } }), null, 10);
+
       // 6. Rewound scheduler message falls back to prior human message -> 0
       insertSession.run('rewound-sched', 'desktop', null);
       insertMsg.run('m9', 'rewound-sched', 'user', '"human"', null, null, 10);
@@ -559,6 +566,9 @@ describe('session list projection backfill SQL', () => {
       expect(byId.get('human-replied')).toBe(false);
       expect(byId.get('auto-resumed')).toBe(true);
       expect(byId.get('official-slack-hook')).toBe(false);
+      expect(byId.get('hook-prefix-only')).toBe(false);
+      expect(byId.get('hook-meta-only')).toBe(false);
+      expect(byId.get('scheduler-without-id')).toBe(true);
       expect(byId.get('rewound-sched')).toBe(false);
       expect(byId.get('cleared-sched')).toBe(false);
     } finally {
