@@ -1425,13 +1425,19 @@ function signedInPluginAccounts(pool: SubscriptionPoolView): number {
 
 /**
  * A provider taken out of an engine gets a generated name that can contain the login. Use the
- * base brand for that generated name, but keep a name the user set on the taken-out provider.
- * Borrow the base engine's chosen name only when it is the family's only signed-in account.
+ * base brand for that generated name, but keep a name the user set on the taken-out provider
+ * (still anchoring declaredName to the base engine's own brand so unmasked brand reads never
+ * inherit a generated account suffix). Borrow the base engine's chosen name only when it is the
+ * family's only signed-in account.
  */
 function pluginEngineQuotaView(
   engine: PluginEngineView, base: PluginEngineView | undefined, familyActive: number,
 ): PluginEngineView {
-  if (!base || engine.declaredName) return engine;
+  if (!base) return engine;
+  if (engine.declaredName) {
+    const baseBrand = (base.declaredName ?? base.name).trim();
+    return baseBrand ? { ...engine, declaredName: baseBrand } : engine;
+  }
   return {
     ...engine,
     name: base.name,
@@ -1476,7 +1482,10 @@ export function pluginEnginePoolSources(
   // A name the user gave this engine replaces the email prefix, same as a renamed subscription
   // provider. Several accounts stay distinguishable, so only a single account inherits it.
   const customEngineName = engine.declaredName ? engine.name.trim() : '';
-  const poolIdentities = pool.accounts.map(account => typeof account.identity === 'string' ? account.identity : null);
+  const poolIdentities = pool.accounts.flatMap(account => [
+    typeof account.signedInIdentity === 'string' ? account.signedInIdentity : null,
+    typeof account.identity === 'string' ? account.identity : null,
+  ]);
   return pool.accounts.flatMap(account => {
     if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
@@ -1485,7 +1494,11 @@ export function pluginEnginePoolSources(
     if (!source.windows.length && !source.balances?.length) return [];
     const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
     const label = accountLabel || (active.length === 1 ? customEngineName : '');
-    const identities = typeof account.identity === 'string' ? [account.identity, ...poolIdentities] : poolIdentities;
+    const identities = [
+      typeof account.signedInIdentity === 'string' ? account.signedInIdentity : null,
+      typeof account.identity === 'string' ? account.identity : null,
+      ...poolIdentities,
+    ];
     // Brand is read unmasked. A taken-out provider's declared name is "Plugin · login", so strip
     // only the trailing account suffix while keeping any " · " inside the plugin's own name.
     const brand = customEngineName.includes('@')

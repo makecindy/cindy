@@ -16,6 +16,7 @@ import {
   dayKeysEndingAt,
   distinctRemoteSubscriptions,
   paygSource,
+  pluginEnginePoolSources,
   pluginEngineSource,
   type MenubarCollectDeps,
   modelDisplayNames,
@@ -456,12 +457,15 @@ describe('collectMenubarInputs', () => {
 
   // Issue #14759 & review #14695: a taken-out provider's declared name is "Plugin · login", and
   // the settings rename is a different email. Real entry: collectMenubarInputs -> buildMenubarView
-  // and the widget snapshot. Privacy must hide both emails while keeping internal " · " segments
-  // in the plugin's own brand name. Tier: unit.
+  // and the widget snapshot. Privacy must hide both emails and any mismatched live identity while
+  // keeping internal " · " segments in the plugin's own brand name. Tier: unit.
   it.each([
-    { pluginName: 'Antigravity' },
-    { pluginName: 'Acme · Pro' },
-  ])('masks an email set as a taken-out plugin provider name ($pluginName)', async ({ pluginName }) => {
+    { pluginName: 'Antigravity', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
+  ])('masks an email set as a taken-out plugin provider name ($pluginName, suffix=$declaredSuffix)', async ({
+    pluginName, declaredSuffix, mismatchedLive,
+  }) => {
     const login = 'ada@example.test';
     const chosen = 'work@example.test';
     const base = {
@@ -472,20 +476,29 @@ describe('collectMenubarInputs', () => {
     };
     const work = {
       ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
-      name: chosen, declaredName: `${pluginName} · ${login}`,
+      name: chosen, declaredName: `${pluginName} · ${declaredSuffix}`,
+    };
+    const workPool: SubscriptionPoolView = {
+      providerId: work.providerId, configured: true, strategy: 'rotate',
+      accounts: [
+        ...(mismatchedLive ? [{
+          id: 'first', identity: 'expected@example.test', signedInIdentity: mismatchedLive,
+          paused: false, running: 0, status: 'signed-out' as const, limit: 1, weight: 1, directory: '',
+        }] : []),
+        {
+          id: 'work', identity: login, ...(mismatchedLive ? {} : { plan: 'Pro' }), paused: false, running: 0,
+          status: 'ready' as const, limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        },
+      ],
     };
     const raw = (key: string) => rawMainString(key, 'en');
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => [],
       listPluginEngines: async () => [base, work],
-      readPluginEnginePool: async id => ({
-        providerId: id, configured: true, strategy: 'rotate' as const,
-        accounts: id === work.providerId ? [{
-          id: 'work', identity: login, plan: 'Pro', paused: false, running: 0,
-          status: 'ready' as const, limit: 1, weight: 1, directory: '',
-          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
-        }] : [],
-      }),
+      readPluginEnginePool: async id => id === work.providerId
+        ? workPool
+        : { providerId: id, configured: true, strategy: 'rotate' as const, accounts: [] },
     }));
     const view = buildMenubarView({
       ...collected,
@@ -497,11 +510,13 @@ describe('collectMenubarInputs', () => {
     });
     const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
     expect(collected.sources.map(source => source.kind === 'subscription' ? source.brand : null)).toEqual([pluginName]);
+    expect(pluginEnginePoolSources(work, workPool, NOW).map(source => source.brand)).toEqual([pluginName]);
     expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
     expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
     expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
     expect(shown).not.toContain(login);
     expect(shown).not.toContain(chosen);
+    if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
   });
 
   it.each([
