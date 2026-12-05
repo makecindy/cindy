@@ -4078,6 +4078,22 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
   });
 
+  // Unit: the phone request targets the accepted input, never a previous
+  // message or queued future input; existing owner-input tests do not assert devices.
+  it.each([
+    [{ sourceDevice: { deviceId: 'phone1', platform: 'mobile' } }, { kind: 'mobile', device: { deviceId: 'phone1', platform: 'mobile' } }],
+    [{ sourceDevice: { deviceId: 'desktop1', platform: 'desktop' } }, null],
+    [{ sharedTaskAuthor: { sharedTaskId: 't', sessionId: 'phone-input', memberId: 'm', accountId: 'guest', displayName: 'G' } }, { kind: 'guest' }],
+  ])('derives a phone diagnostic target from accepted input %j', async (patch, expected) => {
+    const h = createHarness(), sid = 'phone-input';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('input', 'Diagnose my phone'), autoReviewUserText: 'Diagnose my phone', ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toEqual(expected);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toBeNull();
+  });
+
   // Message provenance does not change the current account task's tool permissions.
   it.each([
     ['the owner', {}, true],
