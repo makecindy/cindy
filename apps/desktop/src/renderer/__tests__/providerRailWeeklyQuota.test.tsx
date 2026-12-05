@@ -600,7 +600,7 @@ describe('provider weekly quota identity and windows', () => {
 });
 
 describe('provider rail weekly remaining bars', () => {
-  it('shows the limiting GLM window and drops it when its own reset arrives', async () => {
+  it.each([true, false])('keeps the GLM tier after the short window resets (weekly window: %s)', async hasWeekly => {
     vi.useFakeTimers();
     const now = Date.UTC(2026, 8, 12);
     vi.setSystemTime(now);
@@ -613,7 +613,7 @@ describe('provider rail weekly remaining bars', () => {
       status: 'ready', stale: false, snapshot: {
         kind: 'zhipu-coding-plan-quota', level: 'max', noPlan: false, fetchedAt: now,
         fiveHour: { usedPercent: 100, resetsAt: now + 2_000 },
-        weekly: { usedPercent: 30, resetsAt: null },
+        weekly: hasWeekly ? { usedPercent: 30, resetsAt: null } : null,
       },
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
@@ -632,13 +632,18 @@ describe('provider rail weekly remaining bars', () => {
       const button = screen.getByRole('button', { name: 'GLM' });
       const bar = () => container.querySelector('[data-weekly-remaining]');
       expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
-      expect(bar()?.getAttribute('data-cycle-remaining')).toBe('70');
+      expect(bar()?.getAttribute('data-cycle-remaining')).toBe(hasWeekly ? '70' : null);
       expect(button.getAttribute('aria-description')).toContain('MAX');
       expect(button.getAttribute('aria-description')).toContain('剩余 0% · 2todaySpend.unit.second');
-      expect(button.getAttribute('aria-description')).toContain('每周 · 剩余 70%');
+      if (hasWeekly) expect(button.getAttribute('aria-description')).toContain('每周 · 剩余 70%');
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-      expect(bar()?.getAttribute('data-weekly-remaining')).toBe('70');
-      expect(bar()?.hasAttribute('data-cycle-remaining')).toBe(false);
+      if (hasWeekly) {
+        expect(bar()?.getAttribute('data-weekly-remaining')).toBe('70');
+        expect(bar()?.hasAttribute('data-cycle-remaining')).toBe(false);
+      } else {
+        expect(bar()).toBeNull();
+      }
+      expect(button.getAttribute('aria-description')).toContain('MAX');
       expect(button.getAttribute('aria-description')).not.toContain('剩余 0%');
     } finally {
       cleanup();
