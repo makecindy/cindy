@@ -20627,6 +20627,16 @@
         "unresolvedLabel": "Discussões de revisão por resolver",
         "checks": "Verificações",
         "following": "A acompanhar",
+        "comments": "Comentários",
+        "unresolvedCount": "{{count}} por resolver",
+        "approvals": "Aprovações",
+        "running": "Em execução",
+        "queued": "Em fila",
+        "review": {
+          "approved": "Aprovado",
+          "changesRequested": "Alterações pedidas",
+          "reviewRequired": "Revisão necessária"
+        },
         "checksTotal": "{{count}} no total",
         "failed": "Falhas",
         "passed": "Aprovadas",

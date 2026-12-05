@@ -6,6 +6,21 @@
       "merged": "Merged",
       "closed": "Closed"
     },
+    "details": {
+      "comments": "Comments",
+      "unresolvedCount": "{{count}} unresolved",
+      "approvals": "Approvals",
+      "approved": "Approved",
+      "changesRequested": "Changes requested",
+      "reviewRequired": "Review required",
+      "running": "Running",
+      "queued": "Queued",
+      "openProvider": "Open in {{provider}}",
+      "checks": "Checks",
+      "passed": "Passed",
+      "failed": "Failed",
+      "skipped": "Skipped or neutral"
+    },
     "statusUnavailable": "Status not loaded yet",
     "title": "Manage PR Links",
     "hint": "Up to 3 in the header; pinned PRs appear first",

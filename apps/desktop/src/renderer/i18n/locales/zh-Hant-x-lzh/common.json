@@ -20260,6 +20260,16 @@
         "unresolvedLabel": "未決之 review 評論",
         "checks": "查驗",
         "following": "正隨之",
+        "comments": "評議",
+        "unresolvedCount": "{{count}} 未決",
+        "approvals": "審議",
+        "running": "行中",
+        "queued": "待行",
+        "review": {
+          "approved": "已允",
+          "changesRequested": "請改",
+          "reviewRequired": "待審"
+        },
         "checksTotal": "凡 {{count}} 項",
         "failed": "未成",
         "passed": "已過",

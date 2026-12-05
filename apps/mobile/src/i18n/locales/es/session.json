@@ -6,6 +6,21 @@
       "merged": "Fusionado",
       "closed": "Cerrado"
     },
+    "details": {
+      "comments": "Comentarios",
+      "unresolvedCount": "{{count}} sin resolver",
+      "approvals": "Aprobaciones",
+      "approved": "Aprobado",
+      "changesRequested": "Cambios solicitados",
+      "reviewRequired": "Revisión necesaria",
+      "running": "En curso",
+      "queued": "En cola",
+      "openProvider": "Abrir en {{provider}}",
+      "checks": "Verificaciones",
+      "passed": "Con éxito",
+      "failed": "Con errores",
+      "skipped": "Omitidas o neutrales"
+    },
     "statusUnavailable": "El estado aún no se ha cargado",
     "title": "Administrar enlaces de PR",
     "hint": "Hasta 3 en el encabezado; los PR fijados aparecen primero",

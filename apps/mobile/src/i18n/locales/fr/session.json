@@ -6,6 +6,21 @@
       "merged": "Fusionnée",
       "closed": "Fermée"
     },
+    "details": {
+      "comments": "Commentaires",
+      "unresolvedCount": "{{count}} en suspens",
+      "approvals": "Approbations",
+      "approved": "Approuvé",
+      "changesRequested": "Modifications demandées",
+      "reviewRequired": "Revue requise",
+      "running": "En cours",
+      "queued": "En attente",
+      "openProvider": "Ouvrir dans {{provider}}",
+      "checks": "Vérifications",
+      "passed": "Réussies",
+      "failed": "En échec",
+      "skipped": "Ignorées ou neutres"
+    },
     "statusUnavailable": "Statut pas encore chargé",
     "title": "Gérer les liens de PR",
     "hint": "Jusqu’à 3 dans l’en-tête ; les PR épinglées apparaissent en premier",

@@ -6,6 +6,21 @@
       "merged": "マージ済み",
       "closed": "クローズ済み"
     },
+    "details": {
+      "comments": "コメント",
+      "unresolvedCount": "未解決 {{count}} 件",
+      "approvals": "レビュー",
+      "approved": "承認済み",
+      "changesRequested": "変更をリクエスト",
+      "reviewRequired": "レビューが必要",
+      "running": "実行中",
+      "queued": "待機中",
+      "openProvider": "{{provider}} で開く",
+      "checks": "チェック",
+      "passed": "成功",
+      "failed": "失敗",
+      "skipped": "スキップまたは中立"
+    },
     "statusUnavailable": "ステータスはまだ取得していません",
     "title": "PR リンクを管理",
     "hint": "上部に最大 3 件表示。固定した PR を優先します",

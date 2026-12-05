@@ -6,6 +6,21 @@
       "merged": "Zusammengeführt",
       "closed": "Geschlossen"
     },
+    "details": {
+      "comments": "Kommentare",
+      "unresolvedCount": "{{count}} ungeklärt",
+      "approvals": "Freigaben",
+      "approved": "Genehmigt",
+      "changesRequested": "Änderungen angefordert",
+      "reviewRequired": "Review erforderlich",
+      "running": "Läuft",
+      "queued": "In der Warteschlange",
+      "openProvider": "In {{provider}} öffnen",
+      "checks": "Prüfungen",
+      "passed": "Bestanden",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen oder neutral"
+    },
     "statusUnavailable": "Status noch nicht geladen",
     "title": "PR-Links verwalten",
     "hint": "Bis zu 3 in der Kopfzeile; angeheftete PRs erscheinen zuerst",

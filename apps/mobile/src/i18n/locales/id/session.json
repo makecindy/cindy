@@ -6,6 +6,21 @@
       "merged": "Sudah di-merge",
       "closed": "Ditutup"
     },
+    "details": {
+      "comments": "Komentar",
+      "unresolvedCount": "{{count}} belum selesai",
+      "approvals": "Persetujuan",
+      "approved": "Disetujui",
+      "changesRequested": "Perubahan diminta",
+      "reviewRequired": "Perlu ditinjau",
+      "running": "Berjalan",
+      "queued": "Dalam antrean",
+      "openProvider": "Buka di {{provider}}",
+      "checks": "Pemeriksaan",
+      "passed": "Lulus",
+      "failed": "Gagal",
+      "skipped": "Dilewati atau netral"
+    },
     "statusUnavailable": "Status belum dimuat",
     "title": "Kelola tautan PR",
     "hint": "Maksimal 3 di header; PR yang disematkan tampil lebih dulu",
