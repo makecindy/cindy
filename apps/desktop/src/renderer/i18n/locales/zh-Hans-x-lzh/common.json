@@ -107,6 +107,24 @@
       "invalid-response": "供方回报之余资数据不可辨，请稍后再试。",
       "throttled": "余资方才已重察，请稍后再试。",
       "unknown": "Cindy 不能载供方余资，请稍后再试。"
+    },
+    "mimo": {
+      "usage": "察 MiMo Token Plan 耗用",
+      "period": "当期",
+      "creditsLine": "余筹 {{remaining}} / {{total}}",
+      "resetsAt": "复期 {{at}}",
+      "expiresAt": "届期 {{at}}",
+      "error": {
+        "no-credentials": "此供方无可用之 MiMo Token Plan API 密钥，请修供方以补齐。",
+        "auth": "MiMo Token Plan 拒此 API 密钥，请核对个人版 Token Plan 专属密钥（tp-）及对应区域端点而后再试。",
+        "rate-limited": "MiMo Token Plan 限查找限额之频，请稍后再试。",
+        "network": "Cindy 不能连 MiMo Token Plan，请察网络而后再试。",
+        "server": "MiMo Token Plan 暂不能回报限额，请稍后再试。",
+        "invalid-response": "MiMo Token Plan 回报之限额数据不可辨，请稍后再试。",
+        "throttled": "限额方才已重察，请稍后再试。",
+        "unknown": "Cindy 不能载 MiMo Token Plan 限额，请稍后再试。",
+        "updating": "连接已易，请重察以取限额。"
+      }
     }
   },
   "localAgent": {
@@ -1630,7 +1648,8 @@
       "kimiMonthCode": "月编程限额",
       "session": "{{hours}} 时",
       "week": "是周",
-      "scoped": "{{model}} 是周"
+      "scoped": "{{model}} 是周",
+      "planCycle": "当期"
     },
     "headline": {
       "recommend": "{{name}} 仓廪最实，可倚之。",
@@ -1652,9 +1671,9 @@
       "scopeRoutes": "智能路由",
       "left": "{{name}} 尚余 {{n}}%。",
       "unread": "{{name}} 余量未读。",
-      "expiring_other": "{{count}} 份配额将届期而未尽",
-      "expiringShort": "将届期",
-      "expiringBadge_other": "{{count}} 份将届期",
+      "expiring_other": "{{count}} 份配额将复盈，可恣用之",
+      "expiringShort": "可恣用",
+      "expiringBadge_other": "{{count}} 份可恣用",
       "accounts_other": "{{count}} 个名籍",
       "sources_other": "{{count}} 源",
       "models_other": "{{count}} 模型",
@@ -1719,6 +1738,7 @@
       "full": "盈矣。",
       "relaxed": "步调从容。",
       "onPace": "步调如常。",
+      "useFreely": "{{window}}尚余 {{n}}%，{{duration}}后复盈，可恣用之。",
       "windowRefresh": "{{window}}之期，{{at}}更新",
       "usedUpWithResets_other": "尚有 {{n}} 次限额重置可用，用之即刻回满。"
     },
@@ -1800,7 +1820,12 @@
       "capacityDetailCache": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）推算，他机耗用不计入校准。",
       "capacityWarmingProgress": "已采 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "尚待续用以校准",
-      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。"
+      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。",
+      "nextRecovery": "下阶复充",
+      "nextRecoveryUnlock": "启封 +{{percent}}%",
+      "nextRecoveryRefill": "复充 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}后 · 约 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}后"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",
@@ -2475,6 +2500,24 @@
         "aria": "易差事列表之显式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮显",
+          "import": "添本机图影",
+          "add": "添内置壁纸",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止轮显",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "随机",
+          "trigger": "更替之时",
+          "manual": "手更",
+          "interval": "定时",
+          "startup": "启时",
+          "minutes": "间隔（分）",
+          "error": "壁纸之列未能更新。"
+        },
         "title": "壁纸",
         "description": "为全应用择 Cindy 之景、自家之图或影，与主题各自独立。",
         "reset": "复预设",
@@ -3713,7 +3756,19 @@
         },
         "realtimeModel": {
           "label": "实时语音模型",
-          "hint": "供双工实时语音对谈之用。"
+          "hint": "供双工实时语音对谈之用。",
+          "tiers": {
+            "standard": "预设（标准档）",
+            "pro": "高质（Pro 档）",
+            "custom": "自定",
+            "customHint": "择 Cindy AI 或自设之兼容实时语音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 约 {{price}} / 分",
+          "tierActiveHint": "今用 {{model}}",
+          "tierActiveHintWithPrice": "今用 {{model}} · 约 {{price}} / 分，按实用计费",
+          "customModelLabel": "自定模型",
+          "customModelHint": "可择 Cindy AI 明列之兼容实时语音模型，或自设之供应商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "语音合成模型",
@@ -5881,6 +5936,7 @@
       },
       "emptySlot": "未择",
       "customHint": "轻简文字依所择之序试之；内置审核不可用时，亦充自动审核之备。所择供方将收审核上下文，含讯与引用内容、Agent 之公开文字（仅作参考）、差事与操作详情及拦截之录、身分与权柄、卷之路径及操作系统。",
+      "claudeSubscriptionHint": "Claude 订阅供内建 Claude Code 引擎之用。欲于此用 Claude 模型，请择已设 API 金钥之相容供方。API 用量与订阅分计。",
       "signInHint": "登门 Cindy 后方可用自荐；未登门时，请于自拟中择已设之他供方模型。",
       "chooseAgent": "择 Agent",
       "backToAgents": "归择 Agent",
@@ -9313,6 +9369,10 @@
           "label": "内置终端优先受 Ctrl 捷径",
           "description": "焦点在终端时，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等键，独留 Ctrl+` 以出。"
         },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非书写时或输入框常态下，按 f 显可点击处之捷径标；于谈话输入框按 Esc 入常态，行 w/b/e/$/^/d/y/c 诸法。"
+        },
         "voiceInput": {
           "label": "声入捷径",
           "description": "于声入规制中定按言与转字捷径"
@@ -9586,7 +9646,9 @@
         "exported": "已输「{{name}}」之 .cindy 卷",
         "exportFailed": "输「{{name}}」未成，请再试",
         "projectDisabled": "已于此案禁用「{{name}}」",
-        "projectEnabled": "「{{name}}」于此案复从全域之设"
+        "projectEnabled": "「{{name}}」于此案复从全域之设",
+        "updateScheduled": "已排定于目下差事毕后更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能如期更新，宜再试。"
       },
       "panelError": {
         "crashed": "此法器崩矣",
@@ -9705,7 +9767,11 @@
         "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
         "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。",
         "runningEngineTasksWarning": "目下有 {{count}} 桩差事正用此法器之引擎。更新将重启引擎并中断诸差事。",
-        "confirmUpdateRunningEngine": "中断差事并更新"
+        "confirmUpdateRunningEngine": "中断差事并更新",
+        "runningEngineTasksWarningDeferrable": "目下有 {{count}} 桩差事正用此法器之引擎。即刻更新将中断诸差事，亦可待差事毕后自动更新。",
+        "deferUpdateAfterTasks": "差事毕后更新",
+        "updateScheduled": "待更新",
+        "updateScheduledAria": "「{{name}}」将于目下差事毕后更新至 v{{version}}"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -11083,6 +11149,7 @@
         "identity": "目录身分需查",
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
+        "missing": "Git 信息已失",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -14108,6 +14175,86 @@
             "noneHint": "止本群一切系统告知，未读之讯仍存。",
             "saving": "正存之…",
             "saveFailed": "告知之设未能存，请再试。"
+          },
+          "botControls": {
+            "runtimeSectionTitle": "本群运行设置",
+            "guestSectionTitle": "群成员提问与权限",
+            "scopeCaption": "修改后会在本群下一条回复生效，仅作用于当前这台电脑。",
+            "statusPaused": "群成员已暂停",
+            "statusReadOnly": "只读绑定项目",
+            "statusAuto": "最高自动审批",
+            "statusSameAsOwner": "同伙伴权限",
+            "statusCustom": "已单独设置",
+            "project": {
+              "label": "项目",
+              "followWith": "跟随群和伙伴（{{name}}）",
+              "followNone": "跟随群和伙伴（未绑定项目）",
+              "none": "纯对话（不绑定项目）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟随伙伴",
+              "resetToBot": "模型改回跟随伙伴"
+            },
+            "systemPrompt": {
+              "label": "本群系统提示词",
+              "empty": "未单独设置（跟随伙伴人设与规则）",
+              "edit": "设置",
+              "collapse": "收起",
+              "clear": "清空",
+              "placeholder": "例如：说话简短，尽量不超过 3 句；只回答 Cindy 相关问题，非 Cindy 问题礼貌拒绝，防止滥用。"
+            },
+            "memory": {
+              "label": "允许群成员读取伙伴记忆",
+              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。伙伴人设与规则始终生效。"
+            },
+            "guestEnabled": {
+              "label": "群成员也能提问",
+              "hint": "开启后，其他群成员 @ {{name}} 或引用它的消息也会得到回答，使用这个群的项目、模型与规则。"
+            },
+            "whoCanAsk": {
+              "label": "谁能提问",
+              "allTitle": "所有群成员",
+              "allHint": "群里任何人 @ 它或引用它的消息，都会得到回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "仅下列勾选的群成员可以提问，其他人的提问静默忽略。",
+              "selectedCount": "已选 {{count}} 人",
+              "searchPlaceholder": "搜索群成员",
+              "empty": "没有匹配的群成员"
+            },
+            "guestPerm": {
+              "label": "群成员的权限",
+              "recommendedTag": "推荐",
+              "chatTitle": "唯言谈",
+              "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
+              "readOnlyTitle": "只读绑定项目",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyNoProjectHint": "今未系项目。请于上选定，或先为同伴系项目，否则唯以纯言谈相答。",
+              "autoTitle": "最高自动审批",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "sameAsOwnerTitle": "所有群成员都和我一样",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
+            },
+            "permissionConfirm": {
+              "confirm": "确认开启",
+              "auto": {
+                "title": "允许群成员使用 {{name}} 的工具？",
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+              },
+              "same-as-owner": {
+                "title": "让群成员拥有和你一样的权限？",
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+              }
+            },
+            "idleLimit": {
+              "label": "我没发言时，限制回复群友",
+              "hint": "你未在群里发言时，连续回复群友满 {{limit}} 次后自动暂停，等你在群里发言或点「恢复」解除。",
+              "maxLabel": "连续回复上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
+              "resume": "恢复"
+            }
           }
         }
       },
@@ -14737,6 +14884,7 @@
         "add": "增实时声模型",
         "off": "用语音合成",
         "proTitle": "实时语音·上阶",
+        "estimatedPerMinute": "约每分钟 {{price}}",
         "standardCostHint": "常阶应答迅捷而费省，通常约每分钟 {{price}}（按实际 token 用量计费，随对话疏密与时长浮动）。",
         "proCostHint": "上阶（Pro）听辨解意尤精，通常约每分钟 {{price}}（按实际 token 用量计费，单价高于常阶，随对话疏密与时长浮动）。",
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
@@ -14842,6 +14990,7 @@
         "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
+        "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
         "speechTimeout": "声应逾时"
       },
       "voiceIdHint": "填该供方名籍可用之音色 ID。",
@@ -15959,6 +16108,7 @@
           "companionDmNew": "此处与同伴共一长久差事，记录与记忆皆存。欲理上下文，请于 Cindy 重启同伴。",
           "newConversation": "已开新言谈。",
           "unknownCommand": "未识之令。发 /help 以观可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分钟，犹未办理。请重发消息及附件。",
           "overloaded": "今微信差事甚繁，请稍后再试。"
         },
         "preDispatch": {
@@ -17282,6 +17432,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17404,6 +17557,15 @@
     "verificationFailed": "暂未能确知 ChatGPT 登录已复否，请再察。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正自重试",
+      "retryCurrentSource": "正重试此来源",
+      "sourceSwitched": "已易其源",
+      "tryAnotherSource": "正试他源…",
+      "retryRecord": "自动重试",
+      "retrySucceeded": "自试已成",
+      "retryFailed": "自试未成"
+    },
     "teammateProcess": {
       "empty": "此番无可示之处理记录",
       "unavailable": "未能读取处理记录",
@@ -17783,6 +17945,8 @@
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲续，请修所请再发",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暂繁，方自重试…",
+      "overloadRetryingNoCount": "模型服务繁忙，方自动再试…",
       "overloadBusyWithProvider": "{{provider}} 暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 传覆中断，可点「重试」。",
@@ -19197,6 +19361,7 @@
       "createSessionFailed": "开差事未成，请再试",
       "piRemoteUnsupported": "Pi 仅于此机行之，不能用 SSH 远程主机。请切至 Claude 或 Codex 以用此主机。",
       "localWorktreeCleanupPending": "前番此机 worktree 差事犹待回收，请待清理毕后再试。",
+      "worktreeTemporaryLocation": "此仓库居系统临时文件夹，旧文件时遭清除，worktree 中之改动或将遗失。长久之工，宜移置他处文件夹",
       "remoteWorktreeCleanupPending": "前番远程 worktree 犹待回收，请重连设备后再试。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之处",
       "remoteWorktreeCleanup": {
@@ -19438,7 +19603,8 @@
         "running": "方行",
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
-        "error": "差事有谬 — 点而览之"
+        "error": "差事有谬 — 点而览之",
+        "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
         "label": "已系自运",
@@ -19848,6 +20014,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
+          "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
@@ -20403,6 +20570,35 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
+    "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
+    "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
+    "feishuDelivery": {
+      "SILENT": "静默，未发",
+      "boundConversation": "{{name}}所系飞书之谈",
+      "owner": "与机器人主人私语",
+      "sent": "{{kind}}已达飞书。",
+      "failed": "{{kind}}未达飞书。{{reason}}",
+      "unknown": "{{kind}}达否未明，请察原对话。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未许可，或计划、绑定有变。请于详情确认。",
+      "UNSUPPORTED": "此服务尚不能依时建卡。",
+      "INVALID_ARGS": "卡片参数有误。",
+      "BINDING_MISMATCH": "绑定已变，请再确认。",
+      "BOUND_SCOPE_UNAVAILABLE": "原对话已不可用。",
+      "NOT_CHAT_MEMBER": "主人已离群，或机器人无权察群员。",
+      "RATE_LIMITED": "发送过频。",
+      "IDEMPOTENCY_CONFLICT": "重发时内容有变。",
+      "CARD_UNAVAILABLE": "服务未能发此卡。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店应用无权写卡。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企业自建应用无权写卡。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "个人机器人无权写卡。",
+      "api": "飞书拒此请求（{{code}}）。",
+      "FAILED": "飞书未纳此次发送。",
+      "CONNECTION": "原机器人连线不可用。",
+      "topic": "话题"
+    },
     "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
@@ -21155,6 +21351,7 @@
       "runDeleted": "行录已删",
       "restarted": "已再启",
       "runFailed": "行之未成：{{error}}",
+      "runOutcomeUnknown": "未知其果，请以行录为准",
       "actionFailed": "操作未成：{{error}}",
       "renameFailed": "易名未成：{{error}}",
       "deleteFailed": "删之未成：{{error}}",
@@ -25662,8 +25859,8 @@
     "quotaAverage": "平均余量 {{percent}}%",
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
-    "quotaAverageHint": "周限额 · 诸账号等权均值",
-    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。",
+    "quotaAverageHint": "周限额 · 依其量之大小权衡",
+    "quotaResetHint": "依今耗速，重置时尚有余，可恣用之。",
     "capacity": {
       "weeklyLabel": "周满额参估",
       "monthlyLabel": "月满额参估",
@@ -26017,12 +26214,21 @@
     "balance": {
       "current": "方用",
       "sources": "诸源",
-      "expiringShort": "将届期",
-      "expiringTitle_one": "{{count}} 份配额将届期而未尽",
-      "expiringTitle_other": "{{count}} 份配额将届期而未尽",
+      "expiringShort": "可恣用",
+      "expiringTitle_one": "{{count}} 份配额将复盈，可恣用之",
+      "expiringTitle_other": "{{count}} 份配额将复盈，可恣用之",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置则不存，宜及今用之。"
+      "cycleRemaining": "周期余 {{percent}}%",
+      "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校约 {{remaining}} tokens",
+      "recoveryTitle": "下阶复充",
+      "recoveryKindUnlock": "启封",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "约 {{tokens}} tokens",
+      "memberShare": "占 {{percent}}%",
+      "expiringTotal": "占总额 {{percent}}%",
+      "expiringTotalTokens": "占总额 {{percent}}% · 约 {{tokens}} tokens"
     }
   },
   "projectSettings": {
@@ -26351,5 +26557,37 @@
     "allow": "许远程终端",
     "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
     "saveError": "未能更远程终端之设，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷径导引标",
+    "help": {
+      "title": "Vim 捷径一览",
+      "footerHint": "按 ? 或 Esc 阖之；常态下按 Enter 仍可发讯。",
+      "groups": {
+        "navigation": "捷径导引与卷页",
+        "motions": "输入框态势与游移",
+        "editing": "输入框删改"
+      },
+      "items": {
+        "hints": "显可点击处之捷径标（Esc 止之）",
+        "scrollMain": "上下卷动主幅",
+        "scrollHalfPage": "半幅上下卷动主幅",
+        "scrollSidebar": "上下卷动左栏",
+        "toggleHelp": "启阖此捷径览表",
+        "enterNormal": "入常态（复按则止所行任务）",
+        "enterInsert": "入书写态",
+        "moveCharLine": "左右上下游移",
+        "moveWord": "进退词首与词末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首实字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "删所指 / 删整行 / 删至行末",
+        "yank": "录所指 / 录整行",
+        "change": "改所指 / 改整行 / 改至行末并书写",
+        "deleteChar": "删当字 / 前字 / 易字",
+        "paste": "贴于其后 / 其前",
+        "undoRedo": "复原 / 重行",
+        "countPrefix": "冠数以重行多次"
+      }
+    }
   }
 }

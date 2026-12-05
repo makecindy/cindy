@@ -370,7 +370,7 @@ function PinnedInboxSpecimen() {
   );
 }
 /** Environment health strip at top of Inbox: single-alert card and multi-alert collapsible aggregation. */
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'automation-quota' }) {
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'automation-quota' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
   const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
@@ -410,7 +410,7 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'aut
           },
         ],
       })
-    : mode === 'worktree'
+    : mode === 'worktree' || mode === 'worktree-missing'
     ? buildEnvironmentHealthAlerts({
         worktreeRecycles: [
           {
@@ -419,8 +419,8 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'aut
             name: 'clever-turing',
             path: '/workspace/Cindy/.cindy-worktrees/clever-turing',
             state: 'paused',
-            failures: 1,
-            reason: 'conflict',
+            failures: mode === 'worktree-missing' ? 3 : 1,
+            reason: mode === 'worktree-missing' ? 'missing' : 'conflict',
           },
         ],
       })
@@ -629,9 +629,11 @@ void mountPage({
                   ? <HealthSpecimen mode="multi" />
                   : ctx.case === 'health-worktree'
                     ? <HealthSpecimen mode="worktree" />
-                    : ctx.case === 'health-automation-quota'
-                      ? <HealthSpecimen mode="automation-quota" />
-                      : <Specimen />}
+                    : ctx.case === 'health-worktree-missing'
+                      ? <HealthSpecimen mode="worktree-missing" />
+                      : ctx.case === 'health-automation-quota'
+                        ? <HealthSpecimen mode="automation-quota" />
+                        : <Specimen />}
     </WorktreeProvider>
   ),
 });

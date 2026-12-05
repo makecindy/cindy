@@ -4819,6 +4819,117 @@ describe('main group timeline unread divider', () => {
     }
   });
 
+  it('stays on latest after a historyRevision rebuild once the user jumped to latest', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Reconnect/bootstrap bumps historyRevision while readSeq still lags behind tail: must stay at latest.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(1151, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.row.msg1250')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('keeps the reading-pane spinner while online verification is in flight, falls back to cached latest when offline, and recovers cleanly after a rejected prefetch', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockRejectedValueOnce(new Error('offline network error'))
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+    const markRead = vi.fn();
+    // 1. Real hook starts { online: true, verified: false }: must NOT flash latest msg1200 before verification;
+    // keeps reading-pane spinner while speculative prefetch runs.
+    Object.assign(h.chat, {
+      server: true,
+      online: true,
+      verified: false,
+      loadReadingPage: loadForward,
+      markRead,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2. Network check fails -> hook transitions to { online: false, verified: false }:
+    // immediately shows cached latest messages instead of spinning forever (still never marking read).
+    Object.assign(h.chat, { online: false, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2b. Intermediate { online: true, verified: false } flicker while retrying must NOT unmount the latched fallback.
+    Object.assign(h.chat, { online: true, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // 3. Network recovers -> { online: true, verified: true }: discarded rejected prefetch must NOT poison load()
+    // into a retry-only error screen; fetches fresh and lands on msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(2);
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+  });
+
+  it('pins stayAtLatest when sending a message from the offline cached fallback so reconnecting does not jump back to ancient unread', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const actSpy = vi.fn(async () => ({}));
+    Object.assign(h.chat, {
+      server: true,
+      online: false,
+      canQueue: true,
+      verified: false,
+      act: actSpy,
+      loadReadingPage: loadForward,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Send a queued message while offline on the cached latest pane.
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('offline reply');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 13, end: 13 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'offline reply' }));
+
+    // Reconnecting and verifying must keep the user on the latest tail instead of jumping back to msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('does not lock stayAtLatest on an ordinary caught-up entry, so a long-background historyRevision rebuild still opens unread messages', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // After a long background, 1000 new messages arrive and bootstrap bumps historyRevision while readSeq is still 1200.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
   // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
   // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
   it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {

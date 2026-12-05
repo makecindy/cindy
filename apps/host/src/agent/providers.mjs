@@ -14,13 +14,16 @@ const HELD_MODELS = Object.freeze({
 });
 
 /** Refresh account facts only. The shared catalog owns provider projection.
- * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
+ * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined, options?: { persist?: boolean }) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
  *
  * `applyPricedModels` receives the XD price projection's input where the desktop's applyGatewayModels
  * replaces it (model-access/index.ts): a successful /models round and an account boundary (an empty
  * list). `applyModels` also runs on every read between rounds and after a failed round, where the
  * desktop keeps its last prices. `trackModelsSync` gets each round in flight, as the desktop's
- * trackGatewayModelPricingSync does, so billing waits briefly for it.
+ * trackGatewayModelPricingSync does, so billing waits briefly for it. An account boundary crossed
+ * while the desktop holds this profile passes { persist: false }: the process drops the previous
+ * account's list and prices from memory so the next account cannot read them, without touching the
+ * price snapshot or the ledger-currency files the desktop owns during the hold.
  *
  * The returned function also takes the account's credential status (`noteCredentialStatus`, fed by
  * the Host model access as the desktop's credential sync feeds model-access/index.ts onStatusChange);
@@ -56,7 +59,14 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
       if (activeIdentity !== null) {
         cached = null;
         applyModels([], { authoritative: false, suppressEmbeddingFallback: true });
-        applyPricedModels?.([], owner.dataOwnerId ?? undefined);
+        // Another owner's models and prices must not answer for this one. While a desktop holds the
+        // profile, that reset stays in memory: the price snapshot and ledger-currency files belong to
+        // the desktop then, and a read must not create or rewrite either (a GET can reach this branch).
+        applyPricedModels?.(
+          [],
+          owner.dataOwnerId ?? undefined,
+          isProfileHeld?.() ? { persist: false } : undefined,
+        );
       }
       activeIdentity = identity;
     }

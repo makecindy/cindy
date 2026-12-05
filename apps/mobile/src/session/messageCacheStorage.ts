@@ -3,7 +3,7 @@ import type { createHistoryDiskIO } from './historyDiskStoreExpo';
 
 let io: Promise<ReturnType<typeof createHistoryDiskIO>> | undefined;
 const disk = () => io ??= import('./historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('session-messages-v1'))
+  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('session-messages-v1', { storage: 'cache' }))
   .catch(error => { io = undefined; throw error; });
 
 async function persist(operation: () => Promise<void>): Promise<void> {

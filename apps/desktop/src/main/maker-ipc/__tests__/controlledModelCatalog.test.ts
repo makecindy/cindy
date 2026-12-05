@@ -176,12 +176,15 @@ describe('controlled model catalogs', () => {
     const engineView = (key: string) => ({
       key, providerId: `acp-plugin:${key}`, name: key, models: [{ id: 'm', displayName: 'M' }],
       availability: { state: 'available' }, remoteUse: { supported: true, shareSupported: true, enabled: true },
+      ...(key === 'dsh:dsh' ? { hostToolsOnly: true } : {}),
       permissionModes: [], defaultPermissionMode: 'ask', reportsUsage: true,
     });
     f.invoke.mockResolvedValue({ ok: true, result: [engineView('dsh:dsh'), engineView('agy:agy'), { key: 'broken' }] });
     const link = { invoke: vi.fn(async (_host: string, _endpoint: string, payload: unknown[]) => f.read(payload[0])) };
     const engines = await invokeModelCatalog(link, modelCatalogKey(source, 'device-b')!, 'maker:list-plugin-engines', []) as Array<Record<string, unknown>>;
     expect(engines.map(engine => engine.providerId)).toEqual(providers);
+    expect(engines.filter(engine => engine.hostToolsOnly === true).map(engine => engine.providerId))
+      .toEqual(providers.filter(provider => provider === 'acp-plugin:dsh:dsh'));
     expect(engines.some(engine => 'reportsUsage' in engine)).toBe(false);
     expect(f.invoke).toHaveBeenCalledTimes(forwarded ? 1 : 0);
     await expect(f.read({ ...request(source), channel: 'maker:list-plugin-engines', args: [{}] })).rejects.toThrow('INVALID_PARAMS');

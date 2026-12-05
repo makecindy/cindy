@@ -343,11 +343,30 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       || (!threadRootId && !speaker.sourceMessageId && !speaker.threadRootId));
     return { ...value, round: { ...value.round, speakers } };
   }, [chat.state, threadRootId]);
-  const reading = useMemo(() => new BotGroupUnreadWindow(), [accountGeneration, deviceId, groupId, threadRootId, latestGroup?.historyRevision]);
+  const readingVisitScope = `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}`;
+  const stayAtLatestScopeRef = useRef('');
+  const offlineFallbackScopeRef = useRef('');
+  if (chat.verified !== false) {
+    if (offlineFallbackScopeRef.current === readingVisitScope) offlineFallbackScopeRef.current = '';
+  } else if (!chat.online) {
+    offlineFallbackScopeRef.current = readingVisitScope;
+  }
+  const reading = useMemo(() => {
+    const win = new BotGroupUnreadWindow();
+    // Preserve latest-tail viewing across historyRevision rebuilds (e.g. reconnect bootstrap)
+    // so a lagging read cursor cannot snap the screen back to ancient unread messages.
+    if (stayAtLatestScopeRef.current === readingVisitScope) win.showLatest();
+    return win;
+  }, [readingVisitScope, latestGroup?.historyRevision]);
   const page = useSyncExternalStore(reading.subscribe, reading.getSnapshot);
   const tailFloor = latestGroup?.hasMoreBefore ? latestGroup.pageOldestSequence : (latestGroup ? null : undefined);
-  const start = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
+  const candidateStart = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
     ? reading.start(latestGroup, chat.threadMeta?.readSeq ?? latestGroup?.readSequence, chat.verified !== false, tailFloor) : null;
+  // Fall back to cached latest messages once offline and unverified, and keep the fallback
+  // latched until verification finishes so intermediate `online: true, verified: false` retries
+  // do not unmount the cached list and lose scroll position.
+  const offlineFallbackLatched = chat.verified === false && offlineFallbackScopeRef.current === readingVisitScope;
+  const start = offlineFallbackLatched ? null : candidateStart;
   readingModeRef.current = start !== null;
   const separate = start !== null && !reading.reachesTail(latestGroup?.messages ?? [], tailFloor);
   const loadForward = useCallback(() => {
@@ -642,8 +661,9 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         scrollRef.current?.scrollToEnd({ animated: false });
       }
     }
+    stayAtLatestScopeRef.current = readingVisitScope;
     reading.showLatest();
-  }, [start, visit, latestGroup, viewportOwner, reading, warmLatestOwner, warmLatestKey]);
+  }, [start, visit, latestGroup, viewportOwner, reading, warmLatestOwner, warmLatestKey, readingVisitScope]);
   useEffect(() => {
     if (dismissedReadingOwner === null) return;
     if (dismissedReadingOwner !== viewportOwner) { setDismissedReadingOwner(null); return; }
@@ -984,6 +1004,10 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       });
       if (separate) showLatestWindow();
+      else if (candidateStart !== null) {
+        stayAtLatestScopeRef.current = readingVisitScope;
+        reading.showLatest();
+      }
       if (quote) setReplyTo(current => current?.messageId === quote.messageId ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
@@ -1491,7 +1515,13 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
             stickToBottom.current = true;
             updateAwayFromBottom(false);
             if (separate) showLatestWindow();
-            else activeScroll()?.scrollToEnd({ animated: true });
+            else {
+              if (candidateStart !== null) {
+                stayAtLatestScopeRef.current = readingVisitScope;
+                reading.showLatest();
+              }
+              activeScroll()?.scrollToEnd({ animated: true });
+            }
           }} /> : null}
         {mask.mentions.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
           label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup('unread'),
