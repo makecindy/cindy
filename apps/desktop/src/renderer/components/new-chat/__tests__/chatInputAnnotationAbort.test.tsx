@@ -1214,6 +1214,13 @@ it('shows the buddy Skill name and submits the selected invocation for each same
       else fireEvent.mouseDown(row);
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    // #15749 / unit: the real editor previously rendered the entire internal
+    // invocation after selection even though the menu displayed the buddy name.
+    if (invocation === buddyCommand) {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+    } else {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
+    }
     const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
     await waitFor(() => expect(send.disabled).toBe(false));
     await act(async () => { fireEvent.click(send); });
