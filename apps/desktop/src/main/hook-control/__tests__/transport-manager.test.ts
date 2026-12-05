@@ -5393,8 +5393,10 @@ describe('official Telegram scheduled message transport', () => {
   it('uses the negotiated Telegram connection, matches real op receipts and gates on disconnect', async () => {
     const { wss, url } = await startServer();
     const key = 'telegram:dm:bot-1:telegram-user-1:g1';
+    // Every pending delivery here settles through a receipt, a write outcome or deactivation, never
+    // the business timeout; keep the default so a slow CI round trip cannot turn `sent` into null.
     const manager = makeManager(memoryStore({ url, enabled: false, telegramEnabled: true }), {
-      listTelegramDeliveryKeys: () => [key], toolTimeoutMs: 200,
+      listTelegramDeliveryKeys: () => [key],
     });
     cleanups.push(() => manager.dispose());
     const connection = once(wss, 'connection') as Promise<[ServerSocket]>;
