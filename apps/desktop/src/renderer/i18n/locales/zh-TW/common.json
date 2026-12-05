@@ -25511,6 +25511,7 @@
     "failed": "無法讀取或更新帳號。請檢查 CLI 登入和網路連線後重試。",
     "unreachable": "暫時連不上帳號服務，無法確認登入狀態。請檢查網路後重試。",
     "openDirectory": "開啟帳號目錄",
+    "claudeSettingsDirectoryHint": "使用者鉤子從此目錄的 settings.json 讀取。Cindy 不會在帳號目錄之間自動同步鉤子，包括 ~/.claude。",
     "openDirectoryFailed": "無法開啟帳號目錄，它可能已被移動或刪除。",
     "loginAgain": "重新登入",
     "login": "登入",

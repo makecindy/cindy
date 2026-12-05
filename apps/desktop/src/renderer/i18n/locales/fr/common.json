@@ -25960,6 +25960,7 @@
     "failed": "Impossible de lire ou de mettre à jour le compte. Vérifiez la connexion CLI et le réseau, puis réessayez.",
     "unreachable": "Impossible de joindre le service du compte : l’état de la connexion ne peut pas être confirmé. Vérifiez le réseau, puis réessayez.",
     "openDirectory": "Ouvrir le dossier du compte",
+    "claudeSettingsDirectoryHint": "Les hooks utilisateur sont lus depuis settings.json dans ce dossier. Cindy ne synchronise pas automatiquement les hooks entre les dossiers des comptes, y compris ~/.claude.",
     "openDirectoryFailed": "Impossible d’ouvrir le dossier du compte. Il a peut-être été déplacé ou supprimé.",
     "loginAgain": "Se reconnecter",
     "login": "Se connecter",
