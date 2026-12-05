@@ -26,6 +26,7 @@ import {
   resolvePluginOpenTarget,
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
+import { ghostPluginIconSource } from '@/features/plugin/lib/ghostPluginViewModel';
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
 
@@ -50,7 +51,7 @@ export function GhostMainViewNavIcon({
   size?: number;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const iconDataUrl = item.installedGhost.iconDataUrl;
+  const iconDataUrl = ghostPluginIconSource(item.installedGhost.iconDataUrl);
   const Icon = MAIN_VIEW_ICONS[item.icon];
   return iconDataUrl && iconDataUrl !== failedSrc ? (
     <img

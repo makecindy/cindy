@@ -3,6 +3,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LEGACY_SCAFFOLD_ICON_DATA_URL } from '../../../features/plugin/__tests__/fixtures/legacyScaffoldIcon';
 
 const items = [
   {
@@ -94,6 +95,28 @@ describe('GhostMainViewNavEntries', () => {
       items[0].installedGhost.iconDataUrl,
     );
     expect(railButton.querySelector('img')?.getAttribute('width')).toBe('18');
+  });
+
+  it.each(['row', 'rail'] as const)('uses the declared icon for a legacy scaffold image in %s and accepts a replacement', (variant) => {
+    items[1].installedGhost.iconDataUrl = LEGACY_SCAFFOLD_ICON_DATA_URL;
+    const view = render(
+      <MemoryRouter>
+        <GhostMainViewNavEntries variant={variant} />
+      </MemoryRouter>,
+    );
+    const button = screen.getByRole('button', { name: 'Workspace' });
+    expect(button.querySelector('img')).toBeNull();
+    expect(button.querySelector('.lucide-globe')).not.toBeNull();
+
+    const replacement = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    items[1].installedGhost.iconDataUrl = replacement;
+    view.rerender(
+      <MemoryRouter>
+        <GhostMainViewNavEntries variant={variant} />
+      </MemoryRouter>,
+    );
+    expect(button.querySelector('img')?.getAttribute('src')).toBe(replacement);
+    expect(button.querySelector('.lucide-globe')).toBeNull();
   });
 
   it('renders the shared order, active state and encoded navigation', () => {
