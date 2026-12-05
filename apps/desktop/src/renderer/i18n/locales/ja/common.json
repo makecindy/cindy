@@ -14148,7 +14148,87 @@
           "accessToolsTitle": "ツールと情報も使える",
           "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
           "capabilitiesRow": "{{name}} のツールと権限",
-          "accessMenu": "このグループでの権限"
+          "accessMenu": "このグループでの権限",
+          "botControls": {
+            "runtimeSectionTitle": "グループ実行設定",
+            "guestSectionTitle": "グループメンバーの質問と権限",
+            "scopeCaption": "変更はこのグループの次の返信から反映され、このコンピューターにのみ適用されます。",
+            "statusPaused": "メンバー返信停止中",
+            "statusReadOnly": "プロジェクト読み取り専用",
+            "statusAuto": "自動承認まで",
+            "statusSameAsOwner": "オーナーと同等権限",
+            "statusCustom": "個別設定済み",
+            "project": {
+              "label": "プロジェクト",
+              "followWith": "グループとバディに従う（{{name}}）",
+              "followNone": "グループとバディに従う（未設定）",
+              "none": "チャットのみ（プロジェクトなし）"
+            },
+            "model": {
+              "label": "モデル",
+              "followBot": "バディに従う",
+              "resetToBot": "モデルをバディ設定に戻す"
+            },
+            "systemPrompt": {
+              "label": "グループ用システムプロンプト",
+              "empty": "未設定（バディの SOUL とルールに従う）",
+              "edit": "設定",
+              "collapse": "閉じる",
+              "clear": "クリア",
+              "placeholder": "例：簡潔に3文以内で回答。Cindy に関する質問のみ答え、無関係な依頼は丁寧に断る。"
+            },
+            "memory": {
+              "label": "グループメンバーからの質問時にバディの記憶を参照",
+              "hint": "オンにすると {{name}} 自身のコア記憶を読み取り専用で参照します（あなたの個人プロフィールは公開されません）。"
+            },
+            "guestEnabled": {
+              "label": "グループメンバーも質問できる",
+              "hint": "オンにすると他のメンバーが {{name}} をメンション・引用した際も、このグループの設定で回答します。"
+            },
+            "whoCanAsk": {
+              "label": "質問できるメンバー",
+              "allTitle": "すべてのグループメンバー",
+              "allHint": "グループ内の誰でもメンションまたは引用で質問できます。",
+              "trustedTitle": "信頼するメンバーのみ",
+              "trustedHint": "下で選択したメンバーのみ回答し、それ以外は無視します。",
+              "selectedCount": "{{count}} 人選択中",
+              "searchPlaceholder": "メンバーを検索",
+              "empty": "該当するメンバーがいません"
+            },
+            "guestPerm": {
+              "label": "グループメンバーの権限",
+              "recommendedTag": "おすすめ",
+              "chatTitle": "チャットのみ",
+              "chatHint": "ツールやファイルを使わず、バディの性格・ルール・グループ指示のみで回答します。",
+              "readOnlyTitle": "紐付けプロジェクトの読み取り専用",
+              "readOnlyHint": "紐付けプロジェクトのコードやドキュメントを読み取り専用で検索できます。書き込みや個人ツールはブロックされます。",
+              "readOnlyNoProjectHint": "利用可能なプロジェクトが未設定です。上でプロジェクトを選ぶかバディに紐付けてください。",
+              "autoTitle": "自動承認まで",
+              "autoHint": "自動承認の範囲で {{name}} のツールを利用できます。高リスク操作は保護されます。",
+              "sameAsOwnerTitle": "自分と同じ権限",
+              "sameAsOwnerHint": "許可されたメンバーの依頼を {{name}} 自身の権限レベルで実行します。",
+              "sameAsOwnerWarning": "注意：許可されたメンバーが {{name}} 経由でこのコンピューターのファイル読み書きやコマンド実行を行えるようになります。"
+            },
+            "permissionConfirm": {
+              "confirm": "有効にする",
+              "auto": {
+                "title": "メンバーに {{name}} のツール利用を許可しますか？",
+                "description": "メンバーは自動承認の範囲内で {{name}} のツールを利用でき、結果はグループ全員に表示されます。"
+              },
+              "same-as-owner": {
+                "title": "メンバーに自分と同じ権限を付与しますか？",
+                "description": "許可されたメンバーの依頼が {{name}} 自身の権限レベルでこのコンピューター上で実行されます。"
+              }
+            },
+            "idleLimit": {
+              "label": "自分が発言していない時はメンバー返信を制限",
+              "hint": "自分の発言がないまま {{limit}} 回連続で返信すると自動停止します。",
+              "maxLabel": "連続返信の上限",
+              "countOption": "{{count}} 回",
+              "pausedNotice": "{{count}} 回連続返信したためメンバーへの返信を一時停止中です。",
+              "resume": "再開"
+            }
+          }
         }
       },
       "lifecycle": {

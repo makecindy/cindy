@@ -292,6 +292,9 @@ export class AcpAgent extends BaseAgent {
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
+    if (opts.readOnlyTools) {
+      throw new AgentStartupStoppedError(new Error('Read-only project access is not supported by plugin engines'));
+    }
     // SSH workspaces are not offered. Shared-user tasks require guest-workspace support, enforced
     // by the endpoint launcher against the plugin's live published capabilities.
     if (opts.remoteHostId) {

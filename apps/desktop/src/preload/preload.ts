@@ -7670,6 +7670,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       acceptInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['acceptInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['acceptInvite']> =>
         ipcRenderer.invoke('maker:chat-server:acceptInvite', input),
     },
+    groupBotSettingsList: (
+      groupId: string,
+    ): Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>> =>
+      ipcRenderer.invoke('maker:group-bot-settings:list', groupId),
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:get', input),
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:set', input),
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:resume-guests', input),
     listBotGroups: (): Promise<import('../shared/botGroupChat').BotGroupListResult> =>
       ipcRenderer.invoke('maker:bot-group:list'),
     getBotGroup: (
