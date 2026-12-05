@@ -1370,6 +1370,32 @@ describe('plugin model price quotes', () => {
     });
   });
 
+  it('keeps an unpriced exact route unpriced instead of inheriting a sibling tariff', async () => {
+    const f = fixture();
+    // 完整名在目录里真实存在（route 声明），但参考价是日期范围的：此快照无活跃价。
+    // 若无价 route 不参与精确匹配判定，剥离 key 回退会拿兄弟 route 的价目冒充。
+    const futurePrice = { ...price(0.35), effectiveFrom: '2099-01-01' };
+    const unpricedExact = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/ModelX', agents: ['claude-code', 'codex'], referencePrices: [futurePrice] },
+          { providerId: 'siliconflow-cn', modelId: 'ModelX', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/ModelX'], 'quote', unpricedExact));
+    // unpriced 保持 unpriced：不继承兄弟 route 的价目。
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    // 兄弟 route 自身仍可查价。
+    const sibling = body(await pricesCall(f, ['ModelX'], 'quote', unpricedExact));
+    expect(sibling.quotes[0].quotes).toHaveLength(1);
+    expect(sibling.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'ModelX',
+    });
+  });
+
   it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
     const f = fixture();
     expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');

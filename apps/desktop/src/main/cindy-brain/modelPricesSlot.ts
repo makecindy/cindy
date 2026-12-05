@@ -120,13 +120,17 @@ function projectQuote(
 interface QuoteIndex {
   byModel: Map<string, PluginModelPriceQuote[]>;
   routeModelIds: Map<string, string[]>;
+  /** 目录里声明了 route、但此快照 `at` 无活跃价的 modelId（小写）。解析层需要
+   * 「模型存在但此刻无价」的事实：否则剥离 key 回退会拿兄弟 route 的价目冒充
+   * 该模型——unpriced 必须保持 unpriced。 */
+  unpricedModelIds: Map<string, Set<string>>;
 }
 
 function collectQuotes(
   registry: ModelRegistry | null | undefined,
   at: string,
 ): QuoteIndex {
-  const index: QuoteIndex = { byModel: new Map(), routeModelIds: new Map() };
+  const index: QuoteIndex = { byModel: new Map(), routeModelIds: new Map(), unpricedModelIds: new Map() };
   if (!registry) return index;
   for (const entry of registry.models ?? []) {
     for (const route of entry.routes ?? []) {
@@ -152,7 +156,14 @@ function collectQuotes(
           at,
           ...(resolution.agent ? { agent: resolution.agent } : {}),
         });
-        if (!quote) continue;
+        if (!quote) {
+          // 参考价是可选/日期范围的：route 在目录里真实存在，只是这个快照没有
+          // 活跃价。记进 unpriced 声明，不产报价条目。
+          const unpriced = index.unpricedModelIds.get(providerId) ?? new Set<string>();
+          unpriced.add(modelId.toLowerCase());
+          index.unpricedModelIds.set(providerId, unpriced);
+          continue;
+        }
         const projected = projectQuote(providerId, modelId, [], quote);
         const key = priceSignatureOfProjection(projected);
         const hit = grouped.get(key);
@@ -255,6 +266,15 @@ export function resolvePluginModelPrices(
           const found = (index.byModel.get(candidate.toLowerCase()) ?? [])
             .filter((quote) => quote.providerId === providerId);
           const fresh = dedupe(found);
+          // 完整 key 的候选命中「声明了 route 但此快照无价」也算精确命中：
+          // 该模型保持 unpriced，不得让剥离 key 的兄弟 route 价目冒充
+          // （`CompanyA/ModelX` 无活跃价时不该继承 `ModelX` 的价）。
+          if (
+            key === keys[0] &&
+            (index.unpricedModelIds.get(providerId)?.has(candidate.toLowerCase()) ?? false)
+          ) {
+            exactMatched.add(providerId);
+          }
           if (fresh.length === 0) continue;
           if (key === keys[0]) exactMatched.add(providerId);
           hits = restrict ? fresh : [...hits, ...fresh];
