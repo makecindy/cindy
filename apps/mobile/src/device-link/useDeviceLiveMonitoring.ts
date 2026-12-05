@@ -55,6 +55,8 @@ function useAppForeground(): boolean {
 export function useMultiDeviceLiveMonitoring(
   rows: readonly DeviceListItem<DeviceView>[],
   focused: boolean,
+  /** True once `rows` comes from a list read from the server, not the empty list a screen starts with. */
+  directoryLoaded: boolean,
 ) {
   const link = useDeviceLink();
   const foreground = useAppForeground();
@@ -108,13 +110,9 @@ export function useMultiDeviceLiveMonitoring(
   );
 
   useEffect(() => {
-    const onlineIds: string[] = [];
-    for (const row of rows) {
-      syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-      if (row.device.online) onlineIds.push(row.device.deviceId);
-    }
-    syncMobileWolOnlineDevices(onlineIds);
-  }, [rows]);
+    for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+    syncMobileWolOnlineDevices(rows.map((row) => row.device), { loaded: directoryLoaded });
+  }, [rows, directoryLoaded]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
   // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
@@ -153,12 +151,9 @@ export function useMultiDeviceLiveMonitoring(
       : wolProxyTargetsRef.current.length > 0;
     const nextWolProxyTargets = nextHasOfflineDesktop ? nextStatusTargets : [];
     if (overrideRows) {
-      const onlineIds: string[] = [];
-      for (const row of overrideRows) {
-        syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-        if (row.device.online) onlineIds.push(row.device.deviceId);
-      }
-      syncMobileWolOnlineDevices(onlineIds);
+      for (const row of overrideRows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+      // Rows handed in here come from a refresh that just read the list from the server.
+      syncMobileWolOnlineDevices(overrideRows.map((row) => row.device), { loaded: true });
     }
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,

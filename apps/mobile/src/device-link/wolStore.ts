@@ -4,8 +4,8 @@
  * - Probes online controllable same-account computers via `WOL_WAKE_CHANNEL` (`op: 'probe'`)
  *   using background invoke with 15s cooldown and a 4-way concurrency cap.
  * - A computer that answered the channel as unknown (older Cindy) is not probed again while its
- *   link identity and app version stay the same, for at most `WOL_PEER_VERDICT_TTL_MS`, and until it goes
- *   offline or leaves the list (`isWolPeerVerdictCurrent`, shared with Desktop/Host).
+ *   link identity and app version stay the same, for at most `WOL_PEER_VERDICT_TTL_MS`, and until it is listed
+ *   offline or leaves a loaded list (`isWolPeerVerdictCurrent`, shared with Desktop/Host).
  * - Never receives or stores raw MAC addresses; only tracks which online LAN proxy computer(s)
  *   can wake each offline computer on the same account.
  * - Clears all state immediately when the signed-in account changes.
@@ -126,14 +126,32 @@ export const mobileWolStore = {
   },
 };
 
-export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): void {
-  const onlineSet = new Set(onlineDeviceIds);
-  // Offline or gone: an older Cindy may come back upgraded, so its update-required verdict does not carry over.
+export interface MobileWolListedDevice {
+  readonly deviceId: string;
+  readonly online: boolean;
+}
+
+/**
+ * Called with the device list whenever it changes. `loaded` is true only once the list has been read from the server
+ * (a screen starts with an empty list while the first read is in flight, which says nothing about absent devices).
+ */
+export function syncMobileWolOnlineDevices(
+  devices: readonly MobileWolListedDevice[],
+  options: { readonly loaded: boolean },
+): void {
+  const listedOnline = new Map(devices.map((device) => [device.deviceId, device.online]));
+  const onlineSet = new Set(devices.filter((device) => device.online).map((device) => device.deviceId));
+  // Listed offline, or missing from a loaded list: an older Cindy may come back upgraded, so its update-required
+  // verdict does not carry over and a probe still in flight must not write one back.
+  const gone = (deviceId: string) => {
+    const online = listedOnline.get(deviceId);
+    return online === undefined ? options.loaded : !online;
+  };
   for (const deviceId of updateRequiredVerdicts.keys()) {
-    if (!onlineSet.has(deviceId)) updateRequiredVerdicts.delete(deviceId);
+    if (gone(deviceId)) updateRequiredVerdicts.delete(deviceId);
   }
   for (const [deviceId, probe] of pendingVerdictProbes) {
-    if (!onlineSet.has(deviceId)) probe.revoked = true;
+    if (gone(deviceId)) probe.revoked = true;
   }
   if (wakePhases.size === 0) return;
   let changed = false;

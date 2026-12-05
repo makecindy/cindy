@@ -104,7 +104,10 @@ describe('Mobile wolStore', () => {
     expect(mobileWolStore.getSnapshot().wakePhases.get('offline-pc')).toBe('waiting');
 
     // Presence reports offline-pc is now online -> waiting phase clears immediately.
-    syncMobileWolOnlineDevices(['online-mac', 'offline-pc']);
+    syncMobileWolOnlineDevices(
+      [{ deviceId: 'online-mac', online: true }, { deviceId: 'offline-pc', online: true }],
+      { loaded: true },
+    );
     expect(mobileWolStore.getSnapshot().wakePhases.has('offline-pc')).toBe(false);
   });
 
@@ -220,6 +223,7 @@ describe('Mobile wolStore', () => {
   });
   // #15747 终审：结论有时间上限（对端重启升级但链路和版本都没变时靠它）；设备离线或移出列表即作废；
   // 探测在途时链路换了、或设备离线了，迟到的拒绝不记。都经设备列表的入口（probeDeviceListLive 与 syncMobileWolOnlineDevices）。
+  // #15747 第 2 轮终审 P2：设备页刚挂载、目录还没读回时是空列表，不能当作全部离线；只有读回的目录里确实没有它才算移出。
   it('bounds the update-required verdict by time, by going offline and by changes while the probe is in flight', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
@@ -241,9 +245,10 @@ describe('Mobile wolStore', () => {
       await probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
       vi.advanceTimersByTime(advanceMs);
     };
+    const listed = (online: boolean) => [{ deviceId: 'legacy-mac', online }];
     const offlineAndBack = () => {
-      syncMobileWolOnlineDevices([]);
-      syncMobileWolOnlineDevices(['legacy-mac']);
+      syncMobileWolOnlineDevices(listed(false), { loaded: true });
+      syncMobileWolOnlineDevices(listed(true), { loaded: true });
     };
 
     // Time limit: the rounds in the first 15 minutes ask once, the round at minute 15 asks again.
@@ -273,12 +278,26 @@ describe('Mobile wolStore', () => {
     duringProbe = () => new Promise<void>((resolve) => { release = resolve; });
     const held = probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
     await vi.advanceTimersByTimeAsync(0);
-    syncMobileWolOnlineDevices([]);
+    syncMobileWolOnlineDevices(listed(false), { loaded: true });
     release();
     await held;
-    syncMobileWolOnlineDevices(['legacy-mac']);
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
     await round();
     await round();
     expect(probes).toBe(7);
+
+    // A screen mounting again starts with an empty list before the first read: the verdict is kept.
+    syncMobileWolOnlineDevices([], { loaded: false });
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    await round();
+    await round();
+    expect(probes).toBe(7);
+
+    // Missing from a list read from the server (removed from the account) and back: asked again once.
+    syncMobileWolOnlineDevices([], { loaded: true });
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    await round();
+    await round();
+    expect(probes).toBe(8);
   });
 });
