@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 
 // 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem/getAllKeys/multiRemove,贴近真实 RN API。
 const store = vi.hoisted(() => new Map<string, string>());
@@ -293,7 +294,6 @@ describe('mobileSessionMessageCache', () => {
   it('keeps local system cards and newer pushes after retiring covered raw history', async () => {
     const { cacheSessionMessages, cacheSessionListMessage, captureSessionMessageCacheWriteAuthority,
       getCachedSessionMessages, retireCoveredSessionMessages } = await import('@/session/mobileSessionMessageCache');
-    const { remoteSessionStore } = await import('@/session/remoteSessionStore');
     const host = 'host-a';
     const session = 'card-history-handoff';
     const old = makeMessage({ id: 'old', sessionId: session, createdAt: isoAt(1) });

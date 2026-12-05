@@ -4,7 +4,6 @@ import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
-import { captureSessionMessageCacheWriteAuthority, retireCoveredSessionMessages } from './mobileSessionMessageCache';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
@@ -116,7 +115,6 @@ export function mountRemoteHistoryView(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
   let dirtySince: number | null = null;
-  let retiredRaw = false;
   const clearTimers = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
@@ -126,15 +124,7 @@ export function mountRemoteHistoryView(
   };
   const persist = () => {
     clearTimers();
-    const snapshot = pendingSnapshot;
-    const write = writeAuthority;
-    const cacheAuthority = !retiredRaw && !snapshot.stale && snapshot.readReceipt && snapshot.items.length > 0
-      ? captureSessionMessageCacheWriteAuthority(entry.deviceId, entry.sessionId) : null;
-    void writeHistoryDisk(write, snapshot).then(saved => {
-      if (!saved || !write.current() || !cacheAuthority || !snapshot.readReceipt || retiredRaw) return;
-      retiredRaw = true;
-      void retireCoveredSessionMessages(cacheAuthority, snapshot.readReceipt);
-    });
+    void writeHistoryDisk(writeAuthority, pendingSnapshot);
   };
   // Leaving (blur or unmount) must not serialize on the navigation path; see parkHistoryDiskWrite.
   const park = () => {
@@ -165,6 +155,11 @@ export function mountRemoteHistoryView(
     // do not overwrite or park the Phase-1-only window over a fuller disk snapshot.
     if (entry.view.isBridgingGap()) {
       clearTimers();
+      return;
+    }
+    if (!entry.view.isActive() && snapshot.stale && dirtySince !== null
+      && pendingSnapshot.items === snapshot.items && pendingSnapshot.readReceipt === snapshot.readReceipt) {
+      park();
       return;
     }
     pendingSnapshot = snapshot;

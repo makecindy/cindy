@@ -3,17 +3,19 @@ import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HistoryViewController, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, parkHistoryDiskWrite, readHistoryDisk,
   writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { cacheSessionMessages, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { registerBackgroundCacheFlusher, startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import type { RemoteMessage } from '@/session/types';
 import { clearRemoteHistoryViews, detachedRemoteHistorySnapshot, findRemoteHistoryView, getRemoteHistoryView,
   HISTORY_PERSIST_MAX_WAIT_MS, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 
 const files = vi.hoisted(() => new Map<string, string>());
+const rawFiles = vi.hoisted(() => new Map<string, string>());
 // Holds the next disk write open so a test can act while it is in flight.
 const gate = vi.hoisted(() => ({
   holdNext: false,
@@ -40,6 +42,11 @@ vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: (dir?: s
   };
 } }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));
+vi.mock('@/session/messageCacheStorage', () => ({ messageCacheStorage: {
+  getItem: async (name: string) => rawFiles.get(name) ?? null,
+  setItem: async (name: string, text: string) => { rawFiles.set(name, text); },
+  removeItem: async (name: string) => { rawFiles.delete(name); },
+} }));
 const snapshot = (text: string): HistoryViewSnapshot<RemoteMessage> => ({
   items: projectHistoryView([{ id: 'a', clientId: 'a', role: 'assistant', content: text,
     createdAt: '2026-09-08T00:00:00Z', sessionId: 's', toolUseId: null, agentMeta: null }], false),
@@ -60,7 +67,7 @@ function transport() {
     setHistoryExpanded: vi.fn(async () => {}),
   };
 }
-afterEach(async () => { vi.useRealTimers(); releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); });
+afterEach(async () => { vi.useRealTimers(); releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); rawFiles.clear(); });
 describe('persistent history integration', () => {
   // Android back-navigation stall (v0.1.150 emulator, 300-800 messages: 2-8 s on the way back,
   // GC 0.45-1.96 s): blur wrote the snapshot synchronously and unmount wrote it again. Entry:
@@ -93,6 +100,38 @@ describe('persistent history integration', () => {
     await writeHistoryDisk(historyDiskAuthority('d', 'leave-task'), snapshot('read ahead'));
     await flushParkedHistoryDiskWrites();
     expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('read ahead');
+  });
+  it.each(['debounced', 'parked', 'stale'] as const)('hands off raw rows only after a fresh %s disk commit', async (path) => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('raw-handoff');
+    const device = 'handoff-host';
+    const session = 'handoff-task';
+    const authority = historyDiskAuthority(device, session);
+    const raw: RemoteMessage = { id: 'raw', clientId: 'raw', role: 'assistant', content: 'legacy',
+      createdAt: '2026-09-08T00:00:00Z', sessionId: session, toolUseId: null, agentMeta: null };
+    const card = { ...raw, id: 'mobile-system-learn', role: 'system' as const, createdAt: '2026-09-08T00:00:01Z' };
+    await cacheSessionMessages(device, session, [raw, card]);
+
+    if (path === 'stale') {
+      await writeHistoryDisk(authority, { ...snapshot('offline'), readReceipt: nextHistoryCacheReceipt(), stale: true });
+    } else {
+      const source = transport();
+      const entry = getRemoteHistoryView(device, session, source);
+      const leave = mount(entry, source);
+      await entry.view.refresh();
+      expect(await readHistoryDisk(authority)).toBeNull();
+      expect((await getCachedSessionMessages(device, session)).map(row => row.id)).toEqual(['raw', card.id]);
+      if (path === 'parked') {
+        entry.view.setActive(false);
+        leave();
+        expect((await getCachedSessionMessages(device, session)).map(row => row.id)).toEqual(['raw', card.id]);
+        await flushParkedHistoryDiskWrites();
+      } else await vi.advanceTimersByTimeAsync(1_200);
+    }
+
+    expect(await readHistoryDisk(authority)).not.toBeNull();
+    expect((await getCachedSessionMessages(device, session)).map(row => row.id))
+      .toEqual(path === 'stale' ? ['raw', card.id] : [card.id]);
   });
   // PR #14249 review: the flush took every parked snapshot up front, so a direct write for task B
   // during task A's write was then overwritten by B's older parked snapshot (stale cold start,

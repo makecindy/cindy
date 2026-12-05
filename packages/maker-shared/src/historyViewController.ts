@@ -196,6 +196,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private networkAvailable = true;
   private pagePromise: Promise<void> | null = null;
   private pageOlder = false;
+  private pageErrorOlder = false;
   private pageGeneration = 0;
   private intentVersion = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -450,6 +451,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const readReceipt = nextHistoryCacheReceipt();
     const readStartedAt = Date.now();
     if (!older) this.latestReadStartedAtMs = readStartedAt;
+    this.pageErrorOlder = false;
     this.publish({ loading: true, error: null });
     try {
       let page: HistoryViewPage<T> | null | undefined;
@@ -614,6 +616,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         if (isHistoryViewUnavailable(error)) {
           this.downgradeUnavailable(error);
         } else {
+          this.pageErrorOlder = older;
           // 读取失败过去不留任何诊断:界面停在缓存上,事后无从判断是没发出去还是发出去失败了。
           this.publish({ loading: false, error }, 'failed',
             { read: older ? 'older' : 'latest', code: historyViewErrorCode(error) });
@@ -628,6 +631,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     gapDiagnostic?: HistoryViewDiagnostic['gap'],
   ): void {
     if (this.pendingGap === pending) this.pendingGap = null;
+    const error = this.pageErrorOlder ? null : this.state.error;
+    this.pageErrorOlder = false;
     const tailKeys = new Set(this.state.items.map((item) => item.key));
     const prefixItems = pending.bridgedPrefix.filter((item) => !tailKeys.has(item.key));
     const windowPage: HistoryViewPage<T> = {
@@ -654,7 +659,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       && stitched.hasMore === this.state.hasMore
       && stitched.nextCursor === this.state.nextCursor) {
       // Notify subscribers that isBridgingGap() transitioned to false so disk persistence commits.
-      this.publish({ error: null }, 'older', undefined, gapDiagnostic);
+      this.publish({ error }, 'older', undefined, gapDiagnostic);
       return;
     }
     const mergedDetails = this.mergePriorDetails(stableItems, pending.prior.details);
@@ -663,7 +668,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       details: this.trimCollapsedDetails(this.state.expanded, stableItems, mergedDetails),
       hasMore: stitched.hasMore,
       nextCursor: stitched.nextCursor,
-      error: null,
+      error,
     }, 'older', undefined, gapDiagnostic);
     for (const summary of historyWorkSummaries(stableItems)) {
       if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);

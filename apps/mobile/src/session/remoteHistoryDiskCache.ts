@@ -10,6 +10,7 @@ import {
   historyValueBytes,
 } from './historyDiskStore';
 import type { RemoteMessage } from './types';
+import { captureSessionMessageCacheWriteAuthority, retireCoveredSessionMessages } from './mobileSessionMessageCache';
 
 let store: Promise<HistoryDiskStore> | null = null;
 let loadedStore: HistoryDiskStore | null = null;
@@ -33,6 +34,8 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const ownerCurrent = () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) && realm === getActiveMobileSessionRealm();
   return {
     key,
+    deviceId,
+    sessionId,
     ownerCurrent,
     current: () => !!owner.accountId && !!deviceId && !!sessionId
       && generation === epoch && keyEpoch === (keyEpochs.get(key) ?? 0)
@@ -345,6 +348,9 @@ export async function writeHistoryDisk(
     return false;
   }
   const toWrite = shrunk.snapshot;
+  const readReceipt = !toWrite.stale && toWrite.items.length > 0 ? toWrite.readReceipt : undefined;
+  const rawAuthority = readReceipt
+    ? captureSessionMessageCacheWriteAuthority(authority.deviceId, authority.sessionId) : null;
   if (shrunk.stage !== 'none') {
     mobileDebugLog('info', 'recovery', 'history disk write shrunk', {
       ...diagnosticRefs(authority.key),
@@ -373,7 +379,10 @@ export async function writeHistoryDisk(
       expanded: [...toWrite.expanded], nextCursor: toWrite.nextCursor, hasMore: toWrite.hasMore,
     });
     const saved = await (await disk()).write(authority.key, text, authority.current);
-    if (saved) recordWrittenSnapshot(authority, generation, snapshot);
+    if (saved) {
+      recordWrittenSnapshot(authority, generation, snapshot);
+      if (rawAuthority && readReceipt) await retireCoveredSessionMessages(rawAuthority, readReceipt, authority.current);
+    }
     return saved;
   } catch { return false; /* Retain outbox ownership when caching fails. */ }
 }

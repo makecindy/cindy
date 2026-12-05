@@ -330,7 +330,7 @@ describe('history read ahead', () => {
     expect(overlapController.getSnapshot().nextCursor).toBe('98');
   });
 
-  it('resumes a pending gap bridge after the foreground scroll reuses a failed page', async () => {
+  it.each([false, true])('resumes a failed scroll bridge without losing a latest page failure (%s)', async (latestFails) => {
     const timedWork = (id: number): HistoryViewItem<HistoryMessageSource> => ({
       type: 'work', key: 'w-' + id, summary: { ...summary('w-' + id, 'r1', id), startedAtMs: id },
     });
@@ -338,8 +338,17 @@ describe('history read ahead', () => {
     try {
       let rejectFirst!: (error: Error) => void;
       const firstOlder = new Promise<HistoryViewPage<HistoryMessageSource>>((_, reject) => { rejectFirst = reject; });
+      let rejectLatest!: (error: Error) => void;
+      const latestFailure = new Error('latest timed out');
+      let readsLatest = 0;
       const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
-        if (!before) return { version: 1 as const, items: [timedWork(20)], hasMore: true, nextCursor: '20' };
+        if (!before) {
+          readsLatest += 1;
+          if (latestFails && readsLatest === 2) {
+            return new Promise<HistoryViewPage<HistoryMessageSource>>((_, reject) => { rejectLatest = reject; });
+          }
+          return { version: 1, items: [timedWork(20)], hasMore: true, nextCursor: '20' };
+        }
         if (page.mock.calls.length === 2) return firstOlder;
         return { version: 1 as const, items: [timedWork(5), timedWork(15)], hasMore: true, nextCursor: '5' };
       });
@@ -357,11 +366,22 @@ describe('history read ahead', () => {
       await scroll;
       expect(controller.isBridgingGap()).toBe(true);
       expect(page).toHaveBeenCalledTimes(2);
+      const latest = latestFails ? controller.refresh() : undefined;
       await vi.advanceTimersByTimeAsync(800);
-      expect(page).toHaveBeenCalledTimes(3);
+      if (latestFails) {
+        expect(page).toHaveBeenCalledTimes(3);
+        rejectLatest(latestFailure);
+        await latest;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(page).toHaveBeenCalledTimes(latestFails ? 4 : 3);
       expect(controller.isBridgingGap()).toBe(false);
-      expect(controller.getSnapshot().error).toBeNull();
+      expect(controller.getSnapshot().error).toBe(latestFails ? latestFailure : null);
       expect(controller.getSnapshot().items.map(item => item.key)).toEqual(['w-4', 'w-5', 'w-15', 'w-20']);
+      if (latestFails) {
+        await controller.refresh();
+        expect(controller.getSnapshot().error).toBeNull();
+      }
     } finally {
       vi.useRealTimers();
     }

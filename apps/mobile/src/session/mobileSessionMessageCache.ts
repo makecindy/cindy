@@ -157,12 +157,14 @@ export function isLocalSessionMessage(message: RemoteMessage): boolean {
 export async function retireCoveredSessionMessages(
   authority: SessionMessageCacheWriteAuthority | null,
   receipt: HistoryCacheReceipt,
+  isHistoryCurrent: () => boolean = () => true,
 ): Promise<void> {
   if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
+  const canRetire = () => isHistoryCurrent() && isSessionMessageCacheWriteAuthorityCurrent(authority);
   await enqueueCacheOperation(authority.key, async () => {
-    if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
+    if (!canRetire()) return;
     const raw = await messageCacheStorage.getItem(authority.key);
-    if (!raw || !isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
+    if (!raw || !canRetire()) return;
     const parsed: unknown = JSON.parse(raw);
     const rows = normalizeCachedMessages(isRecord(parsed) && Array.isArray(parsed.messages)
       ? parsed.messages : Array.isArray(parsed) ? parsed : []);
