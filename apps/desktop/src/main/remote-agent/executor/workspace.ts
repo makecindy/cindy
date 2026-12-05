@@ -628,6 +628,19 @@ export class ExecutorWorkspace {
     this.setAliases([...kept, ...aliases]);
   }
 
+  /** 返回去掉指定 `from` 别名的正常初始化只读视图（保留 continuesName / localContinuesName 等实例字段，不改动会话别名表）。 */
+  withoutAliases(excludeFrom: ReadonlySet<string>): ExecutorWorkspace {
+    if (!excludeFrom.size) return this;
+    const kept = this.aliases.filter((alias) => !excludeFrom.has(alias.from));
+    if (kept.length === this.aliases.length) return this;
+    const view = new ExecutorWorkspace({ workingDir: this.workingDir });
+    view.roots = this.roots;
+    view.extraDirs = this.extraDirs;
+    view.aliases = kept;
+    view.virtualRoot = this.virtualRoot;
+    return view;
+  }
+
   /**
    * 命令沿用 Desktop 的完整环境(与本机 Agent 一致)，虚拟化只作用于 Agent 看到的路径文本。
    * 用户目录与临时目录已有别名；PATH 里其余目录在这里登记，env / which 之类的输出也只露虚拟路径。
