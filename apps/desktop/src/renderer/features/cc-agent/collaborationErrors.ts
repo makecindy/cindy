@@ -63,14 +63,23 @@ export function getCollaborationStartErrorMessage(
  * Worker 的 Agent 在另一台电脑或分享来的供应商上运行(远程供应商)时创建失败的具体原因，与任务里
  * 远程 Agent 出错同一套文案；其余错误沿用协同通用文案。
  */
-export function workerAgentDeviceErrorMessage(err: unknown, t: TFunction): string | null {
+export function workerAgentDeviceErrorMessage(
+  err: unknown,
+  t: TFunction,
+  options: { sharedProvider?: boolean } = {},
+): string | null {
   const code = extractIpcError(err)?.code;
   switch (code) {
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
-      return t('chat.remoteError.REMOTE_AGENT_UNAVAILABLE');
+      return t(options.sharedProvider
+        ? 'logic.confirm.remoteModelUnavailableDescription'
+        : 'chat.remoteError.REMOTE_AGENT_UNAVAILABLE');
+    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
+      return t(options.sharedProvider
+        ? 'logic.confirm.remoteModelUnavailableDescription'
+        : 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
     case 'REMOTE_AGENT_SHARE_PAUSED':
     case 'REMOTE_AGENT_SHARE_REMOVED':
-    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
     case 'REMOTE_AGENT_SHARE_LEGACY_DISABLED':
       return t(`chat.remoteError.${code}`);
     default:
