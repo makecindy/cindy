@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { registerTelegramDeliveryTools } from '../scheduler/telegramDelivery.js';
+import { createSchedulerHostTools } from '../cindy_schedulerMcpServer.js';
 
 describe('scheduler official Telegram tools', () => {
   it.each(['plain', 'html'] as const)('rejects oversized %s before calling the bridge and keeps the key reusable', async (tier) => {
@@ -47,5 +48,27 @@ describe('scheduler official Telegram tools', () => {
     const unavailable = await registry.call('schedule_telegram_send', args);
     expect(unavailable.isError).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+  // P1 (PR #4263 review): plugins granted `scheduler` reach the host-tools runtime, which
+  // authorizes by category and never runs the per-call MCP approval policy. Before the fix the
+  // runtime listed schedule_telegram_send and forwarded it to the bridge.
+  it('keeps Telegram delivery off the category-authorized host-tools runtime', async () => {
+    const send = vi.fn(async () => ({ state: 'sent' }));
+    const status = vi.fn(() => ({ supported: true }));
+    const receipt = vi.fn(() => null);
+    const runtime = createSchedulerHostTools({
+      getScheduler: () => { throw new Error('unused'); },
+      telegramDelivery: { getBridge: () => ({ status, send, receipt }) },
+    });
+    const names = runtime.list().map(tool => tool.name);
+    expect(names).toContain('schedule_list');
+    for (const name of ['schedule_telegram_status', 'schedule_telegram_send', 'schedule_telegram_receipt']) {
+      expect(names).not.toContain(name);
+      expect(runtime.describe(name)).toBeUndefined();
+      expect((await runtime.call(name, {})).isError).toBe(true);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    expect(receipt).not.toHaveBeenCalled();
   });
 });

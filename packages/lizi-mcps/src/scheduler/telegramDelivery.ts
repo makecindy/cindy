@@ -4,6 +4,9 @@ import { buildJsonResult } from './_shared.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
+/** Tools that send or reveal external delivery; offered only on the per-call approved MCP path. */
+export const TELEGRAM_DELIVERY_TOOL_NAMES = ['schedule_telegram_status', 'schedule_telegram_send', 'schedule_telegram_receipt'] as const;
+
 export function registerTelegramDeliveryTools(registry: SchedulerToolRegistry, deps: SchedulerMcpDeps): void {
   if (!deps.telegramDelivery) return;
   const target = z.object({
