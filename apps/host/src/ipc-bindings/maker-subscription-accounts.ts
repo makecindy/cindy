@@ -9,6 +9,7 @@
  * the desktop's own store.
  */
 
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { PluginEngineSessionAccountQuery, SubscriptionProvider, SubscriptionSessionAccountQuery } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import {
   isPluginEngineProviderIdShape,
@@ -28,10 +29,6 @@ export interface MakerSubscriptionAccountsDeps {
   readUsage(providerId?: string): Promise<unknown>;
   readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean }): Promise<unknown>;
   readPluginEnginePool(providerId: string, taskId?: string): unknown;
-}
-
-function isIpcError(error: unknown): boolean {
-  return !!error && typeof error === 'object' && 'code' in error;
 }
 
 function readFailure(error: unknown): never {

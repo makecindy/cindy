@@ -32,7 +32,7 @@ import { createHostMemoryStatusReader, makerMemoryIpcBindings } from './maker-me
 import { makerSubscriptionAccountsIpcBindings } from './maker-subscription-accounts.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import {
   accountDirectory,
@@ -479,6 +479,35 @@ test('owner switch during a read returns 409 owner_scope_changed', { timeout: TE
   assert.equal(raw.status, 409);
   assert.equal((await raw.json()).error?.code, 'owner_scope_changed');
   configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER });
+});
+
+test('subscription read failures return a stable IPC code without store details', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  for (const code of ['ENOENT', 'SQLITE_BUSY']) {
+    h.setBeforeSubscriptionRead(async () => {
+      throw Object.assign(new Error('Could not open fixture private store'), { code });
+    });
+    const response = await h.rawPost(SUBSCRIPTION_ENTRY, [{ action: 'read', providerId: 'anthropic' }], getActiveDataOwnerPushStamp());
+    assert.equal(response.status, 500);
+    assert.deepEqual((await response.json()).error, {
+      code: 'SUBSCRIPTION_ACCOUNT_FAILED', message: 'Could not read subscription accounts',
+    });
+  }
+});
+
+test('plugin subscription reads preserve a typed owner refusal from the snapshot', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const providerId = 'acp-plugin:fixture:engine';
+  const release = beginAppSessionBoundary();
+  try {
+    for (const request of [{ action: 'read', providerId }, { action: 'session', providerId, sessionId: 'fixture-task' }]) {
+      const response = await h.rawPost(SUBSCRIPTION_ENTRY, [request], getActiveDataOwnerPushStamp());
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).error?.code, 'OWNER_CHANGED');
+    }
+  } finally {
+    release();
+  }
 });
 
 test('boundary pending refuses before touching the Host store', { timeout: TEST_TIMEOUT_MS }, async t => {

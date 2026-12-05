@@ -12,6 +12,7 @@ import fs from 'node:fs/promises';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   clearPluginEngineAccountCapacity,
@@ -1854,7 +1855,7 @@ function projectPluginEnginePool(
 /** Snapshot only. Cold reads do not reconcile installations, load cooldown files or call a worker. */
 function cachedAccountRuntime(): AccountViewState {
   const owner = activeOwnerScopeKey();
-  if (isAppSessionBoundaryPending()) throw new Error('Subscription accounts changed');
+  if (isAppSessionBoundaryPending()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
   const cached = runtime?.owner === owner ? runtime : null;
   const now = Date.now();
   return {
