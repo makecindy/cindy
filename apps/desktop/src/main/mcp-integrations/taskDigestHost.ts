@@ -39,6 +39,8 @@ type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<In
 
 interface RuntimeLike {
   phase?: unknown;
+  /** 宿主权威 turn 状态:上一轮的 error 还在相位里时,新一轮是否真的在跑。 */
+  currentTurnActive?: unknown;
   source?: unknown;
   interactionKind?: unknown;
   startedAtMs?: unknown;
@@ -318,6 +320,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
           phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
+          ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
           source: typeof runtime.source === 'string' ? runtime.source : undefined,
           interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
           startedAtMs: num(runtime.startedAtMs),
@@ -461,10 +464,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         }
         const startedAtMs = num(row.activityStartedAtMs);
         const lastActivityAtMs = num(row.activityLastActivityAtMs);
+        // isTurnRunning 是 maker-core 的实时 turn 状态;activityPhase 可能是上一轮留下的 error。
         return {
           phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
           ...(startedAtMs !== null ? { startedAtMs } : {}),
           ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+          ...(row.isTurnRunning === true ? { currentTurnActive: true } : {}),
         };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
