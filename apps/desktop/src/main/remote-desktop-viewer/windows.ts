@@ -475,9 +475,9 @@ export class RemoteDesktopViewerWindows {
       assertTrustedAppRendererEvent(event);
       return this.embedded.request(event.sender, embedId, generation, request, attempt);
     });
-    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt) => {
+    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct) => {
       assertTrustedAppRendererEvent(event);
-      return this.embedded.ice(event.sender, embedId, generation, attempt);
+      return this.embedded.ice(event.sender, embedId, generation, attempt, direct);
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
@@ -568,14 +568,17 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
+    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct) => {
       const entry = this.entry(event);
+      if (direct !== undefined && typeof direct !== 'boolean')
+        throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
       let peerDeviceId: string;
       try {
         peerDeviceId = entry.connection.beginMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
+      if (direct === true) return { kind: 'stun' as const };
       const result = await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);

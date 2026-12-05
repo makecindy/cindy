@@ -77,6 +77,7 @@ const SESSION_FIELD_WHITELIST = [
   'snoozedUntil',
   'snoozedAt',
   'archivedAt',
+  'inboxHandledAt',
   'preview',
   'userSendAt',
   'lastActivityAt',
@@ -149,6 +150,13 @@ export function coerceCachedSession(
       typeof value === 'string' && !identityPath && TRUNCATED_TEXT_FIELDS.has(key)
         ? truncateCachedText(value)
         : value;
+  }
+  // Offline rows use these same source fields for the live list's hide filters.
+  const automationOrigin = input.lastUserTurnFromAutomation;
+  if (typeof automationOrigin === 'boolean') out.lastUserTurnFromAutomation = automationOrigin;
+  const imChannel = input.imChannel;
+  if (imChannel === null || (typeof imChannel === 'string' && imChannel.length <= MAX_CACHED_TEXT_CHARS)) {
+    out.imChannel = imChannel;
   }
   const companion = input.companion;
   if (isRecord(companion) && typeof companion.id === 'string' && typeof companion.role === 'string') {

@@ -259,6 +259,12 @@ describe('device-link relay wire contract', () => {
       throw Object.assign(new Error('API response'), { status: response.status });
     });
     expect(selectDesktopAnswerIce(configured).kind).toBe('stun');
+    // Self-hosted relay has no TURN; even a manual 'relay' request stays on 'all' instead of deadlocking.
+    expect(selectDesktopAnswerIce(configured, undefined, 'relay')).toMatchObject({
+      kind: 'stun',
+      iceTransportPolicy: 'all',
+      hasTurn: false,
+    });
   });
   // 上传开始时签名 URL 被消费,但流仍持有声明大小的配额;过期也不能让并发上传绕过总量。
   // 生产 MediaStore 入口 + 真实文件/流,仅响应对象为桩,无网络与真实等待。tier: unit。

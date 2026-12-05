@@ -545,6 +545,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && (providerId == null || providerId === runtimeStatus.providerId);
         if (internalOptions.source === 'user' && internalOptions.configStaged !== true) {
           await updateScheduledPreference(sessionId, null);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
@@ -1244,13 +1245,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
-        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
-        // cannot prove its target capacity using a task budget or a display fallback.
-        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+        // A local Pi process can reload with its native history. Retiring the SSH
+        // handle would leave a cold task that cannot verify a switch back.
+        if (runtimeStatus.remoteHostId && localWindowRebuild && runtimeAgentKind === 'pi' &&
+            runtimeRouteChanged && piPreview?.action === 'rebuild' &&
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
-            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
-              model, sessionContextWindowBudget, 'required') === null) {
-          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
+            resolveWindowForRoute('pi', model, targetRouteProviderId, 'required') === null) {
           throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
             'Pi cannot rebuild this task with an unverified target context window');
         }

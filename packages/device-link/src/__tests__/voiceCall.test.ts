@@ -38,6 +38,7 @@ describe('remote voice call device-link contract', () => {
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'ping' }], 'mobile')).toBe(
       REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
     );
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'read-segment' }], 'mobile')).toBe(45_000);
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], 'mobile')).toBeUndefined();
   });
 

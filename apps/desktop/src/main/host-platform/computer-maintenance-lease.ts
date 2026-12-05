@@ -28,6 +28,11 @@ export function hasActiveComputerDriverMaintenance(): boolean {
   return activeOps > 0;
 }
 
+/** Admitted maintenance operations; a holder subtracts its own lease to see others. */
+export function countActiveComputerDriverMaintenance(): number {
+  return activeOps;
+}
+
 /**
  * Admit one window-local driver maintenance operation (install, update, permission grant).
  * Refuses synchronously if the client is frozen for upgrade; returns an idempotent release fn.

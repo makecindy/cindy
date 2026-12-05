@@ -1,3 +1,9 @@
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
+import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
 import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
@@ -233,6 +239,22 @@ export function registerVoiceConversationIpc(deps: {
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
     assertCompanion,
     assertSession,
+    readCompletedReply: async (sessionId, messageId) => {
+      const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
+        `SELECT m.content, m.agent_meta AS agentMeta
+         FROM messages m JOIN sessions s ON s.id = m.session_id
+         WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
+           AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+         LIMIT 1`,
+        [sessionId, messageId],
+      );
+      if (!row?.agentMeta) return '';
+      const meta = JSON.parse(row.agentMeta);
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || !isTopLevelTitleAssistant(meta) ||
+          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
+      const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+      return richAnswerText(stripGoalVerdictBlock(body));
+    },
     models: () => speechModels(catalogDeps()),
     connection: (selection) => resolveSpeechConnection(catalogDeps(), selection),
     prepareConnection: (selection) => resolveSpeechConnectionForRequest(catalogDeps(), selection),
@@ -252,6 +274,7 @@ export function registerVoiceConversationIpc(deps: {
     service,
     assertCompanion,
     assertSession,
+    supportsReplyPlayback: true,
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);
       if (bot.hiddenAt !== null) throw new Error('invalid_companion');
@@ -599,7 +622,8 @@ export function registerVoiceConversationIpc(deps: {
       };
       return operation === 'start'
         ? service.start(event.sender.id, input)
-        : service.startPlayback(event.sender.id, input);
+        : service.startPlayback(event.sender.id, input, value.messageId === undefined
+          ? undefined : boundedString(value.messageId, 'messageId', 256));
     });
   }
   ipcMain.on('voice-conversation:audio', (event, raw: unknown) => {

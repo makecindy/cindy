@@ -225,6 +225,7 @@ export class AcpSubagents {
       return true;
     }
     if (kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan' || kind === 'plan_update') {
+      if (child.translator.isRejectedToolUpdate(update)) return true;
       this.flush(child);
       child.segment = undefined;
       this.tools(child, child.translator.handleUpdate(update));
