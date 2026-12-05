@@ -1887,8 +1887,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       ].filter(Boolean).join(' · ')
     : null;
+  // 恢复中的引擎在目录落定前不能沿用旧名字：药丸要先说「读取中」/「引擎不可用」，
+  // 否则禁用提交按钮对看得见的用户没有任何解释(审查 P2)。
+  const recoveredPluginEngineBlocking = recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
   // 草稿底层模型的名字：模式没选到来源、沿用原模型时，说明里写它。
-  const basePillModelSummary = pluginEnginePillSummary ?? (remoteAgentPick
+  const basePillModelSummary = recoveredPluginEngineBlocking
+    ? pendingModelLabel
+    : pluginEnginePillSummary ?? (remoteAgentPick
     ? [
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
@@ -3352,9 +3357,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setPinnedSourceDeviceId(selectedDeviceId);
     if (!isSharedTaskPeer(selectedDeviceId)) writeHostModelGroupChoice(null);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
+    // 从还没落定的目录里挑一行(推送/回前台刚让它失效)时，保留恢复守卫：
+    // 读回来以后引擎可能已经没了，不能让这次选择绕过「不可用」提示直接提交(审查 P1)。
+    const selectionCataloguePending = selection.deviceId
+      ? !hasSettledControlledPluginEngineCatalogue(selectedDeviceId, selection.deviceId)
+      : !hasSettledPluginEngineCatalogue(selectedDeviceId);
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
       selection,
+      ...(selectionCataloguePending ? { recoveryPending: true as const } : {}),
       permissionMode:
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,

@@ -1224,6 +1224,27 @@ it('settles a source catalogue only after a successful read', async () => {
   }
 });
 
+// 审查 P1：来源被移除/撤销时，任务端给的是权威的 PRECONDITION_FAILED。这跟超时不同，
+// 恢复草稿不能一直停在「读取中」，要落到「引擎不可用」让用户改选。
+it('settles an authoritative controlled-source removal as an empty answer', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+    const removedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('removed-host', 'removed-studio', removedInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('removed-host', 'removed-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(true);
+
+    // 之后的失效(推送/回前台)仍要重新读，不能拿这份空答案当新鲜结果。
+    invalidateControlledPluginEnginesCache('removed-host', 'removed-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('does not treat an invalidated local catalogue as a settled answer', () => {
   setCachedPluginEngines('settled-local', [], true);
   expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);

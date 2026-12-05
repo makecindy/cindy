@@ -1132,6 +1132,11 @@ interface CacheEntry {
   engines: MobilePluginEngine[];
   /** 这台电脑支持这个 channel(读到过列表，哪怕是空的)。 */
   supported: boolean;
+  /**
+   * 目录被权威判定为「没有可用引擎」(来源被移除/撤销，PRECONDITION_FAILED 等)。
+   * 同样是空列表 + supported:false 也可能只是超时或离线，那不算答案。
+   */
+  settledUnavailable?: boolean;
 }
 
 const EMPTY_ENGINES: MobilePluginEngine[] = [];
@@ -1485,11 +1490,21 @@ export function setCachedControlledPluginEngines(
   agentDeviceId: string,
   engines: MobilePluginEngine[],
   supported: boolean,
+  settledUnavailable = false,
 ): boolean {
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const previous = controlledCache.get(key);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return false;
-  controlledCache.set(key, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
+  if (
+    previous
+    && previous.supported === supported
+    && (previous.settledUnavailable === true) === settledUnavailable
+    && sameEngines(previous.engines, engines)
+  ) return false;
+  controlledCache.set(key, {
+    engines: engines.length ? engines : EMPTY_ENGINES,
+    supported,
+    ...(settledUnavailable ? { settledUnavailable: true } : {}),
+  });
   publish();
   return true;
 }
@@ -1514,8 +1529,11 @@ export function hasSettledControlledPluginEngineCatalogue(
 ): boolean {
   if (!controlledDeviceId || !agentDeviceId) return false;
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
-  return controlledCache.get(key)?.supported === true
-    && !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
+  const entry = controlledCache.get(key);
+  if (!entry) return false;
+  // 权威的「这个来源已经没了」也是答案：否则恢复草稿会在读取中一直等下去。
+  if (entry.supported !== true && entry.settledUnavailable !== true) return false;
+  return !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
 }
 
 const EVICT_CONTROLLED_CATALOG_ERROR_CODES = new Set([
@@ -1635,7 +1653,7 @@ export function loadControlledPluginEngines(
         if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
           controlledLastReadAt.set(key, Date.now());
         }
-        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false, true);
       } else {
         if (!controlledCache.has(key)) {
           setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
