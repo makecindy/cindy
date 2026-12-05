@@ -10,7 +10,7 @@ import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -64,6 +64,8 @@ export interface SessionHandoffSendParams {
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   inheritTargetPlanMode?: true;
   resumeWithStoredPermissionMode: true;
+  silent?: boolean;
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
 }
 
 export type SessionHandoffSendResult =
@@ -286,6 +288,10 @@ export function createSessionHandoffHandler(deps: {
     if (request.requestSource !== undefined && (!requestSource || !matchesForwardedRequest(requestSource, body)))
       throwIpcError('INVALID_PARAMS', 'Request source does not match the forwarded body');
     const message = body;
+    if (request.silent !== undefined && typeof request.silent !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
+    }
+    const silent = request.silent === true;
     const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderPluginName, actor } =
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
@@ -332,11 +338,15 @@ export function createSessionHandoffHandler(deps: {
             deviceName: controllerDeviceName,
           })
         : null;
+      const createOptions = {
+        ...(createdBySession ? { createdBySession } : {}),
+        ...(silent ? { silentPendingArchive: true } : {}),
+      };
       const opened = await deps.create!(
         targetSessionId,
         initial,
         taskActionDeliveryGuard,
-        createdBySession ? { createdBySession } : undefined,
+        Object.keys(createOptions).length > 0 ? createOptions : undefined,
       );
       if (!opened.ok) {
         if (opened.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
@@ -359,6 +369,19 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
+      ...(silent
+        ? {
+            silent: true,
+            ...(creation
+              ? {
+                  quietArchiveOnSilentComplete: {
+                    startedAtMs: Date.now(),
+                    createdForSilentDispatch: true,
+                  },
+                }
+              : {}),
+          }
+        : {}),
     };
     let result: SessionHandoffSendResult;
     if (!creation && !plugin && deps.sendTaskReturn) {
@@ -693,8 +716,16 @@ async function handleRemoteSessionControlAction(
  * 不经 preload 暴露。只有已认证的同账号 device-link 隧道能派发；共享任务对端不可用。
  * 隐藏伙伴任务的可见性检查由 dispatch 在可见性查询就绪后执行，未就绪时这里直接拒绝。
  */
-/** plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05). */
-export const SESSION_HANDOFF_CAPABILITY = { taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1 } as const;
+/**
+ * plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05).
+ * silentDelivery: this host honors `request.silent === true` (turn-level silence + quiet auto-archive for remote silent creates).
+ */
+export const SESSION_HANDOFF_CAPABILITY = {
+  taskActionVersion: 1,
+  plainRequestBody: 1,
+  pluginCaller: 1,
+  silentDelivery: 1,
+} as const;
 
 export function registerSessionHandoffHandlers(
   registry: IpcHandlerRegistry,

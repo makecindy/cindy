@@ -595,7 +595,12 @@
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",
     "chooseExistingFolder": "既存フォルダを選択",
-    "changeMainDirectory": "変更"
+    "changeMainDirectory": "変更",
+    "muteNotifications": "通知をミュート",
+    "unmuteNotifications": "通知のミュートを解除",
+    "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
+    "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
+    "mutedBadge": "ミュート中"
   },
   "navigation": {
     "unavailable": "対象のパソコンの設定を開けませんでした。オンラインでリモート操作が許可されているか確認し、古いバージョンの場合は Cindy を更新してください。"

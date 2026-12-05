@@ -32,7 +32,8 @@
       "failed": "PR リンクを更新できません"
     },
     "urlPlaceholder": "GitHub PR または GitLab MR のリンク",
-    "moveUp": "上へ移動"
+    "moveUp": "上へ移動",
+    "strip": "このタスクに関連付けられた PR"
   },
   "paneResize": {
     "label": "列の幅",
@@ -59,7 +60,19 @@
     "loadFailed": "サイドチャットを読み込めませんでした。コンピューターの接続を確認してください。古いデスクトップ版では更新が必要です。",
     "createFailed": "サイドチャットを作成できませんでした。元のセッションはそのままです。",
     "unsupported": "このコンピューターはサイドチャットに未対応です。デスクトップアプリを更新してください。",
-    "waitForReply": "元のセッションの最初の回答が完了してから、サイドチャットを作成してください。"
+    "waitForReply": "元のセッションの最初の回答が完了してから、サイドチャットを作成してください。",
+    "close": "サイドチャットを閉じる",
+    "closeShort": "閉じる",
+    "closeItem": "{{item}}を閉じる",
+    "closeConfirmTitle": "このサイドチャットを閉じますか？",
+    "closeConfirmBody": "閉じるとこのサイドチャットは削除されます。元のセッションは変わりません。",
+    "closePendingBody": "このサイドチャットはまだ作成が完了していません。閉じると下書きは破棄され、元のセッションは変わりません。",
+    "closeConfirmAction": "サイドチャットを閉じる",
+    "closePromotedTitle": "このサイドチャットを閉じてアーカイブしますか？",
+    "closePromotedBody": "タスクリストにある対応タスクもアーカイブされます。",
+    "closePromotedRunningBody": "タスクリストにある対応タスクもアーカイブされ、Worker は停止します。",
+    "closePromotedAction": "閉じてアーカイブ",
+    "closeFailed": "サイドチャットを閉じられませんでした。もう一度お試しください。"
   },
   "leaveWhileUploading": {
     "title": "送信を中止しますか？",

@@ -50,6 +50,7 @@ Modes:
   --offline                    Run deterministic loopback benchmark (default, 0 network calls)
   --live                       Run against a direct Realtime WebSocket/API endpoint
   --cdp                        Run against a running isolated Desktop dev instance (authenticated Gateway)
+  --gateway                    Treat an explicit --live endpoint as Cindy AI Gateway (OpenAI Realtime only)
 
 Options:
   --models <m1[@v1],m2[@v2]>   Comma-separated model IDs with optional per-model @voice suffix
@@ -90,6 +91,7 @@ function splitModelVoiceSpec(rawSpec, defaultVoice) {
 function parseArgs(argv) {
   const args = {
     mode: 'offline',
+    gateway: false,
     models: [],
     protocol: 'openai-realtime',
     thinkingLevels: [],
@@ -114,6 +116,7 @@ function parseArgs(argv) {
     if (flag === '--offline') args.mode = 'offline';
     else if (flag === '--live') args.mode = 'live';
     else if (flag === '--cdp') args.mode = 'cdp';
+    else if (flag === '--gateway') args.gateway = true;
     else if (flag === '--models') {
       args.models = (argv[++i] ?? '')
         .split(',')
@@ -176,6 +179,10 @@ function parseArgs(argv) {
     )
   ) {
     console.error(`Invalid --protocol "${args.protocol}".`);
+    process.exit(2);
+  }
+  if (args.gateway && (args.mode !== 'live' || args.protocol !== 'openai-realtime')) {
+    console.error('--gateway requires --live with the openai-realtime protocol.');
     process.exit(2);
   }
   const validLevels = new Set(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
@@ -372,6 +379,9 @@ async function runLiveDirect(args) {
           : realtimeSocketUrl(new URL(args.baseUrl), modelId, args.protocol),
         headers,
         protocol: args.protocol,
+        ...(args.gateway ? {
+          diagnostics: { provider: 'xd', requestedModel: 'custom', credentialSource: 'gateway' },
+        } : {}),
       }),
     };
   });

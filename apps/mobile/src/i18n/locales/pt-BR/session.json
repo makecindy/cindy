@@ -32,7 +32,8 @@
       "failed": "Não foi possível atualizar os links de PRs"
     },
     "urlPlaceholder": "Link de PR do GitHub ou MR do GitLab",
-    "moveUp": "Mover para cima"
+    "moveUp": "Mover para cima",
+    "strip": "PRs vinculados a esta tarefa"
   },
   "paneResize": {
     "label": "Largura da coluna",
@@ -59,7 +60,19 @@
     "loadFailed": "Não foi possível carregar as conversas paralelas. Verifique a conexão com o computador; versões antigas do app para desktop precisam ser atualizadas.",
     "createFailed": "Não foi possível criar uma conversa paralela. A tarefa principal não foi alterada.",
     "unsupported": "Este computador ainda não oferece suporte a conversas paralelas. Atualize o app para desktop.",
-    "waitForReply": "Aguarde a primeira resposta completa da tarefa principal antes de criar uma conversa paralela."
+    "waitForReply": "Aguarde a primeira resposta completa da tarefa principal antes de criar uma conversa paralela.",
+    "close": "Fechar conversa paralela",
+    "closeShort": "Fechar",
+    "closeItem": "Fechar {{item}}",
+    "closeConfirmTitle": "Fechar esta conversa paralela?",
+    "closeConfirmBody": "Fechar remove esta conversa paralela. A tarefa principal não muda.",
+    "closePendingBody": "Esta conversa paralela ainda não terminou de ser criada. Fechar descarta o rascunho sem afetar a tarefa principal.",
+    "closeConfirmAction": "Fechar conversa paralela",
+    "closePromotedTitle": "Fechar e arquivar esta conversa paralela?",
+    "closePromotedBody": "A tarefa correspondente na lista de tarefas também será arquivada.",
+    "closePromotedRunningBody": "A tarefa correspondente na lista de tarefas também será arquivada e seus Workers serão interrompidos.",
+    "closePromotedAction": "Fechar e arquivar",
+    "closeFailed": "Não foi possível fechar a conversa paralela. Tente novamente."
   },
   "leaveWhileUploading": {
     "title": "Descartar esta mensagem?",

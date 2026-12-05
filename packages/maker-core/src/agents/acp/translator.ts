@@ -52,6 +52,7 @@ import {
 } from './protocol.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
+const MAX_RECENT_PERMISSION_REJECTIONS = 256;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
@@ -199,6 +200,8 @@ export class AcpUpdateTranslator {
   private thinkingSeq = 0;
   private planTurnSeq = 1;
   private readonly tools = new Map<string, ToolState>();
+  // A peer may acknowledge a host denial after finish() or settleOpenTools() discards its tool state.
+  private readonly recentPermissionRejections = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -239,6 +242,12 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
+  isRejectedToolUpdate(update: AcpRecord): boolean {
+    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
+    const id = asNonEmptyString(update.toolCallId);
+    return id !== undefined && this.recentPermissionRejections.has(id);
+  }
+
   handleUpdate(update: AcpRecord): AgentEvent[] {
     const events: AgentEvent[] = [];
     switch (update.sessionUpdate) {
@@ -269,6 +278,7 @@ export class AcpUpdateTranslator {
       case 'tool_call_update': {
         // Agents use the two interchangeably (ACP v2 RFD "tool-call-updates"):
         // treat both as an upsert keyed by toolCallId.
+        if (this.isRejectedToolUpdate(update)) return events;
         const fields = normalizeToolCallFields(update);
         if (fields) this.upsertTool(fields, events);
         return events;
@@ -322,6 +332,36 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     const tool = this.upsertTool(fields, events);
     return { events, toolCall: { ...tool, ...fields } };
+  }
+
+  /**
+   * Settles a tracked tool call as failed when Cindy rejects its permission request,
+   * preserving an explainable failure even when the ACP agent ends the turn without
+   * emitting a `tool_call_update(failed)` or flattens `reject_once` into "user denied".
+   */
+  rejectToolCall(toolCallId: string, message: string): AgentEvent[] {
+    const tool = this.tools.get(toolCallId);
+    if (!tool || tool.settled) return [];
+    tool.settled = true;
+    tool.status = 'failed';
+    this.recentPermissionRejections.add(toolCallId);
+    if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
+      this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
+    }
+    return [
+      {
+        type: 'tool_result_full',
+        data: {
+          toolUseId: tool.toolCallId,
+          fullText: clip(message),
+          isError: true,
+        },
+      },
+      {
+        type: 'tool_result',
+        data: { summary: 'failed', toolUseIds: [tool.toolCallId] },
+      },
+    ];
   }
 
   /** Closes open text / thinking segments without ending the turn (used before a new turn starts). */

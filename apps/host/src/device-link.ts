@@ -25,7 +25,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
-  DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
@@ -70,6 +70,7 @@ import {
   type HostSubscriptionAccountsPorts,
   type HostUsagePorts,
 } from './device-link-usage-plugins.js';
+import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -313,6 +314,7 @@ export interface HostDeviceLinkPorts {
     releaseCaller(caller: string): Promise<void>;
   };
   usage?: HostUsagePorts;
+  usageService?: HostUsageService;
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
@@ -384,7 +386,7 @@ function readGitSafetyWire() {
 }
 
 const SESSION_BATCH_CHANNEL = 'local-db:sessions:get-many';
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
@@ -507,6 +509,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
+    // Account switch and in-Host login routes are desktop-window local only (S2: never over device-link).
+    if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
         if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {
@@ -815,14 +819,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return assertOutbound;
   }
 
-  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean) {
+  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal) {
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
-    await openReceiptLink(peer);
+    if (cancelBeforeWrite) {
+      cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+      }
+    } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache });
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
     // A poll can contain new requests for files, commands or MCP on this
     // computer. Recheck the same authority before the poller consumes them.
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
@@ -1706,6 +1715,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     usage: deps.usage,
+    usageService: deps.usageService,
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
@@ -2136,6 +2146,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'message_deleted': emit('local-db:messages:deleted', event); break;
       case 'error_persisted': emit('local-db:session:error-persisted', { sessionId: id, persistId: event.persistId }); break;
       case 'subagent_runs_changed': emit('local-db:subagent-runs:changed', event); break;
+      case 'session_background_work':
+        break;
       case 'session_created':
       case 'session_changed':
         if (event.session) emit('local-db:sessions:created', event.session);
@@ -2266,6 +2278,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
+    getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
       assertCurrent();
       if (!deps.canRegister() || !deps.listAccountDeviceViews)
@@ -2285,8 +2298,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
     },
     captureRemoteAgentAccess: (peer: string) => captureSameAccountDeviceAccess(peer, true),
-    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean }) {
-      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache);
+    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
+      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
     },
     async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
       const assertOwner = () => {
@@ -2308,6 +2321,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),
+    releaseSilentTurnHold: (sessionId: string) => {
+      if (current()) activityTracker.releaseSilentTurnHold(sessionId);
+    },
     hasOrcaConfirmationChannel: (id: string) =>
       current() && getControllersForTopic(`session:${id}`).some(peer => {
         try { assertPeerAccess(peer); return !offlineControllers.has(peer); }

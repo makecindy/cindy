@@ -58,7 +58,11 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
                       {shortcut}
                     </span>
                   ) : null}
-                  {item.busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-[var(--text-tertiary)]" />
+                  {item.busy ? (
+                    <span className="inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
+                      <LoaderCircle size={14} />
+                    </span>
+                  )
                     : <ChevronRight size={14} className="hidden shrink-0 text-[var(--text-tertiary)] transition-transform group-hover:translate-x-0.5 [@container(min-width:280px)]:block" />}
                 </button>
               </Tip>

@@ -258,12 +258,14 @@ export function useModelSourceNow() { return useContext(ClockContext); }
 export function ModelSourceDetails({
   providerId,
   label,
+  customProviderName,
   accountIdentity,
   modelId,
   className,
 }: {
   providerId: string;
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
   className?: string;
@@ -367,7 +369,7 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity, t), plan].filter(Boolean).join(' · ');
+  const source = [providerAccountLabel(label, identity, t, customProviderName), plan].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details

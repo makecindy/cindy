@@ -32,7 +32,8 @@
       "failed": "Tidak bisa memperbarui tautan PR"
     },
     "urlPlaceholder": "Tautan GitHub PR atau GitLab MR",
-    "moveUp": "Naikkan"
+    "moveUp": "Naikkan",
+    "strip": "PR yang terhubung ke tugas ini"
   },
   "paneResize": {
     "label": "Lebar kolom",
@@ -59,7 +60,19 @@
     "loadFailed": "Gagal memuat obrolan samping. Periksa koneksi komputer; versi desktop lama perlu diperbarui.",
     "createFailed": "Gagal membuat obrolan samping. Tugas utama tidak berubah.",
     "unsupported": "Komputer ini belum mendukung obrolan samping. Perbarui aplikasi desktop.",
-    "waitForReply": "Tunggu balasan pertama tugas utama selesai sebelum membuat obrolan samping."
+    "waitForReply": "Tunggu balasan pertama tugas utama selesai sebelum membuat obrolan samping.",
+    "close": "Tutup obrolan samping",
+    "closeShort": "Tutup",
+    "closeItem": "Tutup {{item}}",
+    "closeConfirmTitle": "Tutup obrolan samping ini?",
+    "closeConfirmBody": "Menutup akan menghapus obrolan samping ini. Tugas utama tidak berubah.",
+    "closePendingBody": "Obrolan samping ini belum selesai dibuat. Menutup akan membuang drafnya tanpa memengaruhi tugas utama.",
+    "closeConfirmAction": "Tutup obrolan samping",
+    "closePromotedTitle": "Tutup dan arsipkan obrolan samping ini?",
+    "closePromotedBody": "Tugas terkait di daftar tugas juga akan diarsipkan.",
+    "closePromotedRunningBody": "Tugas terkait di daftar tugas juga akan diarsipkan, dan Worker-nya akan berhenti.",
+    "closePromotedAction": "Tutup dan arsipkan",
+    "closeFailed": "Gagal menutup obrolan samping. Coba lagi."
   },
   "leaveWhileUploading": {
     "title": "Buang pesan ini?",
