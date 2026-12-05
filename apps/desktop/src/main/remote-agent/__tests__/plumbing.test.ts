@@ -19,6 +19,7 @@ import {
   channelForceConfirmToolCall,
   channelGuestForceConfirmMutatingToolCall,
   channelGuestForceConfirmToolCall,
+  sharedTaskGuestForceConfirmToolCall,
 } from '../../im/shared/channelToolPolicy';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
 import { execServerActions, execServerCommand } from '../controller/execServerRelay';
@@ -989,6 +990,12 @@ describe('wire payloads', () => {
 
     const owner = await roundtrip(channelForceConfirmToolCall);
     expect(owner.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(false);
+
+    const sharedGuest = await roundtrip(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall).toBe(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(true);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(false);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
   });
 
   // #9263 unit: no previous wire roundtrip included the new IM origin. Both

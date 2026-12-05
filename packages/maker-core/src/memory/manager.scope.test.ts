@@ -1114,4 +1114,35 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     });
     expect((await store.list()).map((r) => r.filename)).toEqual(['project_ab.md']);
   });
+
+  it('Windows 路径大小写不同时仍把旧子目录记忆并入仓库根', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const repoBase = await mkdtemp(path.join(tmpdir(), 'cindy-win-case-'));
+    const upperRepo = path.join(repoBase, 'RepoCase');
+    const lowerRepo = path.join(repoBase, 'repocase');
+    const subDir = path.join(upperRepo, 'sub');
+    await mkdir(subDir, { recursive: true });
+    execFileSync('git', ['init', '-q', upperRepo]);
+    // 在区分大小写的 Linux 文件系统上建一条不同大小写的软链, 模拟 Windows 上按不同大小写打开同一仓库
+    if (!existsSync(lowerRepo)) {
+      const { symlink } = await import('node:fs/promises');
+      await symlink(upperRepo, lowerRepo);
+    }
+
+    const legacy = createManager();
+    await (await legacy.getStore(subDir)).write(record('project', 'from-upper-sub'));
+    legacy.dispose();
+
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      manager.dispose();
+      manager = createManager();
+      const rootStore = await manager.getStore(lowerRepo);
+      expect((await rootStore.list()).map((r) => r.filename)).toEqual(['project_from-upper-sub.md']);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      await rm(repoBase, { recursive: true, force: true });
+    }
+  });
 });
