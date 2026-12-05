@@ -417,6 +417,15 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     expect(hasRequestMediaMarkers(Buffer.from(json, 'utf8'))).toBe(expected);
   });
 
+  it('recognizes media hints across long whitespace runs within the given Buffer view', () => {
+    const gap = ' '.repeat(64) + '\u3000\u00a0'.repeat(32);
+    for (const text of [`"type"${gap}:"image"`, `"type":${gap}"document"`, '"type"type":"input_file"']) {
+      const body = Buffer.from(text);
+      expect(hasRequestMediaMarkers(body)).toBe(true);
+      expect(hasRequestMediaMarkers(body.subarray(0, -1))).toBe(false);
+    }
+  });
+
   it('preserves sibling block fields and leaves caller parsedBody unmutated via COW', async () => {
     const original = {
       model: 'claude-opus-4-6',
