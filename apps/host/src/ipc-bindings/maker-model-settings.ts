@@ -688,11 +688,16 @@ export function makerModelSettingsIpcBindings(
           requestedOwner.ownerGeneration,
           'active account changed before setting image input',
         );
-        await writeModelImageInputOverride(targets, value as boolean | null, async () => {
-          setLocalCatalogOverrides(readModelCatalogOverrides());
-          const piTargets = targets.filter((target) => target.agent === 'pi');
-          if (piTargets.length > 0) await deps.refreshContextSettings(piTargets);
-        });
+        await writeModelImageInputOverride(
+          targets,
+          value as boolean | null,
+          async () => {
+            setLocalCatalogOverrides(readModelCatalogOverrides());
+            const piTargets = targets.filter((target) => target.agent === 'pi');
+            if (piTargets.length > 0) await deps.refreshContextSettings(piTargets);
+          },
+          { assertWritable: deps.assertWritable },
+        );
         assertSameOwner(ownerScope, 'active account changed after setting image input');
         deps.broadcastProviderChanged();
         return readImageInputTargets(targets);
@@ -866,26 +871,32 @@ export function makerModelSettingsIpcBindings(
           ) {
             throwIpcError('INVALID_PARAMS', 'Invalid connection artwork');
           }
+          const assertPresentationWritable = () => {
+            assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
+            assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
+          };
           if (provider.source === 'builtin') {
-            await setProviderPresentation(providerId, { name });
+            await setProviderPresentation(providerId, { name }, { assertWritable: assertPresentationWritable });
           } else {
             const id = storedCustomProviderId(providerId);
             const current = await getCustomProvider(id);
-            assertCanWrite(ownerScope, 'active account changed before persisting custom provider presentation');
-            assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
+            assertPresentationWritable();
             if (!current) throwIpcError('NOT_FOUND', 'Provider not found');
             const icons = icon === undefined ? {} : readProviderConnectionIcons();
             const previousIcon = Object.prototype.hasOwnProperty.call(icons, providerId)
               ? icons[providerId]
               : null;
             if (icon !== undefined) {
-              await setProviderConnectionIcon(providerId, icon as ConnectionArtwork | null);
+              await setProviderConnectionIcon(
+                providerId,
+                icon as ConnectionArtwork | null,
+                { assertWritable: assertPresentationWritable },
+              );
             }
             if (name && current.name !== name) {
               try {
-                assertCanWrite(ownerScope, 'active account changed before updating custom provider');
-                assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
-                if (!(await updateCustomProvider(id, { ...current, name }))) {
+                assertPresentationWritable();
+                if (!(await updateCustomProvider(id, { ...current, name }, Date.now(), { assertWritable: assertPresentationWritable }))) {
                   throwIpcError('NOT_FOUND', 'Provider not found');
                 }
               } catch (error) {
@@ -895,7 +906,11 @@ export function makerModelSettingsIpcBindings(
                   && activeOwnerScopeKey() === ownerScope
                 ) {
                   if (icon !== undefined) {
-                    await setProviderConnectionIcon(providerId, previousIcon ?? null).catch(() => {});
+                    await setProviderConnectionIcon(
+                      providerId,
+                      previousIcon ?? null,
+                      { assertWritable: assertPresentationWritable },
+                    ).catch(() => {});
                   }
                 }
                 throw error;
@@ -906,7 +921,11 @@ export function makerModelSettingsIpcBindings(
                 && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
                 && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
               if (sameOwnerAfterCommit && !deps.isProfileHeld() && provider.auth?.method === 'oauth') {
-                await setProviderPresentation(providerId, { name }).catch(() => {
+                await setProviderPresentation(
+                  providerId,
+                  { name },
+                  { assertWritable: assertPresentationWritable },
+                ).catch(() => {
                   log.warn('Failed to record OAuth provider presentation name', { providerId });
                 });
               }
@@ -923,12 +942,27 @@ export function makerModelSettingsIpcBindings(
             }
           }
         } else if (value.action === 'resetName' && provider.source === 'builtin') {
-          await setProviderPresentation(providerId, { name: null });
+          await setProviderPresentation(providerId, { name: null }, {
+            assertWritable: () => {
+              assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
+              assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
+            },
+          });
         } else if (value.action === 'remove' && provider.source === 'builtin') {
           if (provider.connected) throwIpcError('INVALID_PARAMS', 'Disconnect the provider first');
-          await setProviderPresentation(providerId, { removed: true });
+          await setProviderPresentation(providerId, { removed: true }, {
+            assertWritable: () => {
+              assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
+              assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
+            },
+          });
         } else if (value.action === 'restore' && provider.source === 'builtin') {
-          await setProviderPresentation(providerId, { removed: false });
+          await setProviderPresentation(providerId, { removed: false }, {
+            assertWritable: () => {
+              assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
+              assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
+            },
+          });
         } else {
           throwIpcError('INVALID_PARAMS', 'Invalid presentation action');
         }

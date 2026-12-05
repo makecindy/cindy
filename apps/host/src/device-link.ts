@@ -2270,6 +2270,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
+    getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
       assertCurrent();
       if (!deps.canRegister() || !deps.listAccountDeviceViews)

@@ -9,6 +9,7 @@
  *   caches are shared cleanly across local and remote callers without duplication.
  */
 
+import path from 'node:path';
 import type {
   AgentKind,
   AccountRateLimitsResponse,
@@ -27,9 +28,10 @@ import type { ClaudeSubscriptionUsageSnapshot } from '../../../desktop/src/share
 import type { XaiSubscriptionUsageSnapshot } from '../../../desktop/src/shared/xaiSubscriptionUsage.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getCurrentDbClientUserId } from '../../../desktop/src/main/localDb/client/current.js';
 import { getAllSpendDays, localDayKey } from '../../../desktop/src/main/localDb/dailySpend.js';
 import { getModelUsageSince } from '../../../desktop/src/main/localDb/dailyModelUsage.js';
-import { getSessionUsageSince } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
+import { getSessionUsageSince, getUsageTaskMeta } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
@@ -70,12 +72,10 @@ import {
   readUsageDeviceRows,
   type UsageDeviceRowsResponse,
 } from '../../../desktop/src/main/usage/usageDeviceRows.js';
+import type { PeerUsageSync } from '../../../desktop/src/main/usage/peerUsageSync.js';
 import {
-  devicesWithSelf,
-  emptyUsageHistoryPayload,
+  createCachedUsageHistoryReader,
   localTaskUsage,
-  normalizeDeviceScope,
-  readUsageHistoryWith,
   type UsageHistoryPayload,
   type UsageHistoryReadOptions,
 } from '../../../desktop/src/main/usage/usageHistoryCore.js';
@@ -178,6 +178,13 @@ export interface HostUsagePorts {
   isModelPricingRefreshInFlight?(): boolean;
   getUsageCatalog?(): Catalog;
   readSelfDeviceId?(): string | null;
+  getPeerUsageSync?(): PeerUsageSync | null;
+  profileDir?: string;
+  getUserId?(): string | null;
+  readAllSpendDays?: typeof getAllSpendDays;
+  readModelUsageSince?: typeof getModelUsageSince;
+  readSessionUsageSince?: typeof getSessionUsageSince;
+  readUsageTaskMeta?: typeof getUsageTaskMeta;
 }
 
 export interface HostUsageServiceArgs {
@@ -446,6 +453,30 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     };
   };
 
+  const cachedUsageHistory = createCachedUsageHistoryReader({
+    historyDeps: {
+      getUsageCatalog: () => usagePorts?.getUsageCatalog?.() ?? getActiveCatalog(),
+      getAllSpendDays: () => (usagePorts?.readAllSpendDays ?? getAllSpendDays)(),
+      getModelUsageSince: (sinceDayKey) => (usagePorts?.readModelUsageSince ?? getModelUsageSince)(sinceDayKey),
+      getTaskUsageSince: async (sinceDayKey) =>
+        localTaskUsage(await (usagePorts?.readSessionUsageSince ?? getSessionUsageSince)(sinceDayKey)),
+      getGatewayModelPricing: () => usagePorts?.readGatewayModelPricing?.() ?? Promise.resolve(null),
+      getReferenceModelPricing: () => usagePorts?.readReferenceModelPricing?.() ?? getReferenceModelPricing(),
+      getModelPriceOverridesSnapshot: readModelPriceOverridesSnapshot,
+      isModelPricingRefreshInFlight: () => usagePorts?.isModelPricingRefreshInFlight?.() ?? false,
+      todayKey: () => localDayKey(),
+    },
+    getUserId: () => usagePorts?.getUserId?.() ?? getCurrentDbClientUserId(),
+    getUsageTaskMeta: () => (usagePorts?.readUsageTaskMeta ?? getUsageTaskMeta)(),
+    getPeerUsageSync: () => usagePorts?.getPeerUsageSync?.() ?? null,
+    getSelfDeviceId: () => usagePorts?.readSelfDeviceId?.() ?? null,
+    diskCachePath: () =>
+      usagePorts?.profileDir ? path.join(usagePorts.profileDir, 'cache', 'usage-history.json') : null,
+    canWriteDiskCache: () => !isProfileHeld(),
+    isOwnerCurrent: () => current() && !isAppSessionBoundaryPending(),
+    log,
+  });
+
   return {
     readApiKeyPresent() {
       assertCurrent();
@@ -700,45 +731,13 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     async readUsageHistory(opts?: unknown): Promise<UsageHistoryPayload> {
       assertCurrent();
       const readOpts = parseUsageHistoryReadOptions(opts);
-      const scope = normalizeDeviceScope(readOpts?.device);
       const ownerScope = activeOwnerScopeKey();
       const isSameOwner = () => current() && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScope;
-      try {
-        const payload = await readUsageHistoryWith(
-          {
-            getUsageCatalog: () => usagePorts?.getUsageCatalog?.() ?? getActiveCatalog(),
-            getAllSpendDays,
-            getModelUsageSince,
-            getTaskUsageSince: async (sinceDayKey) => localTaskUsage(await getSessionUsageSince(sinceDayKey)),
-            getGatewayModelPricing: () => usagePorts?.readGatewayModelPricing?.() ?? Promise.resolve(null),
-            getReferenceModelPricing: () => usagePorts?.readReferenceModelPricing?.() ?? getReferenceModelPricing(),
-            getModelPriceOverridesSnapshot: readModelPriceOverridesSnapshot,
-            isModelPricingRefreshInFlight: () => usagePorts?.isModelPricingRefreshInFlight?.() ?? false,
-            todayKey: () => localDayKey(),
-          },
-          readOpts,
-        );
-        if (!isSameOwner()) {
-          throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-        }
-        if (scope === 'local') return { ...payload, stale: false };
-        return {
-          ...payload,
-          stale: false,
-          devices: devicesWithSelf({
-            version: 0,
-            selfDeviceId: usagePorts?.readSelfDeviceId?.() ?? null,
-            devices: [],
-            peerRows: new Map(),
-          }),
-        };
-      } catch (err) {
-        if (!isSameOwner()) throw err;
-        log.warn('Host usage history read failed; returning empty fallback', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return emptyUsageHistoryPayload();
+      const payload = await cachedUsageHistory.readUsageHistory(readOpts);
+      if (!isSameOwner()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
+      return payload;
     },
 
     readSubscriptionCapacity(query?: unknown): SubscriptionCapacityEstimate[] {

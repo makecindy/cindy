@@ -123,6 +123,14 @@ import {
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
+import {
+  createPeerUsageSync,
+  peerUsageCacheFilePath,
+  readPeerUsageCacheFile,
+  withPeerUsageAccessGate,
+  writePeerUsageCacheFile,
+} from '../../desktop/src/main/usage/peerUsageSync.js';
+import { getCurrentDbClientUserId } from '../../desktop/src/main/localDb/client/current.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
@@ -4152,6 +4160,45 @@ function initHostUsageRuntime(ownerScope: string): void {
       throwIpcError('PERMISSION_DENIED', 'Host account changed');
     }
   };
+  const hostPeerUsageSync = createPeerUsageSync(
+    withPeerUsageAccessGate(
+      () => {
+        if (!isOwnerCurrent() || !deviceLink) {
+          throw new Error('Device Link is unavailable');
+        }
+      },
+      {
+        userId: getCurrentDbClientUserId,
+        selfDeviceId: () => deviceLink?.getSelfDeviceId() ?? currentDeviceId,
+        listDevices: async () => {
+          if (!deviceLink) throw new Error('Device Link is unavailable');
+          return deviceLink.listAccountDevices();
+        },
+        invoke: async (deviceId, channel, args) => {
+          if (!deviceLink) {
+            return { ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Device Link is unavailable' } };
+          }
+          try {
+            return await deviceLink.invokeRemoteWorker(deviceId, channel, args);
+          } catch (err) {
+            return {
+              ok: false,
+              error: {
+                code: isIpcError(err) ? err.code : 'INTERNAL',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
+        },
+        readCache: (userId) => readPeerUsageCacheFile(peerUsageCacheFilePath(profileDir, userId)),
+        writeCache: (userId, contents) => {
+          if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+          return writePeerUsageCacheFile(peerUsageCacheFilePath(profileDir, userId), contents);
+        },
+        now: () => Date.now(),
+      },
+    ),
+  );
   hostUsageService = createHostUsageService({
     current: isOwnerCurrent,
     assertCurrent: assertOwnerCurrent,
@@ -4217,7 +4264,10 @@ function initHostUsageRuntime(ownerScope: string): void {
       }),
       isModelPricingRefreshInFlight: () => usagePricing.isModelPricingRefreshInFlight(),
       getUsageCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
-      readSelfDeviceId: () => currentDeviceId,
+      readSelfDeviceId: () => deviceLink?.getSelfDeviceId() ?? currentDeviceId,
+      getPeerUsageSync: () => hostPeerUsageSync,
+      profileDir,
+      getUserId: getCurrentDbClientUserId,
     },
   });
   disposeHostUsageRuntime = () => {

@@ -57,6 +57,16 @@ import {
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createCustomProvider, getCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
+import {
+  readProviderConnectionIcons,
+  readProviderPresentation,
+  setProviderConnectionIcon,
+  setProviderPresentation,
+} from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
+import {
+  readModelImageInputOverride,
+  writeModelImageInputOverride,
+} from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
 import { applyHostModelFavorite } from '../agent/model-favorites.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import {
@@ -64,7 +74,6 @@ import {
   getModelVisibilityMirrorSnapshot,
 } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.js';
-import { readProviderPresentation } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { readProviderRunLocation } from '../../../desktop/src/main/maker-host/provider-run-location-store.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { resolveModelContextProviderId } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
@@ -1196,4 +1205,164 @@ test('review regressions: createHostDeferredCodexRestart aborts on stale owner (
   assert.equal(finalizedCount, 1);
   assert.equal(afterFinalizeCount, 1);
 });
+
+test('PR #15677 regressions: usage history honors peer device scopes, caches reads, and marks read errors stale', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupBatch3Harness(t);
+  const today = localDayKey();
+  let spendReads = 0;
+  let failReads = false;
+
+  const peerRows = new Map([
+    ['peer-mac', {
+      spendDays: [{
+        day: today,
+        monies: [{ amount: 7.5, currency: 'USD', approximate: false, kind: 'actual-cost' }],
+      }],
+      modelRows: [{
+        day: today,
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-6',
+        money: { amount: 7.5, currency: 'USD', approximate: false, kind: 'actual-cost' },
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+      }],
+      sessionRows: [],
+      tasks: [],
+    }],
+  ]);
+  const peerSnapshot = {
+    version: 3,
+    selfDeviceId: 'self-host',
+    devices: [
+      { deviceId: 'self-host', name: 'Host', platform: 'darwin', isSelf: true, syncedAt: null, status: 'ok' },
+      { deviceId: 'peer-mac', name: 'Peer Mac', platform: 'darwin', isSelf: false, syncedAt: Date.now(), status: 'ok' },
+    ],
+    peerRows,
+  };
+  const peerUsageSync = {
+    snapshot: async () => peerSnapshot,
+    sync: async () => {},
+    isSyncing: () => false,
+    version: () => peerSnapshot.version,
+  };
+
+  const svc = createHostUsageService({
+    current: () => true,
+    assertCurrent: () => {},
+    refuseWhileHeld: () => {},
+    isProfileHeld: () => false,
+    emitScoped: () => {},
+    usage: {
+      readSelfDeviceId: () => 'self-host',
+      getPeerUsageSync: () => peerUsageSync,
+      getUserId: () => 'user-batch3',
+      readAllSpendDays: async () => {
+        spendReads += 1;
+        if (failReads) throw new Error('sqlite unavailable');
+        return [{
+          day: today,
+          monies: [{ amount: 2.5, currency: 'USD', approximate: false, kind: 'actual-cost' }],
+        }];
+      },
+      readModelUsageSince: async () => (failReads ? Promise.reject(new Error('sqlite unavailable')) : []),
+      readSessionUsageSince: async () => (failReads ? Promise.reject(new Error('sqlite unavailable')) : { rows: [], tasks: [] }),
+      readUsageTaskMeta: async () => [],
+    },
+  });
+
+  // 1. device: 'all' merges local ($2.5) + peer-mac ($7.5) = $10.0 and lists both devices.
+  const allFirst = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'all' });
+  assert.equal(allFirst.stale, false);
+  assert.equal(allFirst.totals.today.amount, 10);
+  assert.equal(allFirst.devices?.length, 2);
+  assert.equal(spendReads, 1);
+
+  // 2. Repeated read within MEMORY_FRESH_MS reuses cache without re-scanning SQLite.
+  const allCached = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'all' });
+  assert.equal(allCached.stale, false);
+  assert.equal(allCached.totals.today.amount, 10);
+  assert.equal(spendReads, 1, 'cached read must not re-scan SQLite');
+
+  // 3. device: 'peer-mac' returns ONLY peer rows ($7.5), never local ($2.5); unknown peer returns $0.
+  const peerOnly = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'peer-mac' });
+  assert.equal(peerOnly.stale, false);
+  assert.equal(peerOnly.totals.today.amount, 7.5);
+  const unknownPeer = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'unknown-peer' });
+  assert.equal(unknownPeer.totals.today.amount, 0);
+
+  // 4. forceRefresh error returns stale: true (never stale: false empty zeros).
+  failReads = true;
+  const errored = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'local', forceRefresh: true });
+  assert.equal(errored.stale, true, 'failed read must return stale: true so client retries');
+  h.assertNoResultMismatch();
+});
+
+test('PR #15677 regressions: presentation, icon, and image-input stores enforce assertWritable inside file lock', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupBatch3Harness(t);
+  const heldError = () => Object.assign(new Error('[PRECONDITION_FAILED] Profile held'), { code: 'PRECONDITION_FAILED' });
+
+  await assert.rejects(
+    setProviderPresentation('openai', { name: 'Should Not Write' }, { assertWritable: () => { throw heldError(); } }),
+    err => err.code === 'PRECONDITION_FAILED',
+  );
+  assert.equal(readProviderPresentation('openai').name, undefined);
+
+  await assert.rejects(
+    setProviderConnectionIcon('batch3-custom', 'sparkles', { assertWritable: () => { throw heldError(); } }),
+    err => err.code === 'PRECONDITION_FAILED',
+  );
+  assert.equal(readProviderConnectionIcons()['batch3-custom'], undefined);
+
+  const target = { providerId: h.nonXdProvider.id, agent: h.sampleAgent, modelId: h.sampleModel.id };
+  await assert.rejects(
+    writeModelImageInputOverride([target], true, async () => {}, { assertWritable: () => { throw heldError(); } }),
+    err => err.code === 'PRECONDITION_FAILED',
+  );
+  assert.equal(readModelImageInputOverride(target), null);
+  h.assertNoResultMismatch();
+});
+
+test('PR #15677 regressions: clearDeferredRestart wakes both pre-prepare and late-gated Codex sessions', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const woken = [];
+  const activeSessions = [{ id: 'pre-prepare-codex', agentKind: 'codex' }];
+  const deferred = createHostDeferredCodexRestart({
+    maker: {
+      listActiveSessions: () => [...activeSessions],
+      closeSession: async (id) => {
+        const idx = activeSessions.findIndex(s => s.id === id);
+        if (idx >= 0) activeSessions.splice(idx, 1);
+      },
+    },
+    codex: {
+      beginLocalHostCredentialChange: async () => ({
+        assertIdle() {},
+        retireActiveHost: async () => {},
+        finalize: async () => {},
+        release: () => {},
+      }),
+      disposeLocalHostForCredentialChange: async () => {},
+    },
+    isCurrent: () => true,
+    isSessionInTurn: () => false,
+    wakeSession: (sessionId, reason) => { woken.push({ sessionId, reason }); },
+  });
+  t.after(() => deferred.service.clear());
+
+  // Schedule a pending deferred restart before prepare() closes 'pre-prepare-codex'.
+  deferred.service.schedule('earlier-change');
+  await deferred.applyCodexSpawnConfigChangeWithRestart(async () => {
+    // Simulate a second Codex session appearing while persist() is awaiting.
+    activeSessions.push({ id: 'late-codex-session', agentKind: 'codex' });
+    return { saved: true };
+  });
+
+  assert.deepEqual(woken, [
+    { sessionId: 'pre-prepare-codex', reason: 'deferred-codex-restart-superseded' },
+    { sessionId: 'late-codex-session', reason: 'deferred-codex-restart-superseded' },
+  ]);
+});
+
 

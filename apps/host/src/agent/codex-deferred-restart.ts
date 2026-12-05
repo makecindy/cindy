@@ -152,7 +152,9 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     persist: () => Promise<T>,
     stillValid?: () => boolean,
   ): Promise<T & { codexRestartDeferred: boolean }> => {
-    const gatedSessionIds = service.listGatedSessionIds();
+    // Capture sessions already gated before prepare() closes idle local Codex sessions,
+    // then merge with any sessions that became gated during async persist() right before clear().
+    const prePrepareGated = service.listGatedSessionIds();
     return runMemoryChangeWithCodexRestart(
       {
         prepare: async () => {
@@ -169,6 +171,10 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
           service.schedule(reason, applyRuntime);
         },
         clearDeferredRestart: () => {
+          const gatedSessionIds = new Set([
+            ...prePrepareGated,
+            ...service.listGatedSessionIds(),
+          ]);
           service.clear();
           for (const sessionId of gatedSessionIds) {
             deps.wakeSession(sessionId, 'deferred-codex-restart-superseded');
