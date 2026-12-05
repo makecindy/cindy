@@ -399,8 +399,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return result;
   }
 
-  function revokeRenamedGrants(record: SkillScanGrants['records'][number], grants: SkillScanGrants, keep?: SkillScanGrants) {
-    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+  function renamedGrantScope(record: SkillScanGrants['records'][number], snapshots: ReadonlySet<SkillScanGrants>) {
     const roots = new Set([record.skill.absolutePath]);
     for (const snapshot of snapshots) {
       for (const item of snapshot.records) {
@@ -411,14 +410,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       }
     }
     const affectedRoots = [...roots];
-    const inTree = (value: string) => affectedRoots.some(root => isPathWithin(root, value));
-    for (const snapshot of snapshots) {
-      if (snapshot === keep) continue;
-      snapshot.entries = snapshot.entries.filter(entry => entry.builtIn || entry.pluginSnapshot || !inTree(entry.root));
-      snapshot.files = snapshot.files.filter(file => !inTree(file.source));
-      snapshot.records = snapshot.records.filter(item => item.pluginSnapshot
-        || (item.physicalIdentity !== record.physicalIdentity && !inTree(item.skill.absolutePath)));
-    }
+    return (value: string) => affectedRoots.some(root => isPathWithin(root, value));
   }
 
   function identityParts(identity: string): [string, string, string] {
@@ -443,7 +435,18 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const oldRoot = record.skill.absolutePath;
     const grants = revision.grants;
     if (!grants) return;
-    const revoke = () => revokeRenamedGrants(record, grants);
+    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+    const affected = renamedGrantScope(record, snapshots);
+    const sameSkill = (item: SkillScanGrants['records'][number]) => item.physicalIdentity === record.physicalIdentity;
+    const affectedRecord = (item: SkillScanGrants['records'][number]) => sameSkill(item) || affected(item.skill.absolutePath);
+    const revoke = (keep?: SkillScanGrants) => {
+      for (const snapshot of snapshots) {
+        if (snapshot === keep) continue;
+        snapshot.entries = snapshot.entries.filter(entry => !affected(entry.root));
+        snapshot.files = snapshot.files.filter(file => !affected(file.source));
+        snapshot.records = snapshot.records.filter(item => !affectedRecord(item));
+      }
+    };
     try {
       const [oldRealPath, oldDev, oldIno] = identityParts(record.physicalIdentity);
       const physical = fs.realpathSync.native(newAbsolutePath);
@@ -466,7 +469,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         }
         throw new Error('Grant is not inside the renamed tree');
       };
-      const related = new Set(grants.records.filter(item => item.physicalIdentity === record.physicalIdentity));
+      const related = new Set(grants.records.filter(item => sameSkill(item) && !item.pluginSnapshot && !item.skill.builtIn));
       for (const item of related) {
         const paths = [item.skill.absolutePath, item.skill.mdPath,
           ...(item.skill.discoveryPaths ?? [item.skill.discoveredPath])];
@@ -475,8 +478,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
           return;
         }
       }
-      const records = grants.records.map(item => {
-        if (!related.has(item)) return item;
+      const records = grants.records.flatMap(item => {
+        if (!related.has(item)) return affectedRecord(item) ? [] : [item];
         const discoveryPaths = item.skill.discoveryPaths?.map(rewrite);
         const skill: Skill = {
           ...item.skill,
@@ -492,30 +495,33 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         try {
           target = inspectLocalSkillTarget(physical, skill.discoveryPaths ?? [skill.discoveredPath], ports.getManagedSkillRoots());
         } catch { target = null; }
-        return { ...item, skill, target, physicalIdentity: physicalIdentityFromDevIno(physical, oldDev, oldIno) };
+        return [{ ...item, skill, target, physicalIdentity: physicalIdentityFromDevIno(physical, oldDev, oldIno) }];
       });
       const seen = new Set<string>();
       const entries = grants.entries.flatMap(entry => {
-        const root = inside(entry.root) ? rewrite(entry.root) : entry.root;
+        const touched = affected(entry.root);
+        if (touched && (!inside(entry.root) || entry.builtIn || entry.pluginSnapshot)) return [];
+        const root = touched ? rewrite(entry.root) : entry.root;
         const key = JSON.stringify([root, entry.projectRootKey ?? '', entry.builtIn === true,
           entry.pluginSnapshot?.root ?? '']);
         if (seen.has(key)) return [];
         seen.add(key);
         return [root === entry.root ? entry : { ...entry, root }];
       });
-      const files = grants.files.map(file => {
-        if (!inside(file.source)) return file;
+      const files = grants.files.flatMap(file => {
+        if (!affected(file.source)) return [file];
+        if (!inside(file.source)) return [];
         const source = rewrite(file.source);
-        if (file.physicalIdentity === null) return { ...file, source };
+        if (file.physicalIdentity === null) return [{ ...file, source }];
         const [, dev, ino] = identityParts(file.physicalIdentity);
-        return { ...file, source, physicalIdentity: physicalIdentityFromDevIno(source, dev, ino) };
+        return [{ ...file, source, physicalIdentity: physicalIdentityFromDevIno(source, dev, ino) }];
       });
       grants.records = records;
       grants.entries = entries;
       grants.files = files;
       // The old path no longer holds this entity. Another scanned document must not keep a grant
       // that would reopen whatever later appears under the old name.
-      revokeRenamedGrants(record, grants, grants);
+      revoke(grants);
     } catch (error) {
       revoke();
     }

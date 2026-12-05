@@ -297,7 +297,9 @@ export async function getInstall(
   installPath: string,
   options: RegistryReadOptions = {},
 ): Promise<StoredInstall | null> {
-  const manifest = options.strict ? await readManifestWithBackup(skillName, true, options) : await readManifest(skillName);
+  const manifest = options.check ? await readManifestWithBackup(skillName, true, options)
+    : options.strict ? await withLock(skillName, () => readManifestWithBackup(skillName, false, options))
+      : await readManifest(skillName);
   if (!manifest) return null;
   const normalizedPath = path.normalize(installPath);
   return manifest.installs[normalizedPath] ?? null;

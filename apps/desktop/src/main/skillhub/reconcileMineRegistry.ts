@@ -37,7 +37,7 @@ export async function reconcileMineRegistry(
 
   for (const item of items) {
     const check = assertItemCurrent && (() => assertItemCurrent(item));
-    const options = { strict: true, check };
+    const options = check ? { strict: true, check } : { strict: true };
     check?.();
     try {
       const existing = await registryService.getInstall(item.name, item.absolutePath, options);

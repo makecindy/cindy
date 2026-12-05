@@ -360,6 +360,22 @@ describe('listAllInstalls', () => {
 });
 
 describe('backup restore compatibility', () => {
+  it.each([false, true])('restores a live backup on no-op reconcile only without a guard (guarded: %s)', async (guarded) => {
+    const installPath = createSkillDir('my-skill');
+    await addInstall('my-skill', installPath, makeEntry({ authorId: 'market-user', origin: 'published' }));
+    const expected = readJson(backupManifestPath('my-skill'));
+    fs.unlinkSync(manifestPath('my-skill'));
+
+    const { reconcileMineRegistry } = await import('../../reconcileMineRegistry.js');
+    const result = await reconcileMineRegistry([{ name: 'my-skill', absolutePath: installPath,
+      version: '1.0.0', authorId: 'market-user' }], guarded ? () => {} : undefined);
+
+    expect(result).toEqual({ success: true, added: 0, flipped: 0, failures: [] });
+    expect(readJson(backupManifestPath('my-skill'))).toEqual(expected);
+    if (guarded) expect(fs.existsSync(manifestPath('my-skill'))).toBe(false);
+    else expect(readJson(manifestPath('my-skill'))).toEqual(expected);
+  });
+
   it('主 manifest 被旧版删掉后，readManifest 会从 backup 恢复', async () => {
     const installPath = createSkillDir('my-skill');
     await addInstall('my-skill', installPath, makeEntry({ version: '1' }));
