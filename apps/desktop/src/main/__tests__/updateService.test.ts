@@ -3119,11 +3119,80 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
     return { exitSpy, exited: exited.promise };
   }
 
+  function createFenceRetryController() {
+    const pendingRetryDelays = new Map<ReturnType<typeof setTimeout>, number>();
+    let onRetryTimerScheduled: (() => void) | null = null;
+    const originalFakeSetTimeout = globalThis.setTimeout;
+    const originalFakeClearTimeout = globalThis.clearTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      const isRetryTimer = typeof delay === 'number' && delay > 0 && delay <= 100;
+      let handle!: ReturnType<typeof setTimeout>;
+      const wrapped = (...cbArgs: unknown[]) => {
+        if (isRetryTimer) {
+          pendingRetryDelays.delete(handle);
+        }
+        callback(...cbArgs);
+      };
+      handle = originalFakeSetTimeout(wrapped, delay, ...args);
+      if (isRetryTimer) {
+        pendingRetryDelays.set(handle, delay);
+        onRetryTimerScheduled?.();
+      }
+      return handle;
+    }) as typeof globalThis.setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+      handle?: ReturnType<typeof setTimeout>,
+    ) => {
+      if (handle !== undefined) {
+        pendingRetryDelays.delete(handle);
+      }
+      return originalFakeClearTimeout(handle);
+    }) as typeof globalThis.clearTimeout);
+
+    return {
+      async waitFor(promise: Promise<void>): Promise<void> {
+        let settled = false;
+        void promise.finally(() => {
+          settled = true;
+          onRetryTimerScheduled?.();
+        });
+        let advancedMs = 0;
+        while (!settled) {
+          if (pendingRetryDelays.size > 0) {
+            const stepMs = Math.min(100, Math.max(...pendingRetryDelays.values()));
+            if (advancedMs + stepMs > 2_000) {
+              throw new Error('Launch fence retry timers exceeded budget while waiting for settlement');
+            }
+            await vi.advanceTimersByTimeAsync(stepMs);
+            advancedMs += stepMs;
+            continue;
+          }
+          const nextEvent = createDeferred();
+          onRetryTimerScheduled = nextEvent.resolve;
+          await Promise.race([promise, nextEvent.promise]);
+          onRetryTimerScheduled = null;
+        }
+        await promise;
+      },
+      restore() {
+        onRetryTimerScheduled = null;
+        pendingRetryDelays.clear();
+        clearTimeoutSpy.mockRestore();
+        setTimeoutSpy.mockRestore();
+      },
+    };
+  }
+
   function readPatchInfo(patchInfoPath: string): { applyAttempts?: number } {
     return JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')) as { applyAttempts?: number };
   }
 
   it('defers without stopping runners when a Pi subagent starts before the launch fence closes, then applies once idle', async () => {
+    const fenceRetry = createFenceRetryController();
     const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
@@ -3169,7 +3238,7 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
       service.setUpdateAutoRelaunchBusyProbe(() => false);
 
-      await firstFenceReleased.promise;
+      await fenceRetry.waitFor(firstFenceReleased.promise);
       await Promise.resolve();
 
       // Fence was raised before re-checking active runners, then released without stopping any runner.
@@ -3196,18 +3265,20 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(spawnProcess).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(60_000);
-      await exited;
+      await fenceRetry.waitFor(exited);
       expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
       expect(readPatchInfo(patchInfoPath).applyAttempts).toBe(1);
       expect(fs.existsSync(resumeMarkerPath)).toBe(true);
     } finally {
+      fenceRetry.restore();
       exitSpy.mockRestore();
       service.stopUpdateService();
     }
   });
 
   it('fails closed and defers unattended relaunch when post-fence Pi activity re-check throws, then applies once idle', async () => {
+    const fenceRetry = createFenceRetryController();
     const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
@@ -3246,7 +3317,7 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
       service.setUpdateAutoRelaunchBusyProbe(() => false);
 
-      await firstFenceReleased.promise;
+      await fenceRetry.waitFor(firstFenceReleased.promise);
       await Promise.resolve();
 
       expect(acquirePiSubagentLaunchFenceSpy).toHaveBeenCalledTimes(1);
@@ -3268,18 +3339,20 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(spawnProcess).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(60_000);
-      await exited;
+      await fenceRetry.waitFor(exited);
       expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
       expect(readPatchInfo(patchInfoPath).applyAttempts).toBe(1);
       expect(fs.existsSync(resumeMarkerPath)).toBe(true);
     } finally {
+      fenceRetry.restore();
       exitSpy.mockRestore();
       service.stopUpdateService();
     }
   });
 
   it('keeps manual update-relaunch behavior unchanged by reclaiming active Pi subagents', async () => {
+    const fenceRetry = createFenceRetryController();
     const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
@@ -3292,17 +3365,19 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
 
       ipcListeners.get('update-relaunch')?.({}, 'dark');
 
-      await exited;
+      await fenceRetry.waitFor(exited);
       expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(stopAllPiSubagentRunsForExitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
     } finally {
+      fenceRetry.restore();
       exitSpy.mockRestore();
       service.stopUpdateService();
     }
   });
 
   it('keeps startup splash update-relaunch-auto behavior unchanged by reclaiming active Pi subagents', async () => {
+    const fenceRetry = createFenceRetryController();
     const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
@@ -3317,11 +3392,12 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(autoHandler).toBeTypeOf('function');
       await expect(autoHandler?.({}, 'dark')).resolves.toMatchObject({ accepted: true });
 
-      await exited;
+      await fenceRetry.waitFor(exited);
       expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(stopAllPiSubagentRunsForExitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
     } finally {
+      fenceRetry.restore();
       exitSpy.mockRestore();
       service.stopUpdateService();
     }
