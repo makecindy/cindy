@@ -1717,7 +1717,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     sentNotices: Set<string>,
   ): Promise<void> {
     this.#assertSendEpochCurrent(bindingEpoch, signal);
-    const peerId = await this.#peerIdForTask(bindingEpoch, item.taskId);
+    const { peerId, contextToken } = await this.#requireStore().getOutboxTarget(bindingEpoch, item.taskId);
     this.#assertSendEpochCurrent(bindingEpoch, signal);
     const mediaItems = parseOutboxMedia(item.mediaJson);
     const delayed = (item.text || mediaItems.length > 0) &&
@@ -1726,7 +1726,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       if (!delayed) return;
       const noticeId = createHash('sha256').update(JSON.stringify([
         'wechat-delayed-reply', bindingEpoch, item.taskId, item.kind, item.createdAt,
-        item.contextToken, Math.floor(this.#now() / DELAYED_REPLY_NOTICE_AFTER_MS),
+        contextToken, Math.floor(this.#now() / DELAYED_REPLY_NOTICE_AFTER_MS),
       ])).digest('hex').slice(0, 32);
       // Keep the original chunk and its idempotency key intact (including full-
       // size chunks and media-only output). Retries/restarts reuse a separate,
@@ -1756,7 +1756,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         await transport.sendMessage({
           peerId,
           text: question ? `${notice}\n${imText('imBot.text.wechat.reply.delayedReplyQuestion', { question })}` : notice,
-          contextToken: item.contextToken,
+          contextToken,
           clientId: noticeId,
         }, signal);
         this.#assertSendEpochCurrent(bindingEpoch, signal);
@@ -1772,7 +1772,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         {
           peerId,
           text: item.text,
-          contextToken: item.contextToken,
+          contextToken,
           clientId: item.clientId,
         },
         signal,
@@ -1799,24 +1799,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       await transport.sendMedia(
         {
           peerId,
-          contextToken: item.contextToken,
+          contextToken,
           clientId: media.clientId,
           uploaded,
         },
         signal,
       );
     }
-  }
-
-  async #peerIdForTask(bindingEpoch: string, taskId: string): Promise<string> {
-    const row = await this.#deps.getDbClient().queryOne<{ peerId: string }>(
-      `SELECT peer_id AS peerId
-       FROM wechat_inbox
-       WHERE binding_epoch = ? AND id = ?`,
-      [bindingEpoch, taskId],
-    );
-    if (!row?.peerId) throw new Error('WECHAT_OUTBOX_TASK_MISSING');
-    return row.peerId;
   }
 
   async #toTaskInput(

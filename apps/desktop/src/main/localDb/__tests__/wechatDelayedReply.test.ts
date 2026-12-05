@@ -247,6 +247,8 @@ it('delivers a queued image expiry through its own context before the accepted t
   const transport = blockingLiveTransport();
   const send = vi.fn<WechatTransport['sendMessage']>(async input => {
     if (input.contextToken === 'image-context') {
+      await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
+      expect(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='image'").pluck().get()).toBe('sending');
       throw new WechatIlinkError('NETWORK_ERROR', 'synthetic stale context', true);
     }
     return { clientId: input.clientId };
@@ -272,15 +274,14 @@ it('delivers a queued image expiry through its own context before the accepted t
     expect(send).not.toHaveBeenCalled();
     now += 30 * 60_000;
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(2);
     const receipt = send.mock.calls[0]![0];
     expect(publishExpiry).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
       id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
     })]);
-    await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual([
-      ...Array(3).fill(['image-context', receipt.clientId]), ['new-context', receipt.clientId],
+      ['image-context', receipt.clientId], ['new-context', receipt.clientId],
     ]);
     expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='image'").pluck().get()).toBe('expired');
     expect(sql.prepare('SELECT task_id, status FROM wechat_outbox').all()).toEqual([{ task_id: 'image', status: 'delivered' }]);
@@ -289,8 +290,8 @@ it('delivers a queued image expiry through its own context before the accepted t
     );
     await im.commitFinal({ userId: 'owner', terminal: 'error', text: 'First turn failed' });
     finish();
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(5));
-    expect(send.mock.calls[4]![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(send.mock.calls[2]![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
     expect(dispatchAgentTurn).toHaveBeenCalledOnce();
   } finally {
     finish();
@@ -329,7 +330,9 @@ it('refreshes all 101 queued expiry receipts when the peer sends a new token', a
     for (const item of first) await store.markOutboxDelivered(bindingEpoch, item.id, 1_800_101);
     const remaining = await store.listDueOutbox(bindingEpoch, 1_800_101);
     expect(remaining).toHaveLength(1);
-    expect([...first, ...remaining].every(item => item.contextToken === 'fresh-token')).toBe(true);
+    for (const item of [...first, ...remaining]) {
+      expect((await store.getOutboxTarget(bindingEpoch, item.taskId)).contextToken).toBe('fresh-token');
+    }
   } finally {
     store.destroy();
     sql.close();

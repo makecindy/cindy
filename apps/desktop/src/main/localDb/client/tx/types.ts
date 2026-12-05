@@ -1288,6 +1288,7 @@ export interface WechatPromoteTaskAttachmentsResult {
 }
 
 export const WECHAT_CONTEXT_BATCH_SIZE = 100;
+export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;

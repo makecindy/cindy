@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type Database from 'better-sqlite3';
 
-import { WECHAT_CONTEXT_BATCH_SIZE } from '../../client/tx/types.js';
+import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } from '../../client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
@@ -881,7 +881,7 @@ export function wechatRefreshOutboxContexts(
        WHERE binding_epoch = ? AND id = ? AND peer_id = ? AND status IN ('delivery_pending', 'expired')
          AND EXISTS (
            SELECT 1 FROM wechat_outbox
-           WHERE binding_epoch = ? AND task_id = ? AND status = 'pending'
+           WHERE binding_epoch = ? AND task_id = ? AND status IN ${WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL}
          )`,
     );
     let refreshedTasks = 0;
