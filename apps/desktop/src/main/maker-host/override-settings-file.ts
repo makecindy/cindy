@@ -65,7 +65,7 @@ export interface OverrideSettingsFile<T> {
   /** 在同一把跨进程锁内基于最新磁盘快照计算并写入 patch。 */
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    options?: { preserveDefaults?: boolean; assertWritable?: () => void },
+    options?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T>;
   reset(): T;
   /** 跨进程锁内删除 override 文件。 */
@@ -430,7 +430,7 @@ export function createOverrideSettingsFile<T>(options: {
 
   async function updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void },
+    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T> {
     const checkWritable = () => {
       options.assertWritable?.();
@@ -453,6 +453,7 @@ export function createOverrideSettingsFile<T>(options: {
           );
         }
         checkWritable();
+        writeOptions?.prepareLockedWrite?.();
         refreshLockedState();
         const current = readWritableState();
         const patch = updater(current);

@@ -57,7 +57,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute } from '@cindy/model-providers';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -222,6 +222,10 @@ import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-r
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
+import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
+import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
+import { getImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
 import { createHostMcpHarnessRefresher } from './ipc-bindings/maker-mcp.js';
 import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
@@ -1150,7 +1154,7 @@ const listProviders = createProviderCatalog({
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
   // The desktop's applyGatewayModels replaces the XD prices from the same /models response, and its
   // model sync registers each round so billing waits briefly for it (model-access/index.ts).
-  applyPricedModels: (models, ownerId) => { usagePricing.replaceGatewayModelPricing(models, ownerId); },
+  applyPricedModels: (models, ownerId, options) => { usagePricing.replaceGatewayModelPricing(models, ownerId, options); },
   trackModelsSync: sync => usagePricing.trackGatewayModelPricingSync(sync),
   // Coexistence plan A: no /models round while a desktop uses this profile (agent/providers.mjs).
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1175,6 +1179,19 @@ let disposeHostUsageRuntime: (() => void) | null = null;
 let offClaudeSessionRouteChange: (() => void) | null = null;
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
+
+/**
+ * Owner-scoped bot model chain settings. Windows read them before Device Link settles (signed out,
+ * offline, or while an account restarts), so this store belongs to the process rather than to
+ * `startDeviceLink()`; its ports resolve on use.
+ */
+const botModelChainStore = createBotModelChainStore({
+  legacyUserDataDir: () => profileDir,
+  readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
+  modelVisibilityOverride: readHostModelVisibility,
+  log: hostLog,
+});
 /** Owner-scoped Maker Memory; null until the runtime owns an account. */
 let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
 /** Non-secret projection of the adopted Desktop login; never tokens. */
@@ -1313,6 +1330,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     // Coexistence plan A: the xAI login is neither renewed nor signed out while held (agent/xai-held-login.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     getCodexBinary: () => harnessBinaryPaths.codex,
@@ -2646,6 +2664,10 @@ function writeProfileAppearance(patch: unknown) {
 }
 
 const ipcLog = createLogger('host-ipc');
+const readImProjectionProviders = () => readImProviders({
+  listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  warn: (message, meta) => ipcLog.warn(message, meta),
+});
 const assertHostIpcWritable = () => {
   const held = inputQueue.profileHoldReason();
   if (held) throw holdError(held);
@@ -2675,6 +2697,28 @@ const ipcRoute = createHostIpcRoute({
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),
     onSettingsChanged: () => eventHub.publish({ type: 'plugin_push', channel: 'database-size-warning:changed', payload: undefined }),
+    getBotModelChain: () => botModelChainStore,
+    getImProjectionPorts: async () => ({
+      providers: await readImProjectionProviders(),
+      visibilityOverride: readHostModelVisibility,
+      capabilitySupported: agent => {
+        try { return agentGraph?.maker.getCapabilities(agent).turnPermissionPolicy?.supported.supported === true; }
+        catch { return false; }
+      },
+    }),
+    prepareImDefaultSettingsChange: createHostImDefaultSettingsPrepare({
+      readOrchestratorConfig: channel => getImOrchestrator(channel)?.adapter.config,
+      getDbClient,
+      log: hostLog,
+    }),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    capturePushStamp: () => captureDataOwnerBroadcastScope().ownerStamp,
+    broadcastBotReadStateChanged: (payload, ownerStamp) => eventHub.publish({
+      type: 'plugin_push',
+      channel: 'local-db:bots:read-state:changed',
+      payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
+    }),
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     isOwnerCurrent: ingress => {
       const now = getActiveDataOwnerPushStamp();
@@ -4542,13 +4586,7 @@ function startDeviceLink(): void {
       return chatRequest(endpoint, route, signal);
     },
   });
-  const modelChain = createBotModelChainStore({
-    legacyUserDataDir: () => profileDir,
-    readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-    availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
-    modelVisibilityOverride: () => undefined, log: hostLog,
-  });
-  readBotModelSelectionForMcp = config => modelChain.readEffectiveBotModelSelection(config);
+  readBotModelSelectionForMcp = config => botModelChainStore.readEffectiveBotModelSelection(config);
   const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
   companionAssembly = createHostCompanionAssembly({
     facts: () => ({
@@ -4571,7 +4609,7 @@ function startDeviceLink(): void {
       agent: await createHostWebSocketAgent(url.href) }),
     local: ({ snapshot }, current) => ({
       profileDir,
-      readEffectiveBotModelChain: config => modelChain.readEffectiveBotModelChain(config),
+      readEffectiveBotModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
       validateTaskModel: async route => {
         if (route.harness === 'acp') return false;
         const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
@@ -4695,7 +4733,7 @@ function startDeviceLink(): void {
             stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
           }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
           companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
-          readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
+          readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
           authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
           sessionCreated: sessionDraftPorts.emitSessionCreated,
           sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),

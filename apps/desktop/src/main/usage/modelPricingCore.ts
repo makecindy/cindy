@@ -385,6 +385,7 @@ function broadcastPricing(pricing: ModelPricingCatalog | null): void {
 function replaceGatewayModelPricing(
   models: readonly ModelAccessGatewayModel[],
   authenticatedUserId?: string,
+  options?: { persist?: boolean },
 ): ModelPricingCatalog {
   // /models can finish a few milliseconds before localDb takeover has exposed
   // its user through getCurrentDbClientUserId(). The model-access caller
@@ -414,16 +415,24 @@ function replaceGatewayModelPricing(
         `${gatewayAccountCurrency ? '' : ' (gateway declared none; using last known)'}`,
     );
   }
-  rememberAccountCurrency(
-    authenticatedUserId ?? getCurrentDbClientUserId(),
-    gatewayAccountCurrency,
-  );
+  // A read during a desktop handover may have to drop the previous account from memory, but the
+  // profile's pricing and currency files belong to the desktop until the hold ends: persist: false
+  // keeps that reset in this process only.
+  const persist = options?.persist !== false;
+  if (persist) {
+    rememberAccountCurrency(
+      authenticatedUserId ?? getCurrentDbClientUserId(),
+      gatewayAccountCurrency,
+    );
+  }
   const pricing = gatewayPricingCatalog(models, activeLedgerCurrencySnapshot);
   cache = pricing;
   cacheScope = scope;
   cacheAt = Date.now();
-  hydratedScopes.add(scope);
-  void writeDiskCache(scope, pricing, gatewayAccountCurrency, cacheAt, gatewayCurrencyConflictScope === scope);
+  if (persist) {
+    hydratedScopes.add(scope);
+    void writeDiskCache(scope, pricing, gatewayAccountCurrency, cacheAt, gatewayCurrencyConflictScope === scope);
+  }
   broadcastPricing(pricing);
   return pricing;
 }
