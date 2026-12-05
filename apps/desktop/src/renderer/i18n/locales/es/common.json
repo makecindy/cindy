@@ -16189,6 +16189,7 @@
           "companionDmNew": "Aquí compartes con tu amigo una misma sesión de larga duración, así que el historial y la memoria se conservan. Para limpiar el contexto, reinicia al amigo en Cindy.",
           "newConversation": "Nueva conversación iniciada.",
           "unknownCommand": "Comando desconocido. Envía /help para ver los comandos disponibles.",
+          "queueExpired": "[{{receivedAt}}] Este mensaje de WeChat estuvo 30 minutos en cola sin procesarse. Vuelve a enviarlo con sus archivos adjuntos.",
           "overloaded": "Ahora mismo hay muchas tareas de WeChat. Vuelve a intentarlo más tarde."
         },
         "preDispatch": {
