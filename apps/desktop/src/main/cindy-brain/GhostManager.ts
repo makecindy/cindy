@@ -123,6 +123,7 @@ import {
   assertManagedPluginParentSync,
   approvedCindyModelActionsField,
   approvedHarnessesField,
+  approvedEnterpriseModelRelayField,
   runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
   createGhostInstallReceipt,
@@ -3575,6 +3576,7 @@ export class GhostManager {
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
+          ...approvedEnterpriseModelRelayField(receipt.approvedEnterpriseModelRelay, receipt.manifest),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4551,6 +4553,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedEnterpriseModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4592,6 +4595,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedEnterpriseModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4784,6 +4788,7 @@ export class GhostManager {
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
+          approvedEnterpriseModelRelay: opts?.approvedEnterpriseModelRelay,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -4923,6 +4928,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedEnterpriseModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4969,6 +4975,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedEnterpriseModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -5315,6 +5322,10 @@ export class GhostManager {
           ...(opts.approvedFileOpenerExtensions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
+        ],
+        approvedEnterpriseModelRelay: [
+          ...(opts.approvedEnterpriseModelRelay ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedEnterpriseModelRelay ?? [] : []),
         ],
         approvedHarnesses: [
           ...(opts.approvedHarnesses ?? []),

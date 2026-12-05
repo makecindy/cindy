@@ -120,6 +120,26 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
+// Unit through the real queue bubble: a retained input keeps its text and
+// the existing explicit retry and delete actions, regardless of why it failed.
+it('offers retry and delete for an unsent input', async () => {
+  const view = render(createElement(PendingQueueBubble, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  await act(async () => {});
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+});
+
 // 插件引擎不支持同轮插话时，任务视图不传 onSteer：排队消息的菜单不出现插话，其他操作照旧。
 // 缺口：此前插话项始终显示，点了之后变成报错。最小失败输入：不传 onSteer 的普通排队消息。
 describe('PendingQueueBubble steer action', () => {

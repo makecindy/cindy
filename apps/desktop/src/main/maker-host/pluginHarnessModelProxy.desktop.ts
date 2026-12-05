@@ -5,6 +5,7 @@
  * custom provider credential store, outbound fetch (proxy-aware), and owner scope guard.
  */
 
+import { openDesktopEnterpriseModelRelay } from './enterpriseModelRelay.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCustomProviderHeaders, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -54,6 +55,8 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
 export function openDesktopPluginHarnessModelProxy(
   harnessKey: string,
   route: { providerId: string; model?: string },
+  sessionId?: string,
 ): Promise<PluginHarnessModelProxyHandle> {
+  if (route.providerId.startsWith('byok-')) return openDesktopEnterpriseModelRelay(harnessKey, route, sessionId);
   return openDesktopProxy(harnessKey, route);
 }

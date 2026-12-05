@@ -1,4 +1,4 @@
-import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
 import type { RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
@@ -66,6 +66,8 @@ export function recordSessionAcpTurnUsage(
 ): void {
   // The controller owns the task ledger even when another device hosts its engine.
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
+  // Enterprise relay has already recorded each authorized upstream request.
+  if (acpHostProviderIdFromProviderId(pluginEngine?.providerId ?? getSessionProvider(session.id))?.startsWith('byok-')) return;
   const data = event.data as {
     type?: string;
     usageParts?: unknown;
