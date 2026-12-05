@@ -383,6 +383,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       captureWorkerTerminalTurn: vi.fn(() => ({ owner: 'old-turn' })),
       noteWorkerProductTerminal: vi.fn(),
       handleWorkerTerminalTurn: effects.fn('worker-terminal'),
+      handleLeadTurnSettled: effects.fn('lead-settled'),
     },
     turnModelPromiseBySession: new Map<string, Promise<string>>(),
     readSessionModelForUsage: vi.fn(async () => 'test-model'),
@@ -1959,6 +1960,8 @@ describe('production Session event pipeline', () => {
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'task', status: 'error' }),
     );
+    // 出错/中断轮不核对派单主张：模型已经收到失败原因，未说完的话不该再判一遍。
+    expect(h.deps.orcaTeamServiceForEvents.handleLeadTurnSettled).not.toHaveBeenCalled();
     await h.dispose();
   });
 

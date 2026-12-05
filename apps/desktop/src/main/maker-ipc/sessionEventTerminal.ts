@@ -739,16 +739,20 @@ export function finishSessionTerminalEvent(
           } catch {
             /* non-fatal */
           }
-          try {
-            // Lead 不在这个钩子里? 这里的 session 可能是 Lead 或 Worker;
-            // handleLeadTurnSettled 自己按「是否带 worker」判定，Worker 会话直接跳过。
-            await deps.orcaTeamServiceForEvents?.handleLeadTurnSettled({
-              leadSessionId: session.id,
-              turnGeneration: event.sessionTurnGeneration ?? 0,
-              finalText: workerTerminalFinalText,
-            });
-          } catch {
-            /* non-fatal */
+          // 只核对成功回合：中断/出错轮模型已经拿到 stop 原因，未说完的话不该再判一遍；
+          // 用户主动停止后弹纠正也会把「我停了」变成一次质问。
+          if (!unsuccessfulBoundary) {
+            try {
+              // Lead 不在这个钩子里? 这里的 session 可能是 Lead 或 Worker;
+              // handleLeadTurnSettled 自己按「是否带 worker」判定，Worker 会话直接跳过。
+              await deps.orcaTeamServiceForEvents?.handleLeadTurnSettled({
+                leadSessionId: session.id,
+                turnGeneration: event.sessionTurnGeneration ?? 0,
+                finalText: workerTerminalFinalText,
+              });
+            } catch {
+              /* non-fatal */
+            }
           }
         })();
       }
