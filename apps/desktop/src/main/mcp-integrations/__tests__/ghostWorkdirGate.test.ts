@@ -2329,6 +2329,25 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(rest.truncated).toBe(false);
   });
 
+  it('lists and reads emphasized Setext headings without promoting block markers (#15697, unit)', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const limits = '**Limits**\n---\nTwo per day.\n';
+    const notes = '*Notes*\n===\nKeep receipts.';
+    const blocks = ['- item', '* item', '+ item', '*', '>', '***', '---', '___', '* * *'];
+    const preface = blocks.map(block => block + '\n---\n\n').join('');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), preface + limits + notes);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const { toc } = await deps.readGhostManual({ ...request, toc: true });
+    expect(toc?.map(({ section, depth }) => [section, depth])).toEqual([['**Limits**', 2], ['*Notes*', 1]]);
+    for (const [section, content] of [['**Limits**', limits], ['*Notes*', notes]] as const) {
+      expect(await deps.readGhostManual({ ...request, section })).toMatchObject({ ok: true, content });
+    }
+  });
+
   it('requires a manual declaration even when plugin tools exist', async () => {
     await expect(makeDeps().readGhostManual({ ghostId: 'art' })).resolves.toMatchObject({
       ok: false, errorCode: 'GHOST_NOT_FOUND', manual: [], content: '',
