@@ -5,11 +5,11 @@ import { setTraceOperationObserver } from '../../performance-trace/measure';
 import { projectTraceEvent } from '../../performance-trace/report';
 import type { PerformanceTraceEvent } from '../../../shared/performanceTrace';
 
-const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
+const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), allDisplays: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
 vi.mock('electron', () => ({
   desktopCapturer: { getSources: mocks.sources },
   nativeImage: { createFromBuffer: () => bitmap(200, 400), createFromBitmap: mocks.createBitmap },
-  screen: { dipToScreenRect: mocks.toPhysical },
+  screen: { dipToScreenRect: mocks.toPhysical, getAllDisplays: mocks.allDisplays },
 }));
 vi.mock('../../remote-desktop/nativeCapture', () => ({ NativeDesktopCapture: class {
   constructor(options: unknown) { mocks.nativeOptions(options); }
@@ -41,6 +41,7 @@ describe('live region capture recovery', () => {
     vi.clearAllMocks();
     mocks.pixels = null;
     mocks.toPhysical.mockImplementation((_window, rect) => rect);
+    mocks.allDisplays.mockReturnValue([display]);
     mocks.createBitmap.mockImplementation((_pixels, size) => bitmap(size.width, size.height));
     mocks.capture.mockResolvedValue(null);
     mocks.sources.mockResolvedValue([{ display_id: '1', thumbnail: bitmap(200, 400) }]);
@@ -198,5 +199,84 @@ describe('live region capture recovery', () => {
     recording.stop();
     finish({ jpeg: 'anBlZw==', cursor: null });
     await expect(pending).rejects.toThrow('Region capture unavailable');
+  });
+
+  // 依据：大项 A PR2 — Linux X11 录制与长截图复用 x11CoordinateMapping 将选区换算到 X11 根窗口
+  // 物理像素（不依赖 Windows 专用 dipToScreenPoint），多屏统一缩放含负偏移原点时精确偏移，
+  // 混合缩放时 fail-closed 跳过 helper，并在 helper 返回 null、停止录制或 Wayland 下安全降级。
+  // 覆盖缺口：已有 liveCapture 测试只测 win32 与 darwin，未覆盖 Linux X11 统一/混合缩放坐标换算与降级。
+  // 最小失败输入：Linux X11 负原点多屏（统一 2x vs 混合 1x+2x）调用 captureLiveRegion 与 RegionVideoCapture.frame。
+  // tier: unit。
+  it('maps Linux X11 snapshot helper frames via x11CoordinateMapping, fails closed on mixed DPI, and falls back on null or Wayland', async () => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    const leftDisplay = { id: 2, bounds: { x: -100, y: 0, width: 100, height: 200 }, scaleFactor: 2 } as Display;
+    mocks.allDisplays.mockReturnValue([leftDisplay, display]);
+    const nativeFrame = { width: 60, height: 80, data: new Uint8Array(60 * 80 * 4).fill(55) };
+    mocks.capture.mockResolvedValueOnce(nativeFrame).mockResolvedValueOnce(nativeFrame);
+
+    // Primary display at x=0 with left monitor at x=-100 and uniform 2x scale:
+    // global x=10 maps to X11 root pixel (10 - (-100)) * 2 = 220.
+    const scrollFrame = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect(scrollFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(1, { x: 220, y: 40, width: 60, height: 80 }, 32768);
+    expect(mocks.sources).not.toHaveBeenCalled();
+
+    const recording = new RegionVideoCapture(helper);
+    const videoFrame = await recording.frame(display, selection, 'video');
+    expect(videoFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(2, { x: 220, y: 40, width: 60, height: 80 }, 1920);
+    expect(mocks.frame).not.toHaveBeenCalled();
+
+    // Mixed DPI (1x + 2x): fail closed — do not call X11 helper, fall back to per-display capture.
+    mocks.capture.mockClear();
+    mocks.allDisplays.mockReturnValue([{ ...leftDisplay, scaleFactor: 1 } as Display, display]);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const mixedVideo = await recording.frame(display, selection, 'video');
+    expect([mixedVideo.width, mixedVideo.height]).toEqual([60, 80]);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    const mixedScroll = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect([mixedScroll.width, mixedScroll.height]).toEqual([60, 80]);
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.sources).toHaveBeenCalledOnce();
+
+    // Helper returning null on uniform DPI falls back to NativeDesktopCapture / desktopCapturer.
+    mocks.allDisplays.mockReturnValue([display]);
+    mocks.frame.mockClear();
+    mocks.sources.mockClear();
+    mocks.capture.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const fallbackVideo = await recording.frame(display, selection, 'gif');
+    expect([fallbackVideo.width, fallbackVideo.height]).toEqual([60, 80]);
+    expect(mocks.capture).toHaveBeenNthCalledWith(1, { x: 20, y: 40, width: 60, height: 80 }, 960);
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    const fallbackScroll = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect([fallbackScroll.width, fallbackScroll.height]).toEqual([60, 80]);
+    expect(mocks.sources).toHaveBeenCalledOnce();
+
+    // Late helper frame arriving after stop() must be discarded.
+    let resolveLate!: (value: typeof nativeFrame) => void;
+    mocks.capture.mockReturnValueOnce(new Promise<typeof nativeFrame>(done => { resolveLate = done; }));
+    const lateFrame = recording.frame(display, selection, 'video');
+    recording.stop();
+    resolveLate(nativeFrame);
+    await expect(lateFrame).rejects.toThrow('Region capture unavailable');
+
+    // Wayland must not call the X11 snapshot helper frame path.
+    mocks.capture.mockClear();
+    mocks.frame.mockClear();
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' } },
+    }));
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const waylandRec = new RegionVideoCapture(helper);
+    await waylandRec.frame(display, selection, 'video');
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    waylandRec.stop();
   });
 });
