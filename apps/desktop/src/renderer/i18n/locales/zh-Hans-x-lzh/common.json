@@ -20252,7 +20252,20 @@
         "fetchingRemote": "方取下 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "与远程设备之连接已断，此卷尚无此机缓存。复连后再试",
         "readErrorRemoteFsUnavailable": "远程环境尚未初始化，请先于差事中遣一讯",
-        "fetchingRemoteUpload": "远程方备（上呈中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "远程方备（上呈中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表览之式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "方载表格预览…",
+          "emptySheet": "此表为空",
+          "emptyFile": "此卷为空",
+          "sheetListAria": "工作表录",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
+          "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
+          "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新开差事",

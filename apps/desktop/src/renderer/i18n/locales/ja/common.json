@@ -20252,7 +20252,20 @@
         "fetchingRemote": "ダウンロード中 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "リモートデバイスとの接続が切断されており、このファイルはまだローカルにキャッシュされていません。再接続後にお試しください",
         "readErrorRemoteFsUnavailable": "リモート環境が未初期化です。先にこのセッションでメッセージを送信してください",
-        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表の表示モード",
+          "tableView": "表",
+          "sourceView": "原文",
+          "loading": "スプレッドシートのプレビューを読み込み中…",
+          "emptySheet": "このシートは空です",
+          "emptyFile": "このファイルは空です",
+          "sheetListAria": "ワークシート一覧",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
+          "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
+          "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新規セッション",
