@@ -121,6 +121,10 @@ export function registerAppearanceSettingsIpc(): void {
   wallpaperPlaylist.onChanged(() => {
     schedule();
     broadcast(readAppearanceSettings());
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isAppContentWindow(win) && isTrustedAppearanceSettingsReadWindow(win))
+        win.webContents.send('appearance-settings:wallpaper-playlist-changed');
+    }
   });
   if (wallpaperPlaylist.read().trigger === 'startup') advance('startup');
   else schedule();
@@ -174,7 +178,11 @@ export function registerAppearanceSettingsIpc(): void {
     try {
       const { current } = wallpaperPlaylist.read();
       if (current && !isPlaylistBuiltin(current)) await changeWallpaperPlaylist({ type: 'remove', key: current });
-      else await removeCustomWallpaper();
+      else {
+        const clearSelection = readAppearanceSettings().wallpaperId === 'custom';
+        await removeCustomWallpaper();
+        if (clearSelection) await writeAppearanceSettingsPatch({ wallpaperId: 'none' });
+      }
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;
@@ -190,7 +198,6 @@ export function registerAppearanceSettingsIpc(): void {
 
   ipcMain.handle('appearance-settings:reset', async (event) => {
     assertTrustedAppRendererEvent(event);
-    if (wallpaperPlaylist.read().current) await changeWallpaperPlaylist({ type: 'stop' });
     return resetAppearanceFromSettings();
   });
 
@@ -209,7 +216,6 @@ export function registerAppearanceSettingsIpc(): void {
     assertTrustedAppRendererEvent(event);
     if (!Array.isArray(raw) || !raw.length || raw.length > APPEARANCE_RESET_FIELDS.length ||
         raw.some(field => !APPEARANCE_RESET_FIELDS.includes(field))) throwIpcError('INVALID_PARAMS', 'Invalid appearance reset');
-    if (raw.includes('wallpaper') && wallpaperPlaylist.read().current) await changeWallpaperPlaylist({ type: 'stop' });
     const settings = await writeAppearanceSettingsPatch(appearanceResetPatch(raw));
     publishAppearanceFromOwner(settings);
     return settings;
@@ -655,12 +661,6 @@ export async function updateAppearanceFromSettings(rawPatch: unknown, options?: 
     }
     return patch;
   }) : await writeAppearanceSettingsPatch(patch);
-  if (patch.wallpaperId !== undefined && wallpaperPlaylist.read().current) {
-    await changeWallpaperPlaylist({ type: 'stop' });
-    const selected = readAppearanceSettings();
-    publishAppearanceFromOwner(selected);
-    return selected;
-  }
   publishAppearanceFromOwner(settings);
   return settings;
 }

@@ -56,6 +56,11 @@ export const appearanceService = new AppearanceService({ store, resolveTheme: re
     if (!current) return undefined;
     return isPlaylistBuiltin(current) ? { wallpaperId: current } : { wallpaperId: 'custom', customWallpaperUrl: current };
   },
+  stopPlaylist: async () => {
+    if (wallpaperPlaylist.read().current) {
+      await wallpaperPlaylist.updateAtomic(({ value }) => value.current ? { current: null, trigger: 'manual' } : null);
+    }
+  },
   cleanupMedia: recycleAppearanceWallpapers,
 });
 configureAppearanceWallpaperReferences(() => appearanceService.referencedWallpapers());

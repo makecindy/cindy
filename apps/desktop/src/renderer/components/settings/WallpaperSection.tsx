@@ -590,8 +590,7 @@ export function WallpaperSection() {
 
   const onRemoveWallpaper = useCallback(async () => {
     await window.electronAPI.appearanceSettings.removeWallpaper();
-    if (wallpaperId === 'custom') setWallpaper('none');
-  }, [setWallpaper, wallpaperId]);
+  }, []);
 
   return (
     <SettingsSection

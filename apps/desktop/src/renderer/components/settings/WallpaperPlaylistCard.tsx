@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Trash2 } from 'lucide-react';
+import { Select } from '@/components/ui/select';
+import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
@@ -20,13 +22,14 @@ export function WallpaperPlaylistCard() {
 
   useEffect(() => {
     if (!bridge?.wallpaperPlaylist) return;
+    const coalesce = createCoalescedRefresh<WallpaperPlaylist>();
     const refresh = () => {
       const request = ++revision.current;
-      void bridge.wallpaperPlaylist({ type: 'get' }).then(value => {
+      void coalesce(() => bridge.wallpaperPlaylist({ type: 'get' })).then(value => {
         if (request === revision.current) setState(value);
       }).catch(() => { if (request === revision.current) setError(true); });
     };
-    const unsubscribe = bridge.onChanged(refresh);
+    const unsubscribe = bridge.onWallpaperPlaylistChanged(refresh);
     refresh();
     return () => { revision.current++; unsubscribe(); };
   }, [bridge]);
@@ -50,14 +53,10 @@ export function WallpaperPlaylistCard() {
     <fieldset disabled={busy} className="flex flex-col gap-3 text-13">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" size="sm" onClick={() => void change({ type: 'import' })}>{label('import')}</Button>
-        <select value="" aria-label={label('add')} onChange={event => {
-          const id = event.target.value;
-          if (isPlaylistBuiltin(id)) void change({ type: 'add', id });
-        }}>
-          <option value="">{label('add')}</option>
-          {SELECTABLE_WALLPAPER_IDS.filter(isPlaylistBuiltin).map(id =>
-            <option key={id} value={id} disabled={state?.entries.some(entry => entry.key === id)}>{title(id)}</option>)}
-        </select>
+        <Select label={label('add')} value="" size="compact" disabled={busy}
+          options={SELECTABLE_WALLPAPER_IDS.filter(isPlaylistBuiltin).map(id => ({
+            value: id, label: title(id), disabled: state?.entries.some(entry => entry.key === id),
+          }))} onValueChange={id => { if (isPlaylistBuiltin(id)) void change({ type: 'add', id }); }} />
       </div>
       {!!state?.entries.length && <>
         <ul>{state.entries.map(({ key, name }) =>
@@ -70,14 +69,12 @@ export function WallpaperPlaylistCard() {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => void change({ type: 'next' })}>{label('next')}</Button>
           {state.current && <Button variant="secondary" tone="quiet" size="sm" onClick={() => void change({ type: 'stop' })}>{label('stop')}</Button>}
-          <select aria-label={label('order')} value={state.order} onChange={event =>
-            void change({ type: 'order', value: event.target.value as WallpaperPlaylist['order'] })}>
-            {(['sequence', 'random'] as const).map(value => <option key={value} value={value}>{label(value)}</option>)}
-          </select>
-          <select aria-label={label('trigger')} value={state.trigger} onChange={event =>
-            void change({ type: 'trigger', value: event.target.value as WallpaperPlaylist['trigger'] })}>
-            {(['manual', 'interval', 'startup'] as const).map(value => <option key={value} value={value}>{label(value)}</option>)}
-          </select>
+          <Select label={label('order')} value={state.order} size="compact" width="xs" disabled={busy}
+            options={['sequence', 'random'].map(value => ({ value, label: label(value) }))}
+            onValueChange={value => { if (value === 'sequence' || value === 'random') void change({ type: 'order', value }); }} />
+          <Select label={label('trigger')} value={state.trigger} size="compact" width="xs" disabled={busy}
+            options={['manual', 'interval', 'startup'].map(value => ({ value, label: label(value) }))}
+            onValueChange={value => { if (value === 'manual' || value === 'interval' || value === 'startup') void change({ type: 'trigger', value }); }} />
           {state.trigger === 'interval' && <label className="flex items-center gap-2">{label('minutes')}
             <Input key={state.minutes} className="w-20" type="number" min={1} max={10080} value={minutes ?? String(state.minutes)} onChange={setMinutes}
               onBlur={event => {
