@@ -387,7 +387,7 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
       if (frozen) expect(routes).toHaveLength(1);
       registerComposed('session-search', 'thread-search', '');
       setSessionProvider('session-search', provider.id);
-      if (frozen) await host.ensureCodexCustomContextProxyReady('agnes-frozen', 'fixture', routes);
+      if (frozen) await host.ensureCodexCustomContextProxyReady('agnes-frozen', 'env-key', routes);
       else await ensureCodexProxyReady();
       const url = frozen ? host.getCodexCustomContextProxyEndpoint('agnes-frozen') + '/_cindy/custom-provider/' + routes[0]!.routeId + '/responses'
         : getCodexProxyEndpoint() + '/v1/responses';
