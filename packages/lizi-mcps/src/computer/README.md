@@ -226,12 +226,17 @@ The changes are general routing rules, not answers to benchmark items.
   `osascript do JavaScript`, which Safari refuses unless its "Allow JavaScript
   from Apple Events" developer setting is on. In the background the opened
   menu's option is then refused as `element_outside_target_window` (the menu is
-  its own window) and arrow keys do not reach it (verified 2026-12-05).
-  `refusalAdvice` says so and points to the person (turn the setting on, or allow
-  foreground input) instead of a retry loop. Chromium and AppKit popups use the
-  driver's menu route and are unaffected. The same run showed `set_value` on a
-  Safari web text field reported as sent but not applied; the text row then has
-  no `= "…"` value, so the `run_steps` hint tells the Agent where to look.
+  its own window) and arrow keys do not reach it (verified 2026-12-05 on 0.45.4
+  and 0.73). Typing the option's first characters into the closed dropdown
+  (`type_text` with its `element_token`) does pick it through the page's
+  type-ahead: a 0.73 bench run found that route only after six minutes on the
+  refused ones. `refusalAdvice` returns that `type_text` call ready to send and
+  keeps the person (turn the setting on, or allow foreground clicks) as the
+  fallback, instead of a retry loop. Chromium and AppKit popups use the
+  driver's menu route and are unaffected. On 0.45.4 the same run showed
+  `set_value` on a Safari web text field reported as sent but not applied (0.73
+  applies it); the text row then has no `= "…"` value, so the `run_steps` hint
+  tells the Agent where to look.
 - **Key names.** `press_key` and `hotkey` map browser `KeyboardEvent` names
   (`ArrowDown`, `ArrowUp`, `ArrowLeft`, `ArrowRight`, `Spacebar`, `" "`) to the
   driver's names before dispatch; cua-driver 0.45 rejects them (0.73 maps them).

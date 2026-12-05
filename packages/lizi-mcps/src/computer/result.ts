@@ -188,18 +188,20 @@ export function refusalAdvice(
   code: string | undefined,
   message: string,
 ): string | undefined {
+  const target = typeof args.element_token === 'string'
+    ? `element_token:${JSON.stringify(args.element_token)}`
+    : typeof args.element_index === 'number' ? `element_index:${args.element_index}` : 'element_token:"…"';
   if (code === 'select_menu_would_raise_window') {
-    const target = typeof args.element_token === 'string'
-      ? `element_token:${JSON.stringify(args.element_token)}`
-      : typeof args.element_index === 'number' ? `element_index:${args.element_index}` : 'element_token:"…"';
     return `Opening this dropdown in the background would raise the window. Choose the option without opening it: set_value({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},value:"<exact option text>"}). If the option texts are unknown, read them with get_window_state first. Do not click the dropdown again.`;
   }
   // cua-driver sets a Safari <select> through `osascript do JavaScript`, which Safari refuses
-  // unless its developer setting allows it. Verified 2026-12-05 (Safari, background): the
-  // opened menu's option is refused as element_outside_target_window and arrow keys do not
-  // reach the menu, so no background route remains.
+  // unless its developer setting allows it. Verified 2026-12-05 (Safari, background, 0.45.4
+  // and 0.73): the opened menu's option is refused as element_outside_target_window and arrow
+  // keys do not reach the menu. Typing the option's first characters into the closed dropdown
+  // (type_text with its element_token) picked it through the page's type-ahead, after a
+  // 0.73 run had spent six minutes on the other routes.
   if (name === 'set_value' && /Allow JavaScript from Apple Events/i.test(message)) {
-    return 'Safari lets set_value choose a web dropdown option only through its "Allow JavaScript from Apple Events" developer setting, which is off. Do not change browser settings yourself, and do not retry set_value. In the background the opened menu\'s option is refused (the menu is its own window) and arrow keys do not reach it. Ask the person to turn that setting on, or, if they allow foreground input, click the dropdown and then the option with delivery_mode:"foreground".';
+    return `Safari lets set_value choose a web dropdown option only through its "Allow JavaScript from Apple Events" developer setting, which is off. Do not change browser settings yourself, and do not retry set_value. Pick the option in the background by typing its first characters into the closed dropdown, which selects the first option that starts with them: type_text({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},text:"<start of the option text>"}), then confirm with observe:{include_screenshot:true}. Clicking an option in the opened menu is refused (the menu is its own window) and arrow keys do not reach it. If typing does not pick it, ask the person to turn that setting on, or to allow foreground clicks.`;
   }
   if (name === 'press_key' && /Unknown key name/i.test(message)) {
     return 'press_key sends one physical key by name: return, tab, escape, space, delete, left/right/up/down, pageup/pagedown, home/end, f1-f12, a letter, a digit or unshifted punctuation. A character typed with Shift has no key of its own: use hotkey with shift and the key that types it on this keyboard (keys:["shift","8"] types * on a US layout), type_text when a text field has focus, or click the app\'s on-screen control for it.';

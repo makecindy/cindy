@@ -2490,7 +2490,7 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       label: 'Safari dropdown without JavaScript from Apple Events',
       tool: 'set_value', args: { pid: 7, window_id: 9, element_token: 'v:0', value: '广州' },
       driver: () => { throw new Error("set_value failed: osascript failed: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)"); },
-      hint: 'do not retry set_value',
+      hint: 'type_text({pid:7,window_id:9,element_token:"v:0",text:',
     },
     {
       label: 'shifted symbol key',
