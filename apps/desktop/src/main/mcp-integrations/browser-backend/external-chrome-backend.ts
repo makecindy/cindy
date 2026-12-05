@@ -628,6 +628,8 @@ export class ExternalChromeBackend implements BrowserBackend {
       };
     }
     assertBeforeStart?.();
+    const previousRuntime = this.runtime;
+    const previousRuntimeRoute = this.runtimeRoute;
     this.runtime = nextRuntime;
     this.runtimeRoute = requested;
     this.runtimeOwnsNextLaunch = false;
@@ -639,6 +641,14 @@ export class ExternalChromeBackend implements BrowserBackend {
     // refusals so a changed profile hold or owner generation keeps the host's
     // original error instead of becoming a generic start failure.
     let refusedError: unknown;
+    const forgetRefusedRuntime = () => {
+      this.runtime = previousRuntime;
+      this.runtimeRoute = previousRuntimeRoute;
+      this.runtimeOwnsNextLaunch = false;
+      this.routeBlocked = true;
+      this.routeBlockedByUnprovenLiveness = true;
+      this.forceDirectOnReset = true;
+    };
     const guardedStart = assertBeforeStart
       ? () => {
           try {
@@ -656,11 +666,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       );
     } catch (err) {
       if (refusedError !== undefined) {
-        // Nothing irreversible ran for this request (the runtime refuses at
-        // its own boundaries); issuing stop could target a browser the new
-        // owner now holds, so only drop the unlaunched runtime state.
-        this.runtimeOwnsNextLaunch = false;
-        this.route = undefined;
+        forgetRefusedRuntime();
         throw refusedError;
       }
       await this.stopAndForget(nextRuntime);
@@ -672,8 +678,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       };
     }
     if (refusedError !== undefined) {
-      this.runtimeOwnsNextLaunch = false;
-      this.route = undefined;
+      forgetRefusedRuntime();
       throw refusedError;
     }
     if (!started.ok) {

@@ -218,26 +218,25 @@ export function createBotRouteAppliedStore(
         let published = false;
         try {
           await fs.writeFile(temp, payload, { mode: 0o600 });
-          assertCurrentOwner();
-          // Confirm the on-disk file was not replaced between readSnapshot and commit.
-          const current = await statIdentity(file);
           const expectedIdentity = snapshot.status === 'loaded' ? snapshot.identity : null;
-          const matchesExpected = expectedIdentity === null
-            ? current.status === 'missing'
-            : current.status === 'present' && current.identity === expectedIdentity;
-          if (!matchesExpected) {
-            if (current.status === 'error') {
-              throw current.error instanceof Error
-                ? current.error
-                : new Error('Failed to verify bot route applied file before commit');
-            }
-            throw Object.assign(
-              new Error('Bot route applied file changed concurrently before commit'),
-              { code: 'EAGAIN' },
-            );
-          }
-          assertCurrentOwner();
           for (let attempt = 0; ; attempt += 1) {
+            assertCurrentOwner();
+            const current = await statIdentity(file);
+            const matchesExpected = expectedIdentity === null
+              ? current.status === 'missing'
+              : current.status === 'present' && current.identity === expectedIdentity;
+            if (!matchesExpected) {
+              if (current.status === 'error') {
+                throw current.error instanceof Error
+                  ? current.error
+                  : new Error('Failed to verify bot route applied file before commit');
+              }
+              throw Object.assign(
+                new Error('Bot route applied file changed concurrently before commit'),
+                { code: 'EAGAIN' },
+              );
+            }
+            assertCurrentOwner();
             try {
               await fs.rename(temp, file);
               break;
@@ -247,7 +246,6 @@ export function createBotRouteAppliedStore(
                 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES');
               if (!transientWin || attempt >= 4) throw error;
               await new Promise((resolve) => setTimeout(resolve, 15));
-              assertCurrentOwner();
             }
           }
           published = true;

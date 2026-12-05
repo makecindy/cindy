@@ -68,11 +68,13 @@ function guardedInner(counts: Counts, onStart?: () => void) {
 }
 
 function createHarness(counts: Counts) {
+  const discard = vi.fn();
   const snapshot = vi.fn(async () => ({
     destDir: '/tmp/unused',
     sourceKind: 'chrome' as const,
     sourceProfile: 'Default',
     filesCopied: [] as string[],
+    discard,
   }));
   const applyConfig = vi.fn();
   const cleanup = vi.fn();
@@ -110,6 +112,7 @@ function createHarness(counts: Counts) {
     snapshot,
     applyConfig,
     cleanup,
+    discard,
     created,
     resolveProbe: (port: number) => resolveProbe(port),
   };
@@ -158,6 +161,7 @@ describe('ExternalChromeBackend launch guard', () => {
         sourceKind: 'chrome' as const,
         sourceProfile: 'Default',
         filesCopied: [] as string[],
+        discard: harness.discard,
       };
     });
 
@@ -169,6 +173,7 @@ describe('ExternalChromeBackend launch guard', () => {
     expect(harness.snapshot).toHaveBeenCalledTimes(1);
     expect(harness.applyConfig).not.toHaveBeenCalled();
     expect(harness.cleanup).not.toHaveBeenCalled();
+    expect(harness.discard).toHaveBeenCalledOnce();
     expect(counts.innerStarts).toBe(0);
     expect(counts.launches).toBe(0);
     expect(counts.innerStops).toBe(0);
@@ -203,6 +208,10 @@ describe('ExternalChromeBackend launch guard', () => {
     expect(counts.innerStarts).toBe(1);
     expect(counts.launches).toBe(0);
     expect(counts.innerStops).toBe(0);
+    expect(harness.discard).toHaveBeenCalledOnce();
+    await expect(harness.backend.call({ action: 'tabs' })).resolves.toMatchObject({
+      ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
   });
 
   it('launches normally when the guard stays valid', async () => {

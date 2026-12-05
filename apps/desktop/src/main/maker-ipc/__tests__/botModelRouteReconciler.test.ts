@@ -786,6 +786,37 @@ it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until
 });
 
 describe('botRouteAppliedStore concurrent replacement safety', () => {
+  it('does not overwrite a newer snapshot after a transient Windows rename failure', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-rename-retry-'));
+    const target = path.join(directory, 'bot-route-applied.v1.json');
+    const peer = path.join(directory, 'peer.json');
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const store = createBotRouteAppliedStore(() => directory);
+    const originalRename = fsp.rename;
+    let attempts = 0;
+    const rename = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === target && ++attempts === 1) {
+        await originalRename(peer, target);
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return originalRename(from, to);
+    });
+    try {
+      Object.defineProperty(process, 'platform', { ...previousPlatform, value: 'win32' });
+      fs.writeFileSync(target, JSON.stringify({ sessions: { prior: 'old' } }));
+      fs.writeFileSync(peer, JSON.stringify({ sessions: { concurrent: 'new' } }));
+      await expect(store.set('requested', 'value')).rejects.toMatchObject({ code: 'EAGAIN' });
+      expect(attempts).toBe(1);
+      expect(await store.get('concurrent')).toBe('new');
+      expect(await store.get('requested')).toBeUndefined();
+      expect(fs.readdirSync(directory)).toEqual(['bot-route-applied.v1.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform);
+      rename.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('discards stale bytes and rereads instead of pinning them to a newer inode when an independent writer replaces the file between read and trailing stat', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-race-'));
     const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');

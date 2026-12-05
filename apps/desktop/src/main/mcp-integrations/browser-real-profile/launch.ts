@@ -281,6 +281,7 @@ async function startWithSnapshot(
   // revoked host guard as a generic copy error; remember it so the catches
   // below rethrow the host's own error and the backend keeps its identity.
   let refused: unknown;
+  let preparedSnapshot: SnapshotResult | undefined;
   const assertGuard = () => {
     try {
       options?.assertBeforeStart?.();
@@ -288,6 +289,11 @@ async function startWithSnapshot(
       refused = err;
       throw err;
     }
+  };
+  const guardedOptions = options?.assertBeforeStart ? { ...options, assertBeforeStart: assertGuard } : options;
+  const discardRefusedCopy = () => {
+    try { preparedSnapshot?.discard?.(); }
+    finally { deps.setLastApplied(null); }
   };
   const status = await inner.call({ action: 'status', profile: managedProfile });
   // The status probe above is an async gap: a changed profile hold or owner
@@ -298,10 +304,10 @@ async function startWithSnapshot(
     if (runtimeDir) deps.cleanup(runtimeDir);
     deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
     deps.setLastApplied(null);
-    return inner.call(withActiveBrowserProfile(request, false), options);
+    return inner.call(withActiveBrowserProfile(request, false), guardedOptions);
   };
   if (isOwnLiveManagedBrowser(status.data, runtimeDir)) {
-    return inner.call(withActiveBrowserProfile(request, enabled), options);
+    return inner.call(withActiveBrowserProfile(request, enabled), guardedOptions);
   }
 
   // No live browser is using the previous snapshot. Do not expose stale
@@ -333,7 +339,6 @@ async function startWithSnapshot(
   }
 
   let cdpPort = MANAGED_CDP_PORT;
-  let preparedSnapshot: SnapshotResult;
   try {
     const pick = deps.pickCdpPort ?? ((preferred: number) => pickManagedCdpPort(preferred));
     cdpPort = await pick(MANAGED_CDP_PORT);
@@ -362,10 +367,11 @@ async function startWithSnapshot(
     // Snapshotting copies login databases into the managed profile: refuse
     // here when the guard changed during port probing, before any write.
     assertGuard();
-    const result: SnapshotResult = await deps.snapshot({
+    preparedSnapshot = await deps.snapshot({
       source,
       destDir: realProfileDestDir(runtimeDir),
       platform: deps.platform,
+      ...(options?.assertBeforeStart ? { assertBeforePublish: assertGuard } : {}),
     });
     assertGuard();
     if (!deps.isEnabled()) {
@@ -376,10 +382,11 @@ async function startWithSnapshot(
       executablePath: source.executablePath,
       cdpPort,
     });
-    preparedSnapshot = result;
     rememberCopiedLoginsCdpPort(runtimeDir, cdpPort);
   } catch (err) {
-    if (refused !== undefined) throw refused;
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     deps.setLastApplied(null);
     if (isRealProfileError(err)) {
       return failure(request.action, err.code, err.message);
@@ -401,7 +408,7 @@ async function startWithSnapshot(
   // would lose the copy diagnostics for the rest of the browser lifetime, so later
   // calls reuse the live pid without restoring diagnostics.
   const publishIfOwnLive = async () => {
-    if (!deps.isEnabled() || !runtimeDir) return;
+    if (!deps.isEnabled() || !runtimeDir || !preparedSnapshot) return;
     const after = await inner.call({ action: 'status', profile: managedProfile });
     if (isOwnLiveManagedBrowser(after.data, runtimeDir)) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
@@ -410,7 +417,7 @@ async function startWithSnapshot(
 
   try {
     assertGuard();
-    const launched = await inner.call(withActiveBrowserProfile(request, true), options);
+    const launched = await inner.call(withActiveBrowserProfile(request, true), guardedOptions);
     if (launched.ok && deps.isEnabled()) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
     } else if (!launched.ok) {
@@ -422,6 +429,9 @@ async function startWithSnapshot(
     }
     return launched;
   } catch (err) {
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     try {
       await publishIfOwnLive();
     } catch {
