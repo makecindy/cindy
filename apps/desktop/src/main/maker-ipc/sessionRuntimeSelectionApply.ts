@@ -1243,12 +1243,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
-        // Local Pi `piPreview.action === 'rebuild'` only restarts the Pi child process
-        // (e.g. to reload `settings.json` compaction reserveTokens for a newly added or
-        // unverified custom model) while preserving `sdkSessionId` and native history.
-        // Keep local Pi fail-open when target capacity is unverified — matching hot/refresh
-        // and cold local Pi, Claude Code, and Codex — while verified smaller-window handoff
-        // (below via `planUserRuntimeModelSwitch`) and remote/SSH Pi boundaries stay strict.
+        // A local Pi process can reload with its native history. Retiring the SSH
+        // handle would leave a cold task that cannot verify a switch back.
+        if (runtimeStatus.remoteHostId && localWindowRebuild && runtimeAgentKind === 'pi' &&
+            runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+            runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
+            resolveWindowForRoute('pi', model, targetRouteProviderId, 'required') === null) {
+          throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
+            'Pi cannot rebuild this task with an unverified target context window');
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&

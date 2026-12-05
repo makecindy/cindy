@@ -6216,12 +6216,13 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  // #15408, unit: a local Pi settings reload (`previewModelSwitch` -> 'rebuild')
-  // retires only the child process while keeping sdkSessionId and native history.
-  // Switching an existing local Pi task to an unverified custom/new model must
-  // follow the same fail-open rule as hot/refresh/cold Pi, Claude Code, and Codex,
-  // while verified smaller-window handoff protection still runs when capacity is known.
-  it('allows a local Pi process reload to an unverified model while preserving native history', async () => {
+  // #15408, unit: an unverified Pi rebuild target may reload the local process
+  // with native history intact. SSH must reject before retiring the source handle,
+  // since a cold SSH task with history cannot verify a switch back.
+  it.each([
+    { execution: 'local', remoteHostId: null },
+    { execution: 'SSH', remoteHostId: 'ssh-host' },
+  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6229,9 +6230,9 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
-    const id = 'local-pi-unverified-reload';
+    const id = `pi-unverified-reload-${remoteHostId ?? 'local'}`;
     const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
-      model: 'old', providerId: 'source', contextTokens: 1024, fastMode: false, effort: 'high' };
+      model: 'old', providerId: 'source', remoteHostId, contextTokens: 1024, fastMode: false, effort: 'high' };
     const catalog = { providers: ['source', 'target'].map((pid, index) => ({
       id: pid, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
         id: index ? 'next-unverified' : 'old', efforts: ['high'], defaultEffort: 'high',
@@ -6246,7 +6247,7 @@ describe('session-agent-switch handoff injection', () => {
       setFastMode: ReturnType<typeof vi.fn>;
     } | undefined;
     const makeRuntime = (model: string) => {
-      const base = { ...createSession({ id, agentKind: 'pi' }), model,
+      const base = { ...createSession({ id, agentKind: 'pi' }), model, remoteHostId,
         getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: 200_000 }),
         previewModelSwitch: vi.fn(async () => ({ action: 'rebuild' as const, targetContextWindow: 500_000, windowVerified: false })),
         setModel: vi.fn(async () => {}), setFastMode: vi.fn(),
@@ -6297,6 +6298,15 @@ describe('session-agent-switch handoff injection', () => {
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
     try {
+      if (remoteHostId) {
+        await expect(selector(id, 'next-unverified', 'target', undefined,
+          { effort: 'high', fastMode: false }, { source: 'user' },
+        )).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+        expect(closeSession).not.toHaveBeenCalled();
+        expect(prepareModelWindowSwitch).not.toHaveBeenCalled();
+        expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+        return;
+      }
       await performSessionAgentSwitch(switchDeps, {
         sessionId: id, model: 'next-unverified', providerId: 'target', targetAgentKind: 'pi', effort: 'high', fastMode: false,
       });
