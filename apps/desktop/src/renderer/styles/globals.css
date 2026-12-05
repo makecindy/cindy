@@ -4088,8 +4088,9 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 [class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
 
-/* Emphasize the outline without changing the fill behind status icons. */
-:where(.pinned-project-card) [data-sidebar-session-row][aria-current='page'] {
+/* Cindy light/dark use a transparent active border outside pinned project cards. */
+:where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']) .pinned-project-card)
+  [data-sidebar-session-row][aria-current='page'] {
   --sidebar-item-active-border: color-mix(in srgb, var(--text-primary) 44%, transparent);
 }
 
