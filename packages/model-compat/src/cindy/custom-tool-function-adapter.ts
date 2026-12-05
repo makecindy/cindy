@@ -261,11 +261,13 @@ class CustomToolResponseTransform extends Transform {
     });
   }
 
-  private rewriteItem(item: unknown, call?: AdaptedCall, completed?: CompletedInput): Record<string, unknown> | null {
+  private rewriteItem(item: unknown, call?: AdaptedCall, completed?: CompletedInput) {
     if (!isObject(item) || item.type !== 'function_call') return null;
-    const spec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
+    const sameCall = call && call.key === callKey(item) ? call : undefined;
+    const namedSpec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
+    const spec = namedSpec ?? sameCall?.spec ?? completed?.spec;
     if (!spec) return null;
-    const matching = call?.spec === spec && call.key === callKey(item) ? call : undefined;
+    const matching = sameCall?.spec === spec ? sameCall : undefined;
     const argumentsText = completedArguments(item.arguments, matching?.arguments);
     const savedInput = completed?.spec === spec ? completed.input : undefined;
     const input = argumentsText || savedInput === undefined
@@ -278,7 +280,7 @@ class CustomToolResponseTransform extends Transform {
       input,
     };
     delete next.arguments;
-    return normalizeToolItemId(next);
+    return { item: normalizeToolItemId(next), input, spec, matching };
   }
 
   private rememberCompletedInput(key: string, spec: ChatBridgeToolSpec, input: string): void {
@@ -369,18 +371,14 @@ class CustomToolResponseTransform extends Transform {
     }
     if (event.type === 'response.output_item.done' && isObject(event.item)) {
       const key = callKey(event.item);
-      const spec = typeof event.item.name === 'string' ? this.specs.get(event.item.name) : undefined;
-      const matching = call?.spec === spec && call?.key === key ? call : undefined;
-      const item = this.rewriteItem(event.item, matching, key === undefined ? undefined : this.completedInputs.get(key));
-      if (!item) return null;
+      const restored = this.rewriteItem(event.item, call, key === undefined ? undefined : this.completedInputs.get(key));
+      if (!restored) return null;
+      const { item, input, spec, matching } = restored;
       if (matching) {
         this.calls.delete(index);
         this.responseArgumentBytes -= Buffer.byteLength(matching.arguments, 'utf8');
       }
-      if (key !== undefined && spec && typeof item.input === 'string'
-        && completedArguments(event.item.arguments, matching?.arguments)) {
-        this.rememberCompletedInput(key, spec, item.input);
-      }
+      if (key !== undefined) this.rememberCompletedInput(key, spec, input);
       return [{ ...customToolEvent(event), item }];
     }
     const terminal = event.type === 'response.completed' || event.type === 'response.failed'
@@ -400,7 +398,7 @@ class CustomToolResponseTransform extends Transform {
         const next = this.rewriteItem(item, active, key === undefined ? undefined : this.completedInputs.get(key));
         if (!next) return item;
         changed = true;
-        return next;
+        return next.item;
       });
       if (changed) rewritten = [{ ...event, response: { ...event.response, output } }];
     }

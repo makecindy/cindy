@@ -536,6 +536,51 @@ describe('request-owned Responses compatibility', () => {
     if (malformed) expect(logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ shape: expectedInput ? 'missing-input' : 'non-string-input' }));
   });
 
+  it.each([
+    { label: 'missing names', doneName: undefined, terminalName: undefined },
+    { label: 'changed names', doneName: 'provider_alias', terminalName: 'provider_alias' },
+    { label: 'active terminal without a name', doneName: null, terminalName: undefined },
+  ])('recovers the adapted tool identity across completion events ($label)', async ({ doneName, terminalName }) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 5) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'call_a', name: request.tools[0]!.name, arguments: '' };
+    const unrelated = { type: 'function_call', id: 'fc_b', call_id: 'call_b', name: 'ordinary', arguments: '{}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: '{"input":"text(1)"}' },
+      { type: 'response.output_item.done', output_index: 0, item: unrelated },
+      ...(doneName === null ? [] : [{ type: 'response.output_item.done', output_index: 0, item: { ...item, name: doneName } }]),
+      { type: 'response.completed', response: { output: [unrelated, { ...item, name: terminalName }] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(5, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'call_a', name: 'exec', input: 'text(1)' };
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
+      .toEqual(doneName === null ? [unrelated] : [unrelated, restored]);
+    expect(frames.at(-1).response.output).toEqual([unrelated, restored]);
+  });
+
+  it('releases nameless completed calls before accepting more active calls', async () => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec', description: 'Run JavaScript' }] }, 6) as { tools: Array<{ name: string }> };
+    const events = Array.from({ length: 257 }, (_, outputIndex) => {
+      const item = { type: 'function_call', call_id: String(outputIndex), arguments: '' };
+      return [
+        { type: 'response.output_item.added', output_index: outputIndex, item: { ...item, name: request.tools[0]!.name } },
+        { type: 'response.output_item.done', output_index: outputIndex, item },
+      ];
+    }).flat();
+    const output = await responseText(adapter.createResponseTransform(6, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item.type))
+      .toEqual(Array(257).fill('custom_tool_call'));
+  });
+
   it('keeps native GPT namespaces and no-op response bodies unchanged', () => {
     const input = { model: 'gpt-5.4', tools: [{ type: 'namespace', name: 'files', tools: [{ type: 'function', name: 'read' }] }] };
     const adapter = createCodexResponsesCompatibilityAdapter();
