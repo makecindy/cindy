@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowPluginEngineSettings, openMainWindowRemoteControlSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -50,18 +50,22 @@ function connect() {
 
 afterEach(() => setDeepLinkMainWindow(null));
 
-// Unit regression: a menu-bar click focused the app but preload silently dropped
-// the new settings tab. Exercise the real main dispatch and production bridge.
-it('delivers remote-control settings through the live bridge and cold-start buffer', () => {
+// Unit regression: a menu-bar click focused the app but preload silently dropped the new payload.
+// Owner request 2026-12-05: the devices page's footer opens the Devices & Status dialog instead of
+// Settings → Remote control. Exercise the real main dispatch and production bridge.
+it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
-  openMainWindowRemoteControlSettings();
-  const expected = { type: 'settings', tab: 'remote-control' };
+  openMainWindowDeviceManagement();
+  const expected = { type: 'device-management' };
   expect(received).toEqual([expected]);
+  // Extra fields stop at the bridge.
+  deliver({ type: 'device-management', tab: 'activity' });
+  expect(received).toEqual([expected, expected]);
   deliver({ type: 'settings', tab: 'unknown' });
   deliver({ type: 'settings', tab: 'remote-control', connect: 'codex' });
-  expect(received).toEqual([expected]);
+  expect(received).toEqual([expected, expected]);
   setDeepLinkMainWindow(null);
-  openMainWindowRemoteControlSettings();
+  openMainWindowDeviceManagement();
   expect(takePendingDeepLink()).toEqual(expected);
   expect(takePendingDeepLink()).toBeNull();
 });

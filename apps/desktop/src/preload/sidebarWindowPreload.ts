@@ -300,6 +300,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatDownload: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:download', params),
     chatCancel: (requestId: string): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:cancel', requestId),
     chatStat: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:stat', params),
+    chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),
@@ -942,6 +943,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    onReceivedNotesChanged: (cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => onPayload(PROVIDER_SHARE_IPC.NOTES_CHANGED, cb),
     command: (command: ProviderShareCommand) => {
       if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))

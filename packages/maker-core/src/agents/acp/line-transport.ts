@@ -17,6 +17,8 @@ export interface AcpTransportClosed {
   reason: 'peer-exited' | 'closed-by-client' | 'protocol-error';
   /** Short host-provided diagnostic (exit code, signal). Never contains stdout payloads. */
   detail?: string;
+  /** Optional local Host context for this endpoint; not an ACP wire field or exit-code inference. */
+  hostStopReason?: 'plugin-update';
 }
 
 export interface AcpLineTransport {

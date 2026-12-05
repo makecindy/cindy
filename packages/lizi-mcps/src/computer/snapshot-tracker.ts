@@ -39,6 +39,7 @@ interface SnapshotMeta {
   pid: number;
   windowId: number;
   driverSnapshotId?: string;
+  carried?: boolean;
   elements?: Map<string, number>;
   /** Screen frames by element_index, to ask the OS what an action would land on. */
   frames?: Map<number, ElementFrame>;
@@ -114,6 +115,54 @@ export class WindowSnapshotTracker {
     if (window) window.snapshotId = undefined;
   }
 
+  /** The window's latest observation that still authorizes element actions. */
+  latestObservation(
+    sessionId: string | undefined,
+    pid: number,
+    windowId: number,
+  ): { snapshotId: string; driverSnapshotId?: string } | undefined {
+    const snapshotId = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId))?.snapshotId;
+    const meta = snapshotId === undefined ? undefined : this.metaById.get(snapshotId);
+    return snapshotId === undefined || !meta
+      ? undefined
+      : { snapshotId, ...(meta.driverSnapshotId ? { driverSnapshotId: meta.driverSnapshotId } : {}) };
+  }
+
+  /**
+   * A post-action read the driver diffed against `fromSnapshotId` shifted no
+   * row, so every observed element keeps its index. The driver retires the old
+   * id on each read; issue a new generation under its new id with the same
+   * indices and secure marks, but without the baseline's screen positions.
+   * Only when no other read or action claimed the window since invalidation.
+   */
+  carryForward(
+    sessionId: string | undefined,
+    fromSnapshotId: string,
+    driverSnapshotId: string,
+  ): string | undefined {
+    const sessionKey = sessionId ?? '';
+    const from = this.metaById.get(fromSnapshotId);
+    if (!from || from.sessionKey !== sessionKey || !from.driverSnapshotId) return undefined;
+    if (driverSnapshotId.length === 0 || driverSnapshotId === from.driverSnapshotId) return undefined;
+    if (this.aliasToId.has(this.aliasKey(sessionKey, driverSnapshotId))) return undefined;
+    const window = this.latestByWindow.get(from.windowKey);
+    if (!window || window.snapshotId !== undefined) return undefined;
+    const prefix = `${from.driverSnapshotId}:`;
+    const elements = new Map<string, number>();
+    for (const [token, index] of from.elements ?? []) {
+      // Tokens in another shape cannot be re-addressed; snapshot_id + element_index still works.
+      if (token.startsWith(prefix)) {
+        elements.set(`${driverSnapshotId}:${token.slice(prefix.length)}`, index);
+      }
+    }
+    const secureElements = new Set(from.secureElements ?? []);
+    const id = this.record(sessionId, from.pid, from.windowId, window.scope);
+    this.registerAlias(id, driverSnapshotId);
+    const meta = this.metaById.get(id);
+    if (meta) Object.assign(meta, { elements, secureElements, carried: true });
+    return id;
+  }
+
   /** Register a host/driver snapshot id as an alias for the MCP-level guard id. */
   registerAlias(snapshotId: string, alias: string): void {
     const meta = this.metaById.get(snapshotId);
@@ -176,12 +225,11 @@ export class WindowSnapshotTracker {
     index: number,
     snapshotId?: string,
   ): boolean {
-    const key = sessionId ?? '';
-    const id = snapshotId !== undefined
-      ? this.aliasToId.get(this.aliasKey(key, snapshotId)) ?? snapshotId
-      : windowId !== undefined ? this.latestByWindow.get(this.windowKey(key, pid, windowId))?.snapshotId : undefined;
-    const meta = id === undefined ? undefined : this.metaById.get(id);
-    return meta?.sessionKey === key && meta.pid === pid && meta.secureElements?.has(index) === true;
+    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.secureElements?.has(index) === true;
+  }
+
+  isCarried(sessionId: string | undefined, pid: number, windowId: number | undefined, snapshotId?: string): boolean {
+    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.carried === true;
   }
 
   /** Screen frame of an element in the observation it came from (given, or the window's latest). */
@@ -192,12 +240,16 @@ export class WindowSnapshotTracker {
     index: number,
     snapshotId?: string,
   ): ElementFrame | undefined {
+    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.frames?.get(index);
+  }
+
+  private targetMeta(sessionId: string | undefined, pid: number, windowId: number | undefined, snapshotId?: string): SnapshotMeta | undefined {
     const key = sessionId ?? '';
     const id = snapshotId !== undefined
       ? this.aliasToId.get(this.aliasKey(key, snapshotId)) ?? snapshotId
       : windowId !== undefined ? this.latestByWindow.get(this.windowKey(key, pid, windowId))?.snapshotId : undefined;
     const meta = id === undefined ? undefined : this.metaById.get(id);
-    return meta?.sessionKey === key && meta.pid === pid ? meta.frames?.get(index) : undefined;
+    return meta?.sessionKey === key && meta.pid === pid ? meta : undefined;
   }
 
   elementReference(sessionId: string | undefined, token: string, observationId?: string) {

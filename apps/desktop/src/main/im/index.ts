@@ -115,6 +115,7 @@ import {
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
+import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -159,6 +160,7 @@ export function registerBotImConnectionIpc(): void {
   registerBotImPersonalAdoptionIpc();
   registerPersonalChannelIpc();
   registerBotImFeishuRegistrationIpc();
+  registerBotImWecomRegistrationIpc();
 }
 export {
   registerTelegramBotConfigIpc,
