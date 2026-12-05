@@ -9438,6 +9438,10 @@
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
+      "openCompanion": {
+        "label": "Abrir conversa do amigo",
+        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem."
+      },
       "quickSwitchRange": {
         "label": "Mudança rápida para tarefas visíveis 1–9",
         "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",

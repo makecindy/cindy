@@ -9282,6 +9282,10 @@
         "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
         "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
       },
+      "openCompanion": {
+        "label": "啟同伴之談",
+        "description": "啟此同伴主談，置游標於書訊處。"
+      },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",
         "description": "長按修飾鍵顯側欄序號，展之可逐項自定或除",

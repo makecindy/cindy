@@ -895,6 +895,7 @@ interface ChatInputProps {
    * 「回复」 on a companion message puts its quote above this composer, ready to type the reply.
    */
   focusRequest?: unknown;
+  shortcutFocusKey?: string;
   /**
    * Whether this composer should consume hardware send / voice / text commands.
    * Split panes keep every ChatInput mounted; only the focused owner may act.
@@ -1330,6 +1331,7 @@ export function ChatInput({
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
   focusRequest,
+  shortcutFocusKey,
   ownsHardwareComposerActions = true,
   extraDirs,
   writableDirs,
@@ -1466,7 +1468,7 @@ export function ChatInput({
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
   // session 切换时 ChatInput/Editor 会复用；推荐资格必须等目标草稿完成水合后再判断。
-  const [, setComposerHydrationGeneration] = useState(0);
+  const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
@@ -4606,6 +4608,17 @@ export function ChatInput({
       })();
     }
   }, [editor, storageKey]);
+
+  // A shortcut can arrive before the session gate, editor or draft is ready.
+  // Focus only this hydrated editor. Native typing then uses its normal draft path.
+  const consumedShortcutFocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shortcutFocusKey || consumedShortcutFocus.current === shortcutFocusKey ||
+        !editor || editor.isDestroyed || composerTypingLocked || !editor.isEditable ||
+        !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey) return;
+    consumedShortcutFocus.current = shortcutFocusKey;
+    editor.view.focus();
+  }, [shortcutFocusKey, editor, composerTypingLocked, storageKey, composerHydrationGeneration]);
 
   // A focus request from the owner (see the `focusRequest` prop). The caret goes back to where
   // it was; an editor that already has focus (mid IME composition included) is left alone.

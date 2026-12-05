@@ -9438,6 +9438,10 @@
         "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
         "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
       },
+      "openCompanion": {
+        "label": "Ouvrir la conversation de l’ami",
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+      },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
         "description": "Maintenez Mod pour afficher les numéros ; dépliez pour personnaliser chaque emplacement",

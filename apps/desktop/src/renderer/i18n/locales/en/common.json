@@ -9343,6 +9343,10 @@
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
+      "openCompanion": {
+        "label": "Open Buddy chat",
+        "description": "Open this Buddy’s main conversation and focus the message box."
+      },
       "quickSwitchRange": {
         "label": "Quick switch to visible tasks 1–9",
         "description": "Hold Mod to show sidebar slot badges; expand to customize or clear individual slots",
