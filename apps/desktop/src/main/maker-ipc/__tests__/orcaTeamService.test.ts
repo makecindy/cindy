@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
+import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import {
@@ -455,6 +456,7 @@ describe('OrcaTeamService updateWorker', () => {
 
 });
 
+
 function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
   const calls: string[] = [];
   let workers = [createWorker()];
@@ -489,6 +491,7 @@ function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
     listWorkersByLead: vi.fn(async (leadSessionId: string) =>
       workers.filter((worker) => worker.leadSessionId === leadSessionId),
     ),
+
     getLiveSession: vi.fn(() => null),
     resumeWorkerSession: vi.fn(async () => {}),
     updateWorkerStatus: vi.fn(async (workerId, status) => {
