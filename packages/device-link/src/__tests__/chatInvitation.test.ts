@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foreignChatInvitationRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
+import { foreignChatInvitationRegion, foreignGroupPublicAddressRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
 
 const token = 'Ab0_-'.repeat(8) + 'xyz';
 const id = 'A_0-'.repeat(8);
@@ -80,5 +80,15 @@ describe('group public address links', () => {
     `${link} https://another.test/g/other`, `cindy://public-group/UPPER`, `cindy://public-group/${address}/x`, `xdt-maker://public-group/${address}`, address, '',
   ])('rejects malformed or ambiguous addresses: %s', input => {
     expect(parseGroupPublicAddress(input)).toBeNull();
+  });
+  // The same public address can be shared from either official domain; the host is
+  // still only a hint, never a request target or a reason to switch Chat Servers.
+  it('flags only the other official region host and leaves native links opaque', () => {
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.app/g/${address}`, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.com.cn/g/${address}`, 'https://share.cindy.app', 'global')).toBe('cn');
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.com.cn/g/${address}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(link, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(`cindy://public-group/${address}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(link, 'not a url', 'cn')).toBeNull();
   });
 });

@@ -87,6 +87,8 @@ cindy-server `docs/chat-server-public-addresses.md`。
 - 解析：`@cindy/device-link` 新增 `parseGroupPublicAddress`，接受一条完整的 `https://<任意主机>/g/<address>`
   （同 share 引用规则：无查询、片段、凭据，HTTP 仅回环）或 `cindy|cindycn|cindydev://public-group/<address>`；
   主机只校验形状，从不作为请求目标。与 `parseChatInvitationShareId` / `parseChatInvitationToken` 互不接受对方链接。
+- 跨区：HTTPS `/g/` 链接与个人邀请一样，在预览/加入前按官方分享域名识别另一区域并提示；原生
+  `cindy://public-group/<address>` 不带 host，客户端不猜测区域。
 - 预览与加入：识别为地址时向自身 Chat Server `POST /v1/public-addresses/preview {address}`、
   `POST /v1/public-addresses/join {address, operationId}`，不访问分享服务、不取口令；预览补
   `expiresAt:null, reusable:true, publicAddress`，`inviterName` 缺省（`ChatInvitePreview.inviterName` 改为可选），

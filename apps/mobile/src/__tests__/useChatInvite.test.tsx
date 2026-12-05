@@ -257,6 +257,14 @@ it('does not reject its own install-region link when the signed-in realm differs
   expect(h.fetch).toHaveBeenCalledOnce(); expect(h.preview).toHaveBeenCalledOnce();
   expect(h.accept).not.toHaveBeenCalled();
 });
+it('guides a cross-region public group link without previewing it', async () => {
+  h.buildRegion = 'cn';
+  props.link = undefined; await render();
+  await act(async () => model.setInput('https://share.cindy.app/g/cindy-feedback'));
+  await act(async () => model.read());
+  expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
+  expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
 it('cancels shared-token lookup before a late response can preview or navigate', async () => {
   const pending = deferred<Response>(); h.fetch.mockReturnValueOnce(pending.promise);
   props.link = `https://other.example.test/chat-invite/${'s'.repeat(32)}`; await render();

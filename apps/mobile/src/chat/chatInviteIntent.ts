@@ -1,4 +1,4 @@
-import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
+import { groupPublicAddressHostRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { useSyncExternalStore } from 'react';
 
 export interface ChatInviteIntent {
@@ -27,7 +27,9 @@ export function isChatInviteLinkPath(path: string): boolean {
 function invitationLink(path: string): string | null {
   const native = path.startsWith('/') ? `cindy:/${path}` : path;
   const address = parseGroupPublicAddress(native);
-  if (address) return `cindy://public-group/${address}`;
+  // Keep an official-host URL so the sheet can still tell whether its region matches.
+  // Native/public paths have no host and keep the canonical native form.
+  if (address) return groupPublicAddressHostRegion(path) ? path.trim() : `cindy://public-group/${address}`;
   const token = parseChatInvitationToken(native);
   if (token) return `cindy://chat-invite/${token}`;
   return parseChatInvitationShareId(path) ? path.trim() : null;
