@@ -83,7 +83,7 @@ function captureDesktopTransferOwner(): ResumableTransferOwnerScope {
 
 const manager = createResumableFileTransferManager({
   captureOwner: captureDesktopTransferOwner,
-  getCloseEpoch: getRemoteLinkCloseEpoch,
+  getCloseEpoch: (peerDeviceId) => getRemoteLinkCloseEpoch(peerDeviceId),
   invokePeer: async (
     peerDeviceId,
     request: ResumableFileTransferRequest,
@@ -103,7 +103,9 @@ const manager = createResumableFileTransferManager({
 
 const host = createResumableFileTransferHost({
   captureOwner: captureDesktopTransferOwner,
-  validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({ getSelfDeviceId }),
+  validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({
+    getSelfDeviceId: () => getSelfDeviceId(),
+  }),
   mimeOf,
   isPartPathInUse: (partPath) => manager.hasActivePartPath(partPath),
 });
