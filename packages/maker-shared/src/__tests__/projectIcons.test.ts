@@ -9,6 +9,7 @@ import {
   isProjectImageDraft,
 } from "../projectIcons";
 import { projectSymbolDrawing } from "../projectSymbolIcons";
+import { hostProjectSymbols } from "../projectAliasSync";
 it.each([
   ...PROJECT_EMOJIS,
   "👩🏽‍💻",
@@ -106,6 +107,16 @@ it("keeps CindyMark's red earring for the default color only", () => {
   expect(accented.id).not.toBe(plain.id);
   expect(projectSymbolDrawing("BrandArrow", "default")).toMatchObject({ id: "BrandArrow", filled: true });
   expect(projectSymbolDrawing("Folder", "default")).toMatchObject({ id: "Folder", filled: false });
+});
+
+// A host older than settingsVersion 10 rejects the brand symbols on save, so a newer
+// controller must not offer them there; the other symbols stay available.
+it("offers the brand symbols only to hosts that can save them", () => {
+  const names = (version?: number) => hostProjectSymbols(version).map((item) => item.name);
+  expect(names(9)).not.toContain("CindyMark");
+  expect(names(9)).not.toContain("BrandArrow");
+  expect(names(undefined)).toContain("Folder");
+  expect(names(10).slice(0, 2)).toEqual(["CindyMark", "BrandArrow"]);
 });
 
 // CodeQL #503: replace the suffix regexp while preserving cross-platform labels.
