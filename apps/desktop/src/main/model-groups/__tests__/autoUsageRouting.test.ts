@@ -494,7 +494,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       agents: () => ['claude-code', 'pi'],
       harnessInstalled: async () => true,
       quotaWindows: async () => plan
-        ? new Map([['mixed', [{ plan, usedPercent: 52, windowMs: 7 * 86400000, resetAtMs: null }]]])
+        ? new Map([['mixed', [{ plan, agent: 'claude-code', usedPercent: 52, windowMs: 7 * 86400000, resetAtMs: null }]]])
         : new Map(),
       scope: () => 'owner',
       now: () => NOW,
@@ -513,6 +513,34 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(subscription.trace.find(entry => entry.agentKind === 'cc')?.quota).toEqual(
       plan ? expect.objectContaining({ usedPercent: 52 }) : null,
     );
+  });
+
+  it('keeps an exhausted Command Code engine from disabling another engine on the same connection', async () => {
+    const upstream = 'https://api.commandcode.ai/provider/v1';
+    const model = { id: 'test-model', name: 'Test Model' };
+    const provider = {
+      id: 'command', name: 'Command Code', connected: true, auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [model], pi: [model] },
+      routing: { 'claude-code': { upstream }, pi: { upstream } },
+    } as unknown as ProviderView;
+    const route = autoRoute([
+      { agentKind: 'cc', providerId: provider.id, model: model.id },
+      { agentKind: 'pi', providerId: provider.id, model: model.id },
+    ]);
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [provider], agents: () => ['claude-code', 'pi'],
+      harnessInstalled: async () => true, scope: () => 'owner', now: () => NOW,
+      quotaWindows: async () => new Map([[provider.id, [
+        { plan: 'command-code', agent: 'claude-code', ...week(100, 24) },
+        { plan: 'command-code', agent: 'pi', ...week(20, 24) },
+      ]]]),
+    });
+    const result = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { agentKind: 'pi' } });
+    expect(result.trace).toEqual(expect.arrayContaining([
+      expect.objectContaining({ agentKind: 'cc', quota: expect.objectContaining({ usedPercent: 100 }) }),
+      expect.objectContaining({ agentKind: 'pi', quota: expect.objectContaining({ usedPercent: 20 }) }),
+    ]));
   });
 
   it('distinguishes the metered GLM preset from a Coding Plan on the same Messages URL', () => {

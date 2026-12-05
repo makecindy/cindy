@@ -64,6 +64,7 @@ export interface LocalPluginEngineProbeResult {
 
 export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
   plan?: RoutingQuotaPlan;
+  agent?: AgentKind;
   scopedTo?: string | null;
   models?: readonly string[];
 }
@@ -596,7 +597,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : null;
       const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
         // 只对某个模型生效的窗口，只在候选就是那个模型时参与。
-        ?.filter((window) => (!window.plan || (view && routingPlanReaders[window.plan](view, agent)))
+        ?.filter((window) => (!window.plan || (window.agent === agent && view && routingPlanReaders[window.plan](view, agent)))
           && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };

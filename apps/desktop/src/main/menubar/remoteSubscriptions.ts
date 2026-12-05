@@ -1,7 +1,7 @@
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
-import { parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { kimiSource, zhipuSource } from './collect.js';
 /**
  * Subscription accounts on the user's other computers, for the menu bar.
@@ -19,7 +19,7 @@ import { kimiSource, zhipuSource } from './collect.js';
  */
 
 import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ClaudeSubscriptionUsageSnapshot, XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { parseOpenCodeGoAccountUsageResult } from '../../shared/providerAccountUsage.js';
 
@@ -29,7 +29,7 @@ import {
   parseOfferedPluginEngines,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
-import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
+import { providerUsageReaderSource, providerWeeklyQuotaSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
 import { DEFAULT_ACCOUNT_USAGE_SCOPE, SUBSCRIPTION_ACCOUNTS_CHANNEL, isSubscriptionProvider, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { mayServeBackgroundRead } from '../usage/peerUsageSync.js';
@@ -192,8 +192,14 @@ async function readAccount(
   }
   const kind = providerUsageReaderSource(provider);
   let source: MenubarSubscriptionInput | null = null;
+  const plan = kind === 'kimi' || kind === 'opencode-go' ? kind : offersZhipuQuota(provider) ? 'zhipu' : null;
+  const planAgents = plan ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders[plan](provider, agent)) : [];
+  // The existing GLM peer reader falls back across its engines. Its reading is attributable
+  // only when the catalog identifies a single eligible engine.
+  const routingAgent: AgentKind | undefined = plan === 'zhipu' && planAgents.length !== 1 ? undefined : planAgents[0];
+  const planRequest = { providerId: provider.id, ...(routingAgent ? { agent: routingAgent } : {}) };
   if (kind === 'kimi') {
-    const response = await deps.invoke(device.id, 'maker:usage:kimi-coding', [{ providerId: provider.id }]);
+    const response = await deps.invoke(device.id, 'maker:usage:kimi-coding', [planRequest]);
     if (response.ok && isRecord(response.result)) source = kimiSource(provider, parseKimiAccountUsageResult(response.result), deps.nowMs);
   } else if (kind === 'codex') {
     const payload = await readUsage(deps, device.id, 'maker:usage:account', provider.id === 'openai'
@@ -207,7 +213,7 @@ async function readAccount(
     const payload = await readUsage(deps, device.id, 'maker:usage:xai-subscription', [], provider.id, 'xai');
     source = payload ? xaiSource(provider, payload as unknown as XaiSubscriptionUsageSnapshot, deps.nowMs) : null;
   } else if (kind === 'opencode-go') {
-    const response = await deps.invoke(device.id, 'maker:usage:opencode-go', [{ providerId: provider.id }]);
+    const response = await deps.invoke(device.id, 'maker:usage:opencode-go', [planRequest]);
     if (response.ok && isRecord(response.result)) source = opencodeGoSource(provider, parseOpenCodeGoAccountUsageResult(response.result), deps.nowMs);
   } else if (offersZhipuQuota(provider)) {
     const response = await deps.invoke(device.id, 'maker:usage:zhipu-coding-plan', [{ providerId: provider.id }]);
@@ -219,7 +225,7 @@ async function readAccount(
 
   }
   if (!source) return null;
-  return [{ ...source, id: `remote:${device.id}:${provider.id}`, device }];
+  return [{ ...source, id: `remote:${device.id}:${provider.id}`, device, ...(routingAgent ? { routingAgent } : {}) }];
 }
 
 async function readRemotePluginEngineList(

@@ -1,3 +1,4 @@
+import type { AgentKind } from '@cindy/model-providers';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
@@ -100,6 +101,8 @@ export interface MenubarSubscriptionInput {
   id: string;
   providerId: string;
   family: MenubarFamily;
+  /** Engine whose credential was used for this reading. Kept in the main process. */
+  routingAgent?: AgentKind;
   logoSvg: string;
   /** Brand shown as the detail title: Claude, Codex, Grok. */
   brand: string;

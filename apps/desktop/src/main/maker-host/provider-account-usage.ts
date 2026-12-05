@@ -209,6 +209,7 @@ interface CacheRecord {
 
 const cache = new Map<string, CacheRecord>();
 const providerActivitySeq = new Map<string, number>();
+let activitySequence = 0;
 const commandCodeSubscriptionRetryAt = new Map<string, number>();
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
@@ -228,9 +229,8 @@ function activityScopeKey(ownerStamp: ReturnType<OwnerStampReader>, providerId: 
 export function recordProviderAccountActivity(providerId: string): void {
   if (!providerId) return;
   const key = activityScopeKey(ownerStampReader(), providerId);
-  const next = (providerActivitySeq.get(key) ?? 0) + 1;
   providerActivitySeq.delete(key);
-  providerActivitySeq.set(key, next);
+  providerActivitySeq.set(key, ++activitySequence);
   if (providerActivitySeq.size > MAX_ACTIVITY_ENTRIES) {
     const oldest = providerActivitySeq.keys().next().value;
     if (oldest !== undefined) providerActivitySeq.delete(oldest);
@@ -261,10 +261,12 @@ enum QuotaReadFreshness {
   Manual,
   AfterGoLimit,
 }
+type AccountQuotaCaller = { current: () => boolean; activity: () => number };
+
 const quotaInFlight = new Map<string, {
   freshness: QuotaReadFreshness;
   result: Promise<ProviderAccountUsageResult>;
-  accountCallers?: Set<() => boolean>;
+  accountCallers?: Set<AccountQuotaCaller>;
 }>();
 
 class AccountUsageRequestError extends Error {
@@ -654,32 +656,36 @@ export async function readProviderAccountUsage(
     return { status: 'unsupported' };
   }
   const revision = kimi ? String(generation?.revision) : '';
-  // The GLM and Step Plan endpoints return account-wide quota even when several connections use the key.
+  // These billing endpoints return account-wide quota even when several connections use the key.
   // Keep this identity local to the owner generation and independent of the requesting engine.
-  const accountQuotaKey = zhipu || stepFun ? JSON.stringify([
+  const accountQuotaKey = zhipu || stepFun || commandCode ? JSON.stringify([
     ownerStamp.dataOwnerId, ownerStamp.generation, resolution.integrationId, resolution.endpoint,
     createHash('sha256').update(resolution.key).digest('hex'),
   ]) : undefined;
   const flightKey = accountQuotaKey ?? `${providerScope}:${identity}:${revision}`;
   const previous = shareRead ? quotaInFlight.get(flightKey) : undefined;
+  const activityKey = activityScopeKey(ownerStamp, request.providerId);
+  const caller = { current, activity: () => providerActivitySeq.get(activityKey) ?? 0 };
   const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
     : (go || zhipu || commandCode || stepFun) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
-    previous.accountCallers?.add(current);
+    previous.accountCallers?.add(caller);
     pending = previous.result;
   } else {
-    const accountCallers = zhipu || stepFun ? new Set([current]) : undefined;
-    const readCurrent = accountCallers ? () => [...accountCallers].some(isCurrent => isCurrent()) : current;
+    const accountCallers = accountQuotaKey ? new Set([caller]) : undefined;
+    const readCurrent = accountCallers ? () => [...accountCallers].some(caller => caller.current()) : current;
+    const readActivity = accountCallers
+      ? () => Math.max(0, ...[...accountCallers].filter(caller => caller.current()).map(caller => caller.activity()))
+      : caller.activity;
     const run = async (): Promise<ProviderAccountUsageResult> => {
       // Let the earlier read settle before refreshing. Its response cannot then overwrite the post-limit cache.
-      if (previous) {
-        await previous.result.catch(() => undefined);
-        if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
-      }
-      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, revision, afterGoLimit, accountQuotaKey);
+      if (previous) await previous.result.catch(() => undefined);
+      if ((previous || commandCode) && !readCurrent()) return { status: 'unavailable', error: 'updating' };
+      return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, readActivity, revision, afterGoLimit, accountQuotaKey);
     };
-    pending = run();
+    // Let readers from the same collection join before checking freshness for their aliases.
+    pending = commandCode ? Promise.resolve().then(run) : run();
     if (shareRead) {
       const entry = { freshness, result: pending, accountCallers };
       quotaInFlight.set(flightKey, entry);
@@ -691,7 +697,7 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...((zhipu || stepFun) && result.status === 'ready' ? { agent: resolution.agent } : {}),
+    ...((zhipu || stepFun || commandCode) && result.status === 'ready' ? { agent: resolution.agent } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
 }
@@ -701,6 +707,7 @@ async function readResolvedAccountUsage(
   resolution: ProviderAccountUsageResolution,
   ownerStamp: ReturnType<OwnerStampReader>,
   current: () => boolean,
+  currentActivitySeq: () => number,
   revision: string,
   afterGoLimit: boolean,
   accountQuotaKey?: string,
@@ -708,8 +715,6 @@ async function readResolvedAccountUsage(
   // 缓存键含凭证指纹：同一供应商下换 key（不同账户）后旧账户快照绝不复用。
   const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
   const cacheKey = accountQuotaKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}:${revision}`;
-  const activityKey = activityScopeKey(ownerStamp, request.providerId);
-  const currentActivitySeq = () => providerActivitySeq.get(activityKey) ?? 0;
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
@@ -741,14 +746,15 @@ async function readResolvedAccountUsage(
     }
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
-  const activitySeqBefore = currentActivitySeq();
-  if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, activitySeqBefore)) {
+  // The read covers activity that already happened on any alias of this credential.
+  const activitySeqBefore = accountQuotaKey ? activitySequence : currentActivitySeq();
+  if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
   if (
     !refresh
     && record?.snapshot
-    && isCacheRecordFresh(record, now, activitySeqBefore)
+    && isCacheRecordFresh(record, now, currentActivitySeq())
     && record.lastError === undefined
   ) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
@@ -858,6 +864,7 @@ async function readResolvedAccountUsage(
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   providerActivitySeq.clear();
+  activitySequence = 0;
   commandCodeSubscriptionRetryAt.clear();
   kimiIdentities.clear();
   quotaInFlight.clear();

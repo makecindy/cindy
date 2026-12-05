@@ -1148,6 +1148,31 @@ describe('Command Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  // Unit: the production reader must coalesce aliases without mixing different keys or response agents.
+  it('shares Command Code requests across aliases with the same key and isolates different keys', async () => {
+    setAccountUsageKeyReader((providerId, agent) =>
+      providerId === 'command-code' && agent === 'codex' ? 'other-fixture-key' : 'same-fixture-key',
+    );
+    const requests = [
+      { providerId: 'command-code', agent: 'claude-code' },
+      { providerId: 'command-alias', agent: 'codex' },
+      { providerId: 'command-code', agent: 'codex' },
+    ] as const;
+    expect(await Promise.all(requests.map(request => readProviderAccountUsage(request)))).toMatchObject([
+      { status: 'ready', agent: 'claude-code' }, { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'codex' },
+    ]);
+    const authHeaders = fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'));
+    expect(authHeaders.filter(header => header === 'Bearer same-fixture-key')).toHaveLength(2);
+    expect(authHeaders.filter(header => header === 'Bearer other-fixture-key')).toHaveLength(2);
+    await readProviderAccountUsage(requests[1]);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    recordProviderAccountActivity('command-alias');
+    nowMs += 300_001;
+    await Promise.all(requests.slice(0, 2).map(request => readProviderAccountUsage(request)));
+    expect(fetcher).toHaveBeenCalledTimes(6);
+  });
+
   it('still returns credits windows when the optional subscriptions endpoint fails', async () => {
     fetcher.mockImplementation(async (input) => {
       const url = String(input);
