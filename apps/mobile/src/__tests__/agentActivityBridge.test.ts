@@ -10,11 +10,14 @@ import {
 } from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
 import { saveHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import { publishHomeTaskFilterMetadata, readHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { homeNavigationOwner } from '@/session/useHomeMode';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const mock = vi.hoisted(() => ({
   storage: new Map<string, string>(),
@@ -806,6 +809,139 @@ it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)'
     else expect(mock.native.setState.mock.calls).toEqual([[null]]);
   } finally {
     await act(() => removeMobileOfflineInboxIntent('account-a', 'mac-a', row.id));
+  }
+});
+
+// The Home snapshot is the input used by the real bridge. Neither ordinary
+// source='desktop' nor reconnecting can bypass explicit automation visibility.
+it.each(['modern', 'legacy'] as const)('applies Home automation hiding to a %s host', async host => {
+  setMobileAuthOwner('account-a', 'global');
+  const row: RemoteSession = {
+    id: 'automation-follow-up', userId: '', title: 'PR follow-up',
+    source: 'desktop', workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const publish = (ran: boolean) => publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
+    ownedSharedSessions: new Set(),
+    scheduleIndex: ran ? new Map([[row.id, { hasActiveFollowUp: true, latestRunAt: 1 }]]) : new Map(),
+  });
+  const setRow = (lastUserTurnFromAutomation?: boolean) => {
+    remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [{ ...row, lastUserTurnFromAutomation }]);
+  };
+  await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
+  try {
+    setRow();
+    remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: row.id, phase: 'running', attention: false,
+    });
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+
+    await act(() => {
+      if (host === 'modern') setRow(true);
+      else {
+        mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+        mock.link.presenceVersion++;
+        remoteSessionStore.markDevicesOffline(['mac-a']);
+        root.render(createElement(AgentActivityBridge));
+      }
+    });
+    if (host === 'legacy') await act(() => publish(true));
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+
+    mock.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
+    mock.link.presenceVersion++;
+    await act(async () => {
+      publish(true);
+      setRow(false); // A real user turn wins over a still-active follow-up.
+      remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: row.id, phase: 'running', attention: false,
+      });
+      root.render(createElement(AgentActivityBridge));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('applies the shared project exception only to the confirmed host and session', async () => {
+  setMobileAuthOwner('account-a', 'global');
+  const user = {
+    id: 'account-a', passportId: 'passport-a', name: 'Test account', avatar: null, email: null,
+    membershipKind: 'personal' as const, membershipRole: 'owner' as const,
+    orgId: null, orgName: null, orgLogoUrl: null,
+  };
+  mock.auth = { ...mock.auth, user };
+  const row: RemoteSession = {
+    id: 'owned-shared-task', userId: '', title: 'Shared outside project',
+    workingDir: '/repo/shared', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const publish = (hostDeviceId?: string) => publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
+    scheduleIndex: new Map(),
+    ownedSharedSessions: indexOwnedSharedHomeSessions(hostDeviceId ? [{ sessionId: row.id, hostDeviceId }] : []),
+  });
+  await saveHomeViewPreferences({
+    projectFilter: { owner: homeNavigationOwner(user), value: ['device:mac-a:/repo/selected'] },
+  }, 'tasks');
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [row]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  try {
+    publish('wrong-host');
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+
+    await act(async () => {
+      publish('mac-a');
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state).toMatchObject({ title: row.title, count: 1 });
+
+    await act(() => saveHomeViewPreferences({ vendorFilter: ['pi'] }, 'tasks'));
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+    await act(() => saveHomeViewPreferences({ vendorFilter: 'all' }, 'tasks'));
+    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+
+    mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+    mock.link.presenceVersion++;
+    mock.native.setState.mockClear();
+    await act(() => {
+      remoteSessionStore.markDevicesOffline(['mac-a']);
+      root.render(createElement(AgentActivityBridge));
+    });
+    expect(mock.native.setState).not.toHaveBeenCalled();
+    await act(() => publish());
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('keeps filter metadata with the current account and active Home surface', () => {
+  setMobileAuthOwner('account-a', 'global');
+  const owner = getMobileAuthOwner();
+  const confirmed = {
+    scheduleIndex: new Map(),
+    ownedSharedSessions: indexOwnedSharedHomeSessions([{ sessionId: 's', hostDeviceId: 'mac-a' }]),
+  };
+  const empty = { scheduleIndex: new Map(), ownedSharedSessions: new Set<string>() };
+  try {
+    publishHomeTaskFilterMetadata(owner, 'root', true, confirmed);
+    publishHomeTaskFilterMetadata(owner, 'prewarmed', false, empty);
+    expect(readHomeTaskFilterMetadata('account-a')).toBe(confirmed);
+    setMobileAuthOwner('account-b', 'global');
+    publishHomeTaskFilterMetadata(owner, 'root', true, confirmed);
+    expect(readHomeTaskFilterMetadata('account-b')).toBeUndefined();
+    setMobileAuthOwner('account-a', 'global');
+    expect(readHomeTaskFilterMetadata('account-a')).toBeUndefined();
+  } finally {
+    setMobileAuthOwner(null);
   }
 });
 

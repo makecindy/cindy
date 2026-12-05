@@ -16,6 +16,7 @@ import {
   subscribeHomeViewPreferences,
   type HomeViewPreferences,
 } from "@/session/homeViewPreferenceStore";
+import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { useRemoteProjectAliases } from "@/session/remoteProjectAliases";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
@@ -23,8 +24,8 @@ import type { RemoteSession } from "@/session/types";
 import { homeNavigationOwner } from "@/session/useHomeMode";
 import { startForegroundTaskActivity } from "./foregroundTaskActivity";
 import {
+  createMobileLiveActivityScopeMatcher,
   hasActiveMobileLiveActivityFilters,
-  matchesMobileLiveActivityScope,
   projectAgentActivity,
   resolveMobileLiveActivityFilterScope,
 } from "./agentActivity";
@@ -356,6 +357,8 @@ export function AgentActivityBridge() {
         translate,
       } = filterContextRef.current;
       const nowMs = Date.now();
+      const homeMetadata = readHomeTaskFilterMetadata(accountId);
+      const filterInputs = { nowMs, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds, homeMetadata };
       const sessions = remoteSessionStore.getHomeSessions();
       scheduleSnoozeWake(sessions, nowMs);
       const online = sessions.filter(
@@ -404,15 +407,13 @@ export function AgentActivityBridge() {
         },
         translate("devices.liveActivity.waitingForUpdate"),
         {
+          ...filterInputs,
           scope: currentScope,
-          nowMs,
           isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
           projectAliases: aliases,
           inboxCompletePreviewIds: remoteSessionStore.getInboxCompletePreviewIds(),
-          cloudTeammateIds: cloudIds,
-          cindyTeammateIds: cindyIds,
         },
       );
       // Only an online projection can confirm the displayed title and counts
@@ -437,18 +438,14 @@ export function AgentActivityBridge() {
           return projectOrcaQuestionRows(rows, remoteSessionStore).visibleWorkers;
         };
         let cachedVisibleWorkers: ReadonlySet<string> | undefined;
+        const matchesScope = createMobileLiveActivityScopeMatcher(currentScope, filterInputs);
         if (sessions.some((session) => {
           if (onlineRows.has(session) || (narrowed && !isLastLiveRow(session))) return false;
           if (session.orcaRole === "worker") {
             // Cached signals can only retain content, never publish or renew it.
             cachedVisibleWorkers ??= readCachedVisibleWorkers();
           }
-          return matchesMobileLiveActivityScope(session, currentScope, {
-            nowMs,
-            visibleWorkerIds: cachedVisibleWorkers,
-            cloudTeammateIds: cloudIds,
-            cindyTeammateIds: cindyIds,
-          });
+          return matchesScope(session, cachedVisibleWorkers);
         })) return undefined;
       }
       lastLive = undefined;
@@ -460,6 +457,9 @@ export function AgentActivityBridge() {
     const unsubscribe = remoteSessionStore.subscribeHomeStatus(() =>
       controller.sync(),
     );
+    const unsubscribeFilterMetadata = subscribeHomeTaskFilterMetadata(() => {
+      if (filterContextRef.current.filtersActive) controller.sync();
+    });
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const resume = () => {
       clearInterval(heartbeat);
@@ -487,6 +487,7 @@ export function AgentActivityBridge() {
       clearInterval(heartbeat);
       if (snoozeTimer !== undefined) clearTimeout(snoozeTimer);
       unsubscribe();
+      unsubscribeFilterMetadata();
       listener.remove();
     };
   }, [

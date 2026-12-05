@@ -1,30 +1,24 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
 import { isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
-import {
-  isAutomationSidebarSession,
-  isImSidebarSession,
-  type RemoteSessionLiveActivity,
-} from '@cindy/maker-shared/session-list';
+import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
   activeContentFilterCount,
-  DAY_MS,
   DEFAULT_HOME_FILTERS,
   HOME_DIALOGUE_FILTER_KEY,
-  isTaskCreatedSession,
-  LAST_ACTIVITY_DAYS,
-  matchesVendorFilter,
   projectFilterIncludes,
+  type HomeContentFilters,
   type HomeFilterSelection,
 } from '@/session/homeDisplaySettings';
-import { activityMsFromIso, type HomeStatusFilter } from '@/session/homeListPriority';
+import { createHomeTaskContentPredicate } from '@/session/homeContentFilters';
+import type { HomeStatusFilter } from '@/session/homeListPriority';
+import type { HomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import type { HomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   normalizeTaskTeammateSelection,
@@ -32,6 +26,7 @@ import {
   taskTeammateKey,
 } from '@/session/teammateTaskSource';
 import type { RemoteSession } from '@/session/types';
+import { isSharedHomeSession } from '@/session/sharedHomeGroup';
 
 export interface AgentActivityState {
   status: 'attention' | 'running' | 'completed' | 'error';
@@ -64,6 +59,7 @@ export interface ProjectAgentActivityOptions {
   inboxCompletePreviewIds?: ReadonlySet<string>;
   cloudTeammateIds?: ReadonlySet<string>;
   cindyTeammateIds?: ReadonlySet<string>;
+  homeMetadata?: HomeTaskFilterMetadata;
 }
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
@@ -121,8 +117,11 @@ export function resolveMobileLiveActivityFilterScope(
 export function hasActiveMobileLiveActivityFilters(scope: MobileLiveActivityFilterScope): boolean {
   if (scope.selectedDeviceId !== null) return true;
   if (scope.taskListMode === 'inbox' || scope.statusFilter === 'archived') return true;
-  const { filters } = scope;
-  return activeContentFilterCount({
+  return activeContentFilterCount(toHomeContentFilters(scope.filters)) > 0;
+}
+
+function toHomeContentFilters(filters: HomeFilterSelection): HomeContentFilters {
+  return {
     hideAutomations: filters.hideAutomations,
     hideIm: filters.hideIm,
     hideTaskCreated: filters.hideTaskCreated,
@@ -131,83 +130,49 @@ export function hasActiveMobileLiveActivityFilters(scope: MobileLiveActivityFilt
     plugins: filters.pluginFilter,
     vendor: filters.vendorFilter,
     lastActivity: filters.lastActivityFilter,
-  }) > 0;
+  };
 }
 
 /**
  * Eligibility from the Home row alone, shared by fresh publication and offline retention.
  * Inbox rules that require fresh activity signals are evaluated separately.
  * - selectedDeviceId and tasks-mode statusFilter='archived' apply to all tasks (including pinned).
- * - Content/hide filters apply to non-pinned tasks; pinned rows remain visible in the Pinned section.
- * - Project filter applies to project groups & dialogues, not shared-task peers.
+ * - Ordinary pinned rows bypass content filters. Shared rows, including pinned ones,
+ *   live in Home's shared group and skip only the project filter.
  */
-export function matchesMobileLiveActivityScope(
-  session: RemoteSession,
+export function createMobileLiveActivityScopeMatcher(
   scope: MobileLiveActivityFilterScope | undefined,
-  options?: {
-    nowMs?: number;
-    visibleWorkerIds?: ReadonlySet<string>;
-    cloudTeammateIds?: ReadonlySet<string>;
-    cindyTeammateIds?: ReadonlySet<string>;
-  },
-): boolean {
-  if (
-    session.status !== 'active' || session.cacheSeeded || session.pendingLocalCreation ||
-    !session.deviceLinkDeviceId
-  ) return false;
-  if (session.orcaRole === 'worker' && !options?.visibleWorkerIds?.has(session.id)) return false;
-  if (!scope) return true;
-  if (scope.taskListMode === 'tasks' && scope.statusFilter === 'archived') return false;
-  if (scope.selectedDeviceId !== null) {
-    const deviceKey = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
-    if (deviceKey !== scope.selectedDeviceId && session.deviceLinkDeviceId !== scope.selectedDeviceId) {
-      return false;
-    }
-  }
-  // Pinned tasks remain visible in the Home Pinned section regardless of content/hide filters.
-  if (session.pinnedAt) return true;
-
+  options?: Pick<ProjectAgentActivityOptions, 'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata'>,
+) {
   const nowMs = options?.nowMs ?? Date.now();
-  if (scope.taskListMode === 'inbox' && taskSnoozeUntil(session) > nowMs) return false;
-
-  const { filters } = scope;
-  if (filters.hideAutomations && isAutomationSidebarSession(session)) return false;
-  if (filters.hideIm && isImSidebarSession(session)) return false;
-  if (filters.hideTaskCreated && isTaskCreatedSession(session)) return false;
-
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
-  const teammateId = taskTeammateId(session);
-  const teammateKey = teammateId
-    ? taskTeammateKey(teammateId, session.deviceLinkDeviceId ?? '', cloudIds, cindyIds)
-    : undefined;
-  if (filters.teammateFilter === 'none') {
-    if (teammateKey) return false;
-  } else if (
-    Array.isArray(filters.teammateFilter)
-    && filters.teammateFilter.length > 0
-    && (!teammateKey || !filters.teammateFilter.includes(teammateKey))
-  ) {
-    return false;
-  }
+  const matchesContent = scope && createHomeTaskContentPredicate(toHomeContentFilters(scope.filters), nowMs);
+  return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
+    const deviceId = session.deviceLinkDeviceId;
+    if (session.status !== 'active' || session.cacheSeeded || session.pendingLocalCreation || !deviceId) return false;
+    if (session.orcaRole === 'worker' && !visibleWorkerIds?.has(session.id)) return false;
+    if (!scope || !matchesContent) return true;
+    if (scope.taskListMode === 'tasks' && scope.statusFilter === 'archived') return false;
+    if (scope.selectedDeviceId !== null &&
+        scope.selectedDeviceId !== deviceId && scope.selectedDeviceId !== session.canonicalDeviceId) return false;
 
-  if (!matchesPluginSessionSource(session, filters.pluginFilter)) return false;
-  if (!matchesVendorFilter(session, filters.vendorFilter)) return false;
-
-  if (filters.lastActivityFilter !== 'all') {
-    const cutoff = nowMs - LAST_ACTIVITY_DAYS[filters.lastActivityFilter] * DAY_MS;
-    const lastActivityAt = getSessionListActivityAt(session) ?? session.updatedAt ?? session.createdAt;
-    if (activityMsFromIso(lastActivityAt) < cutoff) return false;
-  }
-
-  if (filters.projectFilter !== 'all' && !isSharedTaskPeer(session.deviceLinkDeviceId)) {
-    const projectKey = isDialogueSession(session)
-      ? HOME_DIALOGUE_FILTER_KEY
-      : mobileProjectGroupKey(session);
-    if (!projectFilterIncludes(filters.projectFilter, projectKey)) return false;
-  }
-
-  return true;
+    const shared = isSharedHomeSession(session, options?.homeMetadata?.ownedSharedSessions);
+    if (session.pinnedAt && !shared) return true;
+    if (scope.taskListMode === 'inbox' && !session.pinnedAt && taskSnoozeUntil(session) > nowMs) return false;
+    if (!shared && scope.filters.projectFilter !== 'all') {
+      const projectKey = isDialogueSession(session) ? HOME_DIALOGUE_FILTER_KEY : mobileProjectGroupKey(session);
+      if (!projectFilterIncludes(scope.filters.projectFilter, projectKey)) return false;
+    }
+    return matchesContent({
+      session,
+      scheduleInfo: options?.homeMetadata?.scheduleIndex.get(session.id),
+      lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+    }, () => {
+      const id = taskTeammateId(session);
+      return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
+    });
+  };
 }
 
 /** Mac island ordering, aligned with Mobile Home rows, filters, hides, mute and inbox rules. */
@@ -221,9 +186,9 @@ export function projectAgentActivity(
 ): AgentActivityState | null {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
-  const eligibility = { ...options, nowMs };
+  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs });
   const candidates = sessions.flatMap(session => {
-    if (!matchesMobileLiveActivityScope(session, scope, eligibility)) return [];
+    if (!matchesScope(session)) return [];
 
     const activity = read(session);
     const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';
