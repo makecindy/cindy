@@ -1,6 +1,7 @@
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
@@ -535,6 +536,7 @@ import {
   type HostDelegationConfig,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { deliverHostPluginPush } from './hostPluginPushDelivery.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
@@ -1468,7 +1470,8 @@ import {
   diagnoseScheduleHookPluginForActiveOwner,
   getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
-  getGhostLastActivityAt,
+  getGhostLastAutonomousActivityAt,
+  getGhostLastUpgradeActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
@@ -1488,13 +1491,15 @@ import { getGhostSetupInteractionBridge } from './cindy-brain/ghostSetupInteract
 import {
   configurePluginIdleUpgradeGate,
   disposePluginIdleUpgradeGate,
-  notifyPluginIdleGlobalBusyActivity,
+  notifyPluginEngineIdle,
   notifyPluginIdleOwnerChanged,
+  notifyPluginIdleScreenLocked,
   notifyPluginIdleSystemResume,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
 } from './plugin-market/registerIpc.js';
+import { onPluginEngineTurnIdle } from './cindy-brain/pluginHarnesses.js';
 import {
   PluginMarketBackgroundSyncScheduler,
   PLUGIN_MARKET_PERIODIC_SYNC_MS,
@@ -1812,7 +1817,7 @@ function installHostClientMode(): boolean {
       }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
-      if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
+      if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
@@ -1830,11 +1835,13 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!isTrustedAppRendererWindow(win)) continue;
-          if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
-          else win.webContents.send(channel, payload);
-        }
+        deliverHostPluginPush({
+          channel, payload, ownerStamp,
+          windows: BrowserWindow.getAllWindows(),
+          isTrusted: isTrustedAppRendererWindow,
+          activeOwner: projectWindowOwnerStamp(),
+          boundaryPending: isAppSessionBoundaryPending(),
+        });
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;
@@ -3555,33 +3562,23 @@ setRemotePluginManagementServices({
 registerGhostIpc();
 registerPluginMarketIpc();
 configurePluginIdleUpgradeGate({
-  readSyncGlobalBusy: () => {
-    if (
-      isAppSessionBoundaryPending() ||
-      authManager.isAuthFlowBusy() ||
-      getUpdateRelaunchControllers().length > 0 ||
-      hasInFlightRemoteInvokes()
-    ) {
-      return true;
-    }
-    const sources = readRelaunchActivitySources();
-    return (
-      sources.anySessionInTurn() ||
-      sources.listClaudeBackgroundSessions().length > 0 ||
-      sources.anyGhostSessionBusy() ||
-      sources.anyBackgroundBashRunning() ||
-      sources.anyCindySlotJobRunning() ||
-      sources.anyPiSubagentRunning()
-    );
-  },
-  readAsyncGlobalBusy: async () =>
-    (await evaluateRelaunchBusyActivity(readRelaunchActivitySources())).busy,
-  readPluginLastActivityAt: getGhostLastActivityAt,
+  // Single-plugin updates only restart that plugin, never the whole Cindy app.
+  // Only app-level account/auth transitions block all plugins; per-plugin busy
+  // probes and interaction cooldowns guard active work on the target plugin itself.
+  readSyncGlobalBusy: () =>
+    isAppSessionBoundaryPending() || authManager.isAuthFlowBusy(),
+  readAsyncGlobalBusy: async () => false,
+  readPluginLastActivityAt: getGhostLastUpgradeActivityAt,
+  readPluginLastAutonomousActivityAt: getGhostLastAutonomousActivityAt,
   readSystemIdle: (thresholdSeconds) => ({
     idleState: powerMonitor.getSystemIdleState(thresholdSeconds),
     idleTimeSeconds: powerMonitor.getSystemIdleTime(),
   }),
 });
+const unsubscribePluginEngineIdle = onPluginEngineTurnIdle((ghostId) => {
+  notifyPluginEngineIdle(ghostId);
+});
+onQuit('plugin-engine-idle-listener', unsubscribePluginEngineIdle, 'sync');
 registerPluginPublisherIpc();
 registerPluginAuthorIpc();
 registerPluginContributionsIpc();
@@ -8278,7 +8275,6 @@ const registerIpcHandlers = () => {
         onAnySessionTurnKeepaliveChange: (isRunning) => {
           setMainWindowBackgroundThrottlingForActiveTurn(isRunning);
           notifyUpdateAutoRelaunchBusyStateChanged();
-          notifyPluginIdleGlobalBusyActivity();
         },
         refreshXdGatewayModels,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
@@ -12135,7 +12131,6 @@ app.on('ready', async () => {
       updateRelaunchRemoteBusy = transition.nextBusy;
       if (transition.shouldNotify) {
         notifyUpdateAutoRelaunchBusyStateChanged();
-        notifyPluginIdleGlobalBusyActivity();
       }
     },
   });
@@ -12324,12 +12319,14 @@ app.on('ready', async () => {
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
+  powerMonitor.on('lock-screen', notifyPluginIdleScreenLocked);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
   onQuit(
     'auth-credential-recovery',
     () => {
       authCredentialRecovery.dispose();
+      powerMonitor.removeListener('lock-screen', notifyPluginIdleScreenLocked);
       powerMonitor.removeListener('lock-screen', authCredentialRecovery.onScreenLock);
       powerMonitor.removeListener('unlock-screen', authCredentialRecovery.onScreenUnlock);
     },

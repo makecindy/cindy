@@ -6,7 +6,7 @@
  * 组件把 DOM 测量喂给纯函数后的端到端行为。
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +34,7 @@ vi.mock('@/components/ui/tooltip', () => ({
 
 import { sessionsStore } from '@/lib/sessionsStore';
 import * as sessionOrigin from '@/features/device-link/stickySessionOrigin';
+import { _resetMessageNavRailOnlyOwnPreferenceForTests } from '@/hooks/useMessageNavRailOnlyOwnPreference';
 import { MessageNavRail } from '../MessageNavRail';
 import { deriveNavRailEntries, NAV_RAIL_ACTIVE_FUDGE_PX, type NavRailEntry } from '../messageNavRailModel';
 
@@ -88,6 +89,8 @@ MIXED_ENTRIES[1] = {
 
 describe('MessageNavRail', () => {
   beforeEach(() => {
+    _resetMessageNavRailOnlyOwnPreferenceForTests();
+    localStorage.removeItem('chat.messageNavRail.onlyOwn');
     document.body.innerHTML = '';
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);
     // jsdom 没有 CSS.escape(真实渲染器 Chromium 提供);测试 id 都是安全字符。
@@ -123,7 +126,7 @@ describe('MessageNavRail', () => {
     expect(buttons[2].getAttribute('aria-current')).toBeNull();
   });
 
-  // Unit / chat-surfaces.md「Desktop message nav rail preview」：原用例只看刻度。
+  // Unit / DESIGN.md「Desktop 提问导航条」：原用例只看刻度。
   // 同一张导轨混入一条非本人输入时，只有本人的预览正文可使用用户气泡底框。
   it('只有本人提问使用用户气泡底框，其他来源展示聊天的署名', async () => {
     const hostId = 'remote-receiver';
@@ -170,9 +173,13 @@ describe('MessageNavRail', () => {
     expect(cards).toHaveLength(labels.length);
   });
 
-  // Unit / chat-surfaces.md：原刻度点击测试未覆盖过滤开关的状态、吸附与任务切换。
+  // 测试价值：组件入口的过滤结果、吸附目标与跨任务持久化均可直接观察。
+  // 依据：DESIGN.md「Desktop 提问导航条」；旧行为在任务切换/单一来源时误清选择。
+  // 缺口：原用例只覆盖单任务切换与重置，没有验证跨任务、单一来源和模拟重启。
+  // 最小失败输入：混合任务打开筛选，再切另一混合任务、单一来源任务，最后回混合任务。
+  // tier：unit（真实组件与 jsdom localStorage）；单文件耗时记录随定向测试结果回报。
   // 最小混合输入是一条他人提问夹在本人提问之间；过滤时保持所有刻度槽位。
-  it('混合任务显示过滤入口，点击他人刻度吸附到自己的提问；任务切换和单一来源重置', async () => {
+  it('混合任务过滤跨任务和单一来源保留，重启后恢复；关闭会删除存储', async () => {
     const onJump = vi.fn();
     const root = buildScrollContainer(1000, [
       { id: 'u1', top: -400 }, { id: 'u2', top: 20 }, { id: 'u3', top: 300 },
@@ -182,7 +189,7 @@ describe('MessageNavRail', () => {
       <MemoryRouter><MessageNavRail entries={entries} resetKey={resetKey} scrollRef={{ current: root }}
         contentMaxWidth={880} bottomOffset={200} onJump={onJump} /></MemoryRouter>
     );
-    const { rerender, container } = render(renderRail(MIXED_ENTRIES, 'one'));
+    const { rerender, container, unmount } = render(renderRail(MIXED_ENTRIES, 'one'));
     const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
     const ticks = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
     const slots = () => ticks().map(t => [t.dataset.messageNavIndex, t.style.height]);
@@ -198,12 +205,153 @@ describe('MessageNavRail', () => {
     rerender(renderRail([...MIXED_ENTRIES], 'one'));
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     rerender(renderRail(MIXED_ENTRIES, 'two'));
-    await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('false'));
-    fireEvent.click(toggle);
     rerender(renderRail(ENTRIES, 'two'));
     expect(screen.queryByRole('button', { name: 'chat.messageNavRail.showAll' })).toBeNull();
+    expect(ticks()).toHaveLength(5);
     rerender(renderRail(MIXED_ENTRIES, 'two'));
-    expect(screen.getByRole('button', { name: 'chat.messageNavRail.onlyMine' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'chat.messageNavRail.showAll' }).getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBe('true');
+
+    // 模拟重启：丢弃模块级内存，再挂载时必须从 localStorage 恢复。
+    unmount();
+    _resetMessageNavRailOnlyOwnPreferenceForTests();
+    const restarted = render(<MemoryRouter><MessageNavRail entries={MIXED_ENTRIES} resetKey="restart"
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={onJump} /></MemoryRouter>);
+    const restartedToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+    expect(restartedToggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(restartedToggle);
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+    restarted.unmount();
+  });
+
+  it('筛选开着时开关空闲常显，关闭后未悬停隐藏；存储报错时仍能切换', async () => {
+    const root = buildScrollContainer(1000, []);
+    render(<MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    expect(toggle.className).toContain('opacity-0');
+    fireEvent.click(toggle);
+    fireEvent.mouseLeave(toggle.parentElement!.parentElement!);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.className).toContain('opacity-100');
+    fireEvent.click(toggle);
+    fireEvent.mouseLeave(toggle.parentElement!.parentElement!);
+    expect(toggle.className).toContain('opacity-0');
+
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    fireEvent.mouseEnter(toggle.parentElement!.parentElement!);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    setItem.mockRestore();
+    removeItem.mockRestore();
+  });
+
+  it('收到其他窗口的 storage 事件后同步筛选选择', async () => {
+    const root = buildScrollContainer(1000, []);
+    render(<MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    act(() => {
+      localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'chat.messageNavRail.onlyOwn',
+        newValue: 'true',
+      }));
+    });
+    expect((await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' })).getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.isConnected).toBe(true);
+  });
+
+  // Unit. Basis: cross-window updates must reflect the current shared preference;
+  // queued storage events can arrive after this renderer's own write. The old
+  // event payload must not undo that write. Minimal failure: stale "true" event
+  // after the mounted rail has removed the key. Production entry: real rail hook.
+  it('旧的 storage 事件不会覆盖本窗口较新的选择', async () => {
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
+    const root = buildScrollContainer(1000, []);
+    render(<MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+
+    // Another window's writes queue a true event; this window then turns the
+    // filter off before that older event is delivered.
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'false');
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'chat.messageNavRail.onlyOwn',
+        newValue: 'true',
+      }));
+    });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+  });
+
+  it('没有导航条监听期间会从存储补读变化；存储不可用时仍保留内存选择', async () => {
+    const root = buildScrollContainer(1000, []);
+    const renderRail = () => <MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>;
+    const first = render(renderRail());
+    const firstToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    fireEvent.click(firstToggle);
+    expect(firstToggle.getAttribute('aria-pressed')).toBe('true');
+    first.unmount();
+
+    // 模拟另一窗口在本窗口没有消费者时关闭筛选；本窗口没有收到 storage 事件。
+    localStorage.removeItem('chat.messageNavRail.onlyOwn');
+    const second = render(renderRail());
+    const secondToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    expect(secondToggle.getAttribute('aria-pressed')).toBe('false');
+    second.unmount();
+
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    const unavailable = render(renderRail());
+    const unavailableToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    fireEvent.click(unavailableToggle);
+    expect(unavailableToggle.getAttribute('aria-pressed')).toBe('true');
+    unavailable.unmount();
+    const remounted = render(renderRail());
+    const remountedToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+    expect(remountedToggle.getAttribute('aria-pressed')).toBe('true');
+    remounted.unmount();
+    getItem.mockRestore();
+    setItem.mockRestore();
+    removeItem.mockRestore();
+  });
+
+  it('偏好写入失败但存储仍可读时，重挂载不会用旧值覆盖内存选择', async () => {
+    const root = buildScrollContainer(1000, []);
+    const renderRail = () => <MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('read-only'); });
+    try {
+      const first = render(renderRail());
+      const firstToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+      fireEvent.click(firstToggle);
+      expect(firstToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+      first.unmount();
+
+      const remounted = render(renderRail());
+      const remountedToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+      expect(remountedToggle.getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(remountedToggle);
+      expect(remountedToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+      remounted.unmount();
+    } finally {
+      setItem.mockRestore();
+    }
   });
 
   // Unit / PR #15435 review：共享视觉预览不再由各个刻度的 Tooltip.Trigger 关联。
@@ -245,7 +393,7 @@ describe('MessageNavRail', () => {
     expect(stroke(1)?.className).toContain('bg-[var(--text-secondary)]');
   });
 
-  // Unit / chat-surfaces.md：窗口占位在过滤时仍占原来的槽位；旧测试只有短对话。
+  // Unit / DESIGN.md「Desktop 提问导航条」：窗口占位在过滤时仍占原来的槽位；旧测试只有短对话。
   // 最小区分输入是窗外有本人提问和窗外全为他人提问，当前窗口均有本人提问。
   it.each([2, 0])('过滤时较早提问占位只提示 %i 条本人提问，零条不显示提示', async (ownEarlier) => {
     const entries = Array.from({ length: 60 }, (_, i): NavRailEntry => ({

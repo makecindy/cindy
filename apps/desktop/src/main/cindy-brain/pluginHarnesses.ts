@@ -87,6 +87,8 @@ export interface PluginHarnessSpawnOptions {
    * the plugin published both `remoteWorkspace` and `guestWorkspace` for this engine.
    */
   guestWorkspace?: boolean;
+  /** Require the live engine to advertise the restricted ACP session contract. */
+  hostToolsOnly?: boolean;
   /**
    * Single-session loopback proxy bound to one Cindy host provider + model. Refused unless the
    * plugin published `hostModelRouting` supporting `protocol`.
@@ -106,6 +108,7 @@ export interface PluginHarness {
   remoteWorkspace?: true;
   /** The plugin says this engine isolates personal context/tools for shared users. */
   guestWorkspace?: true;
+  hostToolsOnly?: true;
   /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
   hostModelRouting?: GhostHarnessHostModelRouting;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
@@ -259,6 +262,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
+        ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(status?.hostModelRouting ? {
           hostModelRouting: {
             protocols: [...status.hostModelRouting.protocols],
@@ -646,6 +650,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if (options?.guestWorkspace && !current.guestWorkspace) {
           throw new Error(`Task engine ${current.name} cannot be shared with other accounts`);
         }
+        if (options?.hostToolsOnly && (!options.remoteWorkspace || options.guestWorkspace || !current.hostToolsOnly)) {
+          throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
+        }
         if (options?.hostModelProxy) {
           if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
@@ -658,6 +665,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const spawnOptions: PluginHarnessSpawnOptions = {
         ...(options?.remoteWorkspace || options?.guestWorkspace ? { remoteWorkspace: true } : {}),
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
+        ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
@@ -742,6 +750,45 @@ export interface PluginEngineTurnProbe {
 
 /** 每个插件实例(`ghostId`)名下尚未关闭的引擎任务会话,仅存于宿主内存。 */
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();
+const engineActivityListeners = new Set<(ghostId: string) => void>();
+const engineIdleListeners = new Set<(ghostId: string) => void>();
+
+/**
+ * 订阅插件执行引擎的真实回合交互事件（启动/发消息/回合结束），供闲时升级冷却记账使用。
+ */
+export function onPluginEngineTurnActivity(listener: (ghostId: string) => void): () => void {
+  engineActivityListeners.add(listener);
+  return () => { engineActivityListeners.delete(listener); };
+}
+
+/**
+ * 订阅某个插件执行引擎的活跃回合归零事件，用于立即触发排队中的手动延迟更新。
+ */
+export function onPluginEngineTurnIdle(listener: (ghostId: string) => void): () => void {
+  engineIdleListeners.add(listener);
+  return () => { engineIdleListeners.delete(listener); };
+}
+
+function schedulePluginEngineIdleCheck(ghostId: string): void {
+  queueMicrotask(() => {
+    if (countRunningPluginEngineTurns(ghostId) !== 0) return;
+    for (const listener of engineIdleListeners) {
+      try { listener(ghostId); } catch { /* 回调异常不阻断其它监听者。 */ }
+    }
+  });
+}
+
+/**
+ * 在引擎会话发送、回合结束或会话关闭时调用：记录交互活跃并在活跃回合归零时通知监听者。
+ */
+export function notifyPluginEngineTurnActivity(ghostId: string, options?: { checkIdle?: boolean }): void {
+  for (const listener of engineActivityListeners) {
+    try { listener(ghostId); } catch { /* 回调异常不阻断会话状态。 */ }
+  }
+  if (options?.checkIdle) {
+    schedulePluginEngineIdleCheck(ghostId);
+  }
+}
 
 /**
  * 登记一个引擎任务会话,返回幂等的注销函数(会话 close 时调用)。后台自动更新据此判断
@@ -756,6 +803,7 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
     if (!current) return;
     current.delete(session);
     if (current.size === 0) liveEngineSessions.delete(ghostId);
+    schedulePluginEngineIdleCheck(ghostId);
   };
 }
 

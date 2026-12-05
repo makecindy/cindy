@@ -5,8 +5,41 @@ export default {
   viewport: { width: 720, height: 360 },
   real: '共享 Tip + DropdownMenu（会话标题栏「更多操作」的接线）',
   notCovered: '真实会话数据与菜单项业务逻辑',
-  cases: { default: { about: '点 ⋯ 打开菜单，再点空白关闭', data: {} } },
+  cases: {
+    default: { about: '点 ⋯ 打开菜单，再点空白关闭', data: {} },
+    reopen: { about: '菜单退场时再次点击触发器', data: {} },
+  },
   async check(page, ui) {
+    if (ui.case === 'reopen') {
+      // Keep Radix Presence in its exit phase across browser input commands.
+      await page.addStyleTag({ content: `
+        @keyframes fixture-menu-exit { from { opacity: 1; } to { opacity: 0; } }
+        [role="menu"][data-state="closed"] {
+          animation: fixture-menu-exit 1s paused !important;
+        }
+      ` });
+      const trigger = page.getByRole('button', { name: 'more' });
+      const openMenu = page.locator('[role="menu"][data-state="open"]');
+      const exitingMenu = page.locator('[role="menu"][data-state="closed"]');
+      await trigger.click();
+      await openMenu.waitFor();
+      await page.mouse.click(620, 300);
+      await exitingMenu.waitFor();
+      await trigger.click();
+      await openMenu.waitFor({ timeout: 2000 });
+      for (const click of [
+        { button: 'right' },
+        { button: 'middle' },
+        { modifiers: ['Control'] },
+      ]) {
+        await trigger.click(click);
+        await exitingMenu.waitFor({ timeout: 2000 });
+        await trigger.click();
+        await openMenu.waitFor({ timeout: 2000 });
+      }
+      return;
+    }
+
     const tooltipVisible = () =>
       page.evaluate(() => Boolean(document.querySelector('[data-radix-popper-content-wrapper]')));
 
