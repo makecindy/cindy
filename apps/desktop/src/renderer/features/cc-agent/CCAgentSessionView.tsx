@@ -223,6 +223,7 @@ import {
   useShareSelectionActive,
 } from '@/components/chat/shareSelectionStore';
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
+import { registerForegroundSession } from '@/lib/providerUpstreamErrorToast';
 import { useSharedTaskRecovery } from '@/hooks/useSharedTaskRecovery';
 import {
   ErrorTailErrorBanner,
@@ -1173,6 +1174,10 @@ function CCAgentSessionContent({
     [navigationMode, sessionId],
   );
   const location = useLocation();
+  useEffect(() => {
+    if (!viewVisible || !sessionId) return;
+    return registerForegroundSession(sessionId);
+  }, [sessionId, viewVisible]);
   useEffect(() => {
     if (!window.electronAPI?.ghosts?.onSetupNavigate) return;
     return window.electronAPI.ghosts.onSetupNavigate((payload) => {
