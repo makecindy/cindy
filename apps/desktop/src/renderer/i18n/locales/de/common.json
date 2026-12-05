@@ -9883,7 +9883,7 @@
         "harnesses": "Stellt Ausführungs-Engines bereit: {{names}}",
         "harnessesDetail": "Kann in deinen Aufgaben das Arbeitsverzeichnis lesen und schreiben, Befehle ausführen und dieselben Cindy-Werkzeuge wie das integrierte Pi nutzen.",
         "enterpriseModelRelay": "Unternehmensmodelle nutzen: {{names}}",
-        "enterpriseModelRelayDetail": "Diese Ausführungs-Engines können über Cindy Anfragen an Unternehmensmodelle senden, die dir zur Verfügung stehen. Die Nutzung wird der jeweiligen Aufgabe zugeordnet. Das Plugin erhält keinen Modellschlüssel. Das funktioniert nur auf diesem Computer.",
+        "enterpriseModelRelayDetail": "Diese Ausführungs-Engines können über Cindy Anfragen an Unternehmensmodelle senden, die dir zur Verfügung stehen. Die Nutzung wird der jeweiligen Aufgabe zugeordnet. Das Plugin erhält keinen Modellschlüssel.",
         "runtimeDefaultOn": "Standardmäßig für alle Aufgaben auf diesem Computer aktiv",
         "runtimeDefaultOnDetail": "In allen Aufgaben auf diesem Computer kann es lesen und anpassen, was an das Modell gesendet wird, einschließlich Systemprompt und Gesprächsverlauf. Bei einem Fehler oder Timeout wird die Anfrage unverändert gesendet. Nach dem Deaktivieren oder Deinstallieren des Plugins gilt es nicht mehr.",
         "agentErrand": "Aufgaben erstellen, Arbeiten ausführen und Ergebnisse lesen",

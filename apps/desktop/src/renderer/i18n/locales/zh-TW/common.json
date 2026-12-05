@@ -9821,7 +9821,7 @@
         "harnesses": "提供執行引擎：{{names}}",
         "harnessesDetail": "可以在你的任務裡讀寫工作目錄、執行命令，並使用與內建 Pi 相同範圍的 Cindy 工具。",
         "enterpriseModelRelay": "使用企業模型：{{names}}",
-        "enterpriseModelRelayDetail": "這些任務引擎可以透過 Cindy 呼叫企業已開放給你的模型。用量記入目前的任務，插件不會取得模型金鑰。僅限在這台電腦上使用。",
+        "enterpriseModelRelayDetail": "這些任務引擎可以透過 Cindy 呼叫企業已開放給你的模型。用量記入目前的任務，插件不會取得模型金鑰。",
         "runtimeDefaultOn": "對本機所有任務預設生效",
         "runtimeDefaultOnDetail": "可以讀取並調整本機所有任務裡發給模型的內容，包括系統提示詞和對話歷史；出錯或逾時時請求原樣發出。停用或解除安裝該插件後不再生效。",
         "agentErrand": "可建立任務、執行工作並讀取結果",

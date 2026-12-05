@@ -9882,7 +9882,7 @@
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
         "enterpriseModelRelay": "Use enterprise models: {{names}}",
-        "enterpriseModelRelayDetail": "These task engines can send requests through Cindy to enterprise models available to you. Usage is recorded for the task; the plugin does not receive the provider key. This only works on this computer.",
+        "enterpriseModelRelayDetail": "These task engines can send requests through Cindy to enterprise models available to you. Usage is recorded for the task; the plugin does not receive the provider key.",
         "runtimeDefaultOn": "On by default for every task on this computer",
         "runtimeDefaultOnDetail": "In every task on this computer it can read and adjust what is sent to the model, including the system prompt and the conversation history. If it fails or times out, the request is sent unchanged. It stops applying when you disable or uninstall the plugin.",
         "agentErrand": "Create tasks, perform work, and read results",

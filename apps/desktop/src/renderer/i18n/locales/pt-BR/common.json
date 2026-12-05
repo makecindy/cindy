@@ -9982,7 +9982,7 @@
         "harnesses": "Fornece mecanismos de execução: {{names}}",
         "harnessesDetail": "Nas suas tarefas, pode ler e gravar no diretório de trabalho, executar comandos e usar as mesmas ferramentas da Cindy que o Pi integrado.",
         "enterpriseModelRelay": "Usar modelos da empresa: {{names}}",
-        "enterpriseModelRelayDetail": "Esses mecanismos de execução podem enviar solicitações pelo Cindy aos modelos da empresa aos quais você tem acesso. O uso é registrado na tarefa e o plugin não recebe a chave do modelo. Só funciona neste computador.",
+        "enterpriseModelRelayDetail": "Esses mecanismos de execução podem enviar solicitações pelo Cindy aos modelos da empresa aos quais você tem acesso. O uso é registrado na tarefa e o plugin não recebe a chave do modelo.",
         "runtimeDefaultOn": "Ativado por padrão em todas as tarefas deste computador",
         "runtimeDefaultOnDetail": "Em todas as tarefas deste computador, pode ler e ajustar o que é enviado ao modelo, incluindo o prompt do sistema e o histórico da conversa. Em caso de erro ou tempo esgotado, a solicitação é enviada sem alterações. Ele deixa de ser aplicado quando você desativa ou desinstala o plugin.",
         "agentErrand": "Criar tarefas, executar trabalho e ler resultados",

@@ -9868,7 +9868,7 @@
         "harnesses": "Menyediakan mesin tugas: {{names}}",
         "harnessesDetail": "Di tugas kamu, ia dapat membaca dan menulis direktori kerja, menjalankan perintah, dan memakai alat Cindy yang sama dengan Pi bawaan.",
         "enterpriseModelRelay": "Gunakan model perusahaan: {{names}}",
-        "enterpriseModelRelayDetail": "Mesin tugas ini dapat mengirim permintaan melalui Cindy ke model perusahaan yang tersedia untuk kamu. Penggunaan dicatat pada tugas terkait, dan plugin tidak menerima kunci model. Fitur ini hanya tersedia di komputer ini.",
+        "enterpriseModelRelayDetail": "Mesin tugas ini dapat mengirim permintaan melalui Cindy ke model perusahaan yang tersedia untuk kamu. Penggunaan dicatat pada tugas terkait, dan plugin tidak menerima kunci model.",
         "runtimeDefaultOn": "Aktif secara default untuk semua tugas di komputer ini",
         "runtimeDefaultOnDetail": "Di semua tugas di komputer ini, plugin dapat membaca dan menyesuaikan isi yang dikirim ke model, termasuk system prompt dan riwayat percakapan. Jika gagal atau melewati batas waktu, permintaan dikirim apa adanya. Pengaturan ini berhenti berlaku setelah plugin dinonaktifkan atau dihapus.",
         "agentErrand": "Bisa membuat tugas, menjalankan pekerjaan, dan membaca hasilnya",
