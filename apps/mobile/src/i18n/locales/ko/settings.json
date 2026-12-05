@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "보조 실시간 음성 설정",
     "restoreDefaults": "기본 음성 설정 복원",
     "sharedSectionTitle": "공유 인식 기능",
-    "sharedSectionHint": "개인 음성 사전과 성문 필터는 음성 대화와 음성 입력 모두에 적용됩니다."
+    "sharedSectionHint": "개인 음성 사전과 성문 필터는 음성 대화와 음성 입력 모두에 적용됩니다.",
+    "realtimeTierStandard": "기본값(표준)",
+    "realtimeTierPro": "고품질(Pro)",
+    "realtimeTierCustom": "사용자 지정",
+    "realtimeTierCustomHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택",
+    "realtimeTierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+    "realtimeCustomModelTitle": "사용자 지정 실시간 음성 모델"
   }
 }

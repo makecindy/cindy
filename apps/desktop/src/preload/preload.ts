@@ -2207,6 +2207,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
     globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
     setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimeTier: (tier, voicePref) =>
+      ipcRenderer.invoke('voice-conversation:set-global-realtime-tier', tier, voicePref),
     setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
     setGlobalSpeechPreference: (selection, sentencePlayback) =>
       ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),

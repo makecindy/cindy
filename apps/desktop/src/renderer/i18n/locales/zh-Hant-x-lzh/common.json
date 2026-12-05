@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "即時語音模型",
-          "hint": "供雙工即時語音對談之用。"
+          "hint": "供雙工即時語音對談之用。",
+          "tiers": {
+            "standard": "預設（標準檔）",
+            "pro": "高質（Pro 檔）",
+            "custom": "自定",
+            "customHint": "擇 Cindy AI 或自設之相容即時語音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+          "tierActiveHint": "今用 {{model}}",
+          "tierActiveHintWithPrice": "今用 {{model}} · 約 {{price}} / 分，按實用計費",
+          "customModelLabel": "自定模型",
+          "customModelHint": "可擇 Cindy AI 明列之相容即時語音模型，或自設之供應商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "語音合成模型",
@@ -9305,6 +9317,10 @@
           "label": "內置終端優先受 Ctrl 捷徑",
           "description": "焦點在終端時，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等鍵，獨留 Ctrl+` 以出。"
         },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非書寫時或輸入框常態下，按 f 顯可點擊處之捷徑標；於談話輸入框按 Esc 入常態，行 w/b/e/$/^/d/y/c 諸法。"
+        },
         "voiceInput": {
           "label": "聲入捷徑",
           "description": "於聲入規制中定按言與轉字捷徑"
@@ -11075,6 +11091,7 @@
         "identity": "目錄身分需查",
         "conflict": "尚有未解之合併衝突",
         "submodule": "含已啟用之 Git 子模組",
+        "missing": "Git 資訊已失",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -14729,6 +14746,7 @@
         "add": "增即時聲模型",
         "off": "用語音合成",
         "proTitle": "即時語音·上階",
+        "estimatedPerMinute": "約每分鐘 {{price}}",
         "standardCostHint": "常階應答迅捷而費省，通常約每分鐘 {{price}}（按實際 token 用量計費，隨對話疏密與時長浮動）。",
         "proCostHint": "上階（Pro）聽辨解意尤精，通常約每分鐘 {{price}}（按實際 token 用量計費，單價高於常階，隨對話疏密與時長浮動）。",
         "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",
@@ -14834,6 +14852,7 @@
         "quota": "限額或餘資不足，請察供方帳戶或易他模型。",
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
+        "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
         "speechTimeout": "聲應逾時"
       },
       "voiceIdHint": "填該供方名籍可用之音色 ID。",
@@ -15951,6 +15970,7 @@
           "companionDmNew": "此處與同伴共一長久差事，記錄與記憶皆存。欲理上下文，請於 Cindy 重啟同伴。",
           "newConversation": "已開新言談。",
           "unknownCommand": "未識之令。發 /help 以觀可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分鐘，猶未辦理。請重發消息及附件。",
           "overloaded": "今微信差事甚繁，請稍後再試。"
         },
         "preDispatch": {
@@ -17274,6 +17294,9 @@
       "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "directNothingRemoved": "所選 worktree 目前不可自動清理",
       "directFailed": "清理 worktree 失敗"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19189,6 +19212,7 @@
       "createSessionFailed": "開差事未成，請再試",
       "piRemoteUnsupported": "Pi 僅於此機行之，不能用 SSH 遠端主機。請切至 Claude 或 Codex 以用此主機。",
       "localWorktreeCleanupPending": "前番此機 worktree 差事猶待回收，請待清理畢後再試。",
+      "worktreeTemporaryLocation": "此儲存庫居系統暫存資料夾，舊檔時遭清除，worktree 中之改動或將遺失。長久之工，宜移置他處資料夾",
       "remoteWorktreeCleanupPending": "前番遠端 worktree 猶待回收，請重連裝置後再試。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之處",
       "remoteWorktreeCleanup": {
@@ -19840,6 +19864,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
           "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
+          "worktreeRecycleMissingDesc": "目錄之 Git 資訊已失，或遭系統清理，或經移動，自動回收已停。若不復需，請手動刪除，或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",
@@ -26343,5 +26368,37 @@
     "allow": "許遠端終端",
     "allowHint": "許已登門之同名籍裝置，以今系統戶權於此機啟互動終端。決不授於共享差事之客；閉之即斷諸活躍遠端終端。",
     "saveError": "未能更遠端終端之設，請重試。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷徑導引標",
+    "help": {
+      "title": "Vim 捷徑一覽",
+      "footerHint": "按 ? 或 Esc 闔之；常態下按 Enter 仍可發訊。",
+      "groups": {
+        "navigation": "捷徑導引與捲頁",
+        "motions": "輸入框態勢與遊移",
+        "editing": "輸入框刪改"
+      },
+      "items": {
+        "hints": "顯可點擊處之捷徑標（Esc 止之）",
+        "scrollMain": "上下捲動主幅",
+        "scrollHalfPage": "半幅上下捲動主幅",
+        "scrollSidebar": "上下捲動左欄",
+        "toggleHelp": "啟闔此捷徑覽表",
+        "enterNormal": "入常態（復按則止所行任務）",
+        "enterInsert": "入書寫態",
+        "moveCharLine": "左右上下遊移",
+        "moveWord": "進退詞首與詞末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首實字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "刪所指 / 刪整行 / 刪至行末",
+        "yank": "錄所指 / 錄整行",
+        "change": "改所指 / 改整行 / 改至行末並書寫",
+        "deleteChar": "刪當字 / 前字 / 易字",
+        "paste": "貼於其後 / 其前",
+        "undoRedo": "復原 / 重行",
+        "countPrefix": "冠數以重行多次"
+      }
+    }
   }
 }

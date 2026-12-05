@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "リアルタイム音声モデル",
-          "hint": "双方向リアルタイム音声会話に使用します。"
+          "hint": "双方向リアルタイム音声会話に使用します。",
+          "tiers": {
+            "standard": "デフォルト（標準）",
+            "pro": "高品質（Pro）",
+            "custom": "カスタム",
+            "customHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択"
+          },
+          "tierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+          "tierActiveHint": "現在 {{model}} を使用中",
+          "tierActiveHintWithPrice": "現在 {{model}} を使用中 · 約 {{price}} / 分（従量課金）",
+          "customModelLabel": "カスタムモデル",
+          "customModelHint": "Cindy AI の互換リアルタイム音声モデル、または独自設定のプロバイダーモデルを選択できます。",
+          "byokGroup": "独自 API キー（BYOK）"
         },
         "speechModel": {
           "label": "音声合成モデル",
@@ -9305,6 +9317,10 @@
           "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
           "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
         },
+        "vimMode": {
+          "label": "Vim モード",
+          "description": "入力外または Normal モードで f を押すとクリック可能な要素のナビゲーションヒントを表示します。チャット入力欄で Esc を押すと Normal モードに入り、w/b/e/$/^/d/y/c などの操作が使えます。"
+        },
         "voiceInput": {
           "label": "音声入力ショートカット",
           "description": "音声入力設定でプッシュトゥトークや音声入力のキーを設定します"
@@ -11075,6 +11091,7 @@
         "identity": "ディレクトリの確認が必要",
         "conflict": "未解決のマージ競合があります",
         "submodule": "初期化済みの Git サブモジュールが含まれています",
+        "missing": "Git 情報が失われています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -14729,6 +14746,7 @@
         "add": "リアルタイム音声モデルを追加",
         "off": "音声合成を使用",
         "proTitle": "リアルタイム音声 Pro",
+        "estimatedPerMinute": "目安 {{price}}/分",
         "standardCostHint": "標準プランは応答が速く低コストで、目安は {{price}}/分程度です（実際のトークン使用量に応じて課金され、発話量や通話時間により変動します）。",
         "proCostHint": "Pro プランは音声理解と指示追従に優れ、目安は {{price}}/分程度です（実際のトークン使用量に応じて標準より高い単価で課金され、発話量や通話時間により変動します）。",
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
@@ -14834,6 +14852,7 @@
         "quota": "クォータまたは残高が不足しています。プロバイダーのアカウントを確認するか、別のモデルに切り替えてください。",
         "send": "メッセージは受け付けられませんでした。テキストは保持されています。",
         "speech": "読み上げに失敗しました。返答のテキストは会話に残っています。",
+        "guideOutdated": "モデルの音声設定が変更されました。音声設定を開いてもう一度お試しください。",
         "speechTimeout": "音声の応答がタイムアウトしました"
       },
       "voiceIdHint": "このプロバイダーのアカウントで利用できる音声 ID を入力してください。",
@@ -15951,6 +15970,7 @@
           "companionDmNew": "ここでは仲間と同じ長期セッションを共有しているため、履歴と記憶は保持されます。コンテキストを整理したいときは、Cindy で仲間を再起動してください。",
           "newConversation": "新しい会話を始めました。",
           "unknownCommand": "不明なコマンドです。/help を送ると使えるコマンドを確認できます。",
+          "queueExpired": "[{{receivedAt}}] この微信メッセージは30分間待機しましたが、処理されませんでした。添付ファイルとともに再送してください。",
           "overloaded": "現在 WeChat のタスクが混み合っています。しばらくしてからもう一度お試しください。"
         },
         "preDispatch": {
@@ -17274,6 +17294,9 @@
       "directDoneToast": "worktree を {{count}} 件整理し、約 {{size}} を解放しました",
       "directNothingRemoved": "選択した worktree は現在自動整理できません",
       "directFailed": "worktree の整理に失敗しました"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19189,6 +19212,7 @@
       "createSessionFailed": "セッションの作成に失敗しました。再試行してください",
       "piRemoteUnsupported": "Pi はローカルでのみ動作し、SSH リモートホストは利用できません。このホストを使うには Claude または Codex に切り替えてください。",
       "localWorktreeCleanupPending": "前回のローカル worktree セッションのクリーンアップが完了していません。完了後に再試行してください。",
+      "worktreeTemporaryLocation": "このリポジトリはシステムの一時フォルダにあります。古いファイルは定期的に削除されるため、この worktree の変更が失われる可能性があります。長期の作業は別のフォルダで行ってください。",
       "remoteWorktreeCleanupPending": "前回のリモート worktree はまだクリーンアップ待ちです。デバイスを再接続してから再試行してください。",
       "remoteWorktreeCleanupOpenSettings": "worktree のクリーンアップ",
       "remoteWorktreeCleanup": {
@@ -19840,6 +19864,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
+          "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
@@ -26343,5 +26368,37 @@
     "allow": "リモートターミナルを許可",
     "allowHint": "同じアカウントのデバイスから、現在のシステムユーザー権限でこのコンピューターの対話型シェルを開くことを許可します。共有タスクのゲストには公開されません。オフにすると実行中のリモートターミナルをすべて終了します。",
     "saveError": "リモートターミナル設定を更新できませんでした。もう一度お試しください。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "クイックナビゲーションヒント",
+    "help": {
+      "title": "Vim モードショートカット",
+      "footerHint": "? または Esc で閉じます。Normal モードでも Enter で送信できます。",
+      "groups": {
+        "navigation": "ナビゲーションとスクロール",
+        "motions": "入力欄のモードと移動",
+        "editing": "入力欄の編集"
+      },
+      "items": {
+        "hints": "クリック可能な要素のヒントを表示（Esc でキャンセル）",
+        "scrollMain": "メイン表示を上下にスクロール",
+        "scrollHalfPage": "メイン表示を半画面ずつ上下にスクロール",
+        "scrollSidebar": "左サイドバーを上下にスクロール",
+        "toggleHelp": "このショートカット一覧を表示 / 非表示",
+        "enterNormal": "Normal モードへ移行（再押しで実行中タスクを停止）",
+        "enterInsert": "Insert モードへ移行",
+        "moveCharLine": "左 / 下 / 上 / 右へ移動",
+        "moveWord": "次の単語 / 前の単語 / 単語末（W/B/E は空白区切り）",
+        "moveLineEdge": "行頭 / 最初の非空白文字 / 行末",
+        "moveDocEdge": "先頭 / 末尾へ移動",
+        "delete": "範囲削除 / 行削除 / 行末まで削除",
+        "yank": "範囲コピー / 行コピー",
+        "change": "範囲変更 / 行変更 / 行末まで変更して Insert へ",
+        "deleteChar": "カーソル文字 / 直前文字を削除 / 1文字置換",
+        "paste": "カーソル後 / 前に貼り付け",
+        "undoRedo": "元に戻す / やり直す",
+        "countPrefix": "回数指定で繰り返し実行"
+      }
+    }
   }
 }

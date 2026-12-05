@@ -5,6 +5,7 @@ import {
   DeferredCodexRestartService,
   runMemoryChangeWithCodexRestart,
 } from '../../../desktop/src/main/maker-ipc/deferredCodexRestart.js';
+import { refreshCodexMcpEnvironment } from '../../../desktop/src/main/maker-ipc/codexMcpRefresh.js';
 import { createDeferredRestartSettledWake } from '../../../desktop/src/main/maker-ipc/deferredRestartQueueWiring.js';
 import {
   CodexCredentialModeSwitchBusyError,
@@ -191,8 +192,35 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     );
   };
 
+  const refreshMcpEnvironment = (reason: string): Promise<{ codexMcpRefreshed: boolean }> =>
+    refreshCodexMcpEnvironment({
+      restartCodex: async (refreshEnvironment) => {
+        await prepare({ allLocalHosts: true });
+        const ownedGuard = activeGuard;
+        try {
+          await refreshEnvironment();
+          if (!deps.isCurrent() || activeGuard !== ownedGuard) return;
+          await finalize({ prepareMcpEnvironment: true });
+        } finally {
+          if (activeGuard === ownedGuard) {
+            cancel();
+          }
+        }
+      },
+      shutdownCodexEnvironment: async () => {
+        await deps.shutdownCodexEnvironment?.();
+      },
+      onDeferred: () => {
+        if (deps.isCurrent()) {
+          service.schedule(reason);
+        }
+      },
+      logger: deps.logger,
+    });
+
   return {
     service,
     applyCodexSpawnConfigChangeWithRestart,
+    refreshMcpEnvironment,
   };
 }
