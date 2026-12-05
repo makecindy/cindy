@@ -9,8 +9,9 @@ import { useVendorAuthGate } from '../../../hooks/useVendorAuthGate';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { matchNavigationCommandName, tryHandleNavigationCommand } from '../../../lib/navigationCommands';
 
-const { revalidate, confirm, navigate } = vi.hoisted(() => ({
+const { revalidate, confirm, navigate, cachedProviders } = vi.hoisted(() => ({
   revalidate: vi.fn(), confirm: vi.fn(async () => false), navigate: vi.fn(),
+  cachedProviders: vi.fn(() => null as unknown),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -18,12 +19,12 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/hooks/useVendorReadiness', () => ({ useVendorReadiness: () => ({ revalidate }) }));
 vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useDeviceProviders')>()),
-  getCachedDeviceProviders: () => null,
+  getCachedDeviceProviders: () => cachedProviders(),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { getDeviceName: () => 'Source Mac' },
 }));
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); cachedProviders.mockReturnValue(null); });
 import { projectSessionRuntimeControl } from '../../../../main/maker-ipc/sessionRuntimeControl';
 import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
@@ -119,7 +120,7 @@ it('authenticates the recovered Harness on subsequent sends after a legacy proje
 function setup(options: {
   proceed: boolean; remoteDeviceId?: string | null; rebalance?: boolean; status?: string;
   catalogDeviceId?: string; remoteHostId?: string; gate?: ReturnType<typeof useVendorAuthGate>;
-  vendor?: 'codex' | 'claude-code'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
+  vendor?: 'codex' | 'claude-code' | 'pi'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
   currentAgentDeviceId?: string; catalogHostDeviceId?: string;
   agentKind?: 'codex' | 'claude-code' | 'pi'; slashCatalog?: Promise<UnifiedCommand[]>;
 }) {
@@ -322,6 +323,79 @@ it.each([undefined, 'ssh-host'])('keeps local/SSH sends on the existing local re
     .resolves.toBe(true);
   expect(revalidate).toHaveBeenCalledExactlyOnceWith({ includeSuspended: true, skipBinary: Boolean(remoteHostId) });
   expect(invoke).not.toHaveBeenCalled();
+});
+
+// #15303 / unit: the real send callback + gate must preserve selected-share errors
+// and return false for composer restoration. Existing remote tests only used Codex
+// and generic failures. Minimal input: Pi with a denied/empty shared catalog;
+// IPC is synthetic, not a replay of the original two-account QA response.
+it.each([
+  ['REMOTE_AGENT_SHARE_PAUSED', 'providers', undefined],
+  ['REMOTE_AGENT_SHARE_REMOVED', 'providers', 'task-host'],
+  ['REMOTE_AGENT_SHARE_UNAVAILABLE', 'providers', undefined],
+  ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'status', undefined],
+  ['REMOTE_AGENT_SHARE_PAUSED', 'status', 'task-host'],
+  ['REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'providers', undefined],
+  ['empty', 'providers', undefined],
+  ['offline', 'providers', 'task-host'],
+] as const)('restores a denied Pi share send with its reason (%s, %s, %s)', async (failure, failedProbe, taskHost) => {
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    const operation = taskHost ? (args[0] as { channel: string }).channel : channel;
+    const probe = operation === 'maker:agent:status' ? 'status' : 'providers';
+    if (probe === failedProbe && failure !== 'empty') throw new Error(
+      failure === 'offline' ? 'connection timed out' : `[${failure}] synthetic denial`,
+    );
+    return probe === 'status' ? { binaryReady: true, authReady: false } : { providers: [] };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, recordRebalance } = setup({ proceed: true, vendor: 'pi', gate: result.current,
+    catalogDeviceId: modelCatalogKey('share:selected', taskHost), rebalance: true });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  const code = failure.startsWith('REMOTE_AGENT_SHARE_') ? failure : 'REMOTE_AGENT_SHARE_UNAVAILABLE';
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: `chat.remoteError.${code}`, showCancel: false,
+  }));
+  expect(navigate).not.toHaveBeenCalled();
+  expect(recordRebalance).not.toHaveBeenCalled();
+  expect(revalidate).not.toHaveBeenCalled();
+});
+
+it('rejects a cached Pi share on a typed status denial, then allows the next send after recovery', async () => {
+  const providers = { providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] };
+  cachedProviders.mockReturnValue(providers);
+  const invoke = vi.fn().mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] synthetic denial'))
+    .mockResolvedValue({ binaryReady: true, authReady: true });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED',
+  }));
+  await expect(send('retry this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(true);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(invoke.mock.calls).toEqual([
+    ['share:selected', 'maker:agent:status', ['pi']],
+    ['share:selected', 'maker:agent:status', ['pi']],
+  ]);
+});
+
+it('names Pi when a non-share remote device has no connected source', async () => {
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:agent:status'
+    ? { binaryReady: true, authReady: false } : { providers: [] });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'source-mac' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'logic.confirm.remotePiNoSourceTitle', description: 'logic.confirm.remotePiNoSourceDescription',
+  }));
 });
 
 // A location switch remains an intent until enqueue. Gate the selected next location,

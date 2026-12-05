@@ -1,6 +1,7 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 /**
  * useVendorAuthGate —— vendor 未就绪时弹通用 confirmDialog,确认后跳 settings。
  *
@@ -39,6 +40,7 @@ import {
   parseDeviceProvidersPayload,
 } from '@/hooks/useDeviceProviders';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { workerAgentDeviceErrorMessage } from '@/features/cc-agent/collaborationErrors';
 import type { AgentKind } from '@/lib/ccAgent.types';
 import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecovery';
 
@@ -286,15 +288,28 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const statusUnsupported =
           statusRes.status === 'rejected' &&
           isDeviceProvidersUnsupportedError(statusRes.reason);
+        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
+        const selectedShare = isProviderShareAgentDeviceId(sourceDeviceId);
+        // Only classify the selected catalog. A missing sidebar row is not proof
+        // of revocation; only the target's typed IPC denial can say paused/removed.
+        const shareError = selectedShare
+          ? [providersRes, statusRes].reduce<string | null>((message, result) => message ?? (
+              result.status === 'rejected'
+                ? workerAgentDeviceErrorMessage(result.reason, t, { sharedProvider: true }) : null
+            ), null)
+          : null;
         if (
+          shareError ||
           providerProbe.status === 'error' ||
           (providerProbe.status === 'unsupported' &&
             statusRes.status === 'rejected' &&
             !statusUnsupported)
         ) {
           await confirm({
-            title: t('newChat.modelSelector.remoteLoadFailedShort'),
-            description: t('newChat.modelSelector.remoteLoadFailed'),
+            title: t(selectedShare ? 'providerShare.picker.unavailable' : 'newChat.modelSelector.remoteLoadFailedShort'),
+            description: shareError ?? t(selectedShare
+              ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
+              : 'newChat.modelSelector.remoteLoadFailed'),
             confirmText: t('logic.confirm.gotIt'),
             showCancel: false,
             autoFocusConfirm: true,
@@ -313,11 +328,13 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         // 直接说清哪台设备缺什么、去那台设备的哪个设置页处理:
         //   codex 二进制缺失 → 组件未就绪;来源未就绪 → 该 agent 暂无已连接的模型来源
         //   (去「设置 → 模型供应商」;codex / cc 文案对称)。
-        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
         const device = deviceDisplayName(sourceDeviceId, remoteProjectsStore.getDeviceName(sourceDeviceId));
         let title: string;
         let description: string;
-        if (remoteReadiness === 'binary-missing') {
+        if (selectedShare && remoteReadiness === 'unauthenticated') {
+          title = t('providerShare.picker.unavailable');
+          description = t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
+        } else if (remoteReadiness === 'binary-missing') {
           title = t(vendor === 'pi'
             ? 'logic.confirm.remotePiBinaryMissingTitle'
             : vendor === 'cc'
@@ -327,6 +344,9 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         } else if (vendor === 'codex') {
           title = t('logic.confirm.remoteCodexNoSourceTitle');
           description = t('logic.confirm.remoteCodexNoSourceDescription', { device });
+        } else if (vendor === 'pi') {
+          title = t('logic.confirm.remotePiNoSourceTitle');
+          description = t('logic.confirm.remotePiNoSourceDescription', { device });
         } else {
           title = t('logic.confirm.remoteCcNoSourceTitle');
           description = t('logic.confirm.remoteCcNoSourceDescription', { device });
