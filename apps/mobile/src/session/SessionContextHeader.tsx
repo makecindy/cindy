@@ -9,7 +9,6 @@
 import { StyleSheet, View } from 'react-native';
 import { CornerDownRight, MessageSquare, Timer, User } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { projectAliasComparisonKey } from '@cindy/maker-shared/project-alias-sync';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { Text } from '@/components/AppText';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
@@ -44,20 +43,6 @@ export function SessionContextHeader({
     ) ?? session;
   const deviceId = current.canonicalDeviceId ?? current.deviceLinkDeviceId ?? null;
   const aliasesByDevice = useRemoteProjectAliases();
-  const aliasSnapshot = deviceId ? aliasesByDevice.get(deviceId) : undefined;
-  const projectKey = current.workingDir
-    ? current.remoteHostId
-      ? `remote:${encodeURIComponent(current.remoteHostId)}:${current.workingDir}`
-      : `local:${current.workingDir}`
-    : null;
-  const projectComparison = projectKey && aliasSnapshot
-    ? projectAliasComparisonKey(projectKey, aliasSnapshot.platform)
-    : null;
-  const projectAlias = projectComparison && aliasSnapshot
-    ? aliasSnapshot.aliases.find(
-        (row) => projectAliasComparisonKey(row.projectKey, aliasSnapshot.platform) === projectComparison,
-      )?.alias ?? null
-    : null;
 
   const pluginEngineTask = isPluginEngineSessionKind(current.agentKind);
   const pluginEngine = usePluginEngineFor(
@@ -70,7 +55,7 @@ export function SessionContextHeader({
     session: current,
     unnamedTitle: t('session.menu.unnamedTitle'),
     deviceName: deviceId ? deviceDisplayName(deviceId, current.deviceLinkDeviceName) : null,
-    projectAlias,
+    projectAliases: aliasesByDevice,
     harnessLabels: {
       cc: t('devices.list.menu.filterVendor.cc'),
       codex: t('devices.list.menu.filterVendor.codex'),

@@ -8,7 +8,7 @@
 
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
-import { projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { projectDirectoryName, resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { formatRemoteMoney, resolveSessionTotalMoney } from './remoteMoney';
 import { sessionHarnessKey } from './homeDisplaySettings';
@@ -33,7 +33,7 @@ export function buildSessionContextHeaderModel(input: {
   session: RemoteSession;
   unnamedTitle: string;
   deviceName?: string | null;
-  projectAlias?: string | null;
+  projectAliases?: ProjectAliasesByDevice;
   harnessLabels: {
     cc: string;
     codex: string;
@@ -42,10 +42,15 @@ export function buildSessionContextHeaderModel(input: {
   };
   pluginEngineName?: string | null;
 }): SessionContextHeaderModel {
-  const { session, unnamedTitle, projectAlias, harnessLabels, pluginEngineName } = input;
+  const { session, unnamedTitle, projectAliases, harnessLabels, pluginEngineName } = input;
   const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
   const rawDeviceName = input.deviceName?.trim() || session.deviceLinkDeviceName?.trim() || null;
   const projectDir = sessionTaskProjectIconDirectory(session);
+  const projectAlias = projectDir ? resolveProjectAliasForSessions([{
+    deviceLinkDeviceId: session.deviceLinkDeviceId ?? deviceId,
+    remoteHostId: session.remoteHostId,
+    workingDir: projectDir,
+  }], projectAliases) : null;
   const projectName = projectDir
     ? (projectAlias?.trim() || projectDirectoryName(projectDir) || null)
     : null;

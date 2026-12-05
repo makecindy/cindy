@@ -39,13 +39,23 @@ describe('buildSessionContextHeaderModel', () => {
     const model = buildSessionContextHeaderModel({
       session: makeSession({
         source: 'scheduler',
+        workingDir: '/Users/dash/Code/other-worktree',
+        projectDir: '/Users/dash/Code/cindy',
+        remoteHostId: 'remote:1',
         taskTeammate: { id: 'bot-1', name: 'Cindy' },
         createdBySession: { kind: 'session', sessionId: 'parent-1', title: 'Daily Audit' },
         totalTokenUsage: 12_500,
         totalCostUsd: 0.42,
       }),
       unnamedTitle: '未命名任务',
-      projectAlias: 'Cindy 主仓库',
+      projectAliases: new Map([['dev-1', {
+        platform: 'darwin',
+        aliases: [
+          { projectKey: 'remote:remote%3A1:/Users/dash/Code/other-worktree', alias: '执行目录' },
+          { projectKey: 'local:/Users/dash/Code/cindy', alias: '本地同名项目' },
+          { projectKey: 'remote:remote%3A1:/Users/dash/Code/cindy', alias: 'Cindy 主仓库' },
+        ],
+      }]]),
       harnessLabels,
     });
 
