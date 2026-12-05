@@ -16574,7 +16574,7 @@
         "free": "Gratis por tiempo limitado",
         "discount": "Ahorra {{percent}}%",
         "perMillion": "Precios estándar del modelo",
-        "fixedFx": "Estimado con el tipo de cambio fijo de 1 USD = 6.7 CNY",
+        "fixedFx": "Estimado con el tipo de cambio de referencia",
         "subscriptionEstimate": "Estimación del valor, no una factura real",
         "discountedVsStandard": "Con descuento · {{percent}}% menos que el precio estándar"
       },

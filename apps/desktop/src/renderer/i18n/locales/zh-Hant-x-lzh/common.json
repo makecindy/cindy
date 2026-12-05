@@ -16346,7 +16346,7 @@
         "free": "限時無償",
         "discount": "省 {{percent}}%",
         "perMillion": "模型標準之價",
-        "fixedFx": "按定匯 1 USD = 6.7 CNY 約計",
+        "fixedFx": "按參考匯率約計",
         "subscriptionEstimate": "價值估算，非實際帳單",
         "discountedVsStandard": "折扣之中，較標準價省 {{percent}}%"
       },

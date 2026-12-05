@@ -16347,7 +16347,7 @@
         "free": "期間限定無料",
         "discount": "{{percent}}%お得",
         "perMillion": "モデル標準価格",
-        "fixedFx": "固定レート 1 USD = 6.7 CNY による概算",
+        "fixedFx": "参考為替レートによる概算",
         "subscriptionEstimate": "価値の推定であり、実際の請求額ではありません",
         "discountedVsStandard": "割引中 · 標準価格から {{percent}}% お得"
       },
