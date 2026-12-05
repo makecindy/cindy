@@ -73,6 +73,8 @@
       "saveFailed": "Die Hintergrundeinstellung konnte nicht gespeichert werden.",
       "static": "Statisch",
       "dynamic": "Dynamisch",
+      "visibilityLabel": "Sichtbarkeit des Hintergrundbilds",
+      "blurLabel": "Unschärfe des Hintergrundbilds",
       "motionLabel": "Anzeige",
       "options": {
         "none": "Keine",

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ban, Check, Ellipsis, ImagePlus, Smartphone } from 'lucide-react-native';
@@ -15,12 +15,15 @@ import { iconSize, radius, spacing, useTheme } from '@/theme';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import {
+  defaultWallpaperAppearance,
+  wallpaperVisibility,
   useAppWallpaper,
   useCompanionWallpaper,
   wallpaperRaisedFill,
   wallpaperSources,
   type SceneId,
   type WallpaperChoice,
+  type WallpaperAppearance,
   type WallpaperId,
 } from '@/theme/wallpaper';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -54,9 +57,11 @@ export function WallpaperSettings({
   const selected: WallpaperId | null = isBuddyMode ? buddyController.selected : appController.selected;
   const dynamic = isBuddyMode ? buddyController.dynamic : appController.dynamic;
   const custom = isBuddyMode ? buddyController.custom : appController.custom;
+  const [draft, setDraft] = useState<Partial<WallpaperAppearance> | null>(null);
+  const appearance = { ...(appController.appearance ?? defaultWallpaperAppearance), ...draft };
   const previewChoice: WallpaperChoice = isBuddyMode
     ? buddyController.effectiveChoice
-    : { selected: appController.selected, dynamic: appController.dynamic, custom: appController.custom };
+    : { ...appController, appearance };
 
   const select = isBuddyMode ? buddyController.select : appController.select;
   const importCustom = isBuddyMode ? buddyController.importCustom : appController.importCustom;
@@ -97,6 +102,9 @@ export function WallpaperSettings({
   };
   const apply = (id: WallpaperId, motion?: boolean) => {
     void select(id, motion).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
+  };
+  const adjust = (change: Partial<WallpaperAppearance>) => {
+    void appController.setAppearance(change).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
   };
   const applyFollowApp = () => {
     void buddyController.followApp().catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
@@ -197,13 +205,68 @@ export function WallpaperSettings({
             </View>
           </View>
         </SettingsGroup>}
+        {!isBuddyMode && backdropActive && <SettingsGroup>
+          <WallpaperAdjustment label={t('settings.appearance.wallpaper.visibilityLabel')} id="visibility"
+            value={wallpaperVisibility(appearance.visibility, mode)} max={100}
+            onPreview={value => setDraft(value === null ? null : { visibility: value })}
+            onCommit={value => adjust({ visibility: value })} />
+          <WallpaperAdjustment label={t('settings.appearance.wallpaper.blurLabel')} id="blur"
+            value={appearance.blur} max={20} disabled={appearance.visibility === 0}
+            onPreview={value => setDraft(value === null ? null : { blur: value })}
+            onCommit={value => adjust({ blur: value })} />
+          <ActionInfoRow label={t('settings.appearance.userBubble.reset')}
+            onPress={() => adjust(defaultWallpaperAppearance)} testID="settings.wallpaper.resetAppearance" />
+        </SettingsGroup>}
       </SettingsCardFill.Provider>
     </ScrollView>
     {backdropActive && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
   </SafeAreaView>;
 }
 
+function WallpaperAdjustment({ label, id, value, max, disabled = false, onPreview, onCommit }: {
+  label: string; id: 'visibility' | 'blur'; value: number; max: number; disabled?: boolean;
+  onPreview: (value: number | null) => void; onCommit: (value: number) => void;
+}) {
+  const { colors } = useTheme();
+  const row = useSettingsRowStyles();
+  const [width, setWidth] = useState(0);
+  const thumb = 20;
+  const track = Math.max(1, width - thumb);
+  const clamp = (next: number) => Math.max(0, Math.min(max, Math.round(next)));
+  const atTouch = (event: GestureResponderEvent) => clamp((event.nativeEvent.locationX - thumb / 2) * max / track);
+  const valueText = id === 'visibility' ? `${value}%` : String(value);
+  return <View style={row.row}>
+    <View style={row.rowLine}>
+      <Text style={row.rowLabel}>{label}</Text>
+      <Text style={row.rowValue}>{valueText}</Text>
+    </View>
+    <View accessible accessibilityLabel={label} accessibilityRole="adjustable" accessibilityState={{ disabled }}
+      accessibilityValue={{ min: 0, max, now: value, text: valueText }}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+        if (!disabled && (actionName === 'increment' || actionName === 'decrement')) {
+          onCommit(clamp(value + (actionName === 'increment' ? 1 : -1)));
+        }
+      }}
+      testID={`settings.wallpaper.${id}`} style={styles.slider}
+      onLayout={event => setWidth(event.nativeEvent.layout.width)}
+      onStartShouldSetResponder={() => !disabled && width > thumb}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={event => onPreview(atTouch(event))}
+      onResponderMove={event => onPreview(atTouch(event))}
+      onResponderRelease={event => { onCommit(atTouch(event)); onPreview(null); }}
+      onResponderTerminate={() => onPreview(null)}>
+      <View pointerEvents="none" style={[styles.track, { marginHorizontal: thumb / 2, backgroundColor: colors.borderStrong }]} />
+      <View pointerEvents="none" style={[styles.thumb, { width: thumb, height: thumb, left: track * value / max,
+        backgroundColor: disabled ? colors.borderStrong : colors.cta }]} />
+    </View>
+  </View>;
+}
+
 const styles = StyleSheet.create({
+  slider: { height: 44, justifyContent: 'center' },
+  track: { height: 3, borderRadius: radius.pill },
+  thumb: { position: 'absolute', borderRadius: radius.pill },
   screen: { flex: 1 },
   content: { width: '100%', maxWidth: 880, alignSelf: 'center', padding: spacing.lg, paddingBottom: spacing.xxl, gap: spacing.xl },
   gallery: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.md, rowGap: spacing.lg },

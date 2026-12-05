@@ -81,6 +81,29 @@ it('remembers motion across scenes and restarts, then restores static mode on No
   expect([...storage.values()]).toEqual(['cindy-whisper']);
 });
 
+// Unit, #15793: an imported clip and subsequent scene changes must preserve both
+// appearance controls across restart. The existing motion-only test uses the legacy string format.
+it('restores adjusted visibility and blur without losing the media or motion preference', async () => {
+  const first = mount();
+  await act(() => first.result.current.importCustom(video));
+  await act(async () => {
+    await Promise.all([
+      first.result.current.setAppearance({ visibility: 0 }),
+      first.result.current.setAppearance({ blur: 12 }),
+      first.result.current.select('cindy-neon', true),
+    ]);
+  });
+  first.unmount();
+  const restored = mount();
+  await waitFor(() => expect(restored.result.current.selected).toBe('cindy-neon'));
+  expect(restored.result.current.appearance).toEqual({ visibility: 0, blur: 12 });
+  expect(restored.result.current.custom?.video).toBe('mp4');
+  expect(restored.result.current.dynamic).toBe(true);
+  await act(() => restored.result.current.setAppearance({ visibility: null, blur: 0 }));
+  await act(() => restored.result.current.removeCustom());
+  expect([...storage.values()]).toEqual(['dynamic:cindy-neon']);
+});
+
 const photo: ImagePickerAsset = { uri: 'file:///picker/photo.jpg', type: 'image', width: 1200, height: 800 };
 const video: ImagePickerAsset = { ...photo, type: 'video', uri: 'file:///picker/clip.mp4' };
 

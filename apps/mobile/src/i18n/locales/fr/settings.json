@@ -73,6 +73,8 @@
       "saveFailed": "Impossible d’enregistrer le réglage du fond d’écran.",
       "static": "Statique",
       "dynamic": "Dynamique",
+      "visibilityLabel": "Visibilité du fond d'écran",
+      "blurLabel": "Flou du fond d'écran",
       "motionLabel": "Affichage",
       "options": {
         "none": "Aucun",

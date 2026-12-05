@@ -3,6 +3,10 @@ import type { ThemeMode } from './tokens';
 import type { ImagePickerAsset } from 'expo-image-picker';
 
 export function supportsAppWallpaper(platform: string) {
+  return platform === 'ios' || platform === 'android';
+}
+
+export function supportsCompanionWallpaper(platform: string) {
   return platform === 'ios';
 }
 
@@ -47,7 +51,17 @@ export type CustomWallpaperFile = {
   id: string; width: number; height: number; video: 'mp4' | 'mov' | 'm4v' | null;
 };
 export type CustomWallpaper = CustomWallpaperFile & { imageUri: string; videoUri: string | null };
-export type WallpaperChoice = { selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
+export type WallpaperAppearance = {
+  visibility: number | null;
+  blur: number;
+};
+export const defaultWallpaperAppearance: WallpaperAppearance = { visibility: null, blur: 0 };
+
+export function wallpaperVisibility(visibility: number | null, mode: ThemeMode) {
+  return visibility ?? (mode === 'dark' ? 16 : 22);
+}
+
+export type WallpaperChoice = { appearance?: WallpaperAppearance; selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
 /**
  * Per-buddy wallpaper entry persisted locally on this phone.
  * `selected === null` means the buddy follows the app wallpaper (while still
@@ -117,6 +131,7 @@ export function resolveEffectiveWallpaperChoice(
 }
 
 export interface WallpaperContextValue extends WallpaperChoice {
+  setAppearance: (change: Partial<WallpaperAppearance>) => Promise<void>;
   select: (id: WallpaperId, dynamic?: boolean) => Promise<void>;
   importCustom: (asset: ImagePickerAsset) => Promise<void>;
   removeCustom: () => Promise<void>;
@@ -126,6 +141,7 @@ const noopAsync = async (): Promise<void> => undefined;
 
 const defaultContextValue: WallpaperContextValue = {
   ...defaultWallpaper,
+  setAppearance: noopAsync,
   select: noopAsync,
   importCustom: noopAsync,
   removeCustom: noopAsync,

@@ -73,6 +73,8 @@
       "saveFailed": "배경화면 설정을 저장하지 못했습니다.",
       "static": "정적",
       "dynamic": "동적",
+      "visibilityLabel": "배경화면 표시 강도",
+      "blurLabel": "배경화면 흐림",
       "motionLabel": "표시 방식",
       "options": {
         "none": "없음",

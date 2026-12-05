@@ -73,6 +73,8 @@
       "saveFailed": "無法儲存桌布設定。",
       "static": "靜態",
       "dynamic": "動態",
+      "visibilityLabel": "桌布可見度",
+      "blurLabel": "桌布模糊",
       "motionLabel": "展示方式",
       "options": {
         "none": "無",
