@@ -274,6 +274,23 @@ describe('workdir browse remote safety', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：FileBodyView 的 Source 按钮、查找快捷键和跳转 effect 三条
+  //   svgSource 切换路径都先走文件体宿主守卫，避免卸载带未保存标注的 SVG 预览。
+  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCS。
+  // - 现有覆盖缺口：上一轮只保护文件切换，未覆盖同一文件内的预览/源码切换。
+  // - 最小失败输入：SVG 预览标注后点 Source；修复前直接 setSvgSource 卸载 ImagePreview。
+  // - tier：guard；本文件集中校验跨兄弟组件的宿主守卫契约。
+  it('guards every SVG source-mode transition before unmounting the preview host', () => {
+    const guardCalls = fileBodySource.match(/focusAnnotationPreviewForHost\(fileBodyHostId\)/g) ?? [];
+    expect(guardCalls.length).toBeGreaterThanOrEqual(4);
+    expect(fileBodySource).toContain(
+      'if (mermaidModalOpen() || getTextPreviewHost() || focusAnnotationPreviewForHost(fileBodyHostId))',
+    );
+    expect(fileBodySource).toContain('if (focusAnnotationPreviewForHost(fileBodyHostId)) return;');
+    expect(fileBodySource).toContain('setSvgSource((value) => !value)');
+  });
+
   it('keeps empty workdir from reading local files', () => {
     expect(fileContentSource).toContain('if (!workdir || !relPath)');
   });

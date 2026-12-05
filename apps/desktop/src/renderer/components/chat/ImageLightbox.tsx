@@ -1314,7 +1314,7 @@ function ImageLightboxContent({
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   const workGroupPreviewId = useContext(WorkGroupPreviewScope);
   const workGroupAncestors = useContext(WorkGroupPreviewAncestors);
-  const persistentWorkGroupPreview = useContext(PersistentWorkGroupPreviewScope);
+  const persistentWorkGroupPreviewHost = useContext(PersistentWorkGroupPreviewScope);
   const previewHostId = useContext(PreviewHostScope);
   const previewAncestorHosts = useMemo(
     () =>
@@ -2153,6 +2153,8 @@ function ImageLightboxContent({
    */
   async function handleSendToChat(afterSave = handleClose): Promise<AnnotationSaveOutcome> {
     if (!chatSessionId || annotationEditorLocked()) return 'failed';
+    // Reconcile with the live parent draft before freezing any terminal snapshot.
+    syncAnnotationDraftRef.current(strokesRef.current);
     // Finalize an active pointer stroke before freezing the snapshot, then hold
     // the editor still until the async send settles.
     const strokes = freezeStrokeSnapshot();
@@ -2308,6 +2310,8 @@ function ImageLightboxContent({
       annotationEditorLocked()
     )
       return 'failed';
+    // Reconcile with the live parent draft before freezing any terminal snapshot.
+    syncAnnotationDraftRef.current(strokesRef.current);
     // Finalize an active pointer stroke before freezing the snapshot, then hold
     // the editor still until the async save settles.
     const savedStrokes = freezeStrokeSnapshot();
@@ -2393,7 +2397,7 @@ function ImageLightboxContent({
       data-preview-ancestor-hosts={
         previewAncestorHosts.length ? JSON.stringify(previewAncestorHosts) : undefined
       }
-      data-preview-persistent-narration={persistentWorkGroupPreview ? 'true' : undefined}
+      data-preview-persistent-narration={persistentWorkGroupPreviewHost ?? undefined}
       role="dialog"
       aria-modal={false}
       tabIndex={-1}

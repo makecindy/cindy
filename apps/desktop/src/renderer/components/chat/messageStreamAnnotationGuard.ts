@@ -38,7 +38,7 @@ export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
     document.querySelectorAll<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR),
   ).find(
     (candidate) =>
-      candidate.dataset.previewPersistentNarration !== 'true' &&
+      candidate.dataset.previewPersistentNarration !== hostId &&
       (candidate.dataset.previewHost === hostId ||
         candidate.dataset.workGroupPreview === hostId ||
         previewAncestorHosts(candidate).includes(hostId)),

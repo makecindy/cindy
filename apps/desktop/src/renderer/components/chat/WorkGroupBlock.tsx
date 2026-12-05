@@ -1603,7 +1603,7 @@ function ActivityWorkGroupBlock({
           {tailChildren.length > 0 && (
             // The phase the turn is on (or stopped on) stays out of the fold, at the stream's own
             // indentation, so a phase change never remounts it inside a collapsing container.
-            <PersistentWorkGroupPreviewScope.Provider value={true}>
+            <PersistentWorkGroupPreviewScope.Provider value={blockId}>
               <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
                 {tailChildren.map((child) => (
                   <Fragment key={child.key}>

@@ -644,7 +644,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useAppShortcut(
     'find-in-page',
     () => {
-      if (mermaidModalOpen() || getTextPreviewHost()) return false;
+      if (mermaidModalOpen() || getTextPreviewHost() || focusAnnotationPreviewForHost(fileBodyHostId))
+        return false;
       setSvgSource(true);
       setCsvSource(true);
       setBarVisible(true);
@@ -802,6 +803,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (!relPath || content.kind !== 'text' || !jumpQuery) return;
     const jumpKey = `${relPath}|${jumpQuery}|${jumpLine ?? ''}`;
     if (lastJumpKeyRef.current === jumpKey) return;
+    if (focusAnnotationPreviewForHost(fileBodyHostId)) return;
     setSvgSource(true);
     setCsvSource(true);
 
@@ -1114,6 +1116,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
             variant="secondary"
             size="md"
             onClick={() => {
+              if (focusAnnotationPreviewForHost(fileBodyHostId)) return;
               closeSearch();
               setSvgSource((value) => !value);
             }}

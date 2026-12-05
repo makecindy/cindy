@@ -72,8 +72,8 @@ export const MessageStreamPreviewScope = createContext<string | null>(null);
 export const WorkGroupPreviewScope = createContext<string | null>(null);
 /** Ordered ancestor work-group ids, including the current group, for nested collapse guards. */
 export const WorkGroupPreviewAncestors = createContext<readonly string[]>([]);
-/** Marks previews whose host remains mounted outside a work-group fold. */
-export const PersistentWorkGroupPreviewScope = createContext(false);
+/** Marks previews retained by this exact work-group summary outside its fold. */
+export const PersistentWorkGroupPreviewScope = createContext<string | null>(null);
 /** Marks portaled previews whose host can be replaced by a local view-state transition. */
 export const PreviewHostScope = createContext<string | null>(null);
 export const ActivePreviewCollection = createContext<{

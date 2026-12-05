@@ -1332,6 +1332,68 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：两个兄弟编辑器依次画线后，较旧编辑器点保存时先与父草稿
+  //   reconcile，再冻结并发布；onSave 收到两笔，而不是旧的本地单笔快照。
+  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCQ。
+  // - 现有覆盖缺口：上一轮只覆盖后续 draw 操作会 reconcile，未覆盖保存/发送入口。
+  // - 最小失败输入：editor A 画线 -> editor B 画线 -> editor A 保存；修复前 onSave 只剩 A 的一笔。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('reconciles the parent draft before saving a stale editor', async () => {
+    const onDraftChange = vi.fn();
+    const onSave = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave,
+      };
+      return (
+        <>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    drawStrokeAt(images[0], { x: 10, y: 10 }, { x: 40, y: 40 });
+    await waitFor(() => expect(onDraftChange).toHaveBeenCalledTimes(1));
+    drawStrokeAt(images[1], { x: 60, y: 60 }, { x: 90, y: 90 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(2),
+    );
+
+    fireEvent.click(
+      within(panels[0]).getByRole('button', { name: label('chat.media.annotateSave') }),
+    );
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls.at(-1)?.[0].strokes).toHaveLength(2);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：ImageLightbox 的集合实时元数据与独立离开结算；清空草稿后返回
   //   不复活旧笔迹；独立关闭保存期间的新宿主请求在保存完成后仍被应用。
   // - Bug／规则依据：#11952 round 14 review PRRT_kwDOTgdRUs66r4HB、

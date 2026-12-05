@@ -443,21 +443,23 @@ describe('WorkGroupBlock — running latest-three preview', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果：focusAnnotationPreviewForHost 跳过 openTail 常驻叙述中的预览，
-  //   外层摘要可以折叠；同一节点去掉常驻标记后仍按祖先链阻止折叠。
-  // - Bug／规则依据：#11952 round 57 review PRRT_kwDOTgdRUs7AF0_R。
-  // - 现有覆盖缺口：上一轮只覆盖后代预览必须阻止折叠，没有区分常驻 tail。
-  // - 最小失败输入：ancestor hosts 命中 outer + persistent narration=true -> 查询 outer。
+  // - 生产入口与可观察结果：persistent narration 标记只豁免保留它的外层摘要；
+  //   内层组自己的折叠仍会聚焦并保留未保存预览，去掉标记后外层也被阻止。
+  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCP。
+  // - 现有覆盖缺口：上一轮用 boolean 标记，嵌套组折叠被一起豁免。
+  // - 最小失败输入：ancestor hosts [outer, inner] + persistent narration=outer -> 查询 inner。
   // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
-  it('allows summary collapse for previews in persistent narration', () => {
+  it('limits persistent-tail exemptions to the retaining summary', () => {
     const preview = document.body.appendChild(document.createElement('div'));
     preview.dataset.previewAnnotationUnsaved = 'true';
     preview.dataset.workGroupPreview = 'work:inner';
     preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
-    preview.dataset.previewPersistentNarration = 'true';
+    preview.dataset.previewPersistentNarration = 'work:outer';
     preview.tabIndex = -1;
     try {
       expect(focusAnnotationPreviewForHost('work:outer')).toBe(false);
+      expect(focusAnnotationPreviewForHost('work:inner')).toBe(true);
+      expect(document.activeElement).toBe(preview);
       delete preview.dataset.previewPersistentNarration;
       expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
       expect(document.activeElement).toBe(preview);
