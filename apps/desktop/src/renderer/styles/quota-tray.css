@@ -192,7 +192,7 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .usage-page > .tabs.lens { padding: 12px 0 0; }
 .usage-page > .tabs.lens + .chart { margin-top: 8px; }
 .usage-page .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
-.usage-page .setting small { color: var(--ink3); }
+.usage-page > .list-title { margin: 0; padding: 12px 20px 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 
 /*
  * Motion of the Swift panel (native/menubar/macos-menubar-helper.swift), same curves and

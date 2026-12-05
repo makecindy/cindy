@@ -1911,8 +1911,6 @@
       "range7": "7 Tage",
       "range30": "30 Tage",
       "range90": "90 Tage",
-      "listModels_one": "Modelle · {{n}} Tag",
-      "listModels_other": "Modelle · {{n}} Tage",
       "lensModels": "Modelle",
       "lensEngines": "Engines",
       "listTasks": "Heute, dieser PC",

@@ -257,7 +257,7 @@ describe('collectMenubarInputs', () => {
     const { models, engines } = scope.breakdowns!;
     const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
     const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-    // Auxiliary requests stack apart in both tabs, so a model's slice equals its rows in the list.
+    // Auxiliary requests stack apart in both tabs instead of adding to the model they used.
     const auxiliary = rawMainString('usageHistory.auxiliary.label', 'en');
     expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink2', 'ink3']);
     expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
@@ -279,11 +279,6 @@ describe('collectMenubarInputs', () => {
     // A past day lands on its own row: 2026-10-08 is the fourth of the last seven days.
     const m1 = models['7'].slices.findIndex(slice => slice.id === 'model:m1');
     expect(models['7'].tokens.map(day => day[m1])).toEqual([0, 0, 0, 7, 0, 0, 100]);
-    expect(scope.models['30'].filter(model => model.harness === 'acp')).toMatchObject([
-      { engineName: 'Antigravity', tokens: 3500, color: 'model1' },
-      { tokens: 200, color: 'model3' },
-    ]);
-    expect(scope.models['30'].find(model => model.harness === 'codex')).toMatchObject({ tokens: 1000, color: 'model2' });
   });
 
   // Owner request 2026-12-05, unit, review follow-up: one plugin engine reads as one slice however
@@ -324,7 +319,6 @@ describe('collectMenubarInputs', () => {
     expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
       [plugin, 514], ['Old Engine', 384], ['Gone', 64], ['Antigravity', 61],
     ]);
-    expect(result.usage.scopes.all.models['30'].filter(model => model.engineName === 'Old Engine').map(model => model.tokens)).toEqual([384]);
   });
 
   // Unit (#13768): the overview and widget consume the same account slots before

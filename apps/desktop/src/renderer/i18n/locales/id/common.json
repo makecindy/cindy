@@ -1911,8 +1911,6 @@
       "range7": "7 hari",
       "range30": "30 hari",
       "range90": "90 hari",
-      "listModels_one": "Model · {{n}} hari",
-      "listModels_other": "Model · {{n}} hari",
       "lensModels": "Model",
       "lensEngines": "Mesin",
       "listTasks": "Tugas hari ini",

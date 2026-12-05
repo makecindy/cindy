@@ -219,10 +219,10 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
 export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?: (sourceId: string) => void }) {
   const [range, setRange] = useState<7 | 30 | 90>(30);
   const [selected, setSelected] = useState<number | null>(null);
-  const [list, setList] = useState<'models' | 'tasks' | 'plans'>('models');
+  const [list, setList] = useState<'tasks' | 'plans'>('tasks');
   const [lens, setLens] = useState<MenubarUsageLens>('models');
   const plans = view.usage.plans ?? [];
-  const effectiveList = list === 'plans' && plans.length === 0 ? 'models' : list;
+  const effectiveList = plans.length === 0 ? 'tasks' : list;
   const maxPlanFull = Math.max(0.01, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
   const scope = view.usage.scopes[view.settings.scope];
   const note = effectiveList === 'plans' ? (view.strings.plansNote ?? scope.note) : scope.note;
@@ -238,10 +238,6 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const split = breakdown.slices.map((slice, index) =>
     ({ slice, value: shownRows.reduce((sum, row) => sum + (row[index] ?? 0), 0) }))
     .filter(({ slice, value }) => value > 0 || BUILT_IN_ENGINES.has(slice.id));
-  const models = [...scope.models[String(range) as '7' | '30' | '90']]
-    .filter(model => model.tokens > 0 || model.money > 0)
-    .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))
-    .slice(0, 5);
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
@@ -257,18 +253,18 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
     <div className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
       <span><i className="dot" style={{ background: `var(--${slice.color})` }}/>{slice.name}</span><b>{tokens(value)}</b>
     </div>) : <div className="setting"><span>{view.strings.noUsage}</span></div>}</div>
-    <nav className="tabs">
-      <button aria-pressed={effectiveList === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
+    {/* The chart's Models tab shows the models; below are today's tasks, and plan capacity when there is any. */}
+    {plans.length > 0 ? <nav className="tabs">
       <button aria-pressed={effectiveList === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
-      {plans.length > 0 && <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>}
-    </nav>
+      <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>
+    </nav> : <h3 className="list-title">{view.strings.listTasks}</h3>}
     {effectiveList === 'tasks' && !view.tasks.length && <p className="empty">{view.strings.noTasksToday}</p>}
     {effectiveList === 'tasks' ? [...view.tasks].sort((a, b) => (b.tokens - a.tokens) || (b.value - a.value)).map(task =>
       <button key={task.sessionId} className="task-row" onClick={() => window.quotaTray.openSession(task.sessionId)}>
         <span className="task-icon"><Logo svg={task.logoSvg}/></span>
         <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{task.tokens > 0 || task.value <= 0 ? tokens(task.tokens) : money(view, task.value, view.taskMoneySymbol)}</small></span>
           <span className="task-preview">{[task.running ? view.strings.running : task.idleStatus, task.meta].filter(Boolean).join(' · ')}</span></span>
-      </button>) : effectiveList === 'plans' ? <div className="plan-list">{plans.map(plan => {
+      </button>) : <div className="plan-list">{plans.map(plan => {
         const totalPct = plan.ready && plan.fullValue > 0 ? Math.min(100, Math.max(6, (plan.fullValue / maxPlanFull) * 100)) : 0;
         const remainPct = totalPct * Math.min(1, Math.max(0, plan.remainingFraction));
         return <button key={plan.id} type="button" className="plan-row"
@@ -285,11 +281,7 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
           </span>}
           <small className="plan-meta">{plan.meta}</small>
         </button>;
-      })}</div> : models.map((model, i) => <div className="setting" key={i}>
-      <span>{model.color && <i className="dot" style={{ background: `var(--${model.color})` }}/>}{model.name}
-        <small> {model.harness === 'acp' ? model.engineName ?? view.strings['harness.acp'] ?? 'ACP' : view.strings['harness.' + model.harness] ?? model.harness}</small></span>
-      <b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
-    </div>)}
+      })}</div>}
     {note && <p className="secondary">{note}</p>}
   </div>;
 }

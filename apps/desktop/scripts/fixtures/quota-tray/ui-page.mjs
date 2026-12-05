@@ -5,7 +5,7 @@ export default {
   real: 'QuotaTray, its settings/detail/usage pages, shared presentation contract and buildMenubarView',
   notCovered: 'OS tray hover, native window positioning, persisted user settings and Swift rendering',
   cases: {
-    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only rows', viewport: { width: 320, height: 700 } },
+    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only task rows', viewport: { width: 320, height: 700 } },
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
@@ -54,7 +54,6 @@ export default {
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
     await ui.capture('usage');
-    await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
     await page.locator('.usage-page .task-row').click();
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {
       throw new Error('Usage task did not open its session');
@@ -135,7 +134,8 @@ export default {
 };
 
 // #14329 + token-first usage: verify primary token totals and preserve full localized currency
-// precision on paid spend and zero-token fee-only model/task rows across the 10,000 cutoff.
+// precision on paid spend and zero-token fee-only task rows across the 10,000 cutoff. (Fee-only
+// model rows went with the model list under the chart, owner feedback 2026-12-05.)
 async function checkUsageMoney(page, ui) {
   const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
@@ -147,7 +147,6 @@ async function checkUsageMoney(page, ui) {
   const auxiliary = await ui.t('usageHistory.auxiliary.label');
   const auxiliaryRow = usage.locator('.tile .setting').filter({ has: page.getByText(auxiliary, { exact: true }) });
   await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
-  await usage.getByText(amount(100.01), { exact: true }).waitFor();
   await usage.locator('small').filter({ hasText: '10.8M' }).first().waitFor();
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   await ui.capture('usage-range');
@@ -159,7 +158,6 @@ async function checkUsageMoney(page, ui) {
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Selected day lost token-first summary: ' + await total.innerText());
   await ui.capture('usage-day');
-  await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
   await usage.getByText('12.4M', { exact: true }).first().waitFor();
   await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
   await ui.capture('usage-task');
@@ -242,7 +240,7 @@ function crowdedRowIssues(settled) {
 /**
  * Owner request 2026-12-05: the usage chart leads with models; engines are the second tab and
  * name each plugin engine (Antigravity, DSH) instead of one "plugin engine" bucket. The model
- * list colors each model like the chart and names the engine that ran it.
+ * list under the chart is gone, since the Models tab already shows the models; today's tasks remain.
  */
 async function checkUsageLens(page, ui) {
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
@@ -254,7 +252,9 @@ async function checkUsageLens(page, ui) {
   for (const name of ['Opus 5.5', 'GPT-6.2 Astra', await ui.t('menubar.ui.other')]) {
     await split.locator('.setting').filter({ hasText: name }).first().waitFor();
   }
-  await usage.locator('.setting').filter({ hasText: 'Gemini 4 Neon' }).filter({ hasText: 'Antigravity' }).first().waitFor();
+  // Every model row is in the chart's legend; none repeats in a list below it.
+  await usage.locator('.list-title').filter({ hasText: await ui.t('menubar.ui.listTasks') }).waitFor();
+  if (await usage.locator('.setting').count() !== await split.locator('.setting').count()) throw new Error('Model list still under the chart');
   await ui.capture('usage-models');
   await enginesTab.click();
   for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {

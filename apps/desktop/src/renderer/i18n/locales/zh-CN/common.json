@@ -1876,7 +1876,6 @@
       "range7": "7 天",
       "range30": "30 天",
       "range90": "90 天",
-      "listModels_other": "近 {{n}} 天模型",
       "lensModels": "模型",
       "lensEngines": "引擎",
       "listTasks": "本机今天的任务",

@@ -153,16 +153,13 @@ struct MBModelUsage: Decodable, Equatable {
   let money: Double
   let tokens: Double
   let engineName: String?
-  /// The model's color in the same range's model chart; absent from older main processes.
-  let color: String?
 
-  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil, color: String? = nil) {
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
     self.name = name
     self.harness = harness
     self.money = money
     self.tokens = tokens
     self.engineName = engineName
-    self.color = color
   }
 }
 
@@ -184,17 +181,6 @@ struct MBUsageBreakdown: Decodable, Equatable {
 
   func total(slice: Int) -> Double {
     tokens.indices.reduce(0) { $0 + value(day: $1, slice: slice) }
-  }
-}
-
-extension MBModelUsage {
-  /// The usage page's model list: ranked by tokens first (since subscription users care about
-  /// real usage volume across all harnesses, including unpriced ACP models), falling back to
-  /// money for 0-token fee rows such as media generation.
-  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
-    Array(models.filter { $0.tokens > 0 || $0.money > 0 }
-      .sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.money > $1.money }
-      .prefix(limit))
   }
 }
 
@@ -927,8 +913,8 @@ enum Page: Equatable {
   case manage
 }
 
+/// The list under the usage chart. Models left it on 2026-12-05: the chart's Models tab shows them.
 enum UsageList: String {
-  case models
   case tasks
   case plans
 }
@@ -947,7 +933,7 @@ final class MenubarStore: ObservableObject {
   @Published var fillToken = 0
   @Published var refreshing = false
   @Published var usageRange = 30
-  @Published var usageList: UsageList = .models
+  @Published var usageList: UsageList = .tasks
   @Published var usageLens: UsageLens = .models
   /// The unread list shows every task instead of the first few.
   @Published var tasksExpanded = false
@@ -4523,7 +4509,7 @@ struct SpendRow: View {
     // Older main sends only the two lines of the former card.
     let line = data?.monthLine ?? (data?.monthSummary ?? []).joined(separator: " · ")
     Button {
-      store.usageList = .models
+      store.usageList = .tasks
       store.go(.usage)
     } label: {
       HStack(spacing: 8) {
@@ -5154,30 +5140,25 @@ struct UsagePage: View {
           split(breakdown)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
           let plans = view.usage.plans ?? []
-          let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
-          if plans.isEmpty {
-            Picker("", selection: $store.usageList) {
-              Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
-              Text(store.s("listTasks")).tag(UsageList.tasks)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
-          } else {
-            HStack(spacing: 14) {
-              textTab(store.s("listModels", ["n": String(range)]), active: effectiveList == .models) { store.usageList = .models }
+          let effectiveList: UsageList = plans.isEmpty ? .tasks : store.usageList
+          // Today's tasks, and plan capacity when there is any. A single list is titled, not tabbed.
+          HStack(spacing: 14) {
+            if plans.isEmpty {
+              Text(store.s("listTasks"))
+                .foregroundStyle(Palette.ink)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .frame(minHeight: 28)
+                .accessibilityAddTraits(.isHeader)
+            } else {
               textTab(store.s("listTasks"), active: effectiveList == .tasks) { store.usageList = .tasks }
               textTab(store.s("listPlans"), active: effectiveList == .plans) { store.usageList = .plans }
-              Spacer(minLength: 0)
             }
-            .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
+            Spacer(minLength: 0)
           }
+          .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
           Group {
-            if effectiveList == .models {
-              modelList(data?.models[String(range)] ?? [])
-            } else if effectiveList == .tasks {
+            if effectiveList == .tasks {
               taskList
             } else {
               planList(plans)
@@ -5377,34 +5358,6 @@ struct UsagePage: View {
   }
 
   @ViewBuilder
-  private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = MBModelUsage.listed(models)
-    VStack(spacing: 0) {
-      if rows.isEmpty {
-        emptyRow(store.s("noUsage"))
-      }
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
-        HStack(spacing: 8) {
-          // The model's chart color; the engine that ran it is named beside it.
-          Circle().fill(model.color.map(Palette.named) ?? Palette.harness(model.harness)).frame(width: 6, height: 6)
-          HStack(spacing: 4) {
-            Text(model.name)
-            Text(model.harness == "acp" ? (model.engineName ?? harnessName("acp")) : harnessName(model.harness))
-              .foregroundStyle(Palette.ink3)
-          }
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          Text(model.tokens > 0 ? Fmt.tokens(model.tokens) : (model.money > 0 ? Fmt.money(model.money) : "—")).fontWeight(.semibold)
-        }
-        .font(.system(size: 12))
-        .monospacedDigit()
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-      }
-    }
-  }
-
   private func textTab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Text(title)

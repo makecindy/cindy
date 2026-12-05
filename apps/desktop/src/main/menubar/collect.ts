@@ -972,21 +972,14 @@ export function usageScope(
       daily.paid += finite(row.apiMoney?.amount);
     }
     entries.push({ index, modelKey, name: label(row), engineId: engine ? engineSliceId(engine.id) : harness, engineName: engine?.name, tokens });
-    // Rows recorded before their engine was saved join the same engine's newer rows.
-    const providerId = engine ? (engine.id === GENERIC_PLUGIN_ENGINE ? undefined : engine.id) : row.providerId;
-    listed.push({ index, row: { name: label(row), harness, modelKey, engineName: engine?.name, providerId, money, tokens } });
+    listed.push({ index, row: { name: label(row), harness, modelKey, engineName: row.engineName, providerId: row.providerId, money, tokens } });
   }
-  nameUsageEngines(entries, listed);
-  const breakdowns = usageBreakdowns(entries, days.length);
-  scope.breakdowns = breakdowns;
+  nameUsageEngines(entries);
+  scope.breakdowns = usageBreakdowns(entries, days.length);
   const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
   for (const window of windows) {
     const first = days.length - Number(window);
-    const colors = new Map(breakdowns.models[window].slices.map((slice) => [slice.id, slice.color]));
-    const rows = listed.filter((entry) => entry.index >= first).map(({ row }) => ({
-      ...row, color: colors.get(modelSliceId(row.modelKey ?? row.name)) ?? colors.get(OTHER_SLICE) ?? OTHER_COLOR,
-    }));
-    scope.models[window] = topModels(rows);
+    scope.models[window] = topModels(listed.filter((entry) => entry.index >= first).map(({ row }) => row));
   }
   scope.modelSeries = modelSeries(payload, indexOfDay, days.length, label);
   return scope;
@@ -1001,7 +994,7 @@ const BUILT_IN_ENGINES: ReadonlyArray<{ id: MenubarHarness; color: MenubarColor 
   { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
 ];
 const OTHER_SLICE = 'other';
-/** Darker than auxiliary requests (`ink3`), which can stack right above Other. */
+/** Darker than auxiliary requests (`ink3`), which stack right above Other. */
 const OTHER_COLOR: MenubarColor = 'ink2';
 const AUXILIARY_SLICE = 'auxiliary';
 const AUXILIARY_COLOR: MenubarColor = 'ink3';
@@ -1029,7 +1022,7 @@ const engineSliceId = (engineId: string) => engineId === GENERIC_PLUGIN_ENGINE ?
  * has; an engine no row can name joins the generic plugin engine, so the legend shows one
  * "plugin engine" rather than one per unnamed id.
  */
-function nameUsageEngines(entries: UsageChartEntry[], listed: Array<{ row: MenubarModelUsageInput }>): void {
+function nameUsageEngines(entries: UsageChartEntry[]): void {
   const names = new Map<string, string>();
   for (const entry of entries) {
     if (entry.engineName && !names.has(entry.engineId)) names.set(entry.engineId, entry.engineName);
@@ -1039,12 +1032,6 @@ function nameUsageEngines(entries: UsageChartEntry[], listed: Array<{ row: Menub
     const name = names.get(entry.engineId);
     if (name) entry.engineName = name;
     else entry.engineId = GENERIC_PLUGIN_ENGINE;
-  }
-  for (const { row } of listed) {
-    if (row.harness !== 'acp' || !row.providerId) continue;
-    const name = names.get(engineSliceId(row.providerId));
-    if (name) row.engineName = name;
-    else delete row.providerId;
   }
 }
 
@@ -1147,7 +1134,7 @@ function usageBreakdowns(entries: readonly UsageChartEntry[], dayCount: number):
     const modelSlices: MenubarUsageSliceInput[] = top.map(([key, model], rank) => ({ id: modelSliceId(key), name: model.name, color: MODEL_COLORS[rank] }));
     if (ranked.length > top.length) modelSlices.push({ id: OTHER_SLICE, color: OTHER_COLOR });
     modelSlices.push(...auxiliary);
-    // The model list leaves auxiliary requests out, so a model's slice is the sum of its rows there.
+    // Auxiliary requests are Cindy's own background work, not a model the user chose: one layer, as on the Engines tab.
     const modelColumn = new Map(top.map(([key], rank) => [key, rank]));
     result.models[window] = split(modelSlices, first, length, (entry) =>
       entry.engineId === AUXILIARY_SLICE ? modelSlices.length - 1 : modelColumn.get(entry.modelKey) ?? top.length);

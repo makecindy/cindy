@@ -103,17 +103,6 @@ enum StatusButtonTests {
     }
     print("PASS: status button updates in Light and Dark")
 
-    // Usage page model list: ranked by tokens first (including unpriced ACP models), falling back to money.
-    let listed = MBModelUsage.listed([
-      MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000),
-      MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0),
-      MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000),
-      MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000),
-      MBModelUsage(name: "Media", harness: "codex", money: 12, tokens: 0),
-    ])
-    check(listed.map(\.name) == ["Gemini", "Claude", "GPT", "Media"], "models ranked by tokens first, then money")
-    print("PASS: usage model list ranks by tokens first")
-
     // Integration: the production chart accessor must accept snapshots with three slots,
     // and account for the fifth token slot and separate estimate on new snapshots.
     let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))

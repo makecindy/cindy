@@ -387,8 +387,8 @@ describe('readUsageHistoryWith', () => {
     expect(baseLabel).not.toBe(variantLabel);
     const scope = usageScope(result, [TODAY], []);
     expect(scope.models['30']).toEqual([
-      { name: variantLabel, harness: 'pi', money: 3, tokens: 20, color: 'model1' },
-      { name: baseLabel, harness: 'pi', money: 3, tokens: 15, color: 'model2' },
+      { name: variantLabel, harness: 'pi', money: 3, tokens: 20 },
+      { name: baseLabel, harness: 'pi', money: 3, tokens: 15 },
     ]);
     expect(scope.modelSeries?.models.map(({ name }) => name)).toEqual([variantLabel, baseLabel]);
     expect(scope.modelSeries?.tokens).toEqual([[20, 15, 0]]);

@@ -222,8 +222,6 @@ export interface MenubarModelUsage {
   harness: MenubarTask['harness'];
   money: number;
   tokens: number;
-  /** The model's color in the same window's model chart; absent from older main processes. */
-  color?: MenubarColor;
 }
 
 export type MenubarUsageWindow = '7' | '30' | '90';
@@ -274,7 +272,10 @@ export interface MenubarUsageScopeData {
     paid: number;
     tokens: [number, number, number, ...number[]];
   }[];
-  /** Model totals for the last 7, 30 and 90 days. */
+  /**
+   * Model totals for the last 7, 30 and 90 days, by engine. The usage page stopped listing them on
+   * 2026-12-05 (the chart's Models tab shows models); kept so the helper's decoder stays compatible.
+   */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
   /** Chart split per tab and window. Absent from older main processes: renderers fall back to `daily` by harness. */
   breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdown>>;

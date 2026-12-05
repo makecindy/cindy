@@ -31,12 +31,6 @@ mountPage({
       { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
       { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
     ];
-    const lensModels = [
-      { name: 'Opus 5.5', harness: 'claude-code' as const, money: 120, tokens: 41_900_000, color: 'model1' as const },
-      { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 32_300_000, color: 'model2' as const },
-      { name: 'Gemini 4 Neon', harness: 'acp' as const, engineName: 'Antigravity', money: 0, tokens: 19_300_000, color: 'model3' as const },
-      { name: 'Opus 5.5', harness: 'acp' as const, engineName: 'Antigravity', money: 0, tokens: 5_800_000, color: 'model1' as const },
-    ];
     const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
     // usage-lens: the chart's model and engine tabs as collect.ts sends them (owner request,
     // 2026-12-05: models first, each plugin engine by name). Unnamed slices are named by the builder.
@@ -61,7 +55,6 @@ mountPage({
         models: windows([...modelSlices], (slice, day) => weights[0][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),
         engines: windows([...engineSlices], (slice, day) => weights[1][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),
       } });
-      scope.models = { '7': lensModels, '30': lensModels, '90': lensModels };
     }
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;

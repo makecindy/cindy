@@ -1876,7 +1876,6 @@
       "range7": "7일",
       "range30": "30일",
       "range90": "90일",
-      "listModels_other": "최근 {{n}}일 모델",
       "lensModels": "모델",
       "lensEngines": "엔진",
       "listTasks": "이 기기 오늘",
