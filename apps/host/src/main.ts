@@ -2784,7 +2784,9 @@ const ipcRoute = createHostIpcRoute({
     readSession: readDefaultSubscriptionSessionAccount,
     readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
     readUsage: readDefaultSubscriptionUsage,
-    readPool: readDefaultSubscriptionPoolView,
+    readPool: (providerId, options) => readDefaultSubscriptionPoolView(providerId, {
+      ...options, readTask: id => agentGraph?.maker.getSessionMeta(id),
+    }),
     readPluginEnginePool: readPluginEnginePoolSnapshot,
     getSelectableCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
     resolveContextWindowBounds: input => {

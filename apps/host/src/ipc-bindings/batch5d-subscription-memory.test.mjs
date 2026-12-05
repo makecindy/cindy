@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildUserProvider } from '@cindy/model-providers';
 
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_INSTANCE_HEADER,
@@ -34,9 +35,12 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import {
   accountDirectory,
+  accountOwnerPrefix,
   readPool,
   updatePool,
   writeAccountBindings,
@@ -100,6 +104,7 @@ async function createHarness(t) {
   let hasCodexAgent = true;
   let codexStatus = null;
   let beforeSubscriptionRead = async () => {};
+  const subscriptionTasks = new Map();
   const events = [];
 
   const claudeStatus = {
@@ -129,7 +134,7 @@ async function createHarness(t) {
       readUsage: readDefaultSubscriptionUsage,
       readPool: async (providerId, options) => {
         await beforeSubscriptionRead();
-        return readDefaultSubscriptionPoolView(providerId, options);
+        return readDefaultSubscriptionPoolView(providerId, { ...options, readTask: async id => subscriptionTasks.get(id) });
       },
       readPluginEnginePool: readPluginEnginePoolSnapshot,
     }),
@@ -179,6 +184,7 @@ async function createHarness(t) {
     setCodexAgent: value => { hasCodexAgent = value; },
     setCodexStatus: next => { codexStatus = next; },
     setBeforeSubscriptionRead: hook => { beforeSubscriptionRead = hook; },
+    subscriptionTasks,
     fingerprint: () => treeFingerprint(profileDir),
     rawPost: (entry, args, owner) => fetch(`http://127.0.0.1:${server.address().port}${hostIpcPath(entry.channel)}`, {
       method: 'POST',
@@ -476,9 +482,18 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   const h = await createHarness(t);
   const member = { connectionId: 'fixture-api', paused: true, weight: 3 };
   const standalone = { connectionId: 'fixture-standalone' };
+  setCustomProviders([member, standalone].map(({ connectionId }) => buildUserProvider({
+    id: connectionId, name: connectionId, auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [{ id: 'gpt-4.1-mini', name: 'Mini' }] },
+    },
+  })));
+  t.after(() => setCustomProviders([]));
   await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts }));
   await saveApiKeyPoolMembers('openai', [member], () => {}, [member.connectionId, 'default']);
   await saveApiKeyPoolMembers(standalone.connectionId, [standalone], () => {});
+  fs.writeFileSync(ownerScopedUserDataPath('openai-account-health.json'), JSON.stringify({ blocked: {
+    [`${standalone.connectionId}:codex`]: { code: 'AUTH_INVALID' },
+  } }));
   const [saved] = apiKeyPoolMembers('openai');
   await writeAccountBindings(['task:fixture-api-task'], 'openai', saved.id);
   h.holdForDesktop();
@@ -487,15 +502,70 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   assert.equal(mixed.configured, true);
   assert.equal(mixed.boundAccountId, saved.id);
   assert.deepEqual(mixed.accounts.map(account => account.id), [saved.id, 'default']);
-  assert.deepEqual(mixed.accounts[0].apiKey, { connectionId: member.connectionId, checks: [] });
+  assert.deepEqual(mixed.accounts[0].apiKey, { connectionId: member.connectionId, checks: [{ agent: 'codex' }] });
+  assert.equal(mixed.accounts[0].status, 'ready');
   assert.equal(mixed.accounts[0].paused, true);
   assert.equal(mixed.accounts[0].weight, 3);
   const apiOnly = await h.invokeSubscription({ action: 'read', providerId: standalone.connectionId });
   assert.equal(apiOnly.configured, true);
   assert.deepEqual(apiOnly.accounts.map(account => account.apiKey?.connectionId), [standalone.connectionId]);
+  assert.equal(apiOnly.accounts[0].status, 'unavailable');
+  assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex', blocked: true, result: { ok: false, code: 'AUTH_INVALID' } }]);
   const preview = await h.invokeSubscription({ action: 'preview', providerId: 'openai' });
   assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
   assert.deepEqual(h.fingerprint(), before);
+});
+
+test('task pool reads retain native affinity without selecting another member for unresolved tasks', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
+  await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: accountId, paused: false, limit: 4, weight: 1 }] }));
+  await writeAccountBindings(['native:fixture-native'], 'openai', accountId);
+  await writeAccountBindings(['task:fixture-task-override'], 'openai', 'default');
+  h.holdForDesktop();
+  const before = h.fingerprint();
+  const local = { agentKind: 'codex', sdkSessionId: 'fixture-native', providerId: 'openai' };
+  for (const [name, metadata, expected] of [
+    ['fixture-task-local', local, accountId],
+    ['fixture-task-override', local, 'default'],
+    ['fixture-task-remote', { ...local, agentDeviceId: 'peer' }, undefined],
+    ['fixture-task-other-provider', { ...local, providerId: 'other' }, undefined],
+    ['fixture-task-unresolved', { ...local, sdkSessionId: 'unbound' }, undefined],
+    ['fixture-task-unknown', undefined, undefined],
+    ['fixture-task-new', { agentKind: 'codex' }, null],
+  ]) {
+    h.subscriptionTasks.set(name, metadata);
+    const pool = await h.invokeSubscription({ action: 'read', providerId: 'openai', taskId: name });
+    assert.equal(pool.boundAccountId, expected, name);
+    if (expected) assert.ok(pool.accounts.some(account => account.id === expected), name);
+  }
+  assert.deepEqual(h.fingerprint(), before);
+});
+
+test('Codex preview only suppresses the shortcut for the same workspace or an already-bound default', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  bindNativeProviderAuth('openai', { instanceIsolated: true });
+  const codexHome = path.join(h.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    account: { email: 'fixture@example.test' }, tokens: { access_token: 'fixture-not-a-token', account_id: 'workspace-fixture' },
+  }));
+  const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
+  const preview = () => h.invokeSubscription({ action: 'preview', providerId: 'openai' });
+  for (const [workspace, expected] of [['workspace-other', false], ['workspace-fixture', true]]) {
+    await updatePool('openai', pool => ({ ...pool, accounts: [{
+      id: accountId, paused: false, limit: 4, weight: 1, linkedLogin: {
+        directory: codexHome, identity: 'fixture@example.test', accountKey: codexAccountDisplayKey('fixture@example.test', workspace),
+      },
+    }] }));
+    const before = h.fingerprint();
+    const result = await preview();
+    assert.equal(result.accounts[0].status, 'ready');
+    assert.equal(result.defaultAdded, expected);
+    assert.deepEqual(h.fingerprint(), before);
+  }
+  await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] }));
+  assert.equal((await preview()).defaultAdded, true);
 });
 
 test('owner switch during a read returns 409 owner_scope_changed', { timeout: TEST_TIMEOUT_MS }, async t => {

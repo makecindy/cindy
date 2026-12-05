@@ -707,8 +707,8 @@ export function markNativeProviderAuthSharedSystemCredential(
 }
 
 /** Whether the current binding carries owner-consistent proof of a previously shared system inode. */
-export function isNativeProviderAuthSharedSystemCredential(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthSharedSystemCredential(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   if (!read.ok) return false;
   const owner = read.bindings[provider]?.trim();
   return Boolean(
