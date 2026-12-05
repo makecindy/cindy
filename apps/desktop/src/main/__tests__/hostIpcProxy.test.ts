@@ -9,16 +9,18 @@
  * - 现有覆盖缺口：新模块；hostDelegation.test.ts 只覆盖逐条手写的专用路由。
  * - 最小失败输入：旧 Host（无清单）、指纹不符、owner_scope_changed、host_instance_changed 后换账号、
  *   Host 不回包、外部页面发起调用、清单超时一次、钉住时 Host 换了实例、503 host_stopping。
+ * - 文档边界：迟于导航开始的第一次 IPC 不能跨主文档提交复用授权。
  * - 并存方案 A：启动被拒的 409 带原因码时改抛带标记的 PRECONDITION_FAILED（旧 Host 不变），见文件末尾。
  * - tier：unit（进程内假 Host 的 fetch，无网络）。
  */
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
@@ -295,7 +297,7 @@ describe('client-mode registration', () => {
     const win = { isDestroyed: () => false };
     markAppContentWindow(win as never);
     mocks.fromWebContents.mockReturnValue(win);
-    return { sender: { mainFrame: frame }, senderFrame: kind === 'child' ? { ...frame, parent: frame } : frame };
+    return { sender: Object.assign(new EventEmitter(), { mainFrame: frame }), senderFrame: kind === 'child' ? { ...frame, parent: frame } : frame };
   }
   beforeEach(() => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
@@ -315,6 +317,80 @@ describe('client-mode registration', () => {
     expect(host.ipc).toHaveLength(0);
     await expect(handler(event('trusted'), 'parent')).resolves.toEqual([{ id: 'child' }]);
     expect(host.ipc[0]!.body.args).toEqual(['parent']);
+  });
+
+  it('isolates window documents and aborts their requests on navigation or destruction', async () => {
+    const { host, proxy } = fakeHost();
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent } });
+    const handler = handlers.get(ENTRY.channel)!;
+    const windowA = event('trusted');
+    const windowB = event('trusted');
+    const document = (call: Call) => call.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+    await handler(windowB, 'parent');
+    for (const lifecycle of ['navigation', 'destroyed']) {
+      let started!: (call: Call) => void;
+      const entered = new Promise<Call>(resolve => { started = resolve; });
+      host.replies.push(call => new Promise((_resolve, reject) => {
+        call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+        started(call);
+      }));
+      const pending = handler(windowA, 'parent');
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+      const call = await entered;
+      expect(document(call)).toMatch(/^[0-9a-f-]{36}$/);
+      expect(document(call)).not.toBe(document(host.ipc[0]!));
+      windowA.sender.emit('did-start-navigation', {}, '#same', true, true);
+      windowA.sender.emit('did-start-navigation', {}, '/child', false, false);
+      expect(call.signal.aborted).toBe(false);
+      if (lifecycle === 'navigation') windowA.sender.emit('did-start-navigation', {}, '/next', false, true);
+      else windowA.sender.emit('destroyed');
+      expect(call.signal.aborted).toBe(true);
+      await rejected;
+      if (lifecycle === 'navigation') {
+        await expect(handler(windowA, 'parent')).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+        windowA.sender.emit('did-navigate');
+        await handler(windowA, 'parent');
+        expect(document(host.ipc.at(-1)!)).not.toBe(document(call));
+      }
+    }
+    await handler(windowB, 'parent');
+    expect(document(host.ipc.at(-1)!)).toBe(document(host.ipc[0]!));
+  });
+
+  it.each([true, false])('isolates a first invocation during navigation (tracked early: %s)', async early => {
+    const { host, proxy } = fakeHost();
+    const window = event('trusted');
+    const oldDocumentIds = new Set<string>();
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
+      trackWebContents: track => { if (early) track(window.sender as never); } });
+    const handler = handlers.get(ENTRY.channel)!;
+    window.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    if (early) {
+      await expect(handler(window, 'parent')).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+      expect(host.ipc).toHaveLength(0);
+      window.sender.emit('did-navigate');
+      await expect(handler(window, 'parent')).resolves.toEqual([{ id: 'child' }]);
+      return;
+    }
+    // Startup attached after navigation began. The commit itself must revoke this in-flight call.
+    const entered = Promise.withResolvers<Call>();
+    const resume = Promise.withResolvers<void>();
+    host.replies.push(async call => {
+      oldDocumentIds.add(call.headers[HOST_IPC_CALLER_DOCUMENT_HEADER]!);
+      entered.resolve(call);
+      await resume.promise;
+      return { status: 200, body: { ok: true, result: [{ id: 'old' }] } };
+    });
+    const pending = Promise.resolve(handler(window, 'parent')).catch(error => error);
+    const oldCall = await entered.promise;
+    window.sender.emit('did-navigate');
+    resume.resolve();
+    expect(oldCall.signal.aborted).toBe(true);
+    expect(await pending).toMatchObject({ code: 'CONNECTION_CANCELLED' });
+    host.replies.push(call => oldDocumentIds.has(call.headers[HOST_IPC_CALLER_DOCUMENT_HEADER]!)
+      ? { status: 200, body: { ok: true, result: [{ id: 'old grant' }] } }
+      : rejection('PERMISSION_DENIED'));
+    await expect(handler(window, 'parent')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 
   it('refuses to register an entry whose sender check is not provided', () => {

@@ -83,6 +83,8 @@ import {
   type MakerUsageDeps,
 } from './maker-usage.js';
 
+import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
+
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
 
@@ -118,6 +120,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...SKILLHUB_RESULT_FIELDS,
 };
 
 export type HostIpcBindingsDeps =
@@ -133,7 +136,8 @@ export type HostIpcBindingsDeps =
   & MakerPluginsDeps
   & MakerRuntimeRoutesDeps
   & MakerSessionBackgroundTasksDeps
-  & MakerUsageDeps;
+  & MakerUsageDeps
+  & SkillhubIpcDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
@@ -153,6 +157,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
     'maker-usage': makerUsageIpcBindings(deps),
+    skillhub: skillhubIpcBindings(deps),
   };
 }
 

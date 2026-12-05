@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`b978c013f2`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`4fbe61a509`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,18 +10,18 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 985 + 33 + 57 = 1075**；巡检实际调用到 **107** 个（523 次，其中 A 103）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 961 + 33 + 57 = 1051**；巡检实际调用到 **105** 个（523 次，其中 A 101）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 201（巡检调用 60） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 225（巡检调用 63） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 985（巡检调用 102） |
-| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 393（巡检调用 69） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 961（巡检调用 99） |
+| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 395（巡检调用 69） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 5（巡检调用 1） |
-| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 15（巡检调用 11） |
-| 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 9（巡检调用 8） |
+| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
+| 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 8（巡检调用 7） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） | 6（巡检调用 3） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 | 6（巡检调用 2） |
 | **C** | 跨两边，按处理方式分四种 | 105（巡检调用 6） |
@@ -29,12 +29,12 @@
 | 　C-两段式（窗口做界面动作，数据调 Host） | | 57（巡检调用 2） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
-| 合计 | | 1712 |
+| 合计 | | 1713 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
-已注册 **372**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 46。
+已注册 **371**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 48。
 
-判定依据：A:default 183、A:rule 802、B:rule 393、C:dependency 32、C:rule 73、R:rule 6、S:dependency 15、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 183、A:rule 778、B:rule 395、C:dependency 32、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -97,8 +97,8 @@
 | 1 | 伙伴与 IM | 152 | 22 | 128 | im 73、maker-ipc 36、localDb 29 |
 | 2 | 任务、消息与输入队列 | 91 | 12 | 74 | maker-ipc 56、localDb 25、bootstrap-electron 5 |
 | 3 | git 与工作树 | 73 | 8 | 72 | git-context 24、git-review 21、worktree 21 |
-| 4 | 插件、技能与 MCP | 149 | 11 | 68 | cindy-brain 62、skillhub 41、plugin-market 27 |
-| 5 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
+| 4 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
+| 5 | 插件、技能与 MCP | 125 | 8 | 64 | cindy-brain 62、plugin-market 27、skillhub 17 |
 | 6 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 7 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 8 | 记忆、学习与钩子 | 46 | 4 | 24 | hook-control 28、maker-ipc 9、learn-host 6 |
@@ -142,32 +142,32 @@
 | 21 | `maker:im-default-settings:get` | invoke | 6 | A | 伙伴与 IM | bootstrap-electron |
 | 22 | `local-db:bots:list` | invoke | 5 | A | 伙伴与 IM | localDb |
 | 23 | `maker:sync-worker-creation-prefs` | event | 5 | A | Orca | maker-ipc |
-| 24 | `binding:list-attached` | invoke | 4 | A | 伙伴与 IM | im |
-| 25 | `desktop:cc-prefs-changed` | event | 4 | A | 伙伴与 IM | im |
-| 26 | `ghosts:models:list` | invoke | 4 | A | 插件、技能与 MCP | cindy-brain |
-| 27 | `maker:bot-read-state` | invoke | 4 | A | 伙伴与 IM | maker-ipc |
-| 28 | `maker:sync-new-maker-draft` | event | 4 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 29 | `plugin-market:snapshot` | invoke | 4 | A | 插件、技能与 MCP | plugin-market |
-| 30 | `provider-share:command` | invoke | 4 | A | 供应商与模型 | device-link |
-| 31 | `git-context:pr-refs:list-all` | invoke | 3 | A | git 与工作树 | git-context |
-| 32 | `maker:agent:binary-version` | invoke | 3 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 33 | `maker:memory:get` | invoke | 3 | A | 记忆、学习与钩子 | maker-ipc |
-| 34 | `self-hosted-relay:command` | invoke | 3 | A | 设备互联与远程执行 | device-link |
-| 35 | `analytics:settings-get` | invoke | 2 | A | 设置与偏好 | analyticsSettingsService |
-| 36 | `auth:initialize` | invoke | 2 | A | 账号与凭据 | bootstrap-electron |
-| 37 | `feishuBot:get-state` | invoke | 2 | A | 伙伴与 IM | im |
-| 38 | `local-db:maintenance:last-result` | invoke | 2 | A | 任务、消息与输入队列 | bootstrap-electron |
-| 39 | `maker:agent-resource-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
-| 40 | `maker:agent:pi-kernel-state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 41 | `maker:chat-embedding:get` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 42 | `maker:chat:display-cache` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 43 | `maker:collaboration-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
-| 44 | `maker:memory:get-settings` | invoke | 2 | A | 记忆、学习与钩子 | bootstrap-electron |
-| 45 | `maker:schedule:list-sidebar-index-runs` | invoke | 2 | A | 自动化 | maker-ipc |
-| 46 | `maker:session:turn-active` | invoke | 2 | A | 任务、消息与输入队列 | maker-ipc |
-| 47 | `plugin-market:recommendations` | invoke | 2 | A | 插件、技能与 MCP | plugin-market |
-| 48 | `setup-migration:state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | setup-migration |
-| 49 | `skillhub:scan` | invoke | 2 | A | 插件、技能与 MCP | skillhub |
+| 24 | `auth:has-persisted-session-hint-sync` | event | 4 | unregistered | 不在静态清单里 | - |
+| 25 | `binding:list-attached` | invoke | 4 | A | 伙伴与 IM | im |
+| 26 | `desktop:cc-prefs-changed` | event | 4 | A | 伙伴与 IM | im |
+| 27 | `ghosts:models:list` | invoke | 4 | A | 插件、技能与 MCP | cindy-brain |
+| 28 | `maker:bot-read-state` | invoke | 4 | A | 伙伴与 IM | maker-ipc |
+| 29 | `maker:sync-new-maker-draft` | event | 4 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 30 | `plugin-market:snapshot` | invoke | 4 | A | 插件、技能与 MCP | plugin-market |
+| 31 | `provider-share:command` | invoke | 4 | A | 供应商与模型 | device-link |
+| 32 | `git-context:pr-refs:list-all` | invoke | 3 | A | git 与工作树 | git-context |
+| 33 | `maker:agent:binary-version` | invoke | 3 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 34 | `maker:memory:get` | invoke | 3 | A | 记忆、学习与钩子 | maker-ipc |
+| 35 | `self-hosted-relay:command` | invoke | 3 | A | 设备互联与远程执行 | device-link |
+| 36 | `analytics:settings-get` | invoke | 2 | A | 设置与偏好 | analyticsSettingsService |
+| 37 | `auth:initialize` | invoke | 2 | A | 账号与凭据 | bootstrap-electron |
+| 38 | `feishuBot:get-state` | invoke | 2 | A | 伙伴与 IM | im |
+| 39 | `local-db:maintenance:last-result` | invoke | 2 | A | 任务、消息与输入队列 | bootstrap-electron |
+| 40 | `maker:agent-resource-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
+| 41 | `maker:agent:pi-kernel-state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 42 | `maker:chat-embedding:get` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 43 | `maker:chat:display-cache` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 44 | `maker:collaboration-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
+| 45 | `maker:memory:get-settings` | invoke | 2 | A | 记忆、学习与钩子 | bootstrap-electron |
+| 46 | `maker:schedule:list-sidebar-index-runs` | invoke | 2 | A | 自动化 | maker-ipc |
+| 47 | `maker:session:turn-active` | invoke | 2 | A | 任务、消息与输入队列 | maker-ipc |
+| 48 | `plugin-market:recommendations` | invoke | 2 | A | 插件、技能与 MCP | plugin-market |
+| 49 | `setup-migration:state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | setup-migration |
 | 50 | `wecomGroupNotification:get-state` | invoke | 2 | A | 伙伴与 IM | wecomGroupNotification |
 | 51 | `worktree:get-for-session` | invoke | 2 | A | git 与工作树 | worktree |
 | 52 | `app:get-cindy-make-state` | invoke | 1 | A | Cindy Make | bootstrap-electron |
@@ -216,18 +216,16 @@
 | 95 | `process-monitor:unsubscribe` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | process-monitor |
 | 96 | `projects-root:get` | invoke | 1 | A | 设置与偏好 | bootstrap-electron |
 | 97 | `safe-storage-read` | invoke | 1 | A | 账号与凭据 | bootstrap-electron |
-| 98 | `skillhub:list-categories` | invoke | 1 | A | 插件、技能与 MCP | skillhub |
-| 99 | `skillhub:list-market` | invoke | 1 | A | 插件、技能与 MCP | skillhub |
-| 100 | `telegramBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
-| 101 | `terminal:get-default-shell-pref` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
-| 102 | `terminal:list-available-shells` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
-| 103 | `wechatBot:get-channel-settings` | invoke | 1 | A | 伙伴与 IM | im |
-| 104 | `wechatBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
-| 105 | `wecomBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
-| 106 | `worktree-recycle:list` | invoke | 1 | A | git 与工作树 | bootstrap-electron |
-| 107 | `worktree:list-all` | invoke | 1 | A | git 与工作树 | worktree |
+| 98 | `telegramBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
+| 99 | `terminal:get-default-shell-pref` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
+| 100 | `terminal:list-available-shells` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
+| 101 | `wechatBot:get-channel-settings` | invoke | 1 | A | 伙伴与 IM | im |
+| 102 | `wechatBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
+| 103 | `wecomBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
+| 104 | `worktree-recycle:list` | invoke | 1 | A | git 与工作树 | bootstrap-electron |
+| 105 | `worktree:list-all` | invoke | 1 | A | git 与工作树 | worktree |
 
-## 同步通道 S（15）
+## 同步通道 S（14）
 
 S·本地：界面设置与登录首帧提示，由窗口本地读同一份 profile 文件，客户端模式下照常注册（登录状态本身仍以 Host 为准）。S·镜像：数据归 Host（插件状态），需要“窗口缓存镜像”（Host 经事件流推送、窗口同步回答缓存）或把界面改成异步，单独设计，放进对应的小批（插件那批），不混进 1a。
 
@@ -236,7 +234,6 @@ S·本地：界面设置与登录首帧提示，由窗口本地读同一份 prof
 | `sidebar-settings:load-snapshot-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·界面设置：窗口本地读同一份 profile 文件 | 21 | `sidebarSettingsStore.desktop.ts` |
 | `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像） | 同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计 | 8 | `cindy-brain/index.ts` |
 | `sidebar-settings:claim-renderer-legacy-owner-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·界面设置：窗口本地读同一份 profile 文件 | 8 | `sidebarSettingsStore.desktop.ts` |
-| `auth:has-persisted-session-hint-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准 | 4 | `bootstrap-electron.ts` |
 | `appearance-settings:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·界面设置：窗口本地读同一份 profile 文件 | 3 | `appearance-settings-ipc.ts` |
 | `layout:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·界面设置：窗口本地读同一份 profile 文件 | 3 | `layout/index.ts` |
 | `local-themes:list-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示） | 同步通道·界面设置：窗口本地读同一份 profile 文件 | 3 | `local-themes/register.ts` |
@@ -383,24 +380,23 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 行为 | 通道数 |
 |---|---:|
-| 窗口本地照常处理 | 362 |
+| 窗口本地照常处理 | 361 |
 | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 10 |
-| 两次快照都未注册（按需注册或未走到） | 44 |
+| 两次快照都未注册（按需注册或未走到） | 46 |
 | 注册在插件页面的 webContents.ipc 上，主进程快照不覆盖 | 2 |
 
-快照无法判断的窗口类通道（46）：`agent-island:set-sidebar-visibility`（两次快照都未注册（按需注册或未走到））、`agent-island:task-activity`（两次快照都未注册（按需注册或未走到））、`companion-wallpapers:get-sync`（两次快照都未注册（按需注册或未走到））、`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`startup:consume-resume-interrupted-tasks`（两次快照都未注册（按需注册或未走到））、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`log-upload:accept-manual-consent`（两次快照都未注册（按需注册或未走到））、`log-upload:preview-manual`（两次快照都未注册（按需注册或未走到））、`region-screenshot:compose-start`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:navigate-group-topic`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:teardown-done`（两次快照都未注册（按需注册或未走到））、`voice-conversation:benchmark-run`（两次快照都未注册（按需注册或未走到））、`voice-conversation:cancel-realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:effective-config`（两次快照都未注册（按需注册或未走到））、`voice-conversation:global-preference`（两次快照都未注册（按需注册或未走到））、`voice-conversation:play-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-models`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-question`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-companion-override`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-mode`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-speech`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-realtime-preference`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:delete-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:promote-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:discard-press-prewarm`（两次快照都未注册（按需注册或未走到））、`voice-input:foreground-lightbox-state`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:cancel-download`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:download-model`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:get-status`（两次快照都未注册（按需注册或未走到））、`voice-input:press-prewarm`（两次快照都未注册（按需注册或未走到））、`get-window-maximized-state`（两次快照都未注册（按需注册或未走到））
+快照无法判断的窗口类通道（48）：`agent-island:set-sidebar-visibility`（两次快照都未注册（按需注册或未走到））、`agent-island:task-activity`（两次快照都未注册（按需注册或未走到））、`companion-wallpapers:get-sync`（两次快照都未注册（按需注册或未走到））、`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`startup:consume-resume-interrupted-tasks`（两次快照都未注册（按需注册或未走到））、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`log-upload:accept-manual-consent`（两次快照都未注册（按需注册或未走到））、`log-upload:preview-manual`（两次快照都未注册（按需注册或未走到））、`menubar:set-device-icon-prefs`（两次快照都未注册（按需注册或未走到））、`region-screenshot:compose-start`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:navigate-group-topic`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:teardown-done`（两次快照都未注册（按需注册或未走到））、`voice-conversation:benchmark-run`（两次快照都未注册（按需注册或未走到））、`voice-conversation:cancel-realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:effective-config`（两次快照都未注册（按需注册或未走到））、`voice-conversation:global-preference`（两次快照都未注册（按需注册或未走到））、`voice-conversation:play-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-models`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-question`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-companion-override`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-mode`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime-tier`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-speech`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-realtime-preference`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:delete-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:promote-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:discard-press-prewarm`（两次快照都未注册（按需注册或未走到））、`voice-input:foreground-lightbox-state`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:cancel-download`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:download-model`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:get-status`（两次快照都未注册（按需注册或未走到））、`voice-input:press-prewarm`（两次快照都未注册（按需注册或未走到））、`get-window-maximized-state`（两次快照都未注册（按需注册或未走到））
 
 ## 按注册模块
 
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | maker-ipc | 94 | 245 | 10 | 0 | 0 | 3 | 15 | 367 |
-| bootstrap-electron | 41 | 113 | 59 | 0 | 1 | 0 | 24 | 238 |
+| bootstrap-electron | 41 | 113 | 59 | 0 | 0 | 0 | 24 | 237 |
 | im | 0 | 73 | 0 | 0 | 0 | 0 | 1 | 74 |
 | device-link | 0 | 71 | 0 | 0 | 0 | 0 | 4 | 75 |
 | localDb | 34 | 57 | 1 | 0 | 0 | 0 | 4 | 96 |
 | cindy-brain | 7 | 55 | 2 | 0 | 6 | 0 | 8 | 78 |
-| skillhub | 0 | 40 | 0 | 0 | 0 | 0 | 2 | 42 |
 | cloud-settings-client | 0 | 29 | 0 | 0 | 0 | 0 | 0 | 29 |
 | billing | 0 | 28 | 0 | 0 | 0 | 0 | 2 | 30 |
 | hook-control | 0 | 28 | 0 | 0 | 0 | 0 | 0 | 28 |
@@ -410,6 +406,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | worktree | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
+| skillhub | 24 | 16 | 0 | 0 | 0 | 0 | 2 | 42 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 5 | 18 |
@@ -458,7 +455,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | login-item-ipc | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | maker-host | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | mcp-integrations | 8 | 0 | 1 | 0 | 0 | 0 | 0 | 9 |
-| menubar | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
+| menubar | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 3 |
 | notificationService | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | performance-trace | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | projectOrderStore | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 2 |
@@ -473,7 +470,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | sidebarSettingsStore.desktop | 0 | 0 | 0 | 3 | 2 | 0 | 0 | 5 |
 | sidebarWindowExpansionIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 | updateService | 0 | 0 | 17 | 0 | 0 | 0 | 0 | 17 |
-| voice-conversation | 0 | 0 | 36 | 0 | 0 | 0 | 0 | 36 |
+| voice-conversation | 0 | 0 | 37 | 0 | 0 | 0 | 0 | 37 |
 | voice-input | 0 | 0 | 70 | 0 | 0 | 0 | 0 | 70 |
 | windowManualDragIpc | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | windowMaximizedStateIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
@@ -657,7 +654,6 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `auth:exit-local` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:get-captcha-challenge-url` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:get-login-state` | invoke | contract | 0 | `bootstrap-electron.ts` |
-| `auth:has-persisted-session-hint-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准） | 4 | `bootstrap-electron.ts` |
 | `auth:initialize` | invoke | A（账号与凭据） | 2 | `bootstrap-electron.ts` |
 | `auth:logout` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:qr-handoff:create` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
@@ -1909,6 +1905,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 2 | `menubar/ipc.ts` |
+| `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 0 | `menubar/ipc.ts` |
 
 ### model-access
@@ -2333,37 +2330,37 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 |---|---|---|---:|---|
 | `skillhub:cancel-install` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:compare-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:compare-published` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-folder-hash` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-my-depts` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-published-files` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-published-visibility` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-scan-status` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-snapshot-diff` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-usage-diagnosis-context` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:get-usage-summary` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:has-snapshot` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-folder-hash` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-my-depts` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-published-files` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-published-visibility` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-scan-status` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-snapshot-diff` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-usage-diagnosis-context` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:get-usage-summary` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:has-snapshot` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:import-local` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:info` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:info` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:install` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:list-categories` | invoke | A（插件、技能与 MCP） | 1 | `skillhub/registerIpc.ts` |
-| `skillhub:list-children` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:list-market` | invoke | A（插件、技能与 MCP） | 1 | `skillhub/registerIpc.ts` |
-| `skillhub:list-published-versions` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:list-user-teams` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:list-categories` | invoke | contract | 1 | `skillhub/registerIpc.ts` |
+| `skillhub:list-children` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:list-market` | invoke | contract | 1 | `skillhub/registerIpc.ts` |
+| `skillhub:list-published-versions` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:list-user-teams` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:publish` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:read-published-file` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:read-raw` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:read-sibling-file` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:read-skill` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:read-published-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:read-raw` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:read-sibling-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:read-skill` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:reconcile-mine-registry` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:registry:get-by-name` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:registry:get-by-name` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:rename-local` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:scan` | invoke | A（插件、技能与 MCP） | 2 | `skillhub/registerIpc.ts` |
-| `skillhub:set-enabled` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:scan` | invoke | contract | 2 | `skillhub/registerIpc.ts` |
+| `skillhub:set-enabled` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
@@ -2371,7 +2368,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:validate-frontmatter` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:validate-frontmatter` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:write-file` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 
 ### ssh-access
@@ -2458,6 +2455,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-conversation:set-global-mode` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-global-opening-greeting` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-global-realtime` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
+| `voice-conversation:set-global-realtime-tier` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-global-speech` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-input-muted` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-preference` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |

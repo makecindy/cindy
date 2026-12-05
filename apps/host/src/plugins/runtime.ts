@@ -45,8 +45,9 @@ import { GhostMutationCoordinator } from '../../../desktop/src/main/cindy-brain/
 import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoffStore.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
-import { ghostInstallApprovalToken, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
+import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
@@ -55,6 +56,7 @@ import {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
 } from '../../../desktop/src/main/cindy-brain/ghostAvailability.js';
+import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import { createManagedSkills } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
@@ -256,7 +258,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   // The desktop managed Skill catalog (managedSkillsCore.ts) over this owner's plugins.
   const listAvailableGhosts = () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope, () => options.manager));
+  const listApprovedPluginSkills = async (expected?: ApprovedPluginSkillSnapshot) => {
+    const ownerScope = listingScope.capture();
+    if (!listingScope.isStable(ownerScope)) return [];
+    const skills = await options.manager.listApprovedSkillSnapshotsReadOnly(
+      manifest => getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest), expected);
+    return listingScope.isStable(ownerScope) ? skills : [];
+  };
   const managedSkills = createManagedSkills({
+    listApprovedPluginSkills,
     listAvailableGhosts,
     getGhostManager: () => options.manager,
     loadGhostFirstPartyFactsForGhost: (id, purpose) => identity.loadFirstPartyFacts(id, purpose),
@@ -1000,6 +1010,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
+    verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
     identity,
     async cleanupUninstalledSource(part: string, context: GhostUninstallStateContext) {
       const pause = uninstallRecovery.getStore();
