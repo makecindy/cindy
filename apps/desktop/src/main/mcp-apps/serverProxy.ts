@@ -143,8 +143,24 @@ export interface AppServerProxyOptions {
  * credential drops that header from the live config — both must revoke the old session instead of
  * letting it keep calling the removed endpoint with credentials the user just deleted.
  */
+/**
+ * 自定义 MCP 可能把凭证直接放在 URL 里（userinfo 或 query，例如 `...?api_key=old`）。
+ * 路径/主机就是这条选项要放过的「改端点」；query 里的 key 被删除或轮换是**凭证**变化，
+ * 必须像 header 里的 token 一样吊销旧会话，否则旧 facade 会继续发用户刚移除的 key。
+ */
+function urlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.username}:${parsed.password}?${parsed.search}`;
+  } catch {
+    // 不是合法 URL 时整串参与比较：宁可多吊销，也不把可能带凭证的字符串当成没事。
+    return url;
+  }
+}
+
 function canKeepCapturedConfig(captured: AppServerConfig, current: AppServerConfig): boolean {
   if ((captured.generation ?? 0) !== (current.generation ?? 0)) return false;
+  if (urlCredentials(captured.url) !== urlCredentials(current.url)) return false;
   const live = current.headers ?? {};
   return Object.entries(captured.headers ?? {}).every(([name, value]) => live[name] === value);
 }

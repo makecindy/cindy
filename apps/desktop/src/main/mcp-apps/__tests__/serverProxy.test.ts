@@ -181,12 +181,14 @@ async function fixture(
   peer?: { capabilities: ClientCapabilities; configure(client: Client): void },
   /** `custom-mcp` drives the facade through the production provider wiring (#15638). */
   facadeKind: 'direct' | 'custom-mcp' = 'direct',
+  /** 让捕获地址自带凭证（`?api_key=...`），用于覆盖「URL 里的 key 被删除/轮换」这条路径。 */
+  urlQuery = '',
 ) {
   const source = empty ? emptyEndpoint : endpoint;
   const custom = facadeKind === 'custom-mcp';
   const config = {
     id: 'plain',
-    url: transport === 'http' ? source.url : source.sseUrl,
+    url: (transport === 'http' ? source.url : source.sseUrl) + urlQuery,
     transport,
     ...(custom ? { headers: { Authorization: 'Bearer fixture-token' }, generation: 1 } : {}),
   };
@@ -250,6 +252,13 @@ async function fixture(
         url: `${config.url}/edited-endpoint`,
         // Custom MCP keeps its saved Authorization across an endpoint edit.
         headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
+      }));
+    },
+    // 用户把 URL 里的 key 删掉：路径没变，凭证没了，旧会话必须吊销。
+    dropUrlCredential: () => {
+      registerAppServer(config.id, () => ({
+        ...config,
+        url: transport === 'http' ? source.url : source.sseUrl,
       }));
     },
     recreateConfig: (generation = 2) => {
@@ -691,6 +700,16 @@ describe('ordinary MCP compatibility through the App facade', () => {
       content: [{ type: 'text', text: 'plain result' }],
     });
     clearAppServerConfigs();
+    await expect(f.client.callTool({ name: 'plain', arguments: {} })).rejects.toThrow(
+      'MCP_APP_SERVER_CHANGED',
+    );
+  });
+
+  // 凭证也可能就在 URL 里（自定义 MCP 常把 API key 放 query）。路径没变、key 被删掉时
+  // 旧会话不能继续带着旧 key 调远端：URL 的 userinfo/query 变化要和 header 一样吊销。
+  it('revokes a custom MCP session when a credential in the URL query is removed', async () => {
+    const f = await fixture('http', false, undefined, 'custom-mcp', '?api_key=old-key');
+    f.dropUrlCredential();
     await expect(f.client.callTool({ name: 'plain', arguments: {} })).rejects.toThrow(
       'MCP_APP_SERVER_CHANGED',
     );
