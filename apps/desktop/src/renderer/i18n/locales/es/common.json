@@ -1314,6 +1314,12 @@
       "settings": "Controles",
       "sound": "Sonido",
       "showConnectionInfo": "Mostrar información de conexión sobre la imagen",
+      "connectionRoute": "Selección de ruta",
+      "routeAuto": "Auto",
+      "routeDirect": "Directa",
+      "routeRelay": "Retransmisión",
+      "connectionRouteHint": "Auto se adapta a la red. Cambia a Retransmisión si la conexión directa entre regiones va lenta.",
+      "connectionRouteRelayUnavailable": "No hay ninguna retransmisión configurada en esta red. Se ha vuelto a la conexión directa.",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",
@@ -1935,7 +1941,7 @@
       "deviceOnline": "En línea",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Última conexión: {{time}}",
-      "devicesRemoteSettings": "Ajustes de control remoto",
+      "devicesManage": "Gestionar dispositivos",
       "gateTitle": "Inicia sesión para ver lo que queda",
       "gateBody": "Inicia sesión en Cindy o elige Omitir inicio de sesión, y este panel mostrará tu cuota de suscripción y el uso de hoy.",
       "settings": "Administrar",
@@ -13687,7 +13693,10 @@
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
         "groupBuddyTag": "Amigo del grupo",
-        "allBotsHint": "Solo amigos"
+        "allBotsHint": "Solo amigos",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Abrir chat directo",
+        "copyName": "Copiar nombre"
       },
       "composer": {
         "label": "Mensaje de chat grupal",
@@ -16574,7 +16583,7 @@
         "free": "Gratis por tiempo limitado",
         "discount": "Ahorra {{percent}}%",
         "perMillion": "Precios estándar del modelo",
-        "fixedFx": "Estimado con el tipo de cambio fijo de 1 USD = 6.7 CNY",
+        "fixedFx": "Estimado con el tipo de cambio de referencia",
         "subscriptionEstimate": "Estimación del valor, no una factura real",
         "discountedVsStandard": "Con descuento · {{percent}}% menos que el precio estándar"
       },
@@ -17888,6 +17897,7 @@
       "subtitle_many": "{{count}} mensajes seleccionados"
     },
     "errorBanner": {
+      "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "codexHelperUnavailable": "cindy_helper está habilitado, pero no está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
       "codexHelperUnverified": "No se pudo comprobar si cindy_helper está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
       "requestFormatError": "La aplicación envió una solicitud no válida, por lo que no se pudo completar esta respuesta.",

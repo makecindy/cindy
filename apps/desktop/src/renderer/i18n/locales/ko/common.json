@@ -1285,6 +1285,12 @@
       "settings": "조작",
       "sound": "소리",
       "showConnectionInfo": "화면에 연결 정보 표시",
+      "connectionRoute": "경로 선택",
+      "routeAuto": "자동",
+      "routeDirect": "직접",
+      "routeRelay": "중계",
+      "connectionRouteHint": "자동은 네트워크 상태에 따라 경로를 선택합니다. 지역 간 직접 연결이 느릴 때 중계로 전환하세요.",
+      "connectionRouteRelayUnavailable": "이 네트워크에 중계가 구성되어 있지 않아 직접 연결로 전환했습니다.",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "온라인",
       "deviceBusy": "사용 중",
       "deviceSeen": "마지막 접속: {{time}}",
-      "devicesRemoteSettings": "원격 제어 설정",
+      "devicesManage": "기기 관리",
       "gateTitle": "로그인하면 남은 양을 볼 수 있어요",
       "gateBody": "Cindy에 로그인하거나 로그인 건너뛰기를 선택하면 여기에 구독 남은 양과 오늘 사용량이 표시돼요.",
       "settings": "관리",
@@ -13496,7 +13502,10 @@
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
         "groupBuddyTag": "그룹 동반자",
-        "allBotsHint": "동반자만"
+        "allBotsHint": "동반자만",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "1:1 채팅 열기",
+        "copyName": "이름 복사"
       },
       "composer": {
         "label": "그룹 채팅 메시지",
@@ -16347,7 +16356,7 @@
         "free": "기간 한정 무료",
         "discount": "{{percent}}% 절약",
         "perMillion": "모델 표준 가격",
-        "fixedFx": "고정 환율 1 USD = 6.7 CNY 기준 추정",
+        "fixedFx": "참고 환율 기준 추정",
         "subscriptionEstimate": "가치 추정치이며 실제 청구 금액이 아닙니다",
         "discountedVsStandard": "할인 중 · 표준가 대비 {{percent}}% 절약"
       },
@@ -17656,6 +17665,7 @@
       "failed": "이미지를 생성하지 못했습니다. 다시 시도해 주세요"
     },
     "errorBanner": {
+      "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
       "codexHelperUnavailable": "이 작업에서 cindy_helper가 활성화되어 있지만 사용할 수 없습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "codexHelperUnverified": "이 작업에서 cindy_helper를 사용할 수 있는지 확인하지 못했습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",

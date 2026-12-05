@@ -1285,6 +1285,12 @@
       "settings": "操作",
       "sound": "声音",
       "showConnectionInfo": "在画面上显示连接信息",
+      "connectionRoute": "线路选择",
+      "routeAuto": "自动",
+      "routeDirect": "直连",
+      "routeRelay": "中转",
+      "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
+      "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙碌",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程控制设置",
+      "devicesManage": "设备管理",
       "gateTitle": "登录后查看余量",
       "gateBody": "在 Cindy 里登录，或选择跳过登录，这里就会显示订阅余量和今天的用量。",
       "settings": "管理",
@@ -13496,7 +13502,10 @@
         "label": "点名伙伴",
         "allBots": "所有伙伴",
         "groupBuddyTag": "群伙伴",
-        "allBotsHint": "仅伙伴"
+        "allBotsHint": "仅伙伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "打开私聊",
+        "copyName": "复制名称"
       },
       "composer": {
         "label": "群聊消息",
@@ -16347,7 +16356,7 @@
         "free": "限时免费",
         "discount": "立省 {{percent}}%",
         "perMillion": "模型标准价格",
-        "fixedFx": "按固定汇率 1 USD = 6.7 CNY 约算",
+        "fixedFx": "按参考汇率约算",
         "subscriptionEstimate": "价值估算，不代表实际账单",
         "discountedVsStandard": "折扣中，较标准价省 {{percent}}%"
       },
@@ -17656,6 +17665,7 @@
       "failed": "图片生成失败，请重试"
     },
     "errorBanner": {
+      "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",

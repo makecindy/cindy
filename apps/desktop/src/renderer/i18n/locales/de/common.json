@@ -1297,6 +1297,12 @@
       "settings": "Steuerung",
       "sound": "Ton",
       "showConnectionInfo": "Verbindungsinfos im Bild anzeigen",
+      "connectionRoute": "Routenwahl",
+      "routeAuto": "Auto",
+      "routeDirect": "Direkt",
+      "routeRelay": "Relay",
+      "connectionRouteHint": "Auto richtet sich nach dem Netzwerk. Bei stockender direkter Verbindung über Regionen hinweg zu Relay wechseln.",
+      "connectionRouteRelayUnavailable": "In diesem Netzwerk ist kein Relay konfiguriert. Es wird auf eine direkte Verbindung zurückgegriffen.",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",
@@ -1897,7 +1903,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Beschäftigt",
       "deviceSeen": "Zuletzt online: {{time}}",
-      "devicesRemoteSettings": "Einstellungen für Fernsteuerung",
+      "devicesManage": "Geräte verwalten",
       "gateTitle": "Anmelden, um zu sehen, was übrig ist",
       "gateBody": "Melde dich bei Cindy an oder wähle „Anmeldung überspringen“. Dann zeigt dieses Panel dein Abonnementkontingent und die heutige Nutzung an.",
       "settings": "Verwalten",
@@ -13565,7 +13571,10 @@
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
         "groupBuddyTag": "Gruppenfreund",
-        "allBotsHint": "Nur Freunde"
+        "allBotsHint": "Nur Freunde",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Direktchat öffnen",
+        "copyName": "Namen kopieren"
       },
       "composer": {
         "label": "Gruppenchat-Nachricht",
@@ -16425,7 +16434,7 @@
         "free": "Für kurze Zeit kostenlos",
         "discount": "{{percent}} % sparen",
         "perMillion": "Standardpreise des Modells",
-        "fixedFx": "Geschätzt zum festen Kurs von 1 USD = 6,7 CNY",
+        "fixedFx": "Geschätzt zum Referenzwechselkurs",
         "subscriptionEstimate": "Geschätzter Wert, keine tatsächliche Rechnung",
         "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis"
       },
@@ -17713,6 +17722,7 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "codexHelperUnavailable": "cindy_helper ist für diese Aufgabe aktiviert, aber nicht verfügbar. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "codexHelperUnverified": "Es konnte nicht geprüft werden, ob cindy_helper für diese Aufgabe verfügbar ist. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",

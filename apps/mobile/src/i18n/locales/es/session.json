@@ -60,7 +60,19 @@
     "loadFailed": "No se pudieron cargar las conversaciones secundarias. Verifica la conexión de la computadora; las versiones de escritorio más antiguas necesitan una actualización.",
     "createFailed": "No se pudo crear una conversación secundaria. La tarea principal no ha cambiado.",
     "unsupported": "Esta computadora aún no admite conversaciones secundarias. Actualiza la aplicación de escritorio.",
-    "waitForReply": "Espera la primera respuesta completa de la tarea principal antes de crear una conversación secundaria."
+    "waitForReply": "Espera la primera respuesta completa de la tarea principal antes de crear una conversación secundaria.",
+    "close": "Cerrar conversación secundaria",
+    "closeShort": "Cerrar",
+    "closeItem": "Cerrar {{item}}",
+    "closeConfirmTitle": "¿Cerrar esta conversación secundaria?",
+    "closeConfirmBody": "Al cerrarla se eliminará esta conversación secundaria. La tarea principal no cambiará.",
+    "closePendingBody": "Esta conversación secundaria aún no terminó de crearse. Al cerrarla se descartará su borrador sin afectar la tarea principal.",
+    "closeConfirmAction": "Cerrar conversación secundaria",
+    "closePromotedTitle": "¿Cerrar y archivar esta conversación secundaria?",
+    "closePromotedBody": "La tarea correspondiente de la lista de tareas también se archivará.",
+    "closePromotedRunningBody": "La tarea correspondiente de la lista de tareas también se archivará y sus Workers se detendrán.",
+    "closePromotedAction": "Cerrar y archivar",
+    "closeFailed": "No se pudo cerrar la conversación secundaria. Inténtalo de nuevo."
   },
   "leaveWhileUploading": {
     "title": "¿Descartar este mensaje?",

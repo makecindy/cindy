@@ -2703,6 +2703,16 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
   return entry;
 }
 
+/**
+ * AppKit apps answer some AX actions they performed with an error: Finder's AXOpen on a
+ * folder navigates the window and returns -25205 (bench 2026-12-05). cua-driver 0.73
+ * treats kAXErrorFailure (-25200), AttributeUnsupported (-25205) and ActionUnsupported
+ * (-25206) as "may have acted" (click.rs press_error_may_have_acted); older drivers report
+ * them as a plain failure. Mark them uncertain so the caller observes instead of retrying.
+ * Errors that mean the request never reached the app (-25201/-25202/-25204/-25211) stay failures.
+ */
+const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
+
 async function callCuaMcpTool(
   entry: CuaMcpSessionEntry,
   name: string,
@@ -2763,7 +2773,8 @@ async function callCuaMcpTool(
         : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
-        details?.code === 'type_text_incomplete'
+        details?.code === 'type_text_incomplete' ||
+        AX_ACTION_MAY_HAVE_ACTED_RE.test(message)
       ),
     );
   }

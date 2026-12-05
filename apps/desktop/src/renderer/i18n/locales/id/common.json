@@ -1297,6 +1297,12 @@
       "settings": "Kontrol",
       "sound": "Suara",
       "showConnectionInfo": "Tampilkan info koneksi di layar",
+      "connectionRoute": "Pilihan jalur",
+      "routeAuto": "Otomatis",
+      "routeDirect": "Langsung",
+      "routeRelay": "Relay",
+      "connectionRouteHint": "Otomatis menyesuaikan kondisi jaringan. Beralih ke Relay saat koneksi langsung lintas wilayah tersendat.",
+      "connectionRouteRelayUnavailable": "Tidak ada relay yang dikonfigurasi di jaringan ini. Beralih kembali ke koneksi langsung.",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -1897,7 +1903,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Sibuk",
       "deviceSeen": "Terakhir online {{time}}",
-      "devicesRemoteSettings": "Pengaturan kontrol jarak jauh",
+      "devicesManage": "Kelola perangkat",
       "gateTitle": "Masuk untuk melihat sisa",
       "gateBody": "Masuk ke Cindy, atau pilih “Lewati masuk”, dan panel ini menampilkan sisa langganan serta penggunaan hari ini.",
       "settings": "Kelola",
@@ -13549,7 +13555,10 @@
         "label": "Sebut Rekan",
         "allBots": "Semua Rekan",
         "groupBuddyTag": "Rekan grup",
-        "allBotsHint": "Hanya Rekan"
+        "allBotsHint": "Hanya Rekan",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Buka obrolan langsung",
+        "copyName": "Salin nama"
       },
       "composer": {
         "label": "Pesan obrolan grup",
@@ -16408,7 +16417,7 @@
         "free": "Gratis untuk waktu terbatas",
         "discount": "Hemat {{percent}}%",
         "perMillion": "Harga standar model",
-        "fixedFx": "Perkiraan dengan kurs tetap 1 USD = 6,7 CNY",
+        "fixedFx": "Perkiraan dengan kurs referensi",
         "subscriptionEstimate": "Perkiraan nilai, bukan tagihan sebenarnya",
         "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar"
       },
@@ -17733,6 +17742,7 @@
       "failed": "Gagal membuat gambar, coba lagi"
     },
     "errorBanner": {
+      "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
       "codexHelperUnavailable": "cindy_helper diaktifkan untuk tugas ini tetapi tidak tersedia; hasil tugas mungkin tidak dapat dikirim balik.",
       "codexHelperUnverified": "Tidak dapat memverifikasi ketersediaan cindy_helper untuk tugas ini; hasil tugas mungkin tidak dapat dikirim balik.",
       "requestFormatError": "Aplikasi mengirim format permintaan yang salah, sehingga balasan ini tidak bisa diselesaikan.",

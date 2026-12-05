@@ -298,6 +298,38 @@ describe("remote desktop viewerHidden", () => {
       "INVALID_LEASE",
     );
   });
+
+  it("parses optional offer.iceRoute and rejects invalid route overrides", () => {
+    for (const iceRoute of ["all", "direct", "relay"] as const) {
+      expect(
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          attemptId: "a1",
+          iceRegion: "sg-accel",
+          iceRoute,
+        }),
+      ).toEqual({
+        op: "offer",
+        lease: "l",
+        sdp: "v=0",
+        attemptId: "a1",
+        iceRegion: "sg-accel",
+        iceRoute,
+      });
+    }
+    for (const iceRoute of ["auto", "turn", "", 1, null]) {
+      expect(() =>
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          iceRoute,
+        }),
+      ).toThrow("INVALID_REQUEST");
+    }
+  });
 });
 
 // Unit: wire compatibility keeps legacy senders unchanged and rejects invalid safety durations.
