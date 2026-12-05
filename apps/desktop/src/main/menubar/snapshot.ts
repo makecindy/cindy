@@ -576,7 +576,8 @@ function quotaWindowScope(window: MenubarWindowInput) {
 }
 
 function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
-  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs);
+  const deadline = window.resetsAtMs ?? window.expiresAtMs;
+  return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
 }
 
 /**

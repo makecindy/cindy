@@ -380,12 +380,14 @@ it('ticks the Step Plan expiry on the closed chip and labels it separately from 
       ],
     },
   });
-  render(<TodaySpendChip vendorKey="pi" providerId="stepfun-plan" sessionId="session-1" />);
+  const view = render(<TodaySpendChip vendorKey="pi" providerId="ordinary-api" sessionId="session-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  view.rerender(<TodaySpendChip vendorKey="pi" providerId="stepfun-plan" sessionId="session-1" />);
   await act(async () => {});
   const chip = screen.getByTestId('task-usage-trigger');
-  expect(chip.textContent).toContain('30秒后到期');
+  expect(chip.textContent).toContain('20秒后到期');
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(chip.textContent).toContain('29秒后到期');
+  expect(chip.textContent).toContain('19秒后到期');
   const { card } = openCardFromHover();
   expect(within(card).getByText('providerAccountUsage.stepFunPlan.expiresAt')).toBeTruthy();
   expect(within(card).getByText('providerAccountUsage.stepFunPlan.resetsAt')).toBeTruthy();

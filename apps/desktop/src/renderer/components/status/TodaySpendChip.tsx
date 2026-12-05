@@ -1628,6 +1628,9 @@ export function TodaySpendChip({
               ? t('providerAccountUsage.zhipuCodingPlan.usage')
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
+  React.useLayoutEffect(() => {
+    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],

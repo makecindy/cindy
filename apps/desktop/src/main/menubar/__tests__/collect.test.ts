@@ -64,11 +64,12 @@ describe('source mapping', () => {
     }, NOW);
     expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
     const raw = (key: string) => rawMainString(key, 'en');
-    const view = buildMenubarView({
+    const input: Parameters<typeof buildMenubarView>[0] = {
       sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
       harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
       t: createMenubarTranslate('en', raw),
-    });
+    };
+    const view = buildMenubarView(input);
     expect(view.sources[0]?.when).toMatch(/^Expires /);
     expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
       label: 'Step Plan', value: view.sources[0]?.when,
@@ -79,6 +80,9 @@ describe('source mapping', () => {
     expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
       expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
     ]);
+    const expiredAt = NOW + 60_000;
+    const cachedView = buildMenubarView({ ...input, nowMs: expiredAt });
+    expect(buildUsageWidgetSnapshot(cachedView, expiredAt, raw, undefined, 'desktop')?.sources).toEqual([]);
   });
 
   it('reads the generic Codex bucket and its credits', () => {
