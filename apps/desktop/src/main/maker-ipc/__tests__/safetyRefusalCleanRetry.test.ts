@@ -99,6 +99,17 @@ describe('safetyRefusalCleanRetry', () => {
       expect(noUserPlan.cleanHistory.map((m) => m.role)).toEqual(['tool_use', 'tool_result']);
     });
 
+    it('drops the refused output when the window has no user message or completed side effect', () => {
+      const unanchored: HandoffSourceMessage[] = [
+        msg('assistant', '<invoke name="ToolSearch"></invoke> leaked fragment', { createdAt: 1 }),
+        msg('tool_use', { name: 'ToolSearch', input: {} }, { createdAt: 2 }),
+        msg('error', 'safety refusal', { createdAt: 3 }),
+      ];
+      const plan = planCleanSafetyRefusalHistory(unanchored, 'u-scrolled-out');
+      expect(plan.mode).toBe('continue');
+      expect(plan.cleanHistory).toEqual([]);
+    });
+
     it('trims trailing refused assistant/unexecuted tool_use fragments when preserveLatestUserOnFallback is set', () => {
       const history: HandoffSourceMessage[] = [
         msg('user', 'Earlier turn', { clientId: 'u-1', createdAt: 1 }),

@@ -1540,4 +1540,17 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     });
     expect(newModelFirst).toMatchObject({ action: 'resume', attempt: 1 });
   });
+
+  it('keeps the ordinary reconnect budget intact after a safety-refusal clean retry', () => {
+    const g = createGuard();
+    g.guard.noteUserSend(SID);
+    const refusal = g.guard.onInterruptedTurn(SID, g.now(), { maxConsecutiveAttempts: 2, countAsSafetyRefusal: true });
+    expect(refusal).toMatchObject({ action: 'resume', attempt: 1 });
+    if (refusal.action !== 'resume') throw new Error('expected resume');
+    g.guard.noteAttemptSettled(SID, refusal.attemptToken);
+
+    // A later overload on the same source starts at attempt 1, not one step into its budget.
+    const overload = g.guard.onInterruptedTurn(SID, g.now(), { maxConsecutiveAttempts: 2 });
+    expect(overload).toMatchObject({ action: 'resume', attempt: 1, maxAttempts: 2 });
+  });
 });

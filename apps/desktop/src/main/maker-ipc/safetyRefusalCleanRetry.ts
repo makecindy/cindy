@@ -23,6 +23,11 @@ function isCompletedSideEffectRole(role: string): boolean {
   return role === 'tool_result' || role === 'ask_user' || role === 'plan_review';
 }
 
+/** Model output a refused attempt can leave behind: text, reasoning, unexecuted tool calls and the error row. */
+function isRefusedFragmentRole(role: string): boolean {
+  return role === 'assistant' || role === 'thinking' || role === 'tool_use' || role === 'error';
+}
+
 export interface PlanCleanSafetyRefusalHistoryOptions {
   /**
    * When `sourceUserClientId` is absent or not found in `history` (for example,
@@ -103,9 +108,13 @@ export function planCleanSafetyRefusalHistory<T extends HandoffSourceMessage>(
         };
       }
     }
+    // No user message or completed side effect anchors the window, so the refused attempt is
+    // the trailing run of model output. Drop it rather than hand the same refusal to the retry.
+    let keepEnd = history.length;
+    while (keepEnd > 0 && isRefusedFragmentRole(history[keepEnd - 1].role)) keepEnd -= 1;
     return {
       mode: 'continue',
-      cleanHistory: history.filter((entry) => entry.role !== 'error'),
+      cleanHistory: history.slice(0, keepEnd).filter((entry) => entry.role !== 'error'),
     };
   }
   let lastSideEffectIndex = -1;

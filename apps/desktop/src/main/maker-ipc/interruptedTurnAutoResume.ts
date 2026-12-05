@@ -1033,10 +1033,9 @@ export class InterruptedTurnAutoResumeGuard {
         episodeAttempts,
       };
     }
-    if (isSafetyRefusal) {
-      s.safetyRefusalAttempts += 1;
-    }
-    s.consecutiveAttempts += 1;
+    // A safety refusal has its own budget; it must not also spend the ordinary reconnect budget.
+    if (isSafetyRefusal) s.safetyRefusalAttempts += 1;
+    else s.consecutiveAttempts += 1;
     s.episodeAttemptTimestamps.push(now);
     const nextEpisodeAttempts = s.episodeAttemptTimestamps.length;
     s.sessionTotalResumes += 1;
