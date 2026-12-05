@@ -123,7 +123,7 @@ export function formatDevTerminalTabTitle({ rootDir = defaultRootDir, label = ''
 function extraMobileEnvPrefix(env = {}) {
   const parts = [];
   for (const [key, value] of Object.entries(env)) {
-    if (!SAFE_EXPO_PUBLIC_ENV_KEY_RE.test(key) || typeof value !== 'string' || value === '') continue;
+    if (!SAFE_EXPO_PUBLIC_ENV_KEY_RE.test(key) || typeof value !== 'string') continue;
     parts.push(`${key}=${shellSingleQuote(value)}`);
   }
   return parts.length > 0 ? `${parts.join(' ')} ` : '';

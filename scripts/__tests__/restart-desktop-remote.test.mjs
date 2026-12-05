@@ -2445,7 +2445,7 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
         fallbackRuns.push({ cmd, args });
         return fallbackRuns.length === 1
           ? { status: 1, stdout: "", stderr: "Not authorized to send Apple events to Ghostty" }
-          : { status: 0, stdout: "123 /dev/ttys004\n", stderr: "" };
+          : { status: 0, stdout: "created /dev/ttys004\n", stderr: "" };
       },
       spawnCommand: (cmd, args) => {
         fallbackSpawns.push({ cmd, args });
@@ -2458,8 +2458,10 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(fallbackSpawns.length, 1);
     assert.equal(fallbackRuns.length, 2);
     assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalSourceCommand(fb.scriptPath));
-    assert.deepEqual(fallbackSpawns[0].args.slice(-2), ["123", "/dev/ttys004"]);
-    assert.ok(appleScriptLines(fallbackSpawns[0].args).includes("if (tty of targetTab) is targetTty then"));
+    assert.equal(fallbackSpawns[0].args.at(-1), "/dev/ttys004");
+    const watcherLines = appleScriptLines(fallbackSpawns[0].args);
+    assert.ok(watcherLines.includes("repeat with targetWindow in windows"));
+    assert.ok(watcherLines.includes("if (tty of targetTab) is targetTty then"));
     assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
     assert.ok(fs.existsSync(fb.scriptPath));
 
@@ -2505,6 +2507,25 @@ test("Terminal.app launch reports AppleScript failure and never starts a watcher
       assert.equal(attempts, backend === "terminal" ? 1 : 2);
       assert.deepEqual(fs.readdirSync(dir), []);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Terminal.app launch without a TTY receipt preserves the accepted startup script", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-no-tty-"));
+  const warnings = [];
+  try {
+    const result = launchDarwinDevTerminal("echo accepted", {
+      dir,
+      env: { CINDY_DEV_TERMINAL: "terminal" },
+      runCommand: () => ({ status: 0, stdout: "created\n" }),
+      spawnCommand: () => assert.fail("no watcher without an identified TTY"),
+      logger: { log: () => {}, warn: (message) => warnings.push(message) },
+    });
+    assert.equal(result.backend, "terminal");
+    assert.ok(fs.existsSync(result.scriptPath));
+    assert.match(warnings.join("\n"), /automatic tab cleanup is unavailable/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

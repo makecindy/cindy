@@ -116,29 +116,33 @@ const launchDarwinTerminalScript = Object.freeze([
   'set devCommand to item 1 of argv',
   'tell application "Terminal"',
   'set targetTab to do script devCommand',
-  'set targetTty to tty of targetTab',
-  'set targetWindowId to id of front window',
   'try',
   'activate',
   'end try',
+  'repeat 5 times',
+  'try',
+  'set targetTty to tty of targetTab',
+  'if targetTty starts with "/dev/tty" then return "created " & targetTty',
+  'end try',
+  'delay 0.1',
+  'end repeat',
   'end tell',
-  'return (targetWindowId as text) & " " & targetTty',
+  'return "created"',
   'end run',
 ]);
 const watchDarwinTerminalTabScript = Object.freeze([
   'on run argv',
-  'set targetWindowId to (item 1 of argv) as integer',
-  'set targetTty to item 2 of argv',
+  'set targetTty to item 1 of argv',
+  'set missedScans to 0',
   'repeat',
   'delay 1',
   'if application "Terminal" is not running then return',
   'set foundTab to false',
   'tell application "Terminal"',
-  'set targetWindow to window id targetWindowId',
-  'if not (exists targetWindow) then return',
+  'repeat with targetWindow in windows',
+  'try',
   'repeat with targetTab in tabs of targetWindow',
   'if (tty of targetTab) is targetTty then',
-  'set foundTab to true',
   'if busy of targetTab is false then',
   'try',
   'if (count of tabs of targetWindow) is 1 then',
@@ -149,10 +153,20 @@ const watchDarwinTerminalTabScript = Object.freeze([
   'end try',
   'return',
   'end if',
+  'set foundTab to true',
+  'exit repeat',
   'end if',
   'end repeat',
+  'end try',
+  'if foundTab then exit repeat',
+  'end repeat',
   'end tell',
-  'if not foundTab then return',
+  'if foundTab then',
+  'set missedScans to 0',
+  'else',
+  'set missedScans to missedScans + 1',
+  'if missedScans is 3 then return',
+  'end if',
   'end repeat',
   'end run',
 ]);
@@ -1631,19 +1645,27 @@ export function launchDarwinDevTerminal(command, {
     const result = runCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
       timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
     });
-    const tab = /^(\d+) (\/dev\/tty[a-z0-9]+)$/.exec(String(result.stdout ?? '').trim());
-    if (result.error || result.status !== 0 || !tab) {
+    const receipt = /^created(?: (\/dev\/tty[a-z0-9]+))?$/.exec(String(result.stdout ?? '').trim());
+    if (!receipt) {
       removeScript();
       const detail = String(result.stderr ?? '').trim() || result.error?.message || 'no Terminal.app tab returned';
       throw new Error(`Failed to open Terminal.app (${detail})`);
     }
-    const watchArgs = watchDarwinTerminalTabScript.flatMap((line) => ['-e', line]).concat(tab.slice(1));
-    const child = spawnCommand('osascript', watchArgs, {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.on('error', (error) => logger.warn(`==> Failed to watch Terminal.app tab: ${error.message}`));
-    child.unref();
+    if (result.error || result.status !== 0) {
+      const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
+      logger.warn(`==> Terminal.app tab opened, but osascript exited abnormally: ${detail}`);
+    }
+    if (receipt[1]) {
+      const watchArgs = watchDarwinTerminalTabScript.flatMap((line) => ['-e', line]).concat(receipt[1]);
+      const child = spawnCommand('osascript', watchArgs, {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.on('error', (error) => logger.warn(`==> Failed to watch Terminal.app tab: ${error.message}`));
+      child.unref();
+    } else {
+      logger.warn('==> Terminal.app tab opened without a TTY; automatic tab cleanup is unavailable.');
+    }
     logger.log(`==> Opened ${label} in a new Terminal window.`);
   };
 

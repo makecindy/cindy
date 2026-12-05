@@ -77,6 +77,7 @@ test("buildDarwinDetachedPnpmCommand builds safe guarded shell command for Ghost
       CINDY_AUTH_REGION: "cn",
       NODE_OPTIONS: "--max-old-space-size=8192",
       EXPO_PUBLIC_LOGIN_SCENARIO: "sms",
+      EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK: "",
     },
     existsSync: () => false,
   });
@@ -85,6 +86,7 @@ test("buildDarwinDetachedPnpmCommand builds safe guarded shell command for Ghost
   assert.ok(command.includes("CINDY_AUTH_REGION='cn'"));
   assert.ok(command.includes("NODE_OPTIONS='--max-old-space-size=8192'"));
   assert.ok(command.includes("EXPO_PUBLIC_LOGIN_SCENARIO='sms'"));
+  assert.ok(command.includes("EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK=''"));
   assert.ok(command.includes("'pnpm' 'run' 'mobile:sim:start' '--region=cn' '--mock'"));
   assert.ok(!command.includes("'pnpm' 'run' 'mobile:sim:start' '--'"));
   assert.ok(command.includes('if [ "$exitCode" -ne 0 ] && [ "$exitCode" -ne 130 ] && [ "$exitCode" -ne 143 ]'));
