@@ -1,5 +1,5 @@
 import { basenameRemotePath } from './filePreview.js';
-import { parseMessageToolUse } from './messageNormalize.js';
+import { parseMessageToolUse, type AcpToolPresentation } from './messageNormalize.js';
 import { normalizeDisplayCommand } from './commandDisplay.js';
 import {
   commandIntentFromActions,
@@ -449,6 +449,7 @@ const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title'
 const DETAIL_MAX_CHARS = 80;
 
 export interface DescribeToolUseOptions {
+  acp?: AcpToolPresentation;
   /**
    * 是否为命令工具解析结构化人话意图（`commandIntentFromActions` / `commandIntentFromCommand`）。
    * 默认 `true`；仅读取结构分类 / 产出路径的调用方（如历史大纲、行事实投影）可传 `false`
@@ -516,6 +517,23 @@ export function describeToolUse(
       ...(prompt ? { prompt } : {}),
       ...(detail ? { detail } : {}),
     };
+  }
+
+  const acp = options?.acp;
+  if (acp) {
+    const path = acp.path ?? readNonEmptyString(inp?.file_path) ?? readNonEmptyString(inp?.path)
+      ?? readNonEmptyString(inp?.AbsolutePath) ?? readNonEmptyString(inp?.TargetFile);
+    if (acp.kind === 'read' || acp.kind === 'edit') {
+      return { kind: 'file', toolName, action: acp.kind, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
+    }
+    if (acp.kind === 'search') {
+      const pattern = readNonEmptyString(inp?.pattern) ?? readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query) ?? '';
+      return { kind: 'search', toolName, mode: 'grep', pattern, ...(path ? { path } : {}) };
+    }
+    if (acp.kind === 'execute' && toolName !== 'exec' && toolName !== 'bash' && toolName !== 'Bash') {
+      const command = readNonEmptyString(inp?.command) ?? readNonEmptyString(inp?.CommandLine) ?? '';
+      return { kind: 'command', toolName, command, ...withCwd(inp) };
+    }
   }
 
   switch (toolName) {

@@ -9,7 +9,27 @@ export interface MessageNormalizeSourceMessageLike {
   createdAt?: string;
 }
 
+/** ACP titles are display text. Keep protocol hints separate from the original name and input. */
+export interface AcpToolPresentation {
+  kind: string;
+  path?: string;
+}
+
+export function readAcpToolPresentation(content: unknown): AcpToolPresentation | undefined {
+  const record = readRecord(content);
+  const kind = readNonEmptyString(record?.acpKind);
+  if (!kind || readNonEmptyString(record?.mcpToolName)) return undefined;
+  if (Array.isArray(record?.acpLocations)) {
+    for (const location of record.acpLocations) {
+      const path = readNonEmptyString(readRecord(location)?.path)?.trim();
+      if (path) return { kind, path };
+    }
+  }
+  return { kind };
+}
+
 export interface MessageNormalizeToolUse {
+  acp?: AcpToolPresentation;
   toolUseId?: string;
   toolName: string;
   input: unknown;
@@ -89,7 +109,9 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
       input = args ?? {};
     }
   }
+  const acp = readAcpToolPresentation(content);
   return {
+    ...(acp ? { acp } : {}),
     toolUseId: toolUseId ?? undefined,
     toolName,
     input,

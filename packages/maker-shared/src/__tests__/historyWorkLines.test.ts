@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatToolRowText } from '../messagePresentation.js';
+import { parseMessageToolUse } from '../messageNormalize.js';
 import { HistoryViewController } from '../historyViewController.js';
 import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryWorkPatch, HistoryWorkSummary } from '../historyView.js';
 import { renderHistoryView } from '../historyViewRender.js';
@@ -23,6 +25,39 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
+  // #15870: opaque ACP titles used to turn every step into a command and a read
+  // containing a nonzero exit code into a failure. Compare live rows with stored history.
+  it('classifies ACP steps and outcomes consistently while running and after reopening', () => {
+    const title = 'File ../../fixtures/example.js';
+    const uses = [
+      row('tool_use', { toolName: title, toolUseId: 'r', acpKind: 'read',
+        acpLocations: [{ path: '../../fixtures/example.js' }], input: { path: 'ignored.js' } }),
+      row('tool_use', { toolName: 'Find matches', toolUseId: 's', acpKind: 'search', input: { query: 'example' } }),
+      row('tool_use', { toolName: 'Change file', toolUseId: 'e', acpKind: 'edit', input: { TargetFile: '../fixtures/example.js' } }),
+      row('tool_use', { toolName: 'Run command', toolUseId: 'x', acpKind: 'execute', input: { CommandLine: 'false' } }),
+    ];
+    const outputs = ['test fixture\nExit code 1', 'match', 'ok', '<tool_use_error>Exit code 1</tool_use_error>'];
+    const activities = projectWorkActivities([{
+      kind: 'tools', key: 'acp', resultMap: new Map(uses.map((use, i) => [use.clientId, outputs[i]])),
+      toolCalls: uses.map(use => {
+        const tool = parseMessageToolUse(use);
+        return { clientId: use.clientId, content: '', toolName: tool.toolName, toolInput: tool.input, acp: tool.acp };
+      }),
+    }], true).activities;
+    const reopened = projectHistoryWorkLines(uses.flatMap((use, i) => [use, result(use, outputs[i])]), false, 4);
+    for (const steps of [activities, reopened]) {
+      const phase = summarizeWorkPhase(steps);
+      expect(phase.counts).toEqual({ 1: 0, 2: 2, 3: 1, 4: 1 });
+      expect(phase.firstFailure?.stepId).toBe(uses[3].clientId);
+      expect(phase.failedCount).toBe(1);
+    }
+    const labels = reopened.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label);
+    expect(labels[0]).toBe('读取 example.js');
+    expect(labels[2]).toBe('编辑 example.js');
+    const legacy = projectHistoryWorkLines([tool(title, { path: 'example.js' })], false);
+    expect(legacy[0]).toMatchObject({ descriptor: { kind: 'generic', toolName: title } });
+  });
+
   it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',

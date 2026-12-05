@@ -891,10 +891,10 @@ export function AgentActionRow({
 
   const descriptor = useMemo(() => {
     if (descriptorOverride) return descriptorOverride;
-    const resolved = describeToolUse(toolName, inp);
+    const resolved = describeToolUse(toolName, inp, { acp: message.acp });
     if (!intentOverride || resolved.kind !== 'command' || resolved.description) return resolved;
     return { ...resolved, intent: intentOverride };
-  }, [toolName, inp, intentOverride, descriptorOverride]);
+  }, [toolName, inp, message.acp, intentOverride, descriptorOverride]);
   const isFileChange = descriptor.kind === 'fileChange';
   // command 类带模型 description 时,description 自含动词语义("查看工作区
   // 状态"),再渲染英文动词 label 会变成"Ran 查看工作区状态"的中英混排 —
@@ -924,7 +924,7 @@ export function AgentActionRow({
             ? 'chat.agentActionRow.verb.ranCommand'
             : isFileChange
               ? fileChangeVerbKey(descriptor)
-              : verbLabelKeyForRow(verbForTool(toolName)),
+              : verbLabelKeyForRow(verbForTool(toolName, descriptor.kind === 'file' ? descriptor.action : descriptor.kind)),
       );
   // 意识行动词固定"召唤意识"(与其它工具的 Ran/Read 语系并列)。
   const rowVerbLabel = ghostInfo ? t('chat.ghostCall.verb') : verbLabel;
@@ -1047,7 +1047,7 @@ export function AgentActionRow({
       if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
         activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
         if (!descriptorOverride) {
-          const resolved = describeToolUse(toolName, activeInput);
+          const resolved = describeToolUse(toolName, activeInput, hydrated.toolUse);
           activeDescriptor =
             intentOverride && resolved.kind === 'command' && !resolved.description
               ? { ...resolved, intent: intentOverride }

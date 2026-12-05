@@ -64,7 +64,7 @@ import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFoll
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -525,6 +525,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  acp?: AcpToolPresentation;
   /** Presentation-only timestamp for placing a retained row in the message stream. */
   unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
@@ -7366,7 +7367,7 @@ export function handleStreamEvent(
     }
 
     case 'tool_use': {
-      const { toolUseId, toolName, input } = parseMessageToolUse({
+      const { toolUseId, toolName, input, acp } = parseMessageToolUse({
         role: 'tool_use', content: event.data,
       });
 
@@ -7413,6 +7414,7 @@ export function handleStreamEvent(
             toolName,
             ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
             toolInput: input,
+            acp,
             ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
@@ -22014,7 +22016,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'tool_use' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
-      const { toolName, input: toolInput, toolUseId } = parseMessageToolUse(m);
+      const { toolName, input: toolInput, toolUseId, acp } = parseMessageToolUse(m);
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(m.agentMeta?.agentTaskStatus);
       // toolUseId 来源:DB 列(新数据) → fallback 旧数据存在 content.toolUseId 里
       return {
@@ -22025,6 +22027,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         toolName,
         ...(typeof c.mcpToolName === 'string' ? { mcpToolName: c.mcpToolName } : {}),
         toolInput,
+        acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true

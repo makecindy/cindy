@@ -988,6 +988,28 @@ describe('AcpSession turns', () => {
     }
   });
 
+  // #15870: a sparse update can change only the kind or locations. Each change must
+  // refresh exactly one existing step even when no raw input ever arrives.
+  it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const title = 'File ../../fixtures/example.js';
+    const locations = [{ path: '../../fixtures/example.js' }];
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { status: 'completed' }]) {
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(events.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+      { toolUseId: 'read', toolName: title },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+    ]);
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);

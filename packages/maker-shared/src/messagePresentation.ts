@@ -1,3 +1,4 @@
+import { readAcpToolPresentation } from './messageNormalize.js';
 import {
   formatDuration,
   type MessageRenderItem,
@@ -505,7 +506,7 @@ function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor
     ?? tool.label
     ?? '';
   const input = source.toolInput !== undefined ? source.toolInput : content?.input;
-  return describeToolUse(toolName, input);
+  return describeToolUse(toolName, input, { acp: readAcpToolPresentation(content) });
 }
 
 /**
