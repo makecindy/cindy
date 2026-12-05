@@ -32,10 +32,22 @@ function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function mergeCloudStrings(common, cloud) {
+  const merged = { ...common };
+  for (const [key, value] of Object.entries(cloud)) {
+    const existing = merged[key];
+    if (existing === undefined) merged[key] = value;
+    else if (isObject(existing) && isObject(value)) merged[key] = mergeCloudStrings(existing, value);
+  }
+  return merged;
+}
+
 function flatten(value, prefix = '', out = new Map()) {
   for (const [key, child] of Object.entries(value)) {
     const next = prefix ? prefix + '.' + key : key;
-    if (child && typeof child === 'object' && !Array.isArray(child)) flatten(child, next, out);
+    if (isObject(child)) flatten(child, next, out);
     else if (typeof child === 'string') out.set(next, child);
   }
   return out;
@@ -43,24 +55,24 @@ function flatten(value, prefix = '', out = new Map()) {
 
 function loadCatalog() {
   const catalog = new Map();
-  const add = (namespace, locale, file) => {
-    if (!existsSync(file)) return;
+  const add = (namespace, locale, bundle) => {
     if (!catalog.has(namespace)) catalog.set(namespace, new Map());
-    catalog.get(namespace).set(locale, flatten(readJson(file)));
+    catalog.get(namespace).set(locale, flatten(bundle));
   };
   for (const locale of [SOURCE, REFERENCE, ...LOCALES]) {
     // 桌面运行时会把 cloud.json 合进 common.json（cloudStrings.ts，common 优先），
     // 这里按同一规则合并，云端设置文案才进入统计。
     const desktopCommon = path.join(DESKTOP, locale, 'common.json');
     const desktopCloud = path.join(DESKTOP, locale, 'cloud.json');
-    add('desktop', locale, desktopCommon);
-    if (existsSync(desktopCloud)) {
-      const merged = { ...readJson(desktopCommon) };
-      for (const [k, v] of Object.entries(readJson(desktopCloud))) if (!(k in merged)) merged[k] = v;
-      if (!catalog.has('desktop')) catalog.set('desktop', new Map());
-      catalog.get('desktop').set(locale, flatten(merged));
+    const hasCloud = existsSync(desktopCloud);
+    if (hasCloud || existsSync(desktopCommon)) {
+      const common = readJson(desktopCommon);
+      add('desktop', locale, hasCloud ? mergeCloudStrings(common, readJson(desktopCloud)) : common);
     }
-    for (const ns of MOBILE_NS) add('mobile/' + ns, locale, path.join(MOBILE, locale, ns + '.json'));
+    for (const namespace of MOBILE_NS) {
+      const file = path.join(MOBILE, locale, namespace + '.json');
+      if (existsSync(file)) add('mobile/' + namespace, locale, readJson(file));
+    }
   }
   return catalog;
 }
@@ -113,4 +125,3 @@ if (groups.length > 0 && STRICT) {
   console.error('\n[check-same-source] --strict：存在同源多译，失败。');
   process.exit(1);
 }
-
