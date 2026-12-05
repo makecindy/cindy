@@ -409,9 +409,10 @@ describe('mobile Home live activity', () => {
       },
     });
     expect(projectAgentActivity(
-      [autoTask, imTask, snoozed, botTask, normalDone],
+      [autoTask, imTask, snoozed, botTask, normalDone, normalErr],
       read, labels, url, 'Outdated',
-      { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id]) },
+      // Unit, #15784 r4810054342: finishing a failed task hides it just like a completed task.
+      { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
     )).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
   });
 });

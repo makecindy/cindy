@@ -72,6 +72,7 @@ beforeEach(() => {
   delete mock.native.addListener;
   delete mock.native.updateForeground;
   delete mock.native.configureAccount; delete mock.native.getPushRegistration;
+  mock.link.status = 'online';
   mock.link.presenceVersion = 0;
   mock.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   mock.link.getPresenceAvailability.mockImplementation(() => true);
@@ -609,3 +610,45 @@ it('does not retain stale activity for an offline computer excluded by selectedD
   await act(() => vi.advanceTimersByTime(1000));
   expect(mock.native.setState).toHaveBeenLastCalledWith(null);
 });
+
+// Unit, #15784 r4810054336/r4810093373: bridge retention needs a real Home
+// preference change during both full-phone and per-computer disconnection.
+// A cached visible Orca question should survive, but cannot retain an old scope.
+it.each(['phone', 'computer'] as const)(
+  'retains a visible worker on %s disconnect but clears it when switching scope', async disconnected => {
+    const worker: RemoteSession = {
+      id: 'worker', userId: '', title: 'Worker question',
+      workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+      permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+      createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+      orcaRole: 'worker', orcaLeadSessionId: 'missing-lead',
+      // Older hosts may only publish a live question, which the store clears on disconnect.
+      orcaHasPendingQuestion: disconnected === 'phone' ? true : undefined,
+    };
+    remoteSessionStore.setDeviceSessions('a', 'Mac A', [worker]);
+    remoteSessionStore.setDeviceSessions('b', 'Mac B', [
+      { ...worker, id: 'other-worker', title: 'Another question', orcaHasPendingQuestion: true },
+    ]);
+    if (disconnected === 'computer') {
+      remoteSessionStore.applyRemotePush('a', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: worker.id, phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: true,
+      });
+    }
+    await saveHomeViewPreferences({ selectedDevice: { deviceId: 'a', name: 'Mac A' } }, 'tasks');
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.title).toBe('Worker question');
+    mock.native.setState.mockClear();
+
+    mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+    if (disconnected === 'phone') mock.link.status = 'offline';
+    mock.link.presenceVersion++;
+    await act(() => {
+      remoteSessionStore.markDevicesOffline(['a', 'b']);
+      root.render(createElement(AgentActivityBridge));
+    });
+    expect(mock.native.setState).not.toHaveBeenCalled();
+
+    await act(() => saveHomeViewPreferences({ selectedDevice: { deviceId: 'b', name: 'Mac B' } }, 'tasks'));
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  },
+);

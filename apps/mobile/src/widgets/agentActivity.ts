@@ -93,27 +93,21 @@ export function resolveMobileLiveActivityFilterScope(
   const taskListMode: 'tasks' | 'inbox' = preferences.taskListMode === 'inbox' ? 'inbox' : 'tasks';
   const rawDeviceId = preferences.selectedDevice?.deviceId?.trim() || null;
   const selectedDeviceId = rawDeviceId && !isSharedTaskPeer(rawDeviceId) ? rawDeviceId : null;
-  const rawFilters: HomeFilterSelection = {
-    ...DEFAULT_HOME_FILTERS,
-    ...(taskListMode === 'inbox'
-      ? preferences.inboxFilters
-      : {
-          projectFilter: preferences.projectFilter,
-          teammateFilter: preferences.teammateFilter,
-          pluginFilter: preferences.pluginFilter,
-          vendorFilter: preferences.vendorFilter,
-          lastActivityFilter: preferences.lastActivityFilter,
-          hideAutomations: preferences.hideAutomations,
-          hideIm: preferences.hideIm,
-          hideTaskCreated: preferences.hideTaskCreated,
-        }),
-  };
+  const rawFilters = taskListMode === 'inbox'
+    ? preferences.inboxFilters ?? DEFAULT_HOME_FILTERS
+    : preferences;
   return {
     selectedDeviceId,
     taskListMode,
     statusFilter: preferences.statusFilter,
     filters: {
-      ...rawFilters,
+      projectFilter: rawFilters.projectFilter,
+      pluginFilter: rawFilters.pluginFilter,
+      vendorFilter: rawFilters.vendorFilter,
+      lastActivityFilter: rawFilters.lastActivityFilter,
+      hideAutomations: rawFilters.hideAutomations === true,
+      hideIm: rawFilters.hideIm === true,
+      hideTaskCreated: rawFilters.hideTaskCreated === true,
       teammateFilter: normalizeTaskTeammateSelection(
         rawFilters.teammateFilter,
         cloudTeammateIds,
@@ -248,9 +242,6 @@ export function projectAgentActivity(
     const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;
 
     if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
-      if (options?.inboxCompletePreviewIds?.has(session.id) && !isAwaiting && !isError && !running) {
-        return [];
-      }
       const section = taskInboxSection(session, {
         waiting: isAwaiting || isError,
         running,
@@ -260,6 +251,7 @@ export function projectAgentActivity(
         projectMuted,
       }, nowMs);
       if (section !== 'inbox' && section !== 'working') return [];
+      if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
     }
 
     let status: AgentActivityState['status'];

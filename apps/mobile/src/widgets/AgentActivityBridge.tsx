@@ -146,14 +146,19 @@ export function AgentActivityBridge() {
     [preferences, cloudTeammateIds, cindyTeammateIds],
   );
   const filtersActive = hasActiveMobileLiveActivityFilters(filterScope);
+  const filterScopeKey = useMemo(() => JSON.stringify(filterScope), [filterScope]);
   const filterContextRef = useRef({
     filterScope,
+    filterScopeKey,
+    filtersActive,
     projectAliases,
     cloudTeammateIds,
     cindyTeammateIds,
   });
   filterContextRef.current = {
     filterScope,
+    filterScopeKey,
+    filtersActive,
     projectAliases,
     cloudTeammateIds,
     cindyTeammateIds,
@@ -280,18 +285,12 @@ export function AgentActivityBridge() {
   }, [registered, scope, preferencesHydrated, filtersActive, registrationKey, status, link.connectionEpoch, link.rosterVersion, isAuthenticated, t]);
   useEffect(() => refreshRoster.current(), [link.lastPresenceSnapshot]);
   const refreshLocal = useRef<(force?: boolean) => void>(() => {});
+  const localEnabled = filtersActive || !native?.getPushRegistration ||
+    (registered?.key === registrationKey && !registered.hasActivity);
   useEffect(() => {
-    if (
-      !native ||
-      !initialized ||
-      !isAuthenticated ||
-      !accountId ||
-      !preferencesHydrated ||
-      (!filtersActive &&
-        native.getPushRegistration &&
-        (registered?.key !== registrationKey || registered.hasActivity))
-    )
-      return;
+    if (!native || !initialized || !isAuthenticated || !accountId ||
+        !preferencesHydrated || !localEnabled) return;
+    let lastLive: { scopeKey: string; url: string; workerQuestion: boolean } | undefined;
     const readRegistration = native.getPushRegistration?.bind(native);
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleSnoozeWake = (sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>, nowMs: number) => {
@@ -321,8 +320,10 @@ export function AgentActivityBridge() {
       // changes. Desktop rows carry userId: '' because their database is scoped
       // to the account already; that compatibility field is not an owner ID.
       const { status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity } = linkRef.current;
-      const { filterScope: currentScope, projectAliases: aliases, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds } =
-        filterContextRef.current;
+      const {
+        filterScope: currentScope, filterScopeKey: scopeKey, filtersActive: narrowed,
+        projectAliases: aliases, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds,
+      } = filterContextRef.current;
       const nowMs = Date.now();
       const sessions = remoteSessionStore.getHomeSessions();
       scheduleSnoozeWake(sessions, nowMs);
@@ -341,6 +342,10 @@ export function AgentActivityBridge() {
         online,
         remoteSessionStore,
       );
+      const taskUrl = (session: (typeof sessions)[number]) =>
+        Linking.createURL(`/sessions/${encodeURIComponent(session.id)}`, {
+          queryParams: { deviceId: session.deviceLinkDeviceId! },
+        });
       const state = projectAgentActivity(
         online,
         (session) =>
@@ -354,15 +359,12 @@ export function AgentActivityBridge() {
           completed: t("devices.companions.avatarStatus.done"),
           error: t("devices.companions.avatarStatus.error"),
         },
-        (session) =>
-          Linking.createURL(`/sessions/${encodeURIComponent(session.id)}`, {
-            queryParams: { deviceId: session.deviceLinkDeviceId! },
-          }),
+        taskUrl,
         t("devices.liveActivity.waitingForUpdate"),
         {
           scope: currentScope,
           nowMs,
-          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id),
+          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
           projectAliases: aliases,
@@ -371,35 +373,56 @@ export function AgentActivityBridge() {
           cindyTeammateIds: cindyIds,
         },
       );
-      // An archived-only list view never displays active tasks, so end any live activity immediately.
-      if (
-        !state &&
-        currentScope.taskListMode === "tasks" &&
-        currentScope.statusFilter === "archived"
-      ) {
-        return null;
+      // Only an online projection can confirm the displayed title and counts
+      // for a scope. Cached rows can keep that content stale, never republish it
+      // or prove that it belongs to a newly selected scope.
+      if (state) {
+        lastLive = {
+          scopeKey,
+          url: state.url,
+          workerQuestion: online.some((session) =>
+            visibleWorkers.has(session.id) && taskUrl(session) === state.url,
+          ),
+        };
+        return JSON.stringify({ accountId: scope, state });
       }
-      // An idle online peer cannot attest that an unreachable peer has finished.
-      // Only sessions inside the active mobile filter scope can retain stale activity.
-      if (
-        !state &&
-        (status !== "online" ||
-          sessions.some(
-            (session) =>
-              !online.includes(session) &&
-              session.status === "active" &&
-              session.deviceLinkDeviceId &&
-              !session.cacheSeeded &&
-              !session.pendingLocalCreation &&
-              matchesMobileLiveActivityScope(session, currentScope, {
-                nowMs,
-                cloudTeammateIds: cloudIds,
-                cindyTeammateIds: cindyIds,
-              }),
-          ))
-      )
-        return undefined;
-      return state ? JSON.stringify({ accountId: scope, state }) : null;
+      if (!narrowed || scopeKey === lastLive?.scopeKey) {
+        if (!narrowed && status !== "online") return undefined;
+        const onlineRows = new Set(online);
+        const readCachedVisibleWorkers = () => {
+          // Older hosts supply a question only in live state, which is cleared
+          // at disconnect. Reuse the last displayed question only to check its
+          // visibility below. A known resolved question or cached lead still wins.
+          const rows = lastLive?.workerQuestion && lastLive.scopeKey === scopeKey
+            ? sessions.map((session) =>
+                !onlineRows.has(session) && session.orcaRole === "worker" &&
+                session.orcaHasPendingQuestion === undefined && taskUrl(session) === lastLive?.url &&
+                !remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId)
+                  ? { ...session, orcaHasPendingQuestion: true }
+                  : session,
+              )
+            : sessions;
+          return projectOrcaQuestionRows(rows, remoteSessionStore).visibleWorkers;
+        };
+        let cachedVisibleWorkers: ReadonlySet<string> | undefined;
+        if (sessions.some((session) => {
+          if (onlineRows.has(session) || session.status !== "active" ||
+              !session.deviceLinkDeviceId || session.cacheSeeded || session.pendingLocalCreation ||
+              (narrowed && taskUrl(session) !== lastLive?.url)) return false;
+          if (session.orcaRole === "worker") {
+            // An online-only roster cannot identify a visible, disconnected Worker.
+            cachedVisibleWorkers ??= readCachedVisibleWorkers();
+          }
+          return matchesMobileLiveActivityScope(session, currentScope, {
+            nowMs,
+            visibleWorkerIds: cachedVisibleWorkers,
+            cloudTeammateIds: cloudIds,
+            cindyTeammateIds: cindyIds,
+          });
+        })) return undefined;
+      }
+      lastLive = undefined;
+      return null;
     }, native, () => AppState.currentState === "active",
     readRegistration
       ? async () => (await readRegistration()).isStale === true
@@ -443,9 +466,7 @@ export function AgentActivityBridge() {
     accountGeneration,
     scope,
     preferencesHydrated,
-    filtersActive,
-    registered,
-    registrationKey,
+    localEnabled,
     t,
   ]);
   useEffect(() => refreshLocal.current(), [

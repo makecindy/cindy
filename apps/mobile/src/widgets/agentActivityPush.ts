@@ -300,8 +300,15 @@ export function startActivityPushSync(options: {
         if (!accepted) options.onRegistered(false);
         return;
       }
-      // Auth acquisition may span backgrounding; don't send a recovery that
-      // was only eligible while foreground. Token changes still register normally.
+      // A replaced syncer cannot cancel a write the server may already be
+      // applying. Drain the same in-flight writes that logout waits for, then
+      // recheck ownership before dispatching the latest registration intent.
+      while (requests.size > 0) {
+        await Promise.allSettled([...requests]);
+        assertCurrent();
+      }
+      // Auth acquisition or the previous write may span backgrounding. Don't
+      // send foreground-only recovery once locked; token changes still register.
       if (trigger === "retry" && AppState.currentState !== "active") return;
       const refreshStale = shouldRefresh && AppState.currentState === "active";
       if (key === last && !refreshStale) return;

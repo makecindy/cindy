@@ -577,3 +577,36 @@ it("pauses cloud APNs with a single deduplicated DELETE while filtered and resum
     expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
   } finally { resumedSync.dispose(); }
 });
+
+// Unit, #15784 r4810054330/r4810093369: sequential filter tests miss the
+// race across disposed syncers. Hold one write across an opposite filter change.
+it.each([false, true])("orders cloud writes across a filter change (initial paused=%s)", async paused => {
+  let began!: () => void;
+  const started = new Promise<void>(resolve => { began = resolve; });
+  let finish!: (response: Response) => void;
+  const inFlight = new Promise<Response>(resolve => { finish = resolve; });
+  fetchMock.mockImplementationOnce(() => {
+    began();
+    return inFlight;
+  });
+  const previous = startActivityPushSync({ ...options(), paused });
+  let current: ReturnType<typeof startActivityPushSync> | undefined;
+  try {
+    await started;
+    previous.dispose();
+    current = startActivityPushSync({ ...options(), paused: !paused });
+    const settled = current.sync();
+    // Let the new syncer reach its write before releasing the old response.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([paused ? "DELETE" : "PUT"]);
+    finish({ ok: true, status: 200 } as Response);
+    await settled;
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(
+      paused ? ["DELETE", "PUT"] : ["PUT", "DELETE"],
+    );
+  } finally {
+    finish({ ok: true, status: 200 } as Response);
+    previous.dispose();
+    current?.dispose();
+  }
+});
