@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
@@ -514,11 +515,19 @@ export function ErrorBanner({
     // Group selection may fail before the new route is saved. A reset card for the
     // previous local account cannot restore the account chosen by that group.
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
+  // Reset credits belong to the failing source (`authProviderId`) and only exist on built-in
+  // or legacy native Codex accounts — never on created subscription pool providers or `sroute:*`.
+  const codexResetProviderId = authProviderId ?? 'openai';
+  const canReadCodexResetCredits =
+    !isSourceRouteProviderId(authProviderId) &&
+    (authProviderId === null ||
+      authProviderId === 'openai' ||
+      (selectedOpenAiAccount?.auth?.native === 'codex' && !selectedOpenAiAccount.subscriptionPool));
   const { snapshot: resetSnapshot, refresh: refreshResets } = useCodexRateLimits(
-    isCodexUsageLimitError && isCodexOpenAiSource && !isAnyRemoteSession && !agentDeviceId,
-    normalizedProviderId ?? 'openai',
+    isCodexUsageLimitError && isCodexOpenAiSource && canReadCodexResetCredits && !isAnyRemoteSession && !agentDeviceId,
+    codexResetProviderId,
   );
-  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, normalizedProviderId ?? 'openai');
+  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
   const usageLimitResetDate =
     usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
       ? new Date(usageLimitRecovery.resetAtMs)
