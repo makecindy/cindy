@@ -49,6 +49,8 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   /** Composer header action template; actual items come from native state. */
   dynamicItems?: boolean;
   icon?: string;
+  /** Append the plugin name to a sidebar.section title unless explicitly false. */
+  showPluginName?: boolean;
   /** Status bar button label in host typography steps. Unknown values use the default. */
   fontSize?: 12 | 13 | 14;
   options?: { label: string; value: string }[];
