@@ -2725,6 +2725,7 @@ const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = crea
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
