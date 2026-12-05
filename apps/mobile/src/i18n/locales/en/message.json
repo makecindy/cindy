@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Read aloud",
+    "stopReadAloud": "Stop reading",
+    "readAloudFailed": "Could not read this reply aloud",
     "title": "Voice Call",
     "saved": "Record saved",
     "you": "You",
