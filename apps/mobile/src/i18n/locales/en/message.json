@@ -123,7 +123,8 @@
       "modeSpeech": "Speech synthesis",
       "modeSpeechShort": "Uses the task chat model with TTS",
       "restoreFollowGlobal": "Restore follow global",
-      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings."
+      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings.",
+      "estimatedPerMinute": "About {{price}} / min, billed by usage"
     }
   },
   "piSubagentControl": {

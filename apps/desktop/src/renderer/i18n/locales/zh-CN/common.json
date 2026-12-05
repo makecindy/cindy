@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "实时语音模型",
-          "hint": "用于全双工实时语音对话。"
+          "hint": "用于全双工实时语音对话。",
+          "tiers": {
+            "standard": "默认（标准档）",
+            "pro": "高质量（Pro 档）",
+            "custom": "自定义",
+            "customHint": "选择 Cindy AI 或自配的兼容实时语音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
+          "tierActiveHint": "当前使用 {{model}}",
+          "tierActiveHintWithPrice": "当前使用 {{model}} · 约 {{price}} / 分钟，按实际用量计费",
+          "customModelLabel": "自定义模型",
+          "customModelHint": "可选 Cindy AI 明文提供的兼容实时语音模型，或自行配置的供应商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "语音合成模型",
@@ -14726,6 +14738,7 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
+        "estimatedPerMinute": "约 {{price}} / 分钟，按实际用量计费",
         "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
         "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
@@ -14831,6 +14844,7 @@
         "quota": "配额或余额不足，请检查供应商账户或切换其他模型。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
+        "guideOutdated": "模型的语音设置已变化，请打开语音设置后重试。",
         "speechTimeout": "语音响应超时"
       },
       "voiceIdHint": "填写该供应商账号可用的音色 ID。",
@@ -15948,6 +15962,7 @@
           "companionDmNew": "这里与伙伴共用同一条长期任务，记录和记忆会保留。需要整理上下文时，请在 Cindy 中重启伙伴。",
           "newConversation": "已开始一段新对话。",
           "unknownCommand": "未知命令。发送 /help 查看可用命令。",
+          "queueExpired": "[{{receivedAt}}] 这条微信消息排队 30 分钟后仍未处理。请重新发送消息和附件。",
           "overloaded": "当前微信任务较多，请稍后再试。"
         },
         "preDispatch": {

@@ -3783,7 +3783,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz en tiempo real",
-          "hint": "Usado en llamadas de voz bidireccionales."
+          "hint": "Usado en llamadas de voz bidireccionales.",
+          "tiers": {
+            "standard": "Predeterminado (Estándar)",
+            "pro": "Alta calidad (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Elige un modelo de voz en tiempo real de Cindy AI o BYOK compatible"
+          },
+          "tierOptionWithPrice": "{{model}} · aprox. {{price}} / min",
+          "tierActiveHint": "Usando actualmente {{model}}",
+          "tierActiveHintWithPrice": "Usando actualmente {{model}} · aprox. {{price}} / min según uso",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Elige entre modelos compatibles de Cindy AI o tus propios proveedores configurados.",
+          "byokGroup": "Clave propia (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntesis de voz",
@@ -14930,6 +14942,7 @@
         "add": "Añadir modelos de audio en tiempo real",
         "off": "Usar síntesis de voz",
         "proTitle": "Voz en tiempo real Pro",
+        "estimatedPerMinute": "Aprox. {{price}}/min",
         "standardCostHint": "El nivel estándar ofrece respuestas rápidas a menor costo, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens y varía según la densidad del habla y la duración).",
         "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens a una tarifa más alta que el estándar; varía según la densidad del habla y la duración).",
         "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",
@@ -15035,6 +15048,7 @@
         "quota": "Cuota o saldo agotado. Comprueba tu cuenta del proveedor o cambia a otro modelo.",
         "send": "Este mensaje no se aceptó. Tu texto se conserva abajo.",
         "speech": "No se pudo leer la respuesta en voz alta. La respuesta de texto permanece en la conversación.",
+        "guideOutdated": "La configuración de voz del modelo cambió. Abre los ajustes de voz e inténtalo de nuevo.",
         "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz"
       },
       "voiceIdHint": "Ingresa un ID de voz disponible para esta cuenta del proveedor.",
@@ -16175,6 +16189,7 @@
           "companionDmNew": "Aquí compartes con tu amigo una misma sesión de larga duración, así que el historial y la memoria se conservan. Para limpiar el contexto, reinicia al amigo en Cindy.",
           "newConversation": "Nueva conversación iniciada.",
           "unknownCommand": "Comando desconocido. Envía /help para ver los comandos disponibles.",
+          "queueExpired": "[{{receivedAt}}] Este mensaje de WeChat estuvo 30 minutos en cola sin procesarse. Vuelve a enviarlo con sus archivos adjuntos.",
           "overloaded": "Ahora mismo hay muchas tareas de WeChat. Vuelve a intentarlo más tarde."
         },
         "preDispatch": {

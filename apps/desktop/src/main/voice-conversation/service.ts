@@ -1,3 +1,4 @@
+import type { RealtimeVoiceGuide } from '../../shared/realtimeVoice.js';
 import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
@@ -72,6 +73,7 @@ type Call = {
   speechMuted?: boolean;
   realtime?: RealtimeVoiceSession;
   pendingRealtime?: RealtimeVoiceSession;
+  guideRefreshUsed?: boolean;
   realtimeProtocol?: RealtimeProtocol;
   realtimeMuted?: boolean;
   realtimeQuestion?: boolean;
@@ -135,6 +137,7 @@ export class VoiceConversationService {
         nativeChatSync?: (update: VoiceChatSyncUpdate) => void,
       ): CompanionCallDialogue;
       realtimeConnection?(selection: RealtimeVoiceSelection): RealtimeConnection;
+      realtimeGuide?(modelId: string, force: boolean): Promise<RealtimeVoiceGuide | undefined>;
       realtimeDialRetryDelaysMs?: readonly number[];
       realtimeReconnectDelaysMs?: readonly number[];
       subtitleReconnectDelaysMs?: readonly number[];
@@ -188,7 +191,9 @@ export class VoiceConversationService {
       return new RealtimeVoicePreview(binding, selection.modelId, () => {
         assertCurrent();
         if (JSON.stringify(resolve(selection)) !== identity) throw new Error('connection_changed');
-      });
+      }, selection.providerId === 'xd' && this.deps.realtimeGuide
+        ? force => this.deps.realtimeGuide!(selection.modelId, force)
+        : undefined);
     }
     if (!this.models().some((model) => voiceModelKey(model) === voiceModelKey(selection)))
       throw new Error('model_unavailable');
@@ -391,6 +396,7 @@ export class VoiceConversationService {
         this.deps.realtimeDialRetryDelaysMs ?? DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS;
       const maxDialAttempts = 1 + dialRetryDelays.length;
       let connectedSession: RealtimeVoiceSession | undefined;
+      let guideReconnectUsed = false;
       for (let attempt = 1; attempt <= maxDialAttempts; attempt += 1) {
         assertCurrent();
         if (!this.isRealtimeStillOwned(call, selection)) {
@@ -409,7 +415,13 @@ export class VoiceConversationService {
           assertCurrent();
           if (session.isStopped()) {
             const stoppedInfo = session.getLastDisconnect();
-            throw new Error(stoppedInfo?.quotaExceeded ? 'quota_exceeded' : 'realtime_unavailable');
+            throw new Error(
+              stoppedInfo?.reason === 'realtime_guide_outdated'
+                ? 'realtime_guide_outdated'
+                : stoppedInfo?.quotaExceeded
+                  ? 'quota_exceeded'
+                  : 'realtime_unavailable',
+            );
           }
           if (!this.isRealtimeStillOwned(call, selection)) {
             session.stop();
@@ -420,6 +432,16 @@ export class VoiceConversationService {
         } catch (error) {
           session.stop();
           if (call.pendingRealtime === session) call.pendingRealtime = undefined;
+          if (
+            !guideReconnectUsed &&
+            error instanceof Error &&
+            error.message === 'realtime_guide_reconnect' &&
+            this.isRealtimeStillOwned(call, selection)
+          ) {
+            guideReconnectUsed = true;
+            attempt -= 1;
+            continue;
+          }
           const failure = session.getLastDisconnect();
           const canRetry =
             attempt < maxDialAttempts &&
@@ -429,10 +451,16 @@ export class VoiceConversationService {
             this.isRealtimeStillOwned(call, selection);
           if (!canRetry) {
             if (this.call === call && this.deps.owner() === call.owner) {
+              const errorText =
+                failure?.reason === 'realtime_guide_outdated'
+                  ? 'realtime_guide_outdated'
+                  : failure?.quotaExceeded
+                    ? 'quota'
+                    : '';
               this.deps.emit(call.sender, {
                 callId: call.id,
                 inputGeneration: call.inputGeneration,
-                event: { type: 'error', text: failure?.quotaExceeded ? 'quota' : '' },
+                event: { type: 'error', text: errorText },
               });
             }
             throw error;
@@ -499,6 +527,13 @@ export class VoiceConversationService {
       callId: call.id,
       selection,
       connection: () => this.deps.realtimeConnection!(selection),
+      ...(selection.providerId === 'xd' && this.deps.realtimeGuide ? {
+        loadGuide: (force: boolean) => {
+          if (force && call.guideRefreshUsed) return Promise.reject(new Error('realtime_guide_outdated'));
+          if (force) call.guideRefreshUsed = true;
+          return this.deps.realtimeGuide!(selection.modelId, force);
+        },
+      } : {}),
       assertCurrent,
       reference,
       transcriptionPrompt: call.dialogue!.nativeTranscriptionPrompt?.() || undefined,

@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
+import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";
 import { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";
 import { loadJsonFile } from "../../../../shim/json-store.js";
 import { prepareOomScoreAdjustedSpawn } from "../../../../shim/process-runtime.js";
@@ -1250,6 +1251,9 @@ export async function launchOpenClawChrome(
   }
   let exe = detectedExecutable;
 
+  // A host write/owner guard revoked during reconciliation or CDP/port
+  // probing must refuse before the managed profile is written.
+  assertManagedLaunchAllowed();
   fs.mkdirSync(userDataDir, { recursive: true });
   await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);
 
@@ -1421,6 +1425,9 @@ export async function launchOpenClawChrome(
         requiredVirtualDisplay = true;
         continue;
       }
+      // Bootstrap, the launch, and the one ENOENT rediscovery retry all
+      // pass here: refuse every new process when the host guard was revoked.
+      assertManagedLaunchAllowed();
       const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {
         env: prepared.env,
       });
@@ -1500,6 +1507,7 @@ export async function launchOpenClawChrome(
     await runBootstrap();
   }
 
+  assertManagedLaunchAllowed();
   if (needsDecorate) {
     try {
       decorateOpenClawProfile(userDataDir, {

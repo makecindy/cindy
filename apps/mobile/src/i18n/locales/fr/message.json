@@ -123,7 +123,8 @@
       "modeSpeech": "Synthèse vocale",
       "modeSpeechShort": "Modèle de chat de la tâche + TTS",
       "restoreFollowGlobal": "Revenir aux réglages globaux",
-      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux."
+      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux.",
+      "estimatedPerMinute": "Env. {{price}} / min selon utilisation"
     }
   },
   "piSubagentControl": {
