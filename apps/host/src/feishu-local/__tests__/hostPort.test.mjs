@@ -134,7 +134,7 @@ test('retries a transient credential store failure and reuses a successful store
 });
 
 // 测试价值
-// - 生产入口与可观察结果：createFeishuLocalHostPort 创建凭证库时把环境变量或显式配置的 CINDY keyring identity 去空白后透传给 createCredentialStore，与主 Host 凭证库使用同一 Linux Secret Service 身份。
+// - 生产入口与可观察结果：createFeishuLocalHostPort 创建凭证库时把环境变量或显式配置的 CINDY keyring identity 去空白后透传给 createCredentialStore，与主 Host 凭证库使用同一 Linux Secret Service 身份；测试只依赖临时目录里的 managed CLI fixture。
 // - Bug／规则依据：凭证按账号隔离且 Desktop/Host 共用密文；Linux keyring application 不同会解密失败并把共享记录覆写成 Desktop 无法解密的密文。Codex P2（PR #11697 discussion_r4812016970）。
 // - 现有覆盖缺口：Host port 测试只覆盖凭证库失败恢复与 Windows shim，没有覆盖 Linux keyring identity 透传。
 // - 最小失败输入：CINDY_HOST_KEYRING_APPLICATION=' CindyDev '；修复前 createStore 收到 undefined。
@@ -143,6 +143,9 @@ test('retries a transient credential store failure and reuses a successful store
 test('passes the configured Linux keyring identity to the Feishu store', async (t) => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-host-keyring-'));
   t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
+  const binaryDir = path.join(profileDir, 'managed-tools', 'lark-cli', 'current');
+  await fs.mkdir(binaryDir, { recursive: true });
+  await fs.writeFile(path.join(binaryDir, process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'), '', { mode: 0o755 });
   const previous = process.env.CINDY_HOST_KEYRING_APPLICATION;
   process.env.CINDY_HOST_KEYRING_APPLICATION = '  CindyDev  ';
   t.after(() => {

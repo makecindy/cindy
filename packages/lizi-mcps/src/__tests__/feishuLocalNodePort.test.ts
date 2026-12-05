@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createNodeFeishuLocalPort } from '../feishu-local/nodePort.js';
+import { createNodeFeishuLocalPort, FEISHU_LOCAL_TERMINATION_GRACE_MS } from '../feishu-local/nodePort.js';
 import type { FeishuLocalNodeLauncherChild, NodeFeishuLocalPortOptions } from '../feishu-local/nodePort.js';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -121,6 +121,7 @@ function gateBinaryAccess() {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -670,6 +671,105 @@ describe('Feishu local CLI Node port', () => {
       } finally {
         copySpy.mockRestore();
       }
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：runCli() 在超时后对直接 spawn 与 Windows shim 的 Node launcher 子进程都先发 SIGTERM，再在有限宽限期内 SIGKILL 并直接完成；忽略终止信号的 CLI 不会让 Promise 永久挂起，SIGTERM 后及时 close 的路径不会额外 SIGKILL。
+  // - Bug／规则依据：凭证物化目录只在 spawnCli() 结算后清理；CLI 捕获/忽略 SIGTERM 且不发出 close/error 会拖住 readAuth 与写操作。Codex P2（PR #11697 discussion_r4812363780）；engineering-conventions.md 要求用假时钟覆盖竞态/生命周期。
+  // - 现有覆盖缺口：既有测试只覆盖正常 close、输出截断与 shim 解析，没有覆盖「超时后无终端事件」及直接 spawn / 平台 launcher 两条对称路径。
+  // - 最小失败输入：fake timers + 子进程吞掉 SIGTERM 且不发 close/error；修复前 runCli() 永不结算、kill 只有 SIGTERM。
+  // - tier：unit（进程内 fake child、临时 shim 与假时钟，不启动真实 CLI、不等待真实时间）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
+  describe('CLI termination boundaries', () => {
+    it('force-kills and settles a direct CLI that ignores SIGTERM', async () => {
+      let child!: FakeChild;
+      let markSpawned!: () => void;
+      const spawned = new Promise<void>(resolve => { markSpawned = resolve; });
+      const spawnFn = fakeSpawn((_argv, _env, fake) => {
+        child = fake;
+        markSpawned();
+      });
+      const { port } = await createPort({ spawnFn, initial: null });
+      vi.useFakeTimers();
+      const running = port.runCli({ argv: ['--version'], withCredential: false, timeoutMs: 50 });
+      await spawned;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(child.kill).toHaveBeenCalledTimes(1);
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      await vi.advanceTimersByTimeAsync(FEISHU_LOCAL_TERMINATION_GRACE_MS);
+      const result = await running;
+      expect(result.ok).toBe(false);
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(-1);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      expect(child.kill.mock.calls.map(call => call[0])).toEqual(['SIGTERM', 'SIGKILL']);
+      child.emit('close', 0);
+      await Promise.resolve();
+      expect(child.kill).toHaveBeenCalledTimes(2);
+    });
+
+    it('uses the same bounded escalation for a resolved Windows shim launcher', async () => {
+      let child!: FakeChild;
+      let markLaunched!: () => void;
+      const launched = new Promise<void>(resolve => { markLaunched = resolve; });
+      const nodeLauncher = vi.fn((_entrypoint: string, _argv: string[], _env: Record<string, string | undefined>, _cwd: string) => {
+        const fake = new EventEmitter() as FakeChild;
+        fake.stdout = new EventEmitter();
+        fake.stderr = new EventEmitter();
+        fake.kill = vi.fn(() => true);
+        child = fake;
+        markLaunched();
+        return fake as unknown as FeishuLocalNodeLauncherChild;
+      });
+      const { port, homeDir } = await createPort({
+        spawnFn: fakeSpawn(() => {}),
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+        nodeLauncher,
+      });
+      const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
+      const jsEntry = path.join(npmDir, 'node_modules', 'lark-cli', 'bin', 'lark-cli.js');
+      await fs.mkdir(path.dirname(jsEntry), { recursive: true });
+      await fs.writeFile(jsEntry, 'fixture');
+      await fs.writeFile(path.join(npmDir, 'lark-cli.cmd'),
+        '"%dp0%\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n', { mode: 0o755 });
+      vi.useFakeTimers();
+      const running = port.runCli({ argv: ['--version'], withCredential: false, timeoutMs: 50 });
+      await launched;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      await vi.advanceTimersByTimeAsync(FEISHU_LOCAL_TERMINATION_GRACE_MS);
+      const result = await running;
+      expect(result.timedOut).toBe(true);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      expect(child.kill.mock.calls.map(call => call[0])).toEqual(['SIGTERM', 'SIGKILL']);
+    });
+
+    it('cancels force-kill escalation when the CLI closes after SIGTERM', async () => {
+      let child!: FakeChild;
+      let markSpawned!: () => void;
+      const spawned = new Promise<void>(resolve => { markSpawned = resolve; });
+      const spawnFn = fakeSpawn((_argv, _env, fake) => {
+        child = fake;
+        fake.kill = vi.fn((signal?: string) => {
+          if (signal === 'SIGTERM') fake.emit('close', 0);
+          return true;
+        });
+        markSpawned();
+      });
+      const { port } = await createPort({ spawnFn, initial: null });
+      vi.useFakeTimers();
+      const running = port.runCli({ argv: ['--version'], withCredential: false, timeoutMs: 50 });
+      await spawned;
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await running;
+      expect(result.ok).toBe(false);
+      expect(result.timedOut).toBe(true);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      await vi.advanceTimersByTimeAsync(FEISHU_LOCAL_TERMINATION_GRACE_MS);
+      expect(child.kill.mock.calls.map(call => call[0])).toEqual(['SIGTERM']);
     });
   });
 });

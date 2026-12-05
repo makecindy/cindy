@@ -27,6 +27,8 @@ import type {
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
+/** Grace period after SIGTERM before a CLI that ignores termination is force-killed and settled. */
+export const FEISHU_LOCAL_TERMINATION_GRACE_MS = 1_000;
 
 export interface FeishuLocalNodeLauncherChild {
   stdout: {
@@ -404,6 +406,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       let outputTruncated = false;
       let settled = false;
       let timedOut = false;
+      let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
       const pushBounded = (chunks: Buffer[], chunk: Buffer | string, used: number): number => {
         const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
         const room = MAX_OUTPUT_BYTES - used;
@@ -421,7 +424,14 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       };
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGTERM');
+        // A CLI may trap SIGTERM and never emit close/error. Escalate to a
+        // bounded SIGKILL and settle directly so credential cleanup can run.
+        try { child.kill('SIGTERM'); } catch { /* fall through to force kill */ }
+        if (settled) return;
+        forceKillTimer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* settle even if kill fails */ }
+          finish(-1);
+        }, FEISHU_LOCAL_TERMINATION_GRACE_MS);
       }, timeoutMs);
       child.stdout.on('data', (chunk: Buffer | string) => {
         outBytes = pushBounded(stdout, chunk, outBytes);
@@ -433,6 +443,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (forceKillTimer) clearTimeout(forceKillTimer);
         resolve({
           ok: exitCode === 0 && !timedOut && !outputTruncated,
           stdout: Buffer.concat(stdout).toString('utf8'),
