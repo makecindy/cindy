@@ -107,6 +107,24 @@
       "invalid-response": "Der Anbieter hat unlesbare Guthabendaten zurückgegeben. Versuche es später erneut.",
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan-Nutzung anzeigen",
+      "period": "Aktueller Zyklus",
+      "creditsLine": "{{remaining}} / {{total}} Credits übrig",
+      "resetsAt": "Zurücksetzung {{at}}",
+      "expiresAt": "Läuft ab am {{at}}",
+      "error": {
+        "no-credentials": "Für diesen Anbieter ist kein MiMo Token Plan-API-Schlüssel verfügbar. Bearbeite den Anbieter und füge den Schlüssel hinzu.",
+        "auth": "MiMo Token Plan hat diesen API-Schlüssel abgelehnt. Prüfe den persönlichen Token Plan-Schlüssel (tp-) und den regionalen Endpunkt und versuche es erneut.",
+        "rate-limited": "MiMo Token Plan begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy kann MiMo Token Plan nicht erreichen. Prüfe das Netzwerk und versuche es erneut.",
+        "server": "MiMo Token Plan kann das Kontingent derzeit nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "MiMo Token Plan hat unlesbare Kontingentdaten zurückgegeben. Versuche es später erneut.",
+        "throttled": "Das Kontingent wurde gerade aktualisiert. Versuche es etwas später erneut.",
+        "unknown": "Cindy kann das MiMo Token Plan-Kontingent nicht laden. Versuche es später erneut.",
+        "updating": "Die Verbindung hat sich geändert. Aktualisiere die Ansicht, um ihr Kontingent abzurufen."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Programmierung pro Monat",
       "session": "{{hours}} Stunden",
       "week": "Wöchentlich",
-      "scoped": "{{model}} wöchentlich"
+      "scoped": "{{model}} wöchentlich",
+      "planCycle": "Aktueller Zyklus"
     },
     "headline": {
       "recommend": "{{name}} hat am meisten übrig.",

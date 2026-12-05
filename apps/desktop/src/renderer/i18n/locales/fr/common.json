@@ -107,6 +107,24 @@
       "invalid-response": "Le fournisseur a renvoyé des données de solde illisibles. Réessayez plus tard.",
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
+    },
+    "mimo": {
+      "usage": "Voir la consommation MiMo Token Plan",
+      "period": "Cycle en cours",
+      "creditsLine": "{{remaining}} / {{total}} crédits restants",
+      "resetsAt": "Réinitialisation le {{at}}",
+      "expiresAt": "Expire le {{at}}",
+      "error": {
+        "no-credentials": "Aucune clé API MiMo Token Plan n'est disponible pour ce fournisseur. Modifiez le fournisseur pour ajouter la clé.",
+        "auth": "MiMo Token Plan a refusé cette clé API. Vérifiez votre clé personnelle Token Plan (tp-) et le point de terminaison régional, puis réessayez.",
+        "rate-limited": "MiMo Token Plan limite les demandes de quota. Réessayez plus tard.",
+        "network": "Cindy ne parvient pas à joindre MiMo Token Plan. Vérifiez le réseau et réessayez.",
+        "server": "MiMo Token Plan ne peut pas renvoyer le quota pour le moment. Réessayez plus tard.",
+        "invalid-response": "MiMo Token Plan a renvoyé des données de quota illisibles. Réessayez plus tard.",
+        "throttled": "Le quota vient d'être actualisé. Réessayez un peu plus tard.",
+        "unknown": "Cindy ne parvient pas à charger le quota MiMo Token Plan. Réessayez plus tard.",
+        "updating": "La connexion a changé. Actualisez pour récupérer son quota."
+      }
     }
   },
   "localAgent": {
@@ -1661,7 +1679,8 @@
       "kimiMonthCode": "Codage mensuel",
       "session": "{{hours}} heures",
       "week": "Hebdomadaire",
-      "scoped": "{{model}} hebdomadaire"
+      "scoped": "{{model}} hebdomadaire",
+      "planCycle": "Cycle en cours"
     },
     "headline": {
       "recommend": "C'est {{name}} qui a le plus de marge.",

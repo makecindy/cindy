@@ -172,6 +172,193 @@ describe('model source second line', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider + ModelSourceDetails 渲染 MiMo Token Plan 本机
+  //   档位与剩余百分比，周期过期后自动清空，远端作用域不发起本机读取。
+  // - 需求依据：小米 MiMo Token Plan 模型选择器与来源详情接入。
+  // - 现有覆盖缺口：此前模型选择器与来源详情无 mimo-token-plan 覆盖。
+  // - 最小失败输入与 tier：本机有效快照（2000ms 后过期）与远端作用域；unit/jsdom。
+  it('renders MiMo Token Plan remaining quota locally and clears it once the cycle ends', async () => {
+    const mimoPlan: ProviderView = {
+      ...provider('xiaomi-mimo-token-plan-cn'),
+      auth: { method: 'apiKey' },
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'mimo-token-plan-quota',
+        planCode: 'pro',
+        periodStartAt: now - 86_400_000,
+        resetsAt: now + 2_000,
+        totalCredits: 10_000_000,
+        usedCredits: 1_500_000,
+        remainingCredits: 8_500_000,
+        usedPercent: 15,
+        autoRenew: true,
+        fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={local}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('85%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(view.container.textContent).not.toContain('85%');
+      view.unmount();
+
+      render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={{ deviceId: 'remote-peer' }}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots 对多条 MiMo 路由（无百炼）
+  //   不钉引擎，交给主进程挑有密钥的那条 MiMo 路由。
+  // - Bug 依据：PR #15817 review #4811357331（只给 Codex 配密钥时钉 claude-code 会得到 no-credentials）。
+  // - 现有覆盖缺口：此前仅覆盖百炼混合连接，未覆盖纯 MiMo 多引擎连接的读取参数。
+  // - 最小失败输入与 tier：claude-code 与 codex 都指向 MiMo 的自定义供应商；unit/jsdom。
+  it('leaves the engine unset for multi-engine MiMo connections so the host picks the keyed route', async () => {
+    const multi: ProviderView = {
+      ...provider('multi-mimo'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': { upstream: 'https://token-plan-cn.xiaomimimo.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async (_input: { providerId: string; agent?: string }) => ({
+      status: 'ready',
+      stale: false,
+      agent: 'codex',
+      snapshot: {
+        kind: 'mimo-token-plan-quota',
+        planCode: 'pro',
+        periodStartAt: now - 86_400_000,
+        resetsAt: now + 86_400_000,
+        totalCredits: 10_000_000,
+        usedCredits: 1_500_000,
+        remainingCredits: 8_500_000,
+        usedPercent: 15,
+        autoRenew: true,
+        fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[multi]} scope={local}>
+          {details(multi.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalled();
+      expect(fetchProviderAccountUsage.mock.calls[0]?.[0]).not.toHaveProperty('agent');
+      expect(view.container.textContent).toContain('85%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots → useProviderAccountUsage
+  //   在百炼与 MiMo 混合自定义供应商上显式传 MiMo 所属引擎（codex），不被主进程百炼分支截胡。
+  // - Bug 依据：PR #15817 review #4811054797。
+  // - 现有覆盖缺口：纯 MiMo 供应商未传 agent 也能通过，只有百炼+MiMo 混合路由才会暴露主进程抢占。
+  // - 最小失败输入与 tier：claude-code 配百炼、codex 配 MiMo 的自定义供应商；unit/jsdom。
+  it('pins the MiMo engine when a custom provider mixes Bailian and MiMo Token Plan routes', async () => {
+    const mixed: ProviderView = {
+      ...provider('mixed-bailian-mimo'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': {
+          upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn',
+          usagePresetId: 'aliyun-bailian-token-plan-cn',
+          authStrategy: 'api-key-header',
+        },
+        codex: {
+          upstream: 'https://token-plan-cn.xiaomimimo.com/v1',
+          authStrategy: 'api-key-header',
+        },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async (input: { providerId: string; agent?: string }) =>
+      input.agent === 'codex'
+        ? {
+            status: 'ready',
+            stale: false,
+            agent: 'codex',
+            snapshot: {
+              kind: 'mimo-token-plan-quota',
+              planCode: 'pro',
+              periodStartAt: now - 86_400_000,
+              resetsAt: now + 86_400_000,
+              totalCredits: 10_000_000,
+              usedCredits: 1_500_000,
+              remainingCredits: 8_500_000,
+              usedPercent: 15,
+              autoRenew: true,
+              fetchedAt: now,
+            },
+          }
+        : {
+            status: 'ready',
+            stale: false,
+            snapshot: { kind: 'bailian-personal-quota', usedPercent: 40, resetsAt: null, fetchedAt: now },
+          },
+    );
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          {details(mixed.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: mixed.id, agent: 'codex' }),
+      );
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.

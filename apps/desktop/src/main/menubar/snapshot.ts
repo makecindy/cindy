@@ -66,7 +66,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -336,7 +336,7 @@ const MIN_PACE_ELAPSED = 0.03;
 const ROOMY_CELL_LIMIT = 4;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
@@ -345,6 +345,7 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   'opencode-go': ['fill', 'fill2', 'fill3'],
   'command-code': ['fill', 'fill2', 'fill3'],
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
+  'mimo-token-plan': ['fill', 'fill2', 'fill3'],
   'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
@@ -719,7 +720,15 @@ class Builder {
     const pluginLabel = window.displayLabel?.trim();
     if (pluginLabel) return pluginLabel;
     if (window.kind === 'custom') return window.label?.trim() || this.t('window.week');
-    if (window.kind === 'period') return this.t(window.label === 'limit_month_code' ? 'window.kimiMonthCode' : 'window.kimiMonthTotal');
+    if (window.kind === 'period') {
+      return this.t(
+        window.label === 'limit_month_code'
+          ? 'window.kimiMonthCode'
+          : window.label === 'plan_cycle'
+            ? 'window.planCycle'
+            : 'window.kimiMonthTotal',
+      );
+    }
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
     if (window.kind === 'scoped') return this.t('window.scoped', { model: window.label ?? '' });
     return this.t('window.week');

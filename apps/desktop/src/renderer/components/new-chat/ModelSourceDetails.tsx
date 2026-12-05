@@ -1,4 +1,5 @@
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
+import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -56,7 +57,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -64,9 +65,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -125,9 +126,10 @@ export function ModelSourceUsageProvider({
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun)
+        const mimo = isMimoTokenPlanUsageProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo)
           return content;
-        if ((!source && !stepFun) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -194,6 +196,19 @@ function modelSourceQuota(
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })),
     };
+  if (usage.source === 'mimo-token-plan') {
+    const current = currentMimoTokenPlanSnapshot(usage.mimoTokenPlan, nowMs);
+    return {
+      plan: current?.planCode ? current.planCode.toUpperCase() : null,
+      windows: current
+        ? [{
+            labelKey: 'providerAccountUsage.mimo.period',
+            usedPercent: current.usedPercent,
+            resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+          }]
+        : [],
+    };
+  }
   if (usage.source === 'opencode-go')
     return {
       plan: null,

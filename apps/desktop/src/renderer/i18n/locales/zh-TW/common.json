@@ -107,6 +107,24 @@
       "invalid-response": "供應商回傳了無法辨識的餘額資料，請稍後重試。",
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
+    },
+    "mimo": {
+      "usage": "查看 MiMo Token Plan 用量",
+      "period": "目前週期",
+      "creditsLine": "剩餘 {{remaining}} / {{total}} credits",
+      "resetsAt": "恢復時間 {{at}}",
+      "expiresAt": "到期時間 {{at}}",
+      "error": {
+        "no-credentials": "這個供應商沒有可用的 MiMo Token Plan API 金鑰，請編輯供應商並補齊金鑰。",
+        "auth": "MiMo Token Plan 拒絕了這個 API 金鑰，請確認使用個人版 Token Plan 專屬金鑰（tp-）與對應區域端點後重試。",
+        "rate-limited": "MiMo Token Plan 限制了配額查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接 MiMo Token Plan，請檢查網路後重試。",
+        "server": "MiMo Token Plan 暫時無法回傳配額，請稍後重試。",
+        "invalid-response": "MiMo Token Plan 回傳了無法辨識的配額資料，請稍後重試。",
+        "throttled": "剛剛重新整理過配額，請稍後重試。",
+        "unknown": "Cindy 無法載入 MiMo Token Plan 配額，請稍後重試。",
+        "updating": "連線已變更，請重新整理以取得配額。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "每月程式開發配額",
       "session": "{{hours}} 小時",
       "week": "本週",
-      "scoped": "{{model}} 本週"
+      "scoped": "{{model}} 本週",
+      "planCycle": "目前週期"
     },
     "headline": {
       "recommend": "{{name}} 餘量最足。",
