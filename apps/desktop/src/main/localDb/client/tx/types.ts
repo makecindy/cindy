@@ -1098,6 +1098,10 @@ export interface WechatPollFileAttachmentInput {
 }
 
 export interface WechatCommitPollBatchArgs {
+  /** Per-batch main/worker linearization fence: open=0, invalid=1, committed=2. */
+  commitFence?: Int32Array;
+  outboxContexts?: WechatRefreshOutboxContextsArgs[];
+  controlCommands?: { commandTaskId: string; peerId?: string }[];
   /** Set for a nonempty poll, including batches containing only interaction replies. */
   expiryNotice?: string;
   bindingEpoch: string;
@@ -1121,7 +1125,7 @@ export type WechatCommitPollBatchResult =
     }
   | {
       committed: false;
-      reason: 'stale-epoch' | 'stale-cursor';
+      reason: 'stale-epoch' | 'stale-cursor' | 'invalidated';
       activeBindingEpoch: string | null;
       currentCursor: string | null;
     };
