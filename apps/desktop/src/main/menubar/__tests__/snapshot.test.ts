@@ -1851,4 +1851,24 @@ describe('buildMenubarView All models tab', () => {
       ['cindy', null], ['a', 'pool:codex:Codex'], ['b', 'pool:codex:Codex'], ['c', 'pool:codex:Codex'], ['d', null], ['e', null], ['f', null],
     ]);
   });
+
+  it('previews only the first recovery on the single bar for an eleven-account provider', () => {
+    const throttled = (id: string, usedPercent: number, resetHours: number, credits: number | null = null) => codex(id, usedPercent, {
+      credits,
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + resetHours * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const healthy = Array.from({ length: 7 }, (_, index) => codex(`healthy-${index}`, 50));
+    const group = tabbed([
+      throttled('reserve', 10, 0.5, 500), throttled('next-a', 20, 1),
+      throttled('next-b', 40, 1), throttled('later', 10, 2), ...healthy,
+    ]).sourceGroups?.[0];
+    expect(group).toMatchObject({ fill: expect.closeTo(3.5 / 11, 6), cycleFill: expect.closeTo(4.9 / 11, 6) });
+
+    const distant = tabbed(Array.from({ length: 11 }, (_, index) => codex(`distant-${index}`, 50))).sourceGroups?.[0];
+    expect(distant).toMatchObject({ fill: 0.5 });
+    expect(distant?.cycleFill).toBeUndefined();
+  });
 });

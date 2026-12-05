@@ -1478,11 +1478,16 @@ class Builder {
       // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
       // a hair above 10, which would color the pool milder than every one of its members.
       const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
+      const recoveries = members.flatMap(({ cycleFill, resetsAtMs, fill }) =>
+        cycleFill != null && resetsAtMs != null ? [{ resetsAtMs, gain: cycleFill - (fill ?? 0) }] : []);
+      const nextReset = Math.min(...recoveries.map(({ resetsAtMs }) => resetsAtMs));
+      const gain = recoveries.reduce((sum, recovery) => sum + (recovery.resetsAtMs === nextReset ? recovery.gain : 0), 0);
       groups.push({
         id,
         logoSvg: source.logoSvg,
         name: source.brand,
         fill: percent / 100,
+        ...(gain > 0 ? { cycleFill: clamp(percent / 100 + gain / members.length, 0, 1) } : {}),
         level: levelOf(percent),
         summary,
         accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,

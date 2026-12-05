@@ -164,6 +164,7 @@ export interface MenubarSourceGroup {
   name: string;
   /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
   fill: number;
+  cycleFill?: number;
   level: MenubarLevel;
   /** Replaces the list of low accounts when too many are low to list each. */
   summary: { text: string; when: string; level: MenubarLevel } | null;

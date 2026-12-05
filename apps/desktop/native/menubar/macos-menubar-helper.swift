@@ -81,6 +81,7 @@ struct MBGroup: Decodable, Identifiable, Equatable {
   let name: String
   /// The members' average level, judged by main. Optional for preview fixtures.
   let fill: Double?
+  let cycleFill: Double?
   let level: String?
   let summary: MBGroupSummary?
   let accessibilityLabel: String
@@ -4845,6 +4846,7 @@ struct PoolRow: View {
             QuotaBar(
               fill: group.fill ?? members.compactMap(\.fill).reduce(0, +) / Double(members.count),
               level: group.level ?? "normal",
+              cycleFill: group.cycleFill,
               // Red only when no member is kept working by credits or a balance.
               drained: members.allSatisfy(\.drained),
               index: index,
