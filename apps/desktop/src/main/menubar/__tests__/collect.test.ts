@@ -73,8 +73,11 @@ describe('source mapping', () => {
     expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
       label: 'Step Plan', value: view.sources[0]?.when,
     }));
-    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+    expect(buildUsageWidgetSnapshot(view, NOW, raw, undefined, 'desktop')?.sources).toEqual([
       expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: view.sources[0]?.when }),
+    ]);
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
     ]);
   });
 

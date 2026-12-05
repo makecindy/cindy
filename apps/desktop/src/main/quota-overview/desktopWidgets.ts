@@ -260,7 +260,7 @@ export function startDesktopWidgets(overview: DesktopWidgetsDeps['overview']): (
     snapshot: (build, nowMs) => {
       const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
       const locale = getResolvedMainLocale();
-      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series);
+      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series, 'desktop');
     },
     deviceName,
     write: atomicWriteFileSync,
