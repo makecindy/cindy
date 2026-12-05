@@ -1,12 +1,13 @@
 import { isByokProviderId, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
+import { pluginEngineHostRoutedProviderId } from '../../shared/pluginEngines.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
 import { findGhostForInstanceId, readEnterpriseModelRelayOrganization } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
-import { readByokCredential, readByokInferenceBase, readReadyByokOrganization } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
 import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getActiveCatalog, onActiveCatalogChanged } from './active-catalog.js';
@@ -15,7 +16,6 @@ import { checkModelRoute, describeModelRouteRejection } from './model-route-guar
 import { getHostModelAccessStore, readModelDisableOverrides } from './model-disable-store.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs } from './plugin-engine-prefs-store.js';
-import { getProviderRouteCredentialRevision } from './provider-route.js';
 
 const CLAUDE = 'claude-code';
 const MESSAGES = 'anthropic-messages';
@@ -43,7 +43,7 @@ export async function openDesktopEnterpriseModelRelay(
   const ownerScope = activeOwnerScopeKey();
   const scope = captureDataOwnerBroadcastScope();
   const ownerCurrent = () => !isAppSessionBoundaryPending() && ownerScope === activeOwnerScopeKey();
-  const credentialRevision = getProviderRouteCredentialRevision(providerId);
+  const credentialAuthority = readByokRelayAuthority(providerId);
 
   const readAllowedModel = () => {
     const provider = getActiveCatalog().providers.find(p => p.id === providerId);
@@ -60,7 +60,7 @@ export async function openDesktopEnterpriseModelRelay(
   };
   const current = () => {
     if (!ownerCurrent() || readReadyByokOrganization(providerId) !== organization
-      || credentialRevision !== getProviderRouteCredentialRevision(providerId)) return false;
+      || !credentialAuthority || credentialAuthority !== readByokRelayAuthority(providerId)) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
     return !prefs.suspended && !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
@@ -103,6 +103,8 @@ export async function openDesktopEnterpriseModelRelay(
       if (!ownerCurrent()) return;
       void turnUsageAdmission.run(ownerCurrent, () => recordModelTurnUsage({
         sessionId, recordedAt, agentKind: 'acp', model: modelId,
+        providerId: pluginEngineHostRoutedProviderId(harnessKey, providerId),
+        engineName: readPluginEnginePrefs(harnessKey).name ?? harness.name,
         attribution: { provider: providerId, billingSource: 'provider' },
         inputTokensDelta: usage.input_tokens ?? 0,
         outputTokensDelta: usage.output_tokens ?? 0,

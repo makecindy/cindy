@@ -11,6 +11,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
 import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
@@ -4107,6 +4108,34 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(retireRelay).toHaveBeenCalled();
     } finally { broker.destroyAll(); }
   });
+
+  // Review F, unit: the pending startup must report host revocation, not a child crash;
+  // an otherwise identical ordinary crash keeps its existing startup failure.
+  it.each(['enterprise revocation', 'enterprise crash', 'ordinary crash'] as const)(
+    'keeps the startup classification for %s', async (scenario) => {
+      const revoked = scenario === 'enterprise revocation';
+      const enterprise = scenario !== 'ordinary crash';
+      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedEnterpriseModelRelay = ['dsh']; }), false);
+      try {
+        const retire = vi.fn();
+        const starting = broker.spawnHarness('node-ghost', 'dsh', enterprise ? { hostModelProxy: {
+          url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+          enterprise: { current: () => true, revoke: retire, modelId: 'model', protocol: 'anthropic-messages' },
+        } } : undefined).catch((error: unknown) => error);
+        expect(spawned).toHaveLength(1);
+        if (revoked) await broker.stopAndWait('node-ghost');
+        else spawned[0]!.proc.emit('exit', 1, null);
+        const error = await starting;
+        expect(error).toBeInstanceOf(AgentStartupStoppedError);
+        if (revoked) {
+          expect((error as Error).message).toBe(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(retire).toHaveBeenCalled();
+        } else {
+          expect((error as Error).message).toContain('exited before it was ready');
+        }
+      } finally { broker.destroyAll(); }
+    },
+  );
 
   // #14989 · unit: broker -> actual ACP transport close payload. Previous stop tests did not
   // distinguish update intent from an ordinary stop, nor stale context on a replacement process.

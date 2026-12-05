@@ -14,7 +14,8 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ setManagedProviders: stat
 vi.mock('../../maker-host/provider-route.js', () => ({
   beginProviderRouteMutation: state.gate,
 }));
-vi.mock('../byokCredentials.js', () => ({
+vi.mock('../byokCredentials.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../byokCredentials.js')>(),
   setReadyByokOrganizationReader: (reader: NonNullable<typeof state.readyOrganizationReader>) => {
     state.readyOrganizationReader = reader;
   },

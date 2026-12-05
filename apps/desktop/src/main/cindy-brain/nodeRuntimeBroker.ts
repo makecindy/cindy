@@ -6,7 +6,7 @@ import type {
 } from '../plugin-oauth/deviceCard.js';
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 /**
  * nodeRuntimeBroker — 随意识安装的本地 Node 工作进程守门与 stdio 中继。
@@ -1705,7 +1705,7 @@ export class GhostNodeRuntimeBroker {
       const pendingProxy = isLocalWorkspace
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
-      if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      if (pendingProxy && !enterprise && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
       let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
       if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
         resolveExtraEnv = (baseEnv) => {
@@ -1723,7 +1723,7 @@ export class GhostNodeRuntimeBroker {
       }
       if (enterprise && (!isLocalWorkspace || !stillApproved() || !enterprise.current()
         || !ghost.approvedEnterpriseModelRelay?.includes(harnessId))) {
-        throw new Error('The enterprise model permission changed while starting the task engine');
+        throw new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE);
       }
       const hostModelEnv: Record<string, string> | undefined = options?.hostModelProxy
         ? enterprise ? {
@@ -1786,14 +1786,18 @@ export class GhostNodeRuntimeBroker {
         proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code}) ${contextDetail(ghost)}`))));
       });
       // Recheck admission after the handshake, before yielding the process.
-      if (exited || entry.stopping || !stillApproved()) {
+      if (exited || entry.stopping || !stillApproved() || (enterprise && !enterprise.current())) {
         throw new Error(`The plugin changed while the task engine was starting ${contextDetail(ghost)}`);
       }
     } catch (error) {
+      // Test authority before cleanup, which itself revokes the lease. A spontaneous
+      // process exit without a host stop reason is still a startup failure.
+      const revoked = enterprise && (proc.hostStopReason === 'enterprise-model-relay-revoked'
+        || (!exited && !enterprise.current()));
       if (!exited) this.stopHarnessProcess(entry, true);
-      // With a real child, only an accepted update signal explains its stop.
       const cause = proc.hostStopReason === 'plugin-update'
         ? new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error })
+        : revoked ? new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, { cause: error })
         : error instanceof Error ? error : new Error(`Task engine failed to start ${contextDetail(ghost)}`);
       logRejection(cause.message, ghost);
       if (exited) throw new AgentStartupStoppedError(cause);

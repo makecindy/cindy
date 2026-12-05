@@ -85,6 +85,97 @@ describe('enterprise Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
+  // Reviewer A/B/C: before a 200 body arrives the POST may already be billed. Error strings
+  // are not part of the trusted relay protocol; large success bodies still carry usage.
+  it('does not replay a POST after receiving 200 headers with no body bytes', async () => {
+    const interrupted = new ReadableStream({
+      start(controller) { controller.error(Object.assign(new Error('fixture reset'), { code: 'ECONNRESET' })); },
+    });
+    const send = vi.fn<Ports['outboundFetch']>().mockResolvedValueOnce(new Response(interrupted, { status: 200 }))
+      .mockImplementation(async () => new Response('{}'));
+    const proxy = await fixture(send).open();
+    try {
+      const response = await request(proxy);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: { type: 'api_error' } });
+    } finally { await proxy.close(); }
+  });
+
+  it.each(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET', 'ETIMEDOUT'])(
+    'does not replay an ambiguously dispatched POST after %s',
+    async (code) => {
+      const send = vi.fn<Ports['outboundFetch']>()
+        .mockRejectedValueOnce(new Error('fixture dispatch failed', { cause: { code } }))
+        .mockImplementation(async () => new Response('{}'));
+      const proxy = await fixture(send).open();
+      try {
+        const response = await request(proxy);
+        await response.text();
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(response.status).toBe(502);
+      } finally { await proxy.close(); }
+    },
+  );
+
+  it('retries a confirmed pre-request connect timeout', async () => {
+    const send = vi.fn<Ports['outboundFetch']>()
+      .mockRejectedValueOnce(new Error('fixture connect failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }))
+      .mockImplementation(async () => new Response('{}'));
+    const proxy = await fixture(send).open();
+    try {
+      expect(await (await request(proxy)).text()).toBe('{}');
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally { await proxy.close(); }
+  });
+
+  it('sanitizes upstream SSE error frames without altering normal frames', async () => {
+    const first = ': keep this comment\r\n\r\n';
+    const secret = 'upstream-fixture-marker';
+    const frames = first + 'event: error\ndata: ' + JSON.stringify({
+      type: 'error', error: { type: 'overloaded_error', message: secret }, request_id: secret,
+    }) + '\n\n';
+    const proxy = await fixture(async () => new Response(frames, {
+      headers: { 'content-type': 'text/event-stream' },
+    })).open();
+    try {
+      const result = await (await request(proxy)).text();
+      expect(result.startsWith(first)).toBe(true);
+      expect(result).not.toContain(secret);
+      expect(result).toContain('event: error\ndata: {"type":"error","error":{"type":"overloaded_error"');
+    } finally { await proxy.close(); }
+  });
+
+  it.each([
+    { header: '12', forwarded: '12' },
+    { header: 'Sat, 05 Dec 2026 12:00:00 GMT', forwarded: 'Sat, 05 Dec 2026 12:00:00 GMT' },
+    { header: 'upstream-fixture-marker', forwarded: null },
+  ])('only forwards a valid Retry-After value: $header', async ({ header, forwarded }) => {
+    const proxy = await fixture(async () => new Response(null, {
+      status: 429, headers: { 'retry-after': header },
+    })).open();
+    try {
+      const response = await request(proxy);
+      await response.text();
+      expect(response.headers.get('retry-after')).toBe(forwarded);
+    } finally { await proxy.close(); }
+  });
+
+  it('delivers a large non-streaming reply and settles top-level usage exactly once', async () => {
+    const text = 'x'.repeat(256 * 1024 + 128);
+    const large = JSON.stringify({
+      content: [{ text, usage: { input_tokens: 999 } }],
+      usage: { input_tokens: 17, output_tokens: 29 },
+      extra: { usage: { output_tokens: 999 } },
+    });
+    const { open, recordUsage } = fixture(async () => new Response(large));
+    const proxy = await open();
+    try {
+      expect(await (await request(proxy)).text()).toBe(large);
+      expect(recordUsage).toHaveBeenCalledExactlyOnceWith({ input_tokens: 17, output_tokens: 29 }, expect.any(Number));
+    } finally { await proxy.close(); }
+  });
+
   it('does not replay a stream interrupted after its first byte; returns an Anthropic SSE error', async () => {
     let abortStream!: () => void;
     const first = 'event: message_start\ndata: {"type":"message_start"}\n\n';
