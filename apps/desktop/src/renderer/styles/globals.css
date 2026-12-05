@@ -4087,6 +4087,19 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 [class~='bg-[var(--settings-profile-card-bg)]'] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
 [class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
+
+/* A selected task inside an elevated project card needs its own visible fill. */
+:where(.pinned-project-card) :where([data-sidebar-session-row][aria-current='page']).bg-sidebar-item-active {
+  --pinned-project-active-fill: color-mix(
+    in srgb,
+    hsl(var(--sidebar-item-active)) 86%,
+    var(--sidebar-item-active-foreground)
+  );
+  --task-tag-ring-bg: var(--pinned-project-active-fill);
+  --wallpaper-glass-fill: var(--pinned-project-active-fill);
+  background-color: var(--pinned-project-active-fill);
+}
+
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,

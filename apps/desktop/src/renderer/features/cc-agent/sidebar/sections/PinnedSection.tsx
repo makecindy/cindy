@@ -322,7 +322,7 @@ export function PinnedSection({
           <div
             className={cn(
               mode === 'card' &&
-                'rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--surface-elevated)] p-1',
+                'pinned-project-card rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--surface-elevated)] p-1',
               mode === 'list' && 'border-b border-[var(--cmd-palette-border)] py-0.5',
             )}
           >
