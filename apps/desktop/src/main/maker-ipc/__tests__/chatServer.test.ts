@@ -63,8 +63,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }) as typeof actual.lstat;
   return { ...actual, mkdir: vi.fn(async () => undefined), default: { ...actual, lstat }, lstat };
 });
-vi.mock('node:fs', async original => ({ constants: (await original<typeof import('node:fs')>()).constants,
-  existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 const replyScope = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => replyScope.snapshot, getDbClient: () => ({ drizzle: {

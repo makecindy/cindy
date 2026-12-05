@@ -906,6 +906,12 @@ export class Maker {
           : undefined;
     try {
       signal?.throwIfAborted();
+      // Remote startup does not carry the local hard read-only policy. Refuse
+      // before selecting a transport or engine that cannot honor it.
+      if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
+        || opts.agentKind === 'acp')) {
+        throw new AgentStartupStoppedError(new Error('Read-only project access requires a supported local engine'));
+      }
       if (opts.agentKind === 'codex' && isClaimableCodexThreadId(startOpts.resumeSessionId)) {
         codexThreadClaim = this.claimCodexThread({
           sessionId: id,

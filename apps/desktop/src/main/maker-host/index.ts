@@ -142,6 +142,9 @@ import {
   migrateLegacyBotProfileFolder,
   readBotProfileFolder,
 } from '../maker-ipc/botProfileFolder.js';
+import { readBotCoreMemorySummary, readBotWorkspaceRules } from '../maker-ipc/botProjectMemory.js';
+import { readGroupBotSettingsEntry } from '../maker-ipc/groupBotSettingsStore.js';
+import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { readBotLinkedProjects } from '../maker-ipc/botLinkedProjectStore.js';
 import {
   listBotTeammates,
@@ -2623,12 +2626,22 @@ export function getMaker(): Maker {
         const legacyUserDataDir = app.getPath('userData');
         await migrateLegacyBotProfileFolder(ownerRoot, legacyUserDataDir, botId);
         const folder = await readBotProfileFolder(ownerRoot, botId);
+        const projectMode = readBotProjectMode(folder.config);
+        const [contentWritableDirs, workspaceRules, coreMemorySummary] = await Promise.all([
+          ensureBotContentDirs(ownerRoot, botId, legacyUserDataDir),
+          readBotWorkspaceRules(ownerRoot, botId),
+          readBotCoreMemorySummary(ownerRoot, botId, projectMode),
+        ]);
         return {
           homeDir: botProfileDir(ownerRoot, botId),
-          contentWritableDirs: await ensureBotContentDirs(ownerRoot, botId, legacyUserDataDir),
+          contentWritableDirs,
           systemPromptOverride: folder.systemPromptOverride,
+          workspaceRules,
+          coreMemorySummary,
         };
       },
+      readGroupBotSettings: ({ groupId, botId }) =>
+        readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
       // 项目模式:本机的关联项目作为只读附加目录;另一台电脑上的只是引用,不在这里挂载。
       listLinkedProjectDirs: async ({ botId }) => {
         const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
