@@ -178,6 +178,9 @@ export class HistoryDiskStore {
     const entry = this.entries[key];
     return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
   }
+  isResident(key: string, file: string): boolean {
+    return this.entries?.[key]?.file === file && this.peek(key) === true;
+  }
   /** Index-only membership check without reading or parsing the message body file. */
   has(key: string, current: () => boolean): Promise<boolean> {
     const guard = this.enterKey(key);
@@ -229,23 +232,26 @@ export class HistoryDiskStore {
     }).catch(() => null).finally(guard.leave);
   }
   write(key: string, text: string, current: () => boolean): Promise<boolean> {
-    if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(false);
+    return this.writeWithFile(key, text, current).then(file => file !== null);
+  }
+  writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
+    if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
     const guard = this.enterKey(key);
     // UTF-8 bytes, rather than JS UTF-16 code units, own the disk budget.
     const bytes = new TextEncoder().encode(text).byteLength;
     const digest = contentDigest(text, bytes);
     return this.run(async () => {
       await this.init();
-      if (!guard.isCurrent() || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return false;
+      if (!guard.isCurrent() || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return null;
       const existing = this.entries![key];
       if (existing && this.writtenDigests.get(key) === digest) {
         existing.accessed = Date.now();
         this.scheduleReadMaintenance(key, existing.file, text, false);
-        return true;
+        return existing.file;
       }
       const file = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.json`;
       await this.io.write(file, text);
-      if (!guard.isCurrent() || !current()) { await this.io.remove(file); return false; }
+      if (!guard.isCurrent() || !current()) { await this.io.remove(file); return null; }
       const previous = { ...this.entries! };
       const old = this.entries![key];
       this.entries![key] = { file, bytes, accessed: Date.now() };
@@ -265,8 +271,8 @@ export class HistoryDiskStore {
       this.writtenDigests.set(key, digest);
       for (const evicted of evictedKeys) this.writtenDigests.delete(evicted);
       for (const name of discarded) await this.io.remove(name);
-      return guard.isCurrent() && current();
-    }).catch(() => false).finally(guard.leave);
+      return guard.isCurrent() && current() ? file : null;
+    }).catch(() => null).finally(guard.leave);
   }
   clear(matches?: (key: string) => boolean): Promise<void> {
     // Revoke queued work immediately, including reads/writes/has already waiting on native IO.

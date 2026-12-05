@@ -101,6 +101,22 @@ describe('persistent history integration', () => {
     await flushParkedHistoryDiskWrites();
     expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('read ahead');
   });
+  it('rewrites an already stamped snapshot when its old file is no longer resident', async () => {
+    setMobileAuthOwner('resident-history');
+    const authority = historyDiskAuthority('host', 'task');
+    const original = snapshot('read earlier');
+    expect(await writeHistoryDisk(authority, original)).toBe(true);
+    const index = JSON.parse(files.get('index.json')!);
+    files.delete(index[authority.key].file);
+    expect(await readHistoryDisk(authority)).toBeNull();
+    parkHistoryDiskWrite(authority, original);
+    await flushParkedHistoryDiskWrites();
+    expect(await readHistoryDisk(authority)).toMatchObject({ items: original.items });
+
+    expect(await writeHistoryDisk(authority, snapshot('different file'))).toBe(true);
+    expect(await writeHistoryDisk(authority, original)).toBe(true);
+    expect(await readHistoryDisk(authority)).toMatchObject({ items: original.items });
+  });
   it.each(['debounced', 'parked', 'stale'] as const)('hands off raw rows only after a fresh %s disk commit', async (path) => {
     vi.useFakeTimers();
     setMobileAuthOwner('raw-handoff');
@@ -784,6 +800,50 @@ describe('persistent history integration', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it('persists a stitched window without hiding a concurrent latest refresh failure', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('gap-failed-refresh');
+    const device = 'host';
+    const session = 'refresh-error';
+    const authority = historyDiskAuthority(device, session);
+    const rows = (from: number, to: number): RemoteMessage[] => Array.from({ length: to - from + 1 }, (_, index) => {
+      const id = from + index;
+      return { id: 'row-' + id, clientId: 'row-' + id, sessionId: session, role: 'user', content: String(id),
+        toolUseId: null, agentMeta: null, createdAt: new Date(1_700_000_000_000 + id * 1_000).toISOString() };
+    });
+    const page = (from: number, to: number) => ({
+      version: 1 as const, items: projectHistoryView(rows(from, to), false), hasMore: true, nextCursor: 'row-' + from,
+    });
+    const saved = snapshot('prior');
+    await writeHistoryDisk(authority, { ...saved, items: page(1, 4).items, hasMore: false, nextCursor: null });
+    let releaseOlder!: (value: ReturnType<typeof page>) => void;
+    const older = new Promise<ReturnType<typeof page>>(resolve => { releaseOlder = resolve; });
+    const refreshError = new Error('latest timed out');
+    let latestRequests = 0;
+    const source = {
+      ...transport(),
+      readHistoryView: vi.fn(async (_session: string, before?: string) => {
+        if (before) return older;
+        if (latestRequests++ === 0) return page(7, 8);
+        throw refreshError;
+      }),
+    };
+    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: device, sessionId: session, deviceName: 'PC' } });
+    const entry = getRemoteHistoryView(device, session, source);
+    let settleCache!: () => void;
+    const cacheSettled = new Promise<void>(resolve => { settleCache = resolve; });
+    releases.push(mountRemoteHistoryView(entry, source, true, settleCache));
+    await cacheSettled;
+    await entry.view.refresh();
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot().error).toBe(refreshError);
+    expect(entry.view.isBridgingGap()).toBe(true);
+    releaseOlder(page(4, 6));
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(entry.view.getSnapshot().error).toBe(refreshError);
+    expect(entry.view.isBridgingGap()).toBe(false);
+    expect((await readHistoryDisk(authority))?.items.map(item => item.key)).toEqual(rows(1, 8).map(row => row.id));
   });
   it('wires production history disk cache to document storage and does not pin evicted items in memory', async () => {
     setMobileAuthOwner('prod-wiring');

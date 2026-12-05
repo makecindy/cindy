@@ -263,6 +263,17 @@ describe('history disk cache', () => {
       vi.useRealTimers();
     }
   });
+  it('invalidates the exact committed file after quota eviction and reinsertion', async () => {
+    const { cache } = fixture(4);
+    const first = (await cache.writeWithFile('a', 'old', current))!;
+    expect(cache.isResident('a', first)).toBe(true);
+    await cache.write('b', 'new', current);
+    expect(cache.isResident('a', first)).toBe(false);
+    const latest = (await cache.writeWithFile('a', 'now', current))!;
+    expect(cache.peek('a')).toBe(true);
+    expect(cache.isResident('a', first)).toBe(false);
+    expect(cache.isResident('a', latest)).toBe(true);
+  });
   it('scopes clear(matches) to matching keys so clearing one task never cancels an unrelated in-flight write', async () => {
     const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
     await h.cache.write('a', 'old-a', current);

@@ -150,7 +150,7 @@ export function mountRemoteHistoryView(
     }
     // Keep maxWaitTimer armed across `loading: true` transitions so continuous streaming
     // refreshes cannot indefinitely starve disk persistence of the last settled snapshot.
-    if (!snapshot.ready || snapshot.loading || snapshot.error) return;
+    if (!snapshot.ready || snapshot.loading) return;
     // While a two-phase latest-first refresh is still bridging a gap back to prior cached pages,
     // do not overwrite or park the Phase-1-only window over a fuller disk snapshot.
     if (entry.view.isBridgingGap()) {
@@ -162,7 +162,7 @@ export function mountRemoteHistoryView(
       park();
       return;
     }
-    pendingSnapshot = snapshot;
+    pendingSnapshot = snapshot.error ? { ...snapshot, error: null } : snapshot;
     // A new authoritative snapshot after rewind gets new write authority. Old timers/unmounts
     // keep their old authority and cannot repopulate a cleared snapshot.
     writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);

@@ -178,6 +178,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       nextCursor: string | null;
       details: ReadonlyMap<string, HistoryWorkDetailState<T>>;
     };
+    intermediate?: HistoryViewPage<T>;
     bridgedPrefix: readonly HistoryViewItem<T>[];
     nextCursor: string | null;
     hasMore: boolean;
@@ -474,6 +475,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         && (this.transport.maxGapPages === undefined || this.transport.maxGapPages > 0);
       let continuous: HistoryViewPage<T> | null;
       if (older) {
+        page = retainHistoryViewPrefix(page, savedGapForOlder?.intermediate);
         if (savedGapForOlder && savedGapForOlder.bridgedPrefix.length > 0 && savedGapForOlder.hasMore) {
           const prefixKeys = new Set(savedGapForOlder.bridgedPrefix.map((item) => item.key));
           page = {
@@ -538,18 +540,25 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           // Phase-2 bridge running uninterrupted; resume only if previously paused/failed.
           startGapBridge = !this.isGapBridgeRunning();
         } else if (historyNeedsGapFill(page, this.state)) {
+          const pending = this.pendingGap;
           this.cancelGapBridge();
           this.pendingGap = {
-            prior: {
+            prior: pending?.prior ?? {
               items: this.state.items,
               hasMore: this.state.hasMore,
               nextCursor: this.state.nextCursor,
               details: this.state.details,
             },
+            intermediate: pending ? {
+              version: HISTORY_VIEW_VERSION,
+              items: [...pending.bridgedPrefix, ...this.state.items],
+              hasMore: pending.hasMore,
+              nextCursor: pending.nextCursor,
+            } : undefined,
             bridgedPrefix: [],
             nextCursor: retained.nextCursor,
             hasMore: retained.hasMore,
-            fetchedPages: 0,
+            fetchedPages: pending?.fetchedPages ?? 0,
             seenCursors: new Set(),
             failedAttempts: 0,
           };
@@ -768,6 +777,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         pending.seenCursors.add(cursor);
         pending.fetchedPages += 1;
         pending.failedAttempts = 0;
+        older = retainHistoryViewPrefix(older, pending.intermediate);
         const existingKeys = new Set([
           ...pending.bridgedPrefix.map((item) => item.key),
           ...this.state.items.map((item) => item.key),

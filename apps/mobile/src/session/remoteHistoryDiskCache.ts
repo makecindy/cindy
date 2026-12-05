@@ -66,6 +66,7 @@ const nextKeyWriteSeq = (key: string) => {
 type WrittenSnapshotStamp = {
   key: string;
   generation: string;
+  file: string;
   details: HistoryViewSnapshot<RemoteMessage>['details'];
   expanded: HistoryViewSnapshot<RemoteMessage>['expanded'];
   nextCursor: string | null;
@@ -82,7 +83,8 @@ export function isHistorySnapshotWritten(
 ): boolean {
   const stamp = writtenHistoryStamps.get(snapshot.items);
   if (!stamp || stamp.key !== authority.key || stamp.generation !== diskGeneration(authority.key)) return false;
-  return stamp.details === snapshot.details
+  return loadedStore?.isResident(authority.key, stamp.file) === true
+    && stamp.details === snapshot.details
     && stamp.expanded === snapshot.expanded
     && stamp.nextCursor === snapshot.nextCursor
     && stamp.hasMore === snapshot.hasMore
@@ -93,10 +95,12 @@ function recordWrittenSnapshot(
   authority: Authority,
   generation: string,
   snapshot: HistoryViewSnapshot<RemoteMessage>,
+  file: string,
 ): void {
   writtenHistoryStamps.set(snapshot.items, {
     key: authority.key,
     generation,
+    file,
     details: snapshot.details,
     expanded: snapshot.expanded,
     nextCursor: snapshot.nextCursor,
@@ -378,12 +382,13 @@ export async function writeHistoryDisk(
         .map(([key, detail]) => [key, { ...detail, messages: messages(detail.messages) }]),
       expanded: [...toWrite.expanded], nextCursor: toWrite.nextCursor, hasMore: toWrite.hasMore,
     });
-    const saved = await (await disk()).write(authority.key, text, authority.current);
-    if (saved) {
-      recordWrittenSnapshot(authority, generation, snapshot);
-      if (rawAuthority && readReceipt) await retireCoveredSessionMessages(rawAuthority, readReceipt, authority.current);
-    }
-    return saved;
+    const cache = await disk();
+    const file = await cache.writeWithFile(authority.key, text, authority.current);
+    if (!file) return false;
+    recordWrittenSnapshot(authority, generation, snapshot, file);
+    const committed = () => authority.current() && cache.isResident(authority.key, file);
+    if (rawAuthority && readReceipt) await retireCoveredSessionMessages(rawAuthority, readReceipt, committed);
+    return committed();
   } catch { return false; /* Retain outbox ownership when caching fails. */ }
 }
 
