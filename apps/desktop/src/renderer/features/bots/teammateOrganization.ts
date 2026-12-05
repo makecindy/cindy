@@ -11,6 +11,7 @@ export interface TeammateFolder {
 }
 
 const MAX_TEAMMATE_FOLDER_DEPTH = 3;
+const MAX_TEAMMATE_FOLDER_NAME_LENGTH = 40;
 
 export interface TeammateOrganization {
   folders: TeammateFolder[];
@@ -129,10 +130,40 @@ export function teammateCanMoveFolder(folders: readonly TeammateFolder[], id: st
   return layer.size === 0;
 }
 
+function normalizedFolderName(name: string): string {
+  return name.trim().toLocaleLowerCase();
+}
+
 function availableName(folders: readonly TeammateFolder[], id: string, parentId: string | null, name: string): boolean {
-  const normalized = name.trim().toLocaleLowerCase();
-  return normalized.length > 0 && name.trim().length <= 40 && !folders.some(folder =>
-    folder.id !== id && folder.parentId === parentId && folder.name.toLocaleLowerCase() === normalized);
+  const normalized = normalizedFolderName(name);
+  return normalized.length > 0 && name.trim().length <= MAX_TEAMMATE_FOLDER_NAME_LENGTH && !folders.some(folder =>
+    folder.id !== id && folder.parentId === parentId && normalizedFolderName(folder.name) === normalized);
+}
+
+function promoteTeammateSubfolders(folders: readonly TeammateFolder[], removed: TeammateFolder): TeammateFolder[] {
+  const remaining = folders.filter(folder => folder.id !== removed.id);
+  const taken = new Set(remaining.filter(folder => folder.parentId === removed.parentId)
+    .map(folder => normalizedFolderName(folder.name)));
+  // Reserve the children's original names before assigning suffixes in folder order.
+  const childNames = new Set(remaining.filter(folder => folder.parentId === removed.id)
+    .map(folder => normalizedFolderName(folder.name)));
+  return remaining.map(folder => {
+    if (folder.parentId !== removed.id) return folder;
+    const originalName = folder.name.trim();
+    let name = originalName;
+    if (taken.has(normalizedFolderName(name)) || name.length > MAX_TEAMMATE_FOLDER_NAME_LENGTH) {
+      for (let number = 2; ; number += 1) {
+        const suffix = ' (' + number + ')';
+        const stem = originalName.slice(0, MAX_TEAMMATE_FOLDER_NAME_LENGTH - suffix.length)
+          .replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+        name = stem + suffix;
+        const candidate = normalizedFolderName(name);
+        if (!taken.has(candidate) && !childNames.has(candidate)) break;
+      }
+    }
+    taken.add(normalizedFolderName(name));
+    return { ...folder, parentId: removed.parentId, name };
+  });
 }
 
 export function reduceTeammateOrganization(state: TeammateOrganization, action: TeammateOrganizationAction): TeammateOrganization {
@@ -175,8 +206,7 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
   if (action.type === 'delete') {
     return {
       ...state,
-      folders: folders.filter(item => item.id !== folder.id)
-        .map(item => item.parentId === folder.id ? { ...item, parentId: folder.parentId } : item),
+      folders: promoteTeammateSubfolders(folders, folder),
       membership: Object.fromEntries(Object.entries(state.membership).filter(([, id]) => id !== folder.id)),
     };
   }

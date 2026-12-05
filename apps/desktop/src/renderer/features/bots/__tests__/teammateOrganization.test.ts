@@ -75,6 +75,34 @@ describe('teammate sidebar organization', () => {
     expect(teammateFolderPath(load('owner-a').folders, 'child').map(folder => folder.id)).toEqual(['root', 'branch', 'child']);
   });
 
+  // PR #14913: the move dialog builds its destination labels from these paths.
+  it.each([null, '项目'])('keeps promoted folder paths distinct after deleting a parent under %s', destination => {
+    const longName = '资'.repeat(35) + '😀ABC';
+    const entry = (id: string, name: string, parentId: string | null) => ({ id, name, parentId, collapsed: id === 'docs' });
+    const folders = [
+      ...(destination ? [entry(destination, destination, null)] : []),
+      entry('existing', '资料', destination), entry('existing-suffix', '资料 (2)', destination),
+      entry('existing-case', 'REPORT', destination), entry('existing-long', longName, destination),
+      entry('work', '工作', destination), entry('docs', '资料', 'work'),
+      entry('suffix', '资料 (3)', 'work'), entry('case', 'Report', 'work'), entry('long', longName, 'work'),
+      ...(!destination ? [entry('history', '历史', 'docs')] : []),
+    ];
+    const original = { folders, membership: { direct: 'work', buddy: 'docs', history: destination ? 'docs' : 'history' },
+      pins: ['buddy'], legacyUnpinned: ['history'] };
+    const result = reduceTeammateOrganization(original, { type: 'delete', id: 'work' });
+    const path = (id: string) => teammateFolderPath(result.folders, id).map(folder => folder.name);
+    const prefix = destination ? [destination] : [];
+    expect.soft(path('docs')).toEqual([...prefix, '资料 (4)']);
+    expect.soft(path('suffix')).toEqual([...prefix, '资料 (3)']);
+    expect.soft(path('case')).toEqual([...prefix, 'Report (2)']);
+    expect.soft(path('long')).toEqual([...prefix, '资'.repeat(35) + ' (2)']);
+    expect(result.folders.find(folder => folder.id === 'docs')?.collapsed).toBe(true);
+    expect(result.membership).toEqual({ buddy: 'docs', history: destination ? 'docs' : 'history' });
+    expect(result.pins).toEqual(original.pins);
+    expect(result.legacyUnpinned).toEqual(original.legacyUnpinned);
+    if (!destination) expect(path('history')).toEqual(['资料 (4)', '历史']);
+  });
+
   it('opens an older over-depth tree without losing its folders, pins or members', () => {
     const ids = ['root', 'second', 'third', 'fourth', 'fifth'];
     const membership = { buddy: 'fifth', another: 'third' };
