@@ -640,6 +640,8 @@ export function describeToolUse(
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
+const ACP_COMMAND_PREVIEW_LIMIT = 256;
+
 /** Keep only the small structured target of an ACP step when releasing the full input. */
 export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, unknown> {
   const descriptor = describeToolUse(toolName, input, { acp, includeCommandIntent: false });
@@ -650,12 +652,13 @@ export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpTo
   if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
   if (descriptor.kind === 'command' && descriptor.command) {
     const source = readRecord(input);
-    if (descriptor.command.length > 256 || acp.legacyCommandPreview || source?.acpCommandPreview) {
-      slim.acpCommandPreview = truncateToolText(descriptor.command, 256);
+    if (descriptor.command.length > ACP_COMMAND_PREVIEW_LIMIT || acp.legacyCommandPreview || source?.acpCommandPreview) {
+      slim.acpCommandPreview = truncateToolText(descriptor.command, ACP_COMMAND_PREVIEW_LIMIT);
     } else {
       slim.command = descriptor.command;
       slim.acpCommandComplete = true;
-      if (descriptor.description) slim.description = truncateToolText(descriptor.description, 256);
+      if (descriptor.cwd && descriptor.cwd.length <= 512) slim.cwd = descriptor.cwd;
+      if (descriptor.description) slim.description = truncateToolText(descriptor.description, ACP_COMMAND_PREVIEW_LIMIT);
     }
   }
   return slim;

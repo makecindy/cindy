@@ -73,6 +73,36 @@ describe('Desktop tool projection consumed by Mobile', () => {
     expect(phase(legacy).counts[3]).toBe(1);
   });
 
+  it('retains exact working directories for relative ACP reads across projection', () => {
+    const command = 'cat config.json';
+    const read = (id: string, cwd?: string): RemoteMessage => ({
+      ...tool, id, clientId: id, toolUseId: id,
+      content: { toolName: 'Bash', acpKind: 'execute', input: { cwd, command, padding: 'x'.repeat(5000) } },
+    });
+    const result = (id: string, content: string): RemoteMessage => ({
+      ...tool, id: id + '-result', clientId: id + '-result', toolUseId: id, role: 'tool_result', content,
+    });
+    const phase = (rows: RemoteMessage[]) => summarizeWorkPhase(projectMobileWorkActivities([{
+      type: 'tool_group', key: 'steps', tools: normalizeRemoteMessages(rows),
+    }], false).activities);
+    const project = (row: RemoteMessage) => projectMobileToolMessage(row) as RemoteMessage;
+    for (const directory of ['/repo/b', '/repo/a']) {
+      const rows = [read('first', '/repo/a'), result('first', '<tool_use_error>missing</tool_use_error>'),
+        read('second', directory), result('second', 'ok')];
+      const original = phase(rows);
+      expect(original.counts[2]).toBe(directory === '/repo/a' ? 1 : 2);
+      if (directory === '/repo/b') expect(original.firstFailure?.stepId).toBe('first');
+      const projected = rows.map(project);
+      expect(phase(projected)).toEqual(original);
+      expect(phase(projected.map(project))).toEqual(original);
+    }
+    for (const cwd of [undefined, '/'.padEnd(512, 'x'), '/'.padEnd(513, 'x')]) {
+      const input = (project(read('boundary', cwd)).content as { input: Record<string, unknown> }).input;
+      expect(input.cwd).toBe(cwd?.length === 512 ? cwd : undefined);
+      expect(input.command).toBe(command);
+    }
+  });
+
   it('keeps mounted MCP identity ahead of an ACP kind on live and durable wire previews', () => {
     const data = { toolName: 'Change file', mcpToolName: 'mcp:cindy:ghost_call', acpKind: 'edit',
       input: { TargetFile: 'irrelevant.js', ghost_id: 'art', namespace: null, tool: 'open', padding: 'x'.repeat(5000) } };
