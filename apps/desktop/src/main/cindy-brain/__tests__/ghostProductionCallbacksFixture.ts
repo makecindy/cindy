@@ -64,6 +64,9 @@ const productionIdentityDeps = {
   listInstalledGhostsForOwner,
   createTrustedBundledIdMatcher,
   libraryRestartRequiredReason: (): string | null => null,
+  // Side-effect-only singleton `broadcastGhostsChanged` clears when the roster
+  // changes; the slice never asserts on it.
+  paletteSkillListReuse: { clear: (): void => {} },
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,

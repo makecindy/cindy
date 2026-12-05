@@ -5064,6 +5064,16 @@ export function ChatInput({
       }),
     [reloadSlashCommands],
   );
+  useEffect(
+    () =>
+      window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+        // A roster change must bypass a pending read, or this reload would show the
+        // list from before the change. Projection-only pushes (an OAuth badge) keep
+        // a normal reload and stay a cache hit in Main.
+        reloadSlashCommands(rosterChanged ? { forceReload: true } : undefined);
+      }),
+    [reloadSlashCommands],
+  );
   // Slash 指令与 $意识一致:doc 保持可逐字编辑的普通文本,完整命中当前 roster
   // 时才由 decoration 显示确认胶囊。异步 roster 刷新不进入 keystroke 热路径。
   useEffect(() => {
@@ -5522,7 +5532,10 @@ export function ChatInput({
 
   useEffect(() => {
     if (!slashOpen) return;
-    reloadSlashCommands({ forceReload: true });
+    // 打开面板不再强制重扫：主进程按 generation 复用技能/插件 facts，
+    // 安装、卸载、编辑和包变更都会使缓存失效。打开路径的陈旧上限由
+    // roster 缓存的 TTL 提供（#9199）。
+    reloadSlashCommands();
   }, [slashOpen, reloadSlashCommands]);
   useEffect(() => {
     if (!slashOpen) {

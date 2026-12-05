@@ -1147,6 +1147,7 @@ import {
   type PiPackageMutationRequest,
 } from '../../shared/piPackages.js';
 import {
+  PALETTE_INSPECTION_REUSE_MS,
   listManagedPiPromptCommands,
   listPiPackages,
   mutatePiPackage,
@@ -1155,6 +1156,7 @@ import {
   piPackageMutationMayHaveChangedState,
   type PiPackageRuntimeInvalidationPhase,
 } from '../maker-host/pi-package-store.js';
+import { onSkillFactsGenerationChanged } from '../skillFactsGeneration';
 import {
   invalidateLocalPiPackageRuntimes,
   invalidateLocalPiPackageRuntimesForObservedChange,
@@ -1830,6 +1832,8 @@ import {
   createProjectSkillPreparation,
   toAgentSkillListFailure,
 } from './agentSkillListIpcBoundary.js';
+import { isPalettePreviewRead, paletteRosterReuseTtlMs, paletteSkillListReuse, paletteSkillListReuseKey, shouldCachePaletteSkillListing } from './paletteSkillListCache.js';
+
 import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -1990,29 +1994,40 @@ function localModelWindowSwitchErrorCode(code: IpcErrorCode): IpcErrorCode {
   return isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code;
 }
 
-async function prepareProjectSkillLinksFailSoft(workingDir: unknown): Promise<boolean> {
+type ProjectSkillLinkPreparation = {
+  /** Any link changed, so a Codex session must reload its commands. */
+  changed: boolean;
+  /** No warning and no failure: the roster is not knowingly missing a project Skill. */
+  clean: boolean;
+};
+
+async function prepareProjectSkillLinksFailSoft(workingDir: unknown): Promise<ProjectSkillLinkPreparation> {
   // Slash/@ palettes are read-only device-link surfaces. Their remote invokes must not
   // create or remove compatibility links in the controlled project's filesystem.
-  if (isDeviceLinkInvoke() || typeof workingDir !== 'string' || !workingDir) return false;
+  if (isDeviceLinkInvoke() || typeof workingDir !== 'string' || !workingDir) {
+    return { changed: false, clean: true };
+  }
   try {
     const result = await prepareSharedProjectSkillLinks({ workingDir });
     for (const warning of result.warningsToReport) {
       log.warn('shared project skill link warning', { workingDir, warning });
     }
-    return result.changed;
+    return { changed: result.changed, clean: result.warnings.length === 0 };
   } catch (err) {
     log.warn('prepare shared project skill links failed', {
       workingDir,
       error: err instanceof Error ? err.message : String(err),
     });
-    return false;
+    return { changed: false, clean: false };
   }
 }
 const sharedProjectSkillLinkPreparation = createProjectSkillPreparation(prepareProjectSkillLinksFailSoft);
 /** Opening a task asks the / and @ palettes together; both prepare the same links. */
-function preparePaletteProjectSkillLinks(workingDir: unknown): Promise<boolean> {
+function preparePaletteProjectSkillLinks(workingDir: unknown): Promise<ProjectSkillLinkPreparation> {
   // Remote invokes never prepare links, so they never join a local preparation.
-  if (isDeviceLinkInvoke() || typeof workingDir !== 'string' || !workingDir) return Promise.resolve(false);
+  if (isDeviceLinkInvoke() || typeof workingDir !== 'string' || !workingDir) {
+    return Promise.resolve({ changed: false, clean: true });
+  }
   return sharedProjectSkillLinkPreparation(JSON.stringify(captureDataOwnerBroadcastScope()), workingDir);
 }
 const workerTurnStartSequencer = createWorkerTurnStartSequencer(log);
@@ -8484,6 +8499,7 @@ export interface RegisterMakerIpcOptions {
 }
 
 let disposePiPackagesChangedBroadcast: (() => void) | null = null;
+let disposeSkillFactsGenerationSubscription: (() => void) | null = null;
 
 /**
  * Preselects a route in the local new-task draft, the same push the app-default model
@@ -8788,6 +8804,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   disposePiPackagesChangedBroadcast?.();
+  disposeSkillFactsGenerationSubscription?.();
+  disposeSkillFactsGenerationSubscription = onSkillFactsGenerationChanged(() => {
+    // Skill/plugin installs, removals and package changes drop the
+    // generation-cached agent skill scans; the next palette open rescans.
+    maker.invalidateAgentSkillFacts();
+  });
   disposePiPackagesChangedBroadcast = onPiPackagesChanged((origin) => {
     void invalidateLocalPiPackageRuntimesForObservedChange(maker, origin)
       .then((invalidation) => {
@@ -8807,6 +8829,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         win.webContents.send(MAKER_PUSH.PI_PACKAGES_CHANGED);
       }
     }
+    // A Pi package change rewrites the Skills the palette lists; drop the snapshot
+    // here because the announcement above cannot reach an unmounted composer.
+    paletteSkillListReuse.clear();
   });
   getAgentIslandService()?.setPermissionResolver(resolvePendingPermissionFromAgentIsland);
   sessionTurnActivityTracker.setTurnKeepaliveChangeListener(
@@ -10118,6 +10143,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ) {
           throwIpcError('INVALID_PARAMS', 'allowManagedPiPackagePreview must be a boolean');
         }
+        if (params.forceReload !== undefined && typeof params.forceReload !== 'boolean') {
+          throwIpcError('INVALID_PARAMS', 'forceReload must be a boolean');
+        }
         const sessionId =
           typeof params.sessionId === 'string' && params.sessionId.trim()
             ? params.sessionId.trim()
@@ -10154,12 +10182,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // An empty local Pi task may have a persisted session row before its
             // process starts. Keep inspected Prompt templates visible; send waits
             // for this task's get_commands catalog before allowing execution.
-            packageCommands = await listManagedPiPromptCommands();
+            packageCommands = await listManagedPiPromptCommands(params.forceReload === true);
           }
         } else if (mayListPackageCommands) {
           // Before a task exists, only prompt templates are statically knowable.
           // Extension commands appear after that exact Pi runtime confirms them.
-          packageCommands = await listManagedPiPromptCommands();
+          packageCommands = await listManagedPiPromptCommands(params.forceReload === true);
         }
         const commands = mergePiPackageCommands(kind, builtins, packageCommands);
         return { success: true, commands, ...(runtimeStatus ? { runtimeStatus } : {}) };
@@ -10196,6 +10224,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           remoteHostId?: string;
           forceReload?: boolean;
           sessionId?: string;
+          palettePreview?: boolean;
         }) };
         const coalesceKey =
           skillParams.forceReload === true || isAppSessionBoundaryPending()
@@ -10213,6 +10242,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (existing) return await existing;
         }
         const runPromise = runWithManagedSkillsRequestScope(async () => {
+          const reuseKey = paletteSkillListReuseKey({
+            agentKind: kind,
+            workingDir: skillParams.workingDir,
+            sessionId: skillParams.sessionId,
+            remoteHostId: skillParams.remoteHostId,
+            // Pi merges the live runtime catalog into this roster, and a fork replaces
+            // that catalog in place. Reuse must follow the catalog it was merged from.
+            // The pair is unique per runtime instance: the instance id changes when the
+            // host rebuilds the runtime in place (project resource drift recycles it
+            // with the same session id), and that rebuilt instance restarts its
+            // generation counter at 1 — without the id it would hit the previous
+            // instance's cached roster inside the reuse window.
+            runtimeGeneration: kind === 'pi' && skillParams.sessionId
+              ? `${maker.getSession(skillParams.sessionId)?.instanceId ?? ''}:${maker.getSessionRuntimeCapabilities(skillParams.sessionId)?.generation ?? ''}`
+              : undefined,
+          });
+          const ownerScope = activeOwnerScopeKey();
+          // A Device Link caller reads a roster that skipped local project-link
+          // preparation, so neither direction of the cache may mix with a local palette.
+          const readOnlyRemote = isDeviceLinkInvoke();
+          // During an owner transition `activeOwnerScopeKey()` still reports the
+          // outgoing owner, so a hit here would hand its plugin Skills to the next one
+          // without the ownership check a rescan performs. Fail closed and rescan.
+          const boundaryPending = isAppSessionBoundaryPending();
+          if (skillParams.forceReload === true) {
+            // A forced reload drops every context's entry, not only this caller's:
+            // another session would otherwise keep serving the pre-change roster.
+            paletteSkillListReuse.clear();
+          } else if (!boundaryPending && !readOnlyRemote) {
+            const reused = paletteSkillListReuse.read(reuseKey);
+            if (reused) return reused;
+          }
+          const scanGeneration = paletteSkillListReuse.generation();
           const resolvedHomeDir = path.resolve(os.homedir());
           const resolvedWorkingDir =
             typeof skillParams.workingDir === 'string' && skillParams.workingDir.trim().length > 0
@@ -10234,24 +10296,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
               }
             });
-          const prepareProjectLinks = () =>
+          const prepareProjectLinks = (): Promise<ProjectSkillLinkPreparation> =>
             skillParams.remoteHostId
-              ? Promise.resolve(false)
-              : measureTraceOperation('maker:list-agent-skills:project-links', () =>
-                  preparePaletteProjectSkillLinks(skillParams.workingDir),
-                );
-          let linksChanged = false;
+              ? Promise.resolve({ changed: false, clean: true })
+              : measureTraceOperation('maker:list-agent-skills:project-links',
+                  () => preparePaletteProjectSkillLinks(skillParams.workingDir));
+          let projectLinks: ProjectSkillLinkPreparation = { changed: false, clean: true };
           if (isHomeWorkingDir) {
             // workingDir === os.homedir() mutates ~/.agents/skills and ~/.claude/skills,
             // the same directories touched by global asset preparation; keep them serialized.
             await prepareGlobalAssets();
-            linksChanged = await prepareProjectLinks();
+            projectLinks = await prepareProjectLinks();
           } else {
-            [linksChanged] = await Promise.all([prepareProjectLinks(), prepareGlobalAssets()]);
+            [projectLinks] = await Promise.all([prepareProjectLinks(), prepareGlobalAssets()]);
           }
-          if (kind === 'codex' && linksChanged) {
+          if (kind === 'codex' && projectLinks.changed) {
             skillParams.forceReload = true;
           }
+          // Host-owned preview marker: this channel renders an ephemeral catalog, so
+          // a plain read may reuse a warm package inspection. A forced reload asks
+          // for fresh data — Bot Settings refreshes its capability catalog that way,
+          // and it shows what the user then grants — so it re-inspects instead of
+          // inheriting an entry that predates a `pi install`.
+          skillParams.palettePreview = isPalettePreviewRead(skillParams.forceReload);
+          // A preparation that warned or failed can leave its Skills out of a scan that
+          // reports no errors, so its roster must not be cached. Global asset preparation
+          // now verifies its projection through fingerprints before its completion is
+          // cached (see sharedGlobalSkillsPreparationCore), so only the project-link
+          // preparation's own cleanliness gates the roster cache here.
+          const preparationClean = projectLinks.clean;
           let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
           let disabled: ReadonlySet<string> | undefined;
           const readActivation = async () => {
@@ -10279,11 +10352,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             descriptors!,
             (source) => disabled!.size === 0 || !disabled!.has(skillActivationKey(source)),
           );
-          return {
-            success: true,
+          const listing = {
+            success: true as const,
             ...result,
             skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
           };
+          // `write` also drops a scan that started before a `forceReload` cleared the
+          // snapshot, so a stale scan cannot repopulate it.
+          if (
+            shouldCachePaletteSkillListing({
+              preparationClean,
+              scanClean: !result.errors?.length,
+              scanComplete: result.incomplete !== true,
+              ownerStable: activeOwnerScopeKey() === ownerScope,
+              boundaryPending: isAppSessionBoundaryPending(),
+              readOnlyRemote,
+            })
+          ) {
+            // A roster merged from a warm package inspection must not outlive that
+            // inspection's window — it is the only bound on a `pi install` made
+            // outside Cindy (see paletteRosterReuseTtlMs).
+            const reuseTtlMs = paletteRosterReuseTtlMs({
+              inspectedAt: result.managedInspectionComputedAt,
+              inspectionReuseMs: PALETTE_INSPECTION_REUSE_MS,
+            });
+            if (reuseTtlMs !== 0) {
+              paletteSkillListReuse.write(
+                reuseKey,
+                listing,
+                scanGeneration,
+                reuseTtlMs !== undefined ? { ttlMs: reuseTtlMs } : undefined,
+              );
+            }
+          }
+          return listing;
         });
         const trackedPromise =
           coalesceKey === null

@@ -180,7 +180,7 @@ const piNativeProviderResolver = createPiNativeProviderResolver({
   hasGrokOAuthLogin: (...args) => hasGrokOAuthLogin(...args),
   listCustomProvidersWithSecureHeaders: () => listCustomProvidersWithSecureHeaders(),
   readCustomProviderKey: (...args) => readCustomProviderKey(...args),
-  ensureSharedGlobalSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
+  ensureSharedGlobalSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills().then(() => undefined),
   ensureManagedOllamaReadyForSession: (input) => ensureManagedOllamaReadyForSession(input),
   readPiBundledModels: (...args) => readPiBundledModels(...args),
   getUserDataDir: () => app.getPath('userData'),

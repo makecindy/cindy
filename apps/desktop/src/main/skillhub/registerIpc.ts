@@ -1,3 +1,4 @@
+import { bumpSkillFactsGeneration } from '../skillFactsGeneration';
 import { inspectSkillListGrants } from './customizationScanHost';
 import { createRemoteSkillsHost } from './remoteManagementHost';
 import { joinSharedSkillPreparation } from './sharedSkillPreparation';
@@ -15,6 +16,7 @@ import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { paletteSkillListReuse } from '../maker-ipc/paletteSkillListCache';
 import { getCurrentDataOwnerId } from '../authManager';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState';
 import { ensureReady as ensureLocalDbReady } from '../localDb';
@@ -199,6 +201,9 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
   };
   const broadcastLocalChange = () => {
+    // Activation, import and uninstall all land here; the palette snapshot has to
+    // drop even when no composer is mounted to hear the announcement below.
+    paletteSkillListReuse.clear();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
@@ -610,7 +615,9 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       if (grant.builtIn || isBuiltInSkillPath(params.filePath)) {
         return { success: false, error: 'Cindy built-in Skills are read-only' };
       }
-      return writeSkillFile(params);
+      const result = await writeSkillFile(params);
+      if (result.success) bumpSkillFactsGeneration();
+      return result;
     },
   );
   // validate-frontmatter: 解析+校验 .md frontmatter,返回 issues 列表。
