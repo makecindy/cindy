@@ -460,30 +460,33 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       style: style,
       scale: scale
     )
-    let stateObj: CPVoiceControlState
-    if #available(iOS 27.0, *) {
-      let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
-        for: selectedRow,
-        state: id,
-        muted: muted,
-        reason: reason,
-        style: style
-      )
-      stateObj = CPVoiceControlState(
+    let stateObj: CPVoiceControlState = {
+      // Xcode 26's CarPlay SDK only declares the initializer without a backdrop.
+      #if compiler(>=6.4)
+      if #available(iOS 27.0, *) {
+        let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
+          for: selectedRow,
+          state: id,
+          muted: muted,
+          reason: reason,
+          style: style
+        )
+        return CPVoiceControlState(
+          identifier: id,
+          titleVariants: titles,
+          image: hero.image,
+          backgroundImage: backdrop,
+          repeats: hero.repeats
+        )
+      }
+      #endif
+      return CPVoiceControlState(
         identifier: id,
         titleVariants: titles,
         image: hero.image,
-        backgroundImage: backdrop,
         repeats: hero.repeats
       )
-    } else {
-      stateObj = CPVoiceControlState(
-        identifier: id,
-        titleVariants: titles,
-        image: hero.image,
-        repeats: hero.repeats
-      )
-    }
+    }()
     stateObj.actionButtons = actionButtons(for: id, scale: scale)
     return stateObj
   }

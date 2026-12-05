@@ -1314,6 +1314,12 @@
       "settings": "Controles",
       "sound": "Sonido",
       "showConnectionInfo": "Mostrar información de conexión sobre la imagen",
+      "connectionRoute": "Selección de ruta",
+      "routeAuto": "Auto",
+      "routeDirect": "Directa",
+      "routeRelay": "Retransmisión",
+      "connectionRouteHint": "Auto se adapta a la red. Cambia a Retransmisión si la conexión directa entre regiones va lenta.",
+      "connectionRouteRelayUnavailable": "No hay ninguna retransmisión configurada en esta red. Se ha vuelto a la conexión directa.",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",
@@ -1935,7 +1941,7 @@
       "deviceOnline": "En línea",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Última conexión: {{time}}",
-      "devicesRemoteSettings": "Ajustes de control remoto",
+      "devicesManage": "Gestionar dispositivos",
       "gateTitle": "Inicia sesión para ver lo que queda",
       "gateBody": "Inicia sesión en Cindy o elige Omitir inicio de sesión, y este panel mostrará tu cuota de suscripción y el uso de hoy.",
       "settings": "Administrar",
@@ -3352,17 +3358,21 @@
         "localHint": "Los servicios de la cuenta de Cindy no están disponibles sin iniciar sesión; conecta un servicio ASR en tiempo real con credenciales de voz independientes.",
         "ariaLabel": "Fuente del servicio de voz",
         "options": {
-          "cindy": "Servicio oficial Cindy",
-          "byok": "Servicio de voz personalizado"
+          "cindy": "Cindy predeterminado",
+          "byok": "Personalizado"
         },
         "optionDescriptions": {
           "cindy": "Usa tu inicio de sesión de Cindy; no hace falta configurar claves",
-          "byok": "Utiliza un servicio compatible con ASR y sus propias credenciales de voz"
+          "byok": "Elige un modelo de Cindy AI o tu propio servicio ASR en tiempo real",
+          "cindyWithModel": "Actualmente {{model}} · Sin claves que configurar"
         },
         "asr": {
           "label": "Modelo de reconocimiento",
           "hint": "Modelo ASR utilizado para conversión de voz a texto.",
-          "ariaLabel": "Modelo de reconocimiento de voz"
+          "ariaLabel": "Modelo de reconocimiento de voz",
+          "byokGroup": "Servicios propios (BYOK)",
+          "cindyModel": "{{model}} · Pasarela Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Aprox. {{price}} / min"
         },
         "connectionTest": {
           "action": "Probar conexión",
@@ -3437,7 +3447,8 @@
           "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible."
         },
         "manageProviders": "Abrir proveedores de modelos",
-        "reset": "Restablecer los valores predeterminados"
+        "reset": "Restablecer los valores predeterminados",
+        "activeDefaultHint": "Usando actualmente {{model}} · Cindy gestiona y actualiza el modelo predeterminado automáticamente, sin configurar claves."
       },
       "historyToggle": {
         "show": "Mostrar historial reciente",
@@ -6735,6 +6746,11 @@
           "action": "Actualizar",
           "updating": "Actualizando…",
           "installing": "Descarga completa, instalando…",
+          "autoUpdated": "Actualizado automáticamente a v{{version}}",
+          "permissionNotice": {
+            "title": "La automatización de la computadora necesita permisos de nuevo",
+            "body": "cua-driver se actualizó automáticamente a v{{version}}. macOS requiere volver a conceder los permisos para continuar con la automatización de la computadora. Haz clic para abrir Configuración."
+          },
           "toast": {
             "success": "cua-driver se actualizó a la versión más reciente",
             "failed": "No se pudo actualizar cua-driver. Inténtalo de nuevo más tarde."
@@ -9421,6 +9437,10 @@
       "yielded": {
         "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
         "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
+      },
+      "openCompanion": {
+        "label": "Abrir el chat del amigo",
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
       },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",
@@ -13687,7 +13707,10 @@
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
         "groupBuddyTag": "Amigo del grupo",
-        "allBotsHint": "Solo amigos"
+        "allBotsHint": "Solo amigos",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Abrir chat directo",
+        "copyName": "Copiar nombre"
       },
       "composer": {
         "label": "Mensaje de chat grupal",
@@ -16574,7 +16597,7 @@
         "free": "Gratis por tiempo limitado",
         "discount": "Ahorra {{percent}}%",
         "perMillion": "Precios estándar del modelo",
-        "fixedFx": "Estimado con el tipo de cambio fijo de 1 USD = 6.7 CNY",
+        "fixedFx": "Estimado con el tipo de cambio de referencia",
         "subscriptionEstimate": "Estimación del valor, no una factura real",
         "discountedVsStandard": "Con descuento · {{percent}}% menos que el precio estándar"
       },
@@ -17888,6 +17911,7 @@
       "subtitle_many": "{{count}} mensajes seleccionados"
     },
     "errorBanner": {
+      "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "codexHelperUnavailable": "cindy_helper está habilitado, pero no está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
       "codexHelperUnverified": "No se pudo comprobar si cindy_helper está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
       "requestFormatError": "La aplicación envió una solicitud no válida, por lo que no se pudo completar esta respuesta.",
@@ -22987,7 +23011,7 @@
       "upstreamResponseIdleTimeout": "El modelo dejó de responder durante mucho tiempo, por lo que se interrumpió este turno para evitar un bloqueo indefinido. Las llamadas a herramientas completadas se conservan; envía el siguiente mensaje para continuar.",
       "codexHistoryOversized": "El historial de imágenes es demasiado grande para reanudar automáticamente. Envía “Continuar” y Cindy retomará la tarea actual.",
       "codexHistoryOversizedRemote": "El historial de esta tarea incluye imágenes demasiado grandes, por lo que la compactación remota no puede completarse. Abre la tarea en el equipo que ejecuta Codex y envía el mensaje de nuevo; Cindy omitirá esas imágenes allí.",
-      "codexCompactionNotConverging": "Codex siguió compactando el contexto, pero el tamaño no disminuyó, por lo que este turno se detuvo para evitar un bucle. Las instrucciones fijas y las definiciones de herramientas ocupan ese espacio y la compactación no puede eliminarlas. Inicia una nueva tarea para continuar.",
+      "codexCompactionNotConverging": "Codex compactó el contexto repetidamente sin reducir lo suficiente el tamaño indicado, por lo que este turno se detuvo automáticamente para evitar un bucle. La causa aún no se ha determinado.",
       "codexCompactionNotConvergingModelSwitch": "Codex siguió compactando el contexto, pero el tamaño no disminuyó, por lo que este turno se detuvo. Se cambió de modelo en esta tarea y Codex sigue usando el límite de contexto anterior. Vuelve al modelo original o inicia una nueva tarea.",
       "turnNoEventTimeout": "Este turno no mostró actividad durante mucho tiempo (el modelo, las herramientas y los procesos en segundo plano no dieron señales de actividad), por lo que se interrumpió para evitar un bloqueo indefinido. Envía el siguiente mensaje para continuar.",
       "toolUseLoopDetected": "El modelo repitió demasiadas veces una llamada a una herramienta. Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
@@ -26061,6 +26085,7 @@
     "failed": "No se pudo leer o actualizar la cuenta. Comprueba el inicio de sesión de la CLI y la conexión, e inténtalo de nuevo.",
     "unreachable": "No se pudo conectar con el servicio de la cuenta, así que no se puede confirmar el inicio de sesión. Comprueba la red e inténtalo de nuevo.",
     "openDirectory": "Abrir carpeta de la cuenta",
+    "claudeSettingsDirectoryHint": "Los hooks de usuario se leen de settings.json en este directorio. Cindy no sincroniza automáticamente los hooks entre directorios de cuentas, incluido ~/.claude.",
     "openDirectoryFailed": "No se pudo abrir la carpeta de la cuenta. Puede que se haya movido o eliminado.",
     "loginAgain": "Iniciar sesión nuevamente",
     "login": "Iniciar sesión",
@@ -26228,8 +26253,8 @@
       "autoBalance": "Toma carga mientras otras fuentes están ajustadas u ocupadas",
       "autoBalanceQuota": "Equilibrada por margen de cuota y carga ({{left}}% de cuota restante)",
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
-      "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
-      "paygReserve": "Reserva de pago por uso; solo se usa si las demás fuentes no están disponibles",
+      "paygFallback": "Las fuentes principales y de respaldo no están disponibles. Se usa una reserva de pago por uso.",
+      "paygReserve": "Reserva de pago por uso que se utiliza cuando las fuentes de mayor prioridad no están disponibles",
       "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez",
       "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
       "secondaryReserve": "Nivel de respaldo; se reserva mientras haya fuentes principales disponibles",
@@ -26329,8 +26354,7 @@
       "tier": "Prioridad",
       "tierAria": "Prioridad de «{{name}}»",
       "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
-      "tierDefault": "Predeterminado",
-      "tierFollowSource": "Según origen",
+      "sourceTierHint": "Cada fuente empieza como Principal. Puedes cambiarla a Respaldo o Reserva.",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Respaldo",

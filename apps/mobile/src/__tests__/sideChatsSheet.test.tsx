@@ -48,6 +48,10 @@ const bindings = {
   React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
   useRef: React.useRef, useState: React.useState, useTranslation: () => ({ t: translate }),
   View: native, Text: native, ActivityIndicator: () => null, Platform: { OS: 'android' },
+  Pressable: ({ children, testID, disabled, onPress, accessibilityLabel }: any) => (
+    <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>
+  ),
+  X: () => null, iconSize: { sm: 16 }, iconStroke: { regular: 1.5 }, radius: { container: 12 },
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), makeStyles: () => ({}),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), useWindowDimensions: () => ({ height: 800 }),
   computeContextSheetSnapHeights: () => ({}), SheetSurface: native,
@@ -276,6 +280,92 @@ describe('side chat picker', () => {
       expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(false);
     } finally { act(() => root.unmount()); }
   });
+
+  it('closes a non-current follow-up row in place and keeps the picker open', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const second = { ...child, id: 'child-2' };
+    const maker = {
+      listSideChats: vi.fn(async () => [child, second]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : id === child.id ? child : second),
+    };
+    const onClose = vi.fn();
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      expect(host.querySelector('[data-testid="session.sideChat.close.child"]')).not.toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(child, undefined);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('defers store removal until onClosed when closing the currently open side chat from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onClose = vi.fn();
+    const commitRemoval = vi.fn();
+    const onCloseSideChat = vi.fn(async (_row: unknown, opts?: { deferCommit?: (fn: () => void) => void }) => {
+      opts?.deferCommit?.(commitRemoval);
+      return 'closed' as const;
+    });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={child} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(commitRemoval).not.toHaveBeenCalled();
+      act(() => sheet.props.onClosed());
+      expect(commitRemoval).toHaveBeenCalledOnce();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('keeps the row and shows closeFailed when closing a follow-up fails', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onCloseSideChat = vi.fn(async () => { throw new Error('NETWORK'); });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(host.textContent).toContain('session.sideChat.closeFailed');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('allows closing an offline pending draft directly from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const draft = { ...child, id: 'offline-draft', pendingLocalCreation: true };
+    const maker = {
+      listSideChats: vi.fn(),
+      getSession: vi.fn(),
+    };
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} remoteAvailable={false} readPending={async () => [draft]}
+          onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.offline-draft"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(draft, undefined);
+      expect(host.querySelector('[data-testid="session.sideChat.open.offline-draft"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
 });
 
 // Unit: the low-frequency summary must reflect the host list (including unseen
@@ -285,12 +375,13 @@ describe('side chat summary count', () => {
   function mount(
     maker: Parameters<typeof useSideChatCount>[0]['maker'],
     readPendingIds?: Parameters<typeof useSideChatCount>[0]['readPendingIds'],
+    subscribePending?: Parameters<typeof useSideChatCount>[0]['subscribePending'],
   ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     summaryStore.rows = [];
     const host = document.createElement('div'), root = createRoot(host);
     const Probe = (props: { sessionId: string; enabled: boolean; remoteAvailable: boolean; refreshKey: string }) =>
-      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds })}</output>;
+      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds, subscribePending })}</output>;
     return {
       count: () => Number(host.textContent),
       render: async ({ sessionId = 'main', enabled = true, remoteAvailable = true, focused = true, refreshKey = '' } = {}) => act(async () => {
@@ -468,5 +559,22 @@ describe('side chat summary count', () => {
       summaryStore.rows = [];
       ui.close();
     }
+  });
+
+  it('refreshes offline draft counts immediately when subscribePending fires', async () => {
+    let pendingIds = ['offline-draft'];
+    const listeners = new Set<() => void>();
+    const ui = mount(
+      { listSideChats: vi.fn() },
+      vi.fn(async () => pendingIds),
+      (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    );
+    try {
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(1);
+      pendingIds = [];
+      await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(ui.count()).toBe(0);
+    } finally { ui.close(); }
   });
 });
