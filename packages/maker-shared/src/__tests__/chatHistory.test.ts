@@ -289,6 +289,24 @@ describe('durable chat history', () => {
     expect(f.api).toHaveBeenCalledTimes(1); // Only the restart cursor check.
   });
 
+  // Unit: newer pushes must leave a full unread page reusable in server (ascending) order.
+  it('reopens the unread page from cache after a new tail message and a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['201', '203', '204'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.api.mockClear();
+    for (const [i, id] of ['1200', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
   it('inserts late replies only into matching bounded windows', async () => {
     const f = fixture();
     const cache = f.open();
@@ -516,5 +534,35 @@ describe('durable chat history', () => {
     f.api.mockImplementationOnce(async () => { f.leave(); return { room: { id: 'room' }, messages: [], cursor: '20' }; });
     await expect(cache.snapshot('room')).rejects.toThrow('OWNER_CHANGED');
     expect(f.disk.has('room')).toBe(false);
+  });
+
+  it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
+    const f = fixture();
+    let gen = 0;
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => String(++gen),
+      maxCatchUpPages: 4,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+    let cursor = 10;
+    f.api.mockImplementation(async (route: string) => {
+      if (route.startsWith('/changes?')) {
+        cursor += 1;
+        return { cursor: String(cursor), changes: [], hasMore: true };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { room: { id: 'room', kind: 'group' }, messages: [f.message('999')], cursor: '999' };
+      }
+      return [];
+    });
+    cache.reconnect();
+    const snap = await cache.snapshot('room');
+    expect(f.api.mock.calls.filter(([route]) => route.startsWith('/changes?'))).toHaveLength(4);
+    expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
+    expect(snap.cursor).toBe('999');
   });
 });

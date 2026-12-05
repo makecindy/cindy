@@ -1,9 +1,20 @@
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { isCodexGatewayWireModel } from '@cindy/model-providers/classification';
 import type { Provider } from '@cindy/model-providers/types';
-export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth'>;
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
+
+export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth' | 'subscriptionPool'>;
 export function isSessionOpenAiAccount(providerId: string | null | undefined, provider?: OpenAiAccountProvider): boolean {
-  return providerId === 'openai' || (!!provider && provider.id === providerId && isOpenAiSubscriptionProvider(provider));
+  // Synthetic source-route entries and created subscription pools (`subscriptionPool`) do not
+  // own per-provider `maker:usage:codex-rate-limits` / `maker:usage:account` endpoints.
+  if (isMobileSourceRouteProviderId(providerId)) return false;
+  return (
+    providerId === 'openai' ||
+    (!!provider &&
+      provider.id === providerId &&
+      !provider.subscriptionPool &&
+      isOpenAiSubscriptionProvider(provider))
+  );
 }
 import type { RemoteSession } from '@/session/types';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';

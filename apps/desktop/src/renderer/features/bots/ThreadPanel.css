@@ -1,12 +1,5 @@
-/* Private topics keep controls in flow below the content. Group topics retain
-   the main timeline toolbar and its side gutter, clear of the read receipt. */
-/* A group topic has reaction + more, rather than the main chat's four actions.
-   Keep that outer rail without sacrificing another 56px of narrow-panel text. */
-.thread-panel:not(.thread-panel-inline-actions) {
-  --chat-bubble-gutter: 64px;
-}
-
-.thread-panel-inline-actions {
+/* Both private and group topics let content span the narrow panel width without a side gutter. */
+.thread-panel {
   --chat-bubble-gutter: 0px;
 }
 
@@ -17,6 +10,45 @@
   max-width: 100%;
   opacity: 1;
   pointer-events: auto;
+}
+
+/* Share the author row with the toolbar at its measured width. The time and
+   receipt stay outside its hit area, and the message body spans both columns. */
+@media (hover: hover) {
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author):has(.chat-thread-hover-toolbar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+    justify-items: start;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) > :not(.chat-thread-author) {
+    grid-column: 1 / -1;
+  }
+
+  .thread-panel .chat-thread-author {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    grid-area: 1 / 2;
+    max-width: 100%;
+    justify-self: end;
+  }
+}
+
+/* On touch surfaces without hover, keep bare thread actions in flow instead of covering the author row. */
+@media (hover: none) {
+  .thread-panel .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    margin: var(--space-1) 0 0 auto;
+    max-width: 100%;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* The existing Markdown table scroller owns wide columns. Don't reduce dates,

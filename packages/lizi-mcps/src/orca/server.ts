@@ -54,6 +54,7 @@ import {
   registerMergeQueuedMessagesTool,
   registerSteerQueuedMessageTool,
   registerMoveQueuedMessageTool,
+  registerHoldQueuedMessageTool,
   registerIdleWorkerTool,
   registerEndTeamTool,
   registerArchiveWorkerTool,
@@ -258,6 +259,18 @@ export interface OrcaMcpDeps {
       QueuedMessageControlErrorCode
     >
   >;
+  /** 把队列停点挂到一条排队协同消息上;workerRef 省略时操作调用方自身队列。 */
+  holdWorkerQueuedMessage: (params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }) => Promise<
+    ControlResult<{ workerId: string | null; queuedMessageId: string }, QueuedMessageControlErrorCode>
+  >;
+  /** 解掉调用方自己队列上的停点(worker 队列上的停点由用户解除)。 */
+  releaseOwnQueueHold: (params: { callerLeadSessionId: string }) => Promise<
+    ControlResult<{ released: true }, QueuedMessageControlErrorCode>
+  >;
   /** 主动将 worker 设为 idle。 */
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>
@@ -351,6 +364,10 @@ export interface OrcaWorkerDiagnosticStatus {
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  /** Missing/null on older hosts or when execution-device activity is unavailable. */
+  activity_phase?: string | null;
+  waiting_for_user?: boolean | null;
+  interaction_kind?: string | null;
 }
 
 export interface OrcaWorkerDiagnosticOutput extends OrcaWorkerDiagnosticStatus {
@@ -483,6 +500,9 @@ function registerOrcaDiagnosticTools(
         session_status: result.session_status,
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
       });
     },
   });
@@ -507,6 +527,9 @@ function registerOrcaDiagnosticTools(
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
         result: result.result,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
         // 诊断的意义就在这一项:本轮以 terminal error 收尾时把它交给 Lead,
         // 上一版只复制到 result,新增的 turnError 在 MCP 出口被丢掉了。
         turnError: result.turnError ?? null,
@@ -585,6 +608,11 @@ export function createOrcaMcpServer(
   registerMoveQueuedMessageTool(sink, {
     getSessionContext,
     moveWorkerQueuedMessage: deps.moveWorkerQueuedMessage,
+  });
+  registerHoldQueuedMessageTool(sink, {
+    getSessionContext,
+    holdWorkerQueuedMessage: deps.holdWorkerQueuedMessage,
+    releaseOwnQueueHold: deps.releaseOwnQueueHold,
   });
   registerIdleWorkerTool(sink, {
     getSessionContext,

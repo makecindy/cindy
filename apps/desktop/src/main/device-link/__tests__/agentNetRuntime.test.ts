@@ -36,7 +36,7 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
-  isAgentNetActive, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
+  isAgentNetActive, agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
 import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
@@ -49,6 +49,15 @@ it('projects offline App labels without changing the device name or control flag
   const peer = projectAgentNetDevice({ certificate: { deviceId: 'friend' } as any, name: 'Mac', platform: 'darwin',
     app: 'cindy-friend', online: false, remoteControlEnabled: false, capabilities: [] }, 'self');
   expect(peer).toMatchObject({ deviceId: 'friend', name: 'Mac', platform: 'darwin', app: 'cindy-friend', online: false, remoteControlEnabled: false });
+});
+// #15726, unit: the official desktop switch is on but the profile still has only its seed.
+// No certificate or node exists to advertise to an existing Device Link peer.
+it('omits the V2 capability and proof while initial enrollment has no certificate', () => {
+  state.official = true; state.enabled = true;
+  state.secrets = { seed: 'unit-seed' }; state.officialApi = null;
+  expect(isAgentNetActive()).toBe(true);
+  expect(agentNetTransportCapabilities()).toEqual([]);
+  expect(agentNetTransportAttestation('peer', 'request')).toBeUndefined();
 });
 // 2026-11-17 rebase: a Device Link deletion now also revokes the device on Agent-Net (deviceLinkApi.ts), permanently. Signed in again
 // with its Agent-Net switch on, Agent-Net refuses it and the main connection used to fail for good (nor did Device Link take over).
@@ -330,11 +339,13 @@ it('keeps the newest completed transport when an older factory finishes late', a
   const first = createAgentNetAppSocket().catch(error => error);
   await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
   expect(await createAgentNetAppSocket()).toBe(newer);
+  expect(agentNetTransportCapabilities()).toEqual(['agent-net-node-v2']);
   release(old);
   expect((await first).message).toBe('AGENT_NET_CONNECTION_SUPERSEDED');
   expect(old.close).toHaveBeenCalledOnce();
   expect(agentNetPeerSnapshot('peer')).toEqual({ path: 'relay', rttMs: 2 });
   newer.close();
+  expect(agentNetTransportCapabilities()).toEqual([]);
 });
 
 // Unit: production /info → transport wiring. HTTPS and UDP may be published on

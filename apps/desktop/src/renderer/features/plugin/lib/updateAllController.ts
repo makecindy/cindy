@@ -233,7 +233,7 @@ async function runQueue(generation: number): Promise<void> {
           fromVersion: installed.manifest.version,
           toVersion: detail.version,
         });
-        await window.electronAPI.pluginMarket.install(next.pluginId, {
+        const installResult = await window.electronAPI.pluginMarket.install(next.pluginId, {
           expectedReleaseId: detail.releaseId,
           expectedManifest: detail.manifest,
           expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
@@ -244,7 +244,7 @@ async function runQueue(generation: number): Promise<void> {
           voidStaleBatch();
           return;
         }
-        patchRow(generation, next.pluginId, { status: 'done' });
+        patchRow(generation, next.pluginId, { status: installResult?.deferred ? 'skipped' : 'done' });
         succeedPluginInstallProgress(next.pluginId);
       } catch (error) {
         if (generation !== batchGeneration) return;

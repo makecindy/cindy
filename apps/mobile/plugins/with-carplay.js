@@ -2,9 +2,16 @@ const { withInfoPlist, withEntitlementsPlist, withAppDelegate, withDangerousMod 
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const sceneExtension = `// Cindy CarPlay: share the Expo root created by either scene.
+const sceneExtension = `// Cindy CarPlay: share the Expo root created by either scene (including headless Shortcuts launch).
   override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                       options connectionOptions: UIScene.ConnectionOptions) {
+    if let windowScene = scene as? UIWindowScene,
+       let adopted = CindyShortcutsBootstrap.adoptIfNeeded(into: windowScene) {
+      window = adopted
+      CindyCarPlayBootstrap.window = adopted
+      forwardCarPlayConnection(scene, windowScene: windowScene, options: connectionOptions)
+      return
+    }
     guard let windowScene = scene as? UIWindowScene,
           let provider = UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider,
           CindyCarPlayBootstrap.window != nil else {
@@ -46,11 +53,18 @@ function patchAppDelegate(source, enabled = true) {
   return 'internal import CindyCarPlay\n' + source.replace(anchor, appExtension);
 }
 function patchSceneDelegate(source, enabled = true) {
-  source = source.replace(/^(?:internal )?import CindyCarPlay\nimport UIKit\n/m, '').replace(sceneExtension, '// Extension point for config plugins.');
+  const hadCarPlay = source.includes('CindyCarPlayBootstrap');
+  if (hadCarPlay) {
+    source = source
+      .replace(/^(?:internal )?import CindyCarPlay\n/m, '')
+      .replace(/^(?:internal )?import CindyShortcuts\n/m, '')
+      .replace(/^import UIKit\n/m, '')
+      .replace(sceneExtension, '// Extension point for config plugins.');
+  }
   if (!enabled) return source;
   const anchor = '// Extension point for config plugins.';
   if (!source.includes(anchor)) throw new Error('CarPlay: Expo SceneDelegate changed; review shared-root integration');
-  return 'internal import CindyCarPlay\nimport UIKit\n' + source.replace(anchor, sceneExtension);
+  return 'internal import CindyCarPlay\ninternal import CindyShortcuts\nimport UIKit\n' + source.replace(anchor, sceneExtension);
 }
 
 module.exports = function withCarPlay(config, { enabled = false } = {}) {

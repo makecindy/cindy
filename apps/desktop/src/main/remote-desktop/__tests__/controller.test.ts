@@ -45,6 +45,17 @@ function harness() {
       controller.request('phone', { op: 'start', displayId: '1' }) as Promise<RemoteDesktopLease>,
   };
 }
+// Unit: bind TURN lookup to the lease owner, never an offer field.
+it('uses only the authorized lease owner for the video ICE context', async () => {
+  const h = harness();
+  const { lease } = await h.start();
+  const offer = { op: 'offer', lease, attemptId: 'attempt', sdp: 'offer', iceRegion: 'east', iceRoute: 'relay', peerDeviceId: 'untrusted' };
+  await expect(h.controller.request('other', offer)).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(h.deps.offer).not.toHaveBeenCalled();
+  await expect(h.controller.request('phone', offer)).resolves.toEqual({ sdp: 'answer' });
+  expect(h.deps.offer).toHaveBeenCalledWith(expect.any(Object), 'offer', undefined, undefined, 'attempt', { peerDeviceId: 'phone', region: 'east', route: 'relay' });
+});
+
 it('records bounded received heartbeats and the unchanged expiration deadline without lease secrets', async () => {
   diagnosticLog.mockClear();
   const h = harness();
@@ -224,6 +235,7 @@ describe('remote desktop authority and lifecycle', () => {
     const dismiss = vi.fn();
     const clear = vi.fn();
     const clipboardStop = vi.fn();
+    const flushPendingCaptureDestroys = vi.fn();
     new Function(
       'stopLinuxClipboardWriter',
       'onQuit',
@@ -231,11 +243,21 @@ describe('remote desktop authority and lifecycle', () => {
       'timer',
       'permissions',
       'remoteDesktop',
+      'flushPendingCaptureDestroys',
       registration,
-    )(clipboardStop, register, clear, 1, { dismiss }, { stop, stopAndRestore });
+    )(
+      clipboardStop,
+      register,
+      clear,
+      1,
+      { dismiss },
+      { stop, stopAndRestore },
+      flushPendingCaptureDestroys,
+    );
     expect(register).toHaveBeenCalledWith('remote-desktop-restore', expect.any(Function), 'async');
     register.mock.calls.find(([name]) => name === 'remote-desktop-stop')![1]();
     expect(stop).toHaveBeenCalledOnce();
+    expect(flushPendingCaptureDestroys).toHaveBeenCalledOnce();
     expect(register.mock.calls.find(([name]) => name === 'remote-desktop-restore')![1]()).toBe(
       pending,
     );
@@ -803,10 +825,10 @@ describe('remote desktop authority and lifecycle', () => {
   // User decision 2026-11-14: a failed lock after "Disconnect" at this computer used to
   // uncover an unlocked desktop. With a persistent cover the lock failure is held
   // covered instead; shutdown cannot outlive the app and keeps the plain lock result,
-  // and an unavailable cover still reports the original failure.
+  // and an unavailable cover still reports the original failure. (Host idle expiry no
+  // longer locks at all since 2026-12-05; see 'host-enforced idle lock'.)
   it.each([
     ['local-privacy', 'covered', undefined, 1],
-    ['host-idle', 'covered', undefined, 1],
     ['local-privacy', 'unavailable', 'LOCK_FAILED', 1],
     ['shutdown', 'covered', undefined, 0],
   ] as const)(
@@ -823,7 +845,6 @@ describe('remote desktop authority and lifecycle', () => {
         expect(h.deps.stopPrivacyScreen).not.toHaveBeenCalled();
         if (cover === 'unavailable') throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       });
-      if (reason === 'host-idle') h.deps.hostIdle = () => ({ awayAfterMs: 120_000, keepWhileWorking: false });
       const { lease } = await h.start();
       await h.controller.request('phone', { op: 'control', lease, enabled: true });
       await h.controller.request('phone', {
@@ -832,13 +853,46 @@ describe('remote desktop authority and lifecycle', () => {
         enabled: true,
         lockOnExit: true,
       });
-      const ending = reason === 'host-idle'
-        ? h.controller.stop(undefined, true, 'idle-timeout')
-        : reason === 'local-privacy' ? h.controller.stopPrivacyByUser() : h.controller.stopAndRestore();
+      const ending = reason === 'local-privacy' ? h.controller.stopPrivacyByUser() : h.controller.stopAndRestore();
       if (rejects) await expect(ending).rejects.toThrow(rejects);
       else await ending.catch(() => {});
       expect(h.deps.coverLockFailure).toHaveBeenCalledTimes(covers);
       expect(h.controller.state).toBeNull();
+    },
+  );
+  // User decision 2026-12-05 (docs/product-rules/privacy-screen.md): the session privacy
+  // screen failing (its input guard gone and not restartable, a mask that cannot be
+  // restored) is not someone here leaving. The lease ends like a lost connection,
+  // protected as the viewer chose: the persistent privacy screen, never a forced lock;
+  // the viewer may resume over that cover. Opted out of protection: nothing is protected.
+  it.each([true, false])(
+    'ends a failed session privacy screen like a lost connection (viewer protection %s)',
+    async (lockOnExit) => {
+      const h = harness();
+      h.deps.privacyScreen = vi.fn(async () => {});
+      h.deps.stopPrivacyScreen = vi.fn();
+      h.deps.lockScreen = vi.fn(async () => {});
+      h.deps.coverLockFailure = vi.fn(async () => {});
+      h.deps.protectOnExit = vi.fn(async () => 'covered' as const);
+      h.deps.exitCoverUp = () => true;
+      h.deps.hostIdle = () => ({ awayAfterMs: 120_000, keepWhileWorking: false });
+      // The viewer's exit protection is its own start choice (on by default with host idle).
+      const { lease } = (await h.controller.request('phone', {
+        op: 'start', displayId: '1', lockOnExit,
+      })) as RemoteDesktopLease;
+      await h.controller.request('phone', { op: 'control', lease, enabled: true });
+      await h.controller.request('phone', { op: 'privacyScreen', lease, enabled: true, lockOnExit });
+      await h.controller.privacyFailed();
+      expect(h.controller.state).toBeNull();
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      expect(h.deps.coverLockFailure).not.toHaveBeenCalled();
+      expect(h.deps.protectOnExit).toHaveBeenCalledTimes(lockOnExit ? 1 : 0);
+      // Nothing left to end.
+      await h.controller.privacyFailed();
+      expect(h.deps.protectOnExit).toHaveBeenCalledTimes(lockOnExit ? 1 : 0);
+      await expect(
+        h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
+      ).resolves.toHaveProperty('lease');
     },
   );
   it('requires owner control and opt-in for synchronization and invalidates a delayed read on disable', async () => {
@@ -1085,12 +1139,15 @@ describe('remote desktop authority and lifecycle', () => {
       expect(h.deps.stopPrivacyScreen).toHaveBeenCalledOnce();
     },
   );
+  // Unit regression: the heartbeat opt-out must survive the host's idle policy;
+  // the previous fixture had no hostIdle and could not expose forced exit locking.
   it.each([true, false])(
     'uses the latest heartbeat lock policy (%s), independent of privacy',
     async (enabled) => {
       const h = harness();
       h.deps.lockScreen = vi.fn(async () => {});
       h.deps.privacyScreen = vi.fn(async () => {});
+      h.deps.hostIdle = () => ({ awayAfterMs: 120_000, keepWhileWorking: false });
       const { lease } = (await h.controller.request('phone', {
         op: 'start',
         displayId: '1',
@@ -1108,6 +1165,30 @@ describe('remote desktop authority and lifecycle', () => {
       await h.controller.stop('phone');
       expect(h.deps.lockScreen).toHaveBeenCalledTimes(enabled ? 1 : 0);
       expect(h.controller.state).toBeNull();
+    },
+  );
+  // Unit: exercise real disconnect entry points with host idle enabled. Omitted
+  // lockOnExit keeps legacy protection; explicit false must release without a cover.
+  it.each(['peer-offline', 'signaling-lost', 'heartbeat-expired'] as const)(
+    'respects the explicit exit policy on %s with host idle enabled',
+    async (reason) => {
+      for (const lockOnExit of [false, true, undefined]) {
+        const h = harness();
+        h.deps.lockScreen = vi.fn(async () => {});
+        h.deps.protectOnExit = vi.fn(async () => {});
+        h.deps.hostIdle = () => ({ awayAfterMs: 120_000, keepWhileWorking: false });
+        await h.controller.request('phone', { op: 'start', displayId: '1', lockOnExit });
+        h.controller.signalingLost('unrelated');
+        expect(h.controller.state).not.toBeNull();
+        if (reason === 'heartbeat-expired') {
+          h.advance(12_000);
+          h.controller.tick();
+        } else h.controller.signalingLost(reason === 'peer-offline' ? 'phone' : undefined);
+        await h.controller.stop();
+        expect(h.deps.protectOnExit).toHaveBeenCalledTimes(lockOnExit === false ? 0 : 1);
+        expect(h.deps.lockScreen).not.toHaveBeenCalled();
+        expect(h.controller.state).toBeNull();
+      }
     },
   );
   it.each(['resume', 'takeover'])('does not lock during an authorized %s handoff', async (kind) => {
@@ -2293,9 +2374,11 @@ describe('host-enforced idle lock', () => {
   });
   // User decision 2026-11-14 (docs/product-rules/privacy-screen.md 「远程连接中没人操作」):
   // viewers no longer set their own idle time; the host's away time applies. While the
-  // privacy screen covers an Agent's work the viewer may keep watching; otherwise Cindy
-  // really locks (never the cover) and ends the lease.
-  it('follows the host away time, keeps the lease while covered work runs, then really locks', async () => {
+  // privacy screen covers an Agent's work the viewer may keep watching. User decision
+  // 2026-12-05: once nobody uses it the lease ends under the persistent privacy screen,
+  // even with the viewer's protection off, and Cindy no longer locks it itself; the
+  // system's own sleep and lock apply behind the cover.
+  it('follows the host away time, keeps the lease while covered work runs, then ends covered', async () => {
     const h = harness();
     const policy = { awayAfterMs: 120_000, keepWhileWorking: false };
     h.deps.lockScreen = vi.fn(async () => {});
@@ -2308,7 +2391,7 @@ describe('host-enforced idle lock', () => {
     });
     // The viewer's own minute is ignored.
     const { lease } = (await h.controller.request('phone', {
-      op: 'start', displayId: '1', control: true, idleTimeoutMinutes: 1,
+      op: 'start', displayId: '1', control: true, idleTimeoutMinutes: 1, lockOnExit: false,
     })) as RemoteDesktopLease;
     const keepAlive = async (ms: number) => {
       for (let elapsed = 0; elapsed < ms; elapsed += 3000) {
@@ -2330,8 +2413,8 @@ describe('host-enforced idle lock', () => {
       'DESKTOP_IDLE_TIMEOUT',
     );
     await h.controller.stop();
-    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
-    expect(h.deps.protectOnExit).not.toHaveBeenCalled();
+    expect(h.deps.protectOnExit).toHaveBeenCalledOnce();
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
     await expect(
       h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
     ).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');

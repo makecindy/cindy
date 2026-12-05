@@ -99,8 +99,12 @@ describe('messageRenderModel', () => {
       toolUse('read2', 'Read', { file_path: '/repo/b.ts' }, 4),
       message({ id: 'progress2', role: 'assistant', content: 'Still checking.', createdAt: at(5) }),
     ];
-    expect(buildMobileMessageRenderItems(messages, { isSessionStreaming: true }).map((item) => item.key))
-      .toEqual(['message-u1', 'work-read1', 'message-progress1', 'work-read2', 'message-progress2']);
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    // Finished phases fold under a still-running summary; the latest progress stays below it.
+    expect(items.map((item) => item.key)).toEqual(['message-u1', 'work-summary-read1', 'message-progress2']);
+    const fold = expectType(items[1], 'work_group');
+    expect(fold.isStreaming).toBe(true);
+    expect(fold.children.map((child) => child.key)).toEqual(['work-read1', 'message-progress1', 'work-read2']);
   });
 
   it('keeps a background subagent running after the parent reply is sealed', () => {
@@ -785,7 +789,9 @@ describe('messageRenderModel', () => {
       ], { isSessionStreaming: true });
 
       expect(turnFinalKeys(items)).toEqual([]);
-      const tools = expectType(expectType(items[1], 'work_group').children[0], 'tool_group');
+      const fold = expectType(items[0], 'work_group');
+      expect(fold.isStreaming).toBe(true);
+      const tools = expectType(expectType(fold.children[1], 'work_group').children[0], 'tool_group');
       expect(tools.tools[0].toolSettled).toBe(false);
     });
   });

@@ -19,13 +19,15 @@ const mocks = vi.hoisted(() => ({
   showOpenDirectory: vi.fn(),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && 'name' in options ? `${key}:${String(options.name)}` : key,
   }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
+vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
 }));

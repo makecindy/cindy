@@ -37,6 +37,7 @@ import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 /** 折叠态 rail 宽度（px）——78px 与 ContentHeader 的红绿灯让位(pl-[78px])对齐:
  *  macOS 三个窗口控制点(traffic lights)整簇约 70px,rail 必须 ≥ 它才能完整容纳,
@@ -166,6 +167,7 @@ export function Sidebar({
   return (
     <aside
       ref={sidebarRef}
+      {...THEME_DECOR_PANE_PROPS}
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
       aria-hidden={isCollapsed && !isPeek}
@@ -205,10 +207,13 @@ export function Sidebar({
         )}
       />
       {/* 定宽内容层(见 contentWidth 注释):收起/展开动画期间内容不随 aside 宽度
-          reflow,只被右侧裁切 + 整层渐隐/渐显。 */}
+          reflow,只被右侧裁切 + 整层渐隐/渐显。
+          absolute inset-y-0 left-0 + contain:size layout style:形成独立 Blink
+          relayout boundary，隔离 ~1,600 个侧栏节点不冒泡到 #document，同时左上角仍与
+          视口 (0,0) 重合，侧栏内 position:fixed 右键菜单锚点坐标零偏移且不裁切阴影。 */}
       <div
         className={cn(
-          'relative flex min-h-0 flex-1 flex-col',
+          'absolute inset-y-0 left-0 flex flex-col [contain:size_layout_style]',
           // visibility 参与过渡:渐隐播完后才真正隐藏(阻止 Tab 焦点进入收起的
           // 侧栏),展开瞬间恢复 —— 与 SectionCollapse 同口径。
           'transition-[opacity,visibility] duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:duration-0',

@@ -7,6 +7,7 @@ import {
 import { HistoryViewController, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import {
   createMessageMetadataProjection,
+  createRenderItemMetadataProjection,
   createStreamingMessageProjection,
   createWorkGroupProjection,
   createStreamingWorkGroupProjection,
@@ -337,6 +338,54 @@ describe('incremental work-run grouping', () => {
         groupWorkRuns(build().items, false),
       );
       expect(fullGroup).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  // Thinking deltas used to miss every fast path, so each 32ms flush of an
+  // extended-thinking / reasoning stream rebuilt and regrouped the whole history
+  // (streamingTailProjection.bench.ts: ~2.5ms per flush at 1.2k rows). Grouping
+  // never reads thinking text; the existing cases only stream answer text. The
+  // tail here is standalone (after a user row) or the last child of the active
+  // work group (after tools). Minimal failing input: any thinking delta whose
+  // fast path diverges from the full builder; unit tier.
+  it.each(['after user', 'after tools'] as const)(
+    'streams a thinking tail %s through the fast paths and matches full grouping',
+    (scenario) => {
+      const project = createStreamingMessageProjection();
+      const fullGroup = vi.fn(groupWorkRuns);
+      const group = createStreamingWorkGroupProjection(fullGroup);
+      const metadata = createRenderItemMetadataProjection();
+      let messages: ChatMessage[] = fixture().slice(0, -1);
+      if (scenario === 'after tools') {
+        messages.push(
+          { clientId: 'k0', role: 'thinking', content: 'Look first', thinkingDurationMs: 500 },
+          { clientId: 't2', role: 'tool_use', content: '', toolName: 'Read', toolUseId: 'tool-2' },
+          { clientId: 'r2', role: 'tool_result', content: 'read result', toolUseId: 'tool-2' },
+        );
+      }
+      messages.push({ clientId: 'k1', role: 'thinking', content: 'Plan', isStreaming: true });
+      messages = messages.map((row, index) => ({
+        ...row,
+        createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+      }));
+      const build = vi.fn(() => buildRenderItems(messages));
+      const first = group(project(messages, [], build).items, true);
+      const firstMetadata = metadata(first);
+      if (scenario === 'after tools') expect(first.at(-1)?.type).toBe('work_group');
+      for (const content of ['Plan more', `Plan more\n\n# Heading\n\n${'Reason. '.repeat(600)}`]) {
+        messages = replaceTail(messages, { content });
+        const actual = group(project(messages, [], build).items, true);
+        expect(actual).toEqual(groupWorkRuns(buildRenderItems(messages).items, true));
+        expect(actual.slice(0, -1).every((item, index) => item === first[index])).toBe(true);
+        expect(metadata(actual)).toBe(firstMetadata);
+      }
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(fullGroup).toHaveBeenCalledTimes(1);
+      messages = replaceTail(messages, { isStreaming: false, thinkingDurationMs: 1200 });
+      expect(group(project(messages, [], build).items, true)).toEqual(
+        groupWorkRuns(buildRenderItems(messages).items, true),
+      );
+      expect(build).toHaveBeenCalledTimes(2);
     },
   );
 

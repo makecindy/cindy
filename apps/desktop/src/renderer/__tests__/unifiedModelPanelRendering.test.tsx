@@ -4303,26 +4303,33 @@ describe('统一面板 · 合并行与 wire id', () => {
   it.each([
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false },
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: true },
+    { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false, customName: true },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: false },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: true },
-  ])('全部和收藏显示识别出的账号，不重复已有账号名：$providerId / $named', async ({ providerId, modelName, accountField, named }) => {
+  ])('显示识别出的账号，保留手动改的连接名且不重复已有账号名：$providerId / $named / $customName', async ({ providerId, modelName, accountField, named, customName }) => {
     const original = providersRef.providers;
     const identity = 'recognized@example.test';
+    const connectionName = customName ? 'OpenAI · team@example.test' : '工作账号';
+    const expected = `${connectionName} · ${identity}`;
     providersRef.providers = original.map((value) => {
       const provider = value as Record<string, unknown>;
       return provider.id === providerId ? {
         ...provider,
-        name: named ? `工作账号 · ${identity}` : '工作账号',
+        name: named ? expected : connectionName,
+        ...(customName ? { customName } : {}),
         [accountField]: { source: 'oauth', identity },
       } : provider;
     });
     try {
       renderPanel();
       await act(async () => {});
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
+      if (customName) {
+        expect(document.querySelector(`[data-rail-item="provider:${providerId}"]`)?.getAttribute('aria-label')).toBe(expected);
+      }
       fireEvent.click(within(rowFor(modelName)).getByRole('button', { name: '存为收藏' }));
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
     } finally {
       providersRef.providers = original;
     }
@@ -6212,7 +6219,8 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaAverage');
   expect(view.container.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
   expect(summary.textContent).toMatch(/80%.*6h/);
-  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-warn');
+  // 2026-12-05：到重置时用不完是「尽情用」的邀请，时间用青绿，不用黄红。
+  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-spare');
   expect(summary.getAttribute('aria-label')).toContain('后重置');
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaResetSoon');
   expect(summary.getAttribute('aria-label')).toContain('subscriptionAccounts.quotaResetSoon');
@@ -6566,4 +6574,77 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     });
     await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
   });
+});
+
+/**
+ * 测试价值(非路由 w-max 入口测宽稳定 · #14947)
+ * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel。
+ *   所有非固定宽(`!quickConfig` / `w-max`)模型选择器在「全部」视图跨 400px 分界时持续保留单行
+ *   `data-width-sizer`，避免 `narrowRows` 反复挂载/卸载测宽行导致浮层左右高频振荡
+ *   (窄排法 `< 400px` 下来源行真实布局宽度与防溢出由 Chromium fixture `model-selector-entries/ui-page.mjs` 验证)。
+ * - Bug／规则依据:#14947(继 #14740 / #14775 仅修 `route-source` 后，Subagent Claude Code 等其余
+ *   `!quickConfig` 入口仍复现)；`docs/product-rules/model-selector-unified.md` §1.2 定宽规则。
+ * - 现有覆盖缺口:既有测宽用例只测默认 chat 视图切回「全部」，未覆盖 `ResizeObserver` 跨 400px
+ *   往返及其他 `purpose`。
+ * - 最小失败输入:`purpose="model-only"`(`!quickConfig`) 在「全部」视图收到 `ResizeObserver`
+ *   388px → 442px 切换时 `data-width-sizer` 卸载。
+ * - tier:unit(jsdom 真组件 + 受控 `ResizeObserver` 回调，无网络 / 真实等待)。
+ */
+describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
+  function stubResizeObserver() {
+    const callbacks = new Map<Element, ResizeObserverCallback>();
+    const Original = globalThis.ResizeObserver;
+    class ControlledResizeObserver implements ResizeObserver {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+      observe(target: Element) { callbacks.set(target, this.cb); }
+      unobserve(target: Element) { callbacks.delete(target); }
+      disconnect() {
+        for (const [el, cb] of callbacks) {
+          if (cb === this.cb) callbacks.delete(el);
+        }
+      }
+    }
+    globalThis.ResizeObserver = ControlledResizeObserver;
+    onTestFinished(() => { globalThis.ResizeObserver = Original; });
+    return {
+      resize(width: number) {
+        for (const [target, cb] of callbacks) {
+          cb([{ target, contentRect: { width, height: 420 } as DOMRectReadOnly } as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      },
+    };
+  }
+
+  it.each(['model-only', 'task-config', 'im-config', 'one-shot', 'route-source'] as const)(
+    '%s (!quickConfig) 在全部视图跨 400px 切换时持续保留单行 data-width-sizer',
+    async (purpose) => {
+      const ro = stubResizeObserver();
+      const { container } = render(
+        <ModelSelectorContent
+          purpose={purpose}
+          remoteAgent={undefined}
+          modelId=""
+          currentProviderId={null}
+          effort="medium"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          {...(purpose === 'model-only' ? { configurationEnabled: false } : {})}
+          {...(purpose === 'route-source' ? { configurationEnabled: 'harness' as const, unifiedSelectionPolicy: 'official' as const } : {})}
+        />,
+      );
+      const expectSingleSizer = () => {
+        const sizer = container.querySelector('[data-width-sizer]');
+        expect(sizer).toBeTruthy();
+        expect(sizer?.querySelectorAll('[data-unified-triple]').length).toBe(1);
+      };
+      expectSingleSizer();
+      await act(async () => { ro.resize(388); });
+      expectSingleSizer();
+      await act(async () => { ro.resize(442); });
+      expectSingleSizer();
+      await act(async () => { ro.resize(388); });
+      expectSingleSizer();
+    },
+  );
 });

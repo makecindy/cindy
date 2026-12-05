@@ -276,6 +276,8 @@ export class CalibratedTokenSpeedMeter {
   private traceMarkEnds: number[] = [];
   /** Output of the requests that reported a reasoning split: what the turn's reasoning is a share of. */
   private reportedOutputTokens = 0;
+  /** Whole-turn provider-reported reasoning summary when per-request splits were incomplete. */
+  private turnThinkingSummary: { thinkingTokens: number; outputTokens: number; fallbackRequests: number } | undefined;
 
   constructor(options: TokenSpeedMeterOptions = {}) {
     this.estimate = options.estimate ?? estimateStreamTokens;
@@ -329,6 +331,7 @@ export class CalibratedTokenSpeedMeter {
     this.traceMarkStarts = [];
     this.traceMarkEnds = [];
     this.reportedOutputTokens = 0;
+    this.turnThinkingSummary = undefined;
     this.clearLive();
   }
 
@@ -656,6 +659,24 @@ export class CalibratedTokenSpeedMeter {
     this.stopped = false;
   }
 
+  /**
+   * Records a provider-reported whole-turn reasoning total when per-request
+   * splits were missing for some or all steps (e.g. ACP `PromptResponse.usage`).
+   * Preserves `traceMarks` as-is so no fake per-request strokes are drawn.
+   */
+  setTurnThinkingSummary(thinkingTokens: number, outputTokens: number, fallbackRequests = 1): void {
+    if (this.invalid || !Number.isFinite(thinkingTokens) || thinkingTokens < 0 ||
+        !Number.isFinite(outputTokens) || outputTokens <= 0) return;
+    const output = Math.floor(outputTokens);
+    if (output <= 0) return;
+    this.turnThinkingSummary = {
+      thinkingTokens: Math.min(output, Math.floor(thinkingTokens)),
+      outputTokens: output,
+      fallbackRequests: Number.isFinite(fallbackRequests) && fallbackRequests >= 1
+        ? Math.floor(fallbackRequests) : 1,
+    };
+  }
+
   /** Cheap readiness check on the delta hot path, before building a status snapshot. */
   get hasLiveRate(): boolean {
     return this.started && !this.stopped && !this.paused && !this.invalid && this.tps > 0;
@@ -675,6 +696,7 @@ export class CalibratedTokenSpeedMeter {
     // A sub-second measurement has no stable denominator: it would publish a spike.
     const average = elapsedMs >= MIN_VALID_DURATION_MS ? (tokens * 1_000) / elapsedMs : 0;
     const peak = Math.max(this.peak, this.lastSettle?.readingRate ?? 0);
+    const trace = this.lastRequest || this.turnThinkingSummary ? this.trace() : undefined;
     return {
       rate: streaming ? this.tps : average,
       average,
@@ -687,24 +709,43 @@ export class CalibratedTokenSpeedMeter {
       elapsedMs,
       streaming,
       ...(peak > 0 ? { peak } : {}),
-      ...(this.lastRequest ? { request: this.lastRequest, trace: this.trace() } : {}),
+      ...(this.lastRequest ? { request: this.lastRequest } : {}),
+      ...(trace ? { trace } : {}),
     };
   }
 
   /**
    * How this turn ran, for showing its chart again after it ended: speed readings
    * and one mark per finished request, both capped. Undefined until a request
-   * finished with real usage.
+   * finished with real usage or a turn-level reasoning summary was recorded.
    */
   trace(): GenerationTrace | undefined {
-    if (this.requests === 0 || this.invalid) return undefined;
+    if (this.invalid) return undefined;
+    if (this.requests === 0) {
+      if (!this.turnThinkingSummary) return undefined;
+      const durationMs = Math.round(Math.max(this.settledMs, this.traceSpeed.at(-1)?.[0] ?? 0));
+      return {
+        durationMs,
+        requests: this.turnThinkingSummary.fallbackRequests,
+        speed: this.traceSpeed.map(([at, rate]) => [at, rate]),
+        requestRateTimes: this.traceSpeed.filter(point => point[2] === 'request').map(point => point[0]),
+        marks: [[durationMs, -1, 1]],
+        reportedOutputTokens: this.turnThinkingSummary.outputTokens,
+        reportedThinkingTokens: this.turnThinkingSummary.thinkingTokens,
+      };
+    }
     return {
       durationMs: Math.round(this.settledMs),
       requests: this.requests,
       speed: this.traceSpeed.map(([at, rate]) => [at, rate]),
       requestRateTimes: this.traceSpeed.filter(point => point[2] === 'request').map(point => point[0]),
       marks: this.traceMarks.slice(),
-      reportedOutputTokens: this.reportedOutputTokens,
+      reportedOutputTokens: this.turnThinkingSummary
+        ? this.turnThinkingSummary.outputTokens
+        : this.reportedOutputTokens,
+      ...(this.turnThinkingSummary
+        ? { reportedThinkingTokens: this.turnThinkingSummary.thinkingTokens }
+        : {}),
     };
   }
 

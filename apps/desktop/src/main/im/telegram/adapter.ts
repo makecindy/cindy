@@ -261,32 +261,46 @@ export function buildTelegramAdapter(
     replyMediaScopeFor: (laneUserId) => ({ im: telegramIm, laneUserId }),
     // cindy_telegram_bot 的逐轮作用域: 目标 chat 就是触发消息所在的 chat; 触发者是不是主人
     // 由 Main 校验过的 speaker / owner id 决定(不来自模型参数)。transport 就是这条连接自己。
-    channelToolScopeFor: (event): TelegramToolScope | undefined => {
-      if (options.supportsChannelTools === false) return undefined;
+    // supportsChannelTools === false（如 Node Host）时不带 transport，但仍登记轻量 lane 作用域，
+    // 让跨任务转交（send_to_session）和账号作用域工具保留已核实的主人身份。
+    channelToolScopeFor: (event) => {
       const lane = decodeTelegramLaneUserId(event.senderId);
+      const requesterIsOwner = lane
+        ? event.speaker?.isOwner === true
+        : event.speaker
+          ? event.speaker.isOwner
+          : event.senderId === telegramIm.getOwnerUserId();
+      const chatId = lane ? lane.chatId : event.senderId;
+      const chatKind = lane ? 'group' : 'direct';
+      if (options.supportsChannelTools === false) {
+        return {
+          channel: 'telegram',
+          botId: event.contextId,
+          laneUserId: event.senderId,
+          chatId,
+          chatKind,
+          requesterIsOwner,
+          companion: isCompanion(),
+        };
+      }
       let triggerMessageId = '';
       try {
         triggerMessageId = decodeTelegramMessageId(event.messageId).messageId;
       } catch {
         triggerMessageId = '';
       }
-      const requesterIsOwner = lane
-        ? event.speaker?.isOwner === true
-        : event.speaker
-          ? event.speaker.isOwner
-          : event.senderId === telegramIm.getOwnerUserId();
       return {
         channel: 'telegram',
         im: telegramIm,
         botId: event.contextId,
         laneUserId: event.senderId,
-        chatId: lane ? lane.chatId : event.senderId,
+        chatId,
         threadId: lane ? lane.threadId : '',
-        chatKind: lane ? 'group' : 'direct',
+        chatKind,
         requesterIsOwner,
         triggerMessageId,
         companion: isCompanion(),
-      };
+      } satisfies TelegramToolScope;
     },
     prepareAgentTurnText: async (event) => {
       const lane = decodeTelegramLaneUserId(event.senderId);
