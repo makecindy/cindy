@@ -107,6 +107,24 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "mimo": {
+      "usage": "Ver utilização do MiMo Token Plan",
+      "period": "Ciclo atual",
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes",
+      "resetsAt": "Repõe em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "error": {
+        "no-credentials": "Não existe nenhuma chave API do MiMo Token Plan disponível para este fornecedor. Edite o fornecedor e adicione a chave.",
+        "auth": "O MiMo Token Plan rejeitou esta chave API. Verifique a sua chave pessoal do Token Plan (tp-) e o endpoint regional e tente novamente.",
+        "rate-limited": "O MiMo Token Plan está a limitar as consultas de quota. Tente mais tarde.",
+        "network": "O Cindy não consegue contactar o MiMo Token Plan. Verifique a rede e tente novamente.",
+        "server": "O MiMo Token Plan não consegue devolver a quota neste momento. Tente mais tarde.",
+        "invalid-response": "O MiMo Token Plan devolveu dados de quota ilegíveis. Tente mais tarde.",
+        "throttled": "A quota acabou de ser atualizada. Tente daqui a pouco.",
+        "unknown": "O Cindy não consegue carregar a quota do MiMo Token Plan. Tente mais tarde.",
+        "updating": "A ligação mudou. Atualize para obter a respetiva quota."
+      }
     }
   },
   "localAgent": {
@@ -1661,7 +1679,8 @@
       "kimiMonthCode": "Programação mensal",
       "session": "{{hours}} horas",
       "week": "Semanal",
-      "scoped": "{{model}} semanal"
+      "scoped": "{{model}} semanal",
+      "planCycle": "Ciclo atual"
     },
     "headline": {
       "recommend": "{{name}} tem mais disponível.",
@@ -1683,13 +1702,13 @@
       "scopeRoutes": "Roteamento inteligente",
       "left": "{{name}} ainda tem {{n}}%.",
       "unread": "{{name}} ainda sem dados.",
-      "expiring_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
-      "expiring_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiring_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiringShort": "A expirar",
-      "expiringBadge_one": "{{count}} a expirar",
-      "expiringBadge_many": "{{count}} a expirar",
-      "expiringBadge_other": "{{count}} a expirar",
+      "expiring_one": "{{count}} quota será reposta em breve: utilize à vontade",
+      "expiring_many": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiring_other": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiringShort": "Uso livre",
+      "expiringBadge_one": "{{count}} de uso livre",
+      "expiringBadge_many": "{{count}} de uso livre",
+      "expiringBadge_other": "{{count}} de uso livre",
       "accounts_one": "{{count}} conta",
       "accounts_many": "{{count}} contas",
       "accounts_other": "{{count}} contas",
@@ -1761,6 +1780,7 @@
       "full": "Completa.",
       "relaxed": "Há bastante margem a este ritmo.",
       "onPace": "Dentro do ritmo previsto.",
+      "useFreely": "A quota de {{window}} ainda tem {{n}}% e será reposta dentro de {{duration}}. Utilize à vontade.",
       "windowRefresh": "A janela de {{window}} é renovada {{at}}",
       "usedUpWithResets_one": "Está disponível {{n}} reposição; utilizá-la repõe a quota de imediato.",
       "usedUpWithResets_other": "Estão disponíveis {{n}} reposições; utilizar uma repõe a quota de imediato.",
@@ -1847,7 +1867,12 @@
       "capacityDetailCache": "Estimado localmente com {{samples}} variações de quota ({{delta}}% no total, {{cache}}% leitura em cache) a preços públicos de API. A utilização noutros dispositivos é excluída da calibração.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% medidos",
       "capacityWarmingEmpty": "A calibrar com utilização local",
-      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela."
+      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela.",
+      "nextRecovery": "Próxima recuperação",
+      "nextRecoveryUnlock": "+{{percent}}% desbloqueia",
+      "nextRecoveryRefill": "+{{percent}}% repõe",
+      "nextRecoverySub": "em {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "em {{duration}}"
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -2545,6 +2570,24 @@
         "aria": "Alterar estilo da lista de sessões"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Lista de fundos",
+          "import": "Adicionar ficheiros locais",
+          "add": "Adicionar fundo integrado",
+          "current": "Fundo atual",
+          "remove": "Remover",
+          "next": "Fundo seguinte",
+          "stop": "Parar reprodução",
+          "order": "Ordem de reprodução",
+          "sequence": "Por ordem",
+          "random": "Aleatória",
+          "trigger": "Mudar de fundo",
+          "manual": "Manualmente",
+          "interval": "Periodicamente",
+          "startup": "Ao iniciar",
+          "minutes": "Intervalo (minutos)",
+          "error": "Não foi possível atualizar a lista de fundos."
+        },
         "title": "Imagem de fundo",
         "description": "Escolha uma cena do Cindy, uma imagem ou um vídeo para toda a aplicação, independentemente do tema.",
         "reset": "Repor",
@@ -3783,7 +3826,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz em tempo real",
-          "hint": "Usado em chamadas de voz bidirecionais."
+          "hint": "Usado em chamadas de voz bidirecionais.",
+          "tiers": {
+            "standard": "Predefinido (Padrão)",
+            "pro": "Alta qualidade (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível"
+          },
+          "tierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+          "tierActiveHint": "A utilizar atualmente {{model}}",
+          "tierActiveHintWithPrice": "A utilizar atualmente {{model}} · cerca de {{price}} / min consoante utilização",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Escolha entre modelos em tempo real compatíveis da Cindy AI ou os seus próprios fornecedores.",
+          "byokGroup": "Chave própria (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntese de voz",
@@ -6006,6 +6061,7 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são experimentados pela ordem escolhida e também servem de alternativa à revisão automática quando os modelos integrados estão indisponíveis. Os fornecedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes das tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de ficheiros e sistema operativo.",
+      "claudeSubscriptionHint": "As subscrições Claude funcionam com o motor Claude Code integrado. Para usar um modelo Claude aqui, escolha um fornecedor compatível configurado com uma chave de API. A utilização da API é faturada separadamente da subscrição.",
       "signInHint": "Inicie sessão na Cindy para utilizar as recomendações automáticas. Sem sessão iniciada, escolha um modelo configurado de outro fornecedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
       "backToAgents": "Voltar à seleção de Agent",
@@ -9454,6 +9510,10 @@
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Prima f fora de campos de texto (ou no modo Normal) para mostrar marcadores de navegação rápida; prima Esc na caixa de conversação para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
           "description": "Configure os atalhos de voz nas definições de Entrada de voz"
@@ -9732,7 +9792,9 @@
         "exported": "Ficheiro .cindy de «{{name}}» exportado",
         "exportFailed": "Não foi possível exportar «{{name}}» — tente novamente",
         "projectDisabled": "«{{name}}» desativado neste projeto",
-        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto"
+        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto",
+        "updateScheduled": "Atualização de «{{name}}» agendada para quando as tarefas ativas terminarem",
+        "scheduledUpdateFailed": "Não foi possível atualizar «{{name}}» como previsto. Tenta atualizar novamente."
       },
       "panelError": {
         "crashed": "Este plugin falhou",
@@ -9851,7 +9913,11 @@
         "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; ligue novamente as suas contas após a atualização.",
         "marketSourceChanged": "Esta atualização muda para a versão do mercado de plugins. As contas e os dados existentes são arquivados separadamente. Ligue novamente as suas contas após a atualização.",
         "runningEngineTasksWarning": "Tarefas ativas a usar o motor deste plugin: {{count}}. A atualização reinicia o motor e interrompe essas tarefas.",
-        "confirmUpdateRunningEngine": "Interromper e atualizar"
+        "confirmUpdateRunningEngine": "Interromper e atualizar",
+        "runningEngineTasksWarningDeferrable": "Tarefas ativas a usar o motor deste plugin: {{count}}. Atualizar agora interrompe essas tarefas, ou pode atualizar automaticamente quando terminarem.",
+        "deferUpdateAfterTasks": "Atualizar após tarefas",
+        "updateScheduled": "Agendada",
+        "updateScheduledAria": "«{{name}}» será atualizado para v{{version}} quando as tarefas ativas terminarem"
       },
       "trust": {
         "official": "Plugin oficial de Cindy",
@@ -11232,6 +11298,7 @@
         "identity": "A identidade do diretório precisa de revisão",
         "conflict": "Conflitos de fusão por resolver",
         "submodule": "Contém submódulos do Git inicializados",
+        "missing": "Dados do Git em falta",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Em fila"
       },
@@ -14926,6 +14993,7 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
+        "estimatedPerMinute": "Cerca de {{price}}/min",
         "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens; varia conforme a densidade e a duração da conversa).",
         "proCostHint": "O nível Pro oferece melhor compreensão falada e cumprimento de instruções, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens a uma tarifa superior ao padrão; varia conforme a densidade e a duração da conversa).",
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
@@ -15031,6 +15099,7 @@
         "quota": "Quota ou saldo esgotado. Verifique a sua conta do fornecedor ou mude para outro modelo.",
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
+        "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido"
       },
       "voiceIdHint": "Introduza um ID de voz disponível para esta conta do fornecedor.",
@@ -16171,6 +16240,7 @@
           "companionDmNew": "Aqui partilha a mesma sessão de longa duração com o amigo, por isso o histórico e a memória são mantidos. Para organizar o contexto, reinicie o amigo no Cindy.",
           "newConversation": "Nova conversa iniciada.",
           "unknownCommand": "Comando desconhecido. Envie /help para ver os comandos disponíveis.",
+          "queueExpired": "[{{receivedAt}}] Esta mensagem do WeChat esteve 30 minutos em espera sem ser processada. Volte a enviá-la com os anexos.",
           "overloaded": "Há demasiadas tarefas do WeChat neste momento. Tente novamente mais tarde."
         },
         "preDispatch": {
@@ -17513,6 +17583,9 @@
       "directDoneToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos em segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17639,6 +17712,15 @@
     "verificationFailed": "O Cindy não conseguiu confirmar se o início de sessão no ChatGPT foi restabelecido. Verifique novamente."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "A tentar novamente",
+      "retryCurrentSource": "A tentar novamente com a origem atual",
+      "sourceSwitched": "Mudou para outra fonte",
+      "tryAnotherSource": "A tentar outra origem…",
+      "retryRecord": "Nova tentativa automática",
+      "retrySucceeded": "Nova tentativa automática bem-sucedida",
+      "retryFailed": "Falha na nova tentativa automática"
+    },
     "pluginModelRoute": {
       "routed": "escolheu para esta tarefa",
       "kept": {
@@ -18009,6 +18091,8 @@
       "attachmentAccessDeniedRecovery": "Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia através do botão de anexos antes de voltar a enviar.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido e tenta enviar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. A tentar novamente ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} está temporariamente sobrecarregado. A tentar novamente…",
+      "overloadRetryingNoCount": "O serviço do modelo está ocupado. A tentar novamente de forma automática…",
       "overloadBusyWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Clica em «Tentar novamente» ou muda de modelo.",
       "overloadBusyNoRetryWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",
       "streamInterruptedWithProvider": "A resposta de {{provider}} foi interrompida a meio da transmissão. Clica em «Tentar novamente».",
@@ -19488,6 +19572,7 @@
       "createSessionFailed": "Falha ao criar a sessão. Tente novamente",
       "piRemoteUnsupported": "O Pi só é executado localmente e não pode usar anfitriões remotos SSH. Mude para Claude ou Codex para usar este anfitrião.",
       "localWorktreeCleanupPending": "A sessão anterior do worktree local ainda aguarda limpeza. Tente novamente quando a limpeza terminar.",
+      "worktreeTemporaryLocation": "Este repositório está numa pasta temporária do sistema, que é limpa periodicamente, pelo que as alterações desta worktree podem perder-se. Mantenha o trabalho de longo prazo noutra pasta.",
       "remoteWorktreeCleanupPending": "O worktree remoto anterior ainda aguarda limpeza. Volte a ligar o dispositivo e tente novamente.",
       "remoteWorktreeCleanupOpenSettings": "Limpeza de worktrees",
       "remoteWorktreeCleanup": {
@@ -19730,7 +19815,8 @@
         "running": "Em execução",
         "needsAttention": "A aguardar a sua resposta",
         "done": "Concluída — clicar para ver",
-        "error": "Falhou — clicar para ver"
+        "error": "Falhou — clicar para ver",
+        "autoContinuePending": "A aguardar para continuar automaticamente"
       },
       "scheduleBinding": {
         "label": "Associada a automatização",
@@ -20160,6 +20246,7 @@
           "worktreeRecycleSingleTitle": "Limpeza do worktree «{{name}}» em pausa",
           "worktreeRecycleConflictDesc": "Conflitos de fusão do Git por resolver interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
           "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
+          "worktreeRecycleMissingDesc": "Os dados do Git do diretório estão em falta; talvez o sistema os tenha apagado ou o diretório tenha sido movido. A limpeza automática foi interrompida. Elimine-o manualmente se já não precisar dele ou mantenha o diretório.",
           "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
           "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
           "worktreeRecycleIntegrityDesc": "A verificação da cópia de segurança falhou; o diretório foi mantido intacto.",
@@ -20758,6 +20845,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
+    "feishuUnavailable": "Os resultados ficam neste computador. Verifique a ligação do Feishu e a conversa associada.",
+    "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",
+    "feishuDelivery": {
+      "SILENT": "Execução silenciosa. Nada foi enviado.",
+      "boundConversation": "Conversa do Feishu associada a {{name}}",
+      "owner": "Conversa privada com o proprietário do bot",
+      "sent": "Entrega no Feishu confirmada: {{kind}}.",
+      "failed": "Sem entrega no Feishu: {{kind}}. {{reason}}",
+      "unknown": "Entrega de {{kind}} não confirmada. Verifique a conversa original.",
+      "text": "Texto",
+      "card": "Cartão",
+      "CONFIRM": "Falta autorização ou o plano ou vínculo mudou. Confirme nos detalhes do plano.",
+      "UNSUPPORTED": "Este servidor ainda não permite criar cartões agendados.",
+      "INVALID_ARGS": "Os parâmetros do cartão são inválidos.",
+      "BINDING_MISMATCH": "O vínculo mudou. Confirme novamente.",
+      "BOUND_SCOPE_UNAVAILABLE": "A conversa original está indisponível.",
+      "NOT_CHAT_MEMBER": "O proprietário saiu do grupo ou o bot não pode consultar os membros.",
+      "RATE_LIMITED": "Envios muito frequentes.",
+      "IDEMPOTENCY_CONFLICT": "O conteúdo mudou ao repetir o envio.",
+      "CARD_UNAVAILABLE": "O servidor não conseguiu enviar o cartão.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "A aplicação da loja não tem permissão para escrever cartões.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "A aplicação da organização não tem permissão para escrever cartões.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "O bot pessoal não tem permissão para escrever cartões.",
+      "api": "O Feishu recusou a pedido ({{code}}).",
+      "FAILED": "O Feishu recusou o envio.",
+      "CONNECTION": "A ligação do bot original está indisponível.",
+      "topic": "Tópico"
+    },
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
@@ -26096,8 +26212,8 @@
     "quotaAverage": "Quota média restante: {{percent}}%",
     "quotaUpdating": "Quota a aguardar atualização",
     "quotaResetSoon": "Reposição em breve",
-    "quotaAverageHint": "Quota semanal · Peso igual por conta",
-    "quotaResetHint": "Ao ritmo atual, pode restar quota na reposição: amarelo até 24 horas, vermelho até 6 horas.",
+    "quotaAverageHint": "Quota semanal · Ponderada pelo tamanho do plano",
+    "quotaResetHint": "Ao ritmo atual, vai sobrar quota na reposição: utilize à vontade.",
     "capacity": {
       "weeklyLabel": "Capacidade semanal est.",
       "monthlyLabel": "Capacidade mensal est.",
@@ -26462,14 +26578,23 @@
     "balance": {
       "current": "Em utilização",
       "sources": "Todas as fontes",
-      "expiringShort": "A expirar",
-      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
-      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringShort": "Uso livre",
+      "expiringTitle_one": "{{count}} quota será reposta em breve: utilize à vontade",
+      "expiringTitle_many": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiringTitle_other": "{{count}} quotas serão repostas em breve: utilize à vontade",
       "expiringMore_one": "mais {{count}}",
       "expiringMore_many": "mais {{count}}",
       "expiringMore_other": "mais {{count}}",
-      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperação",
+      "recoveryKindUnlock": "desbloqueia",
+      "recoveryKindRefill": "repõe",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% do total",
+      "expiringTotal": "{{percent}}% do total",
+      "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {
@@ -26799,5 +26924,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Prima ? ou Esc para fechar. Enter continua a enviar mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e deslocação",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Deslocar vista principal para baixo / cima",
+        "scrollHalfPage": "Deslocar meia página para baixo / cima",
+        "scrollSidebar": "Deslocar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (prima novamente para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Palavra seguinte / anterior / fim de palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro carácter / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Eliminar intervalo / linha / até ao fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até ao fim da linha",
+        "deleteChar": "Eliminar sob / antes do cursor / substituir carácter",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   }
 }

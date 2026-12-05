@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
     error: vi.fn(),
   },
   disableDevTerminalMirror: vi.fn(),
+  flushMainLogSync: vi.fn(),
   // 默认 spawn stub —— beginShutdown 会布防真实 watchdog, 不 mock 的话
   // render-process-gone 等用例会真的 spawn `sleep 20; kill -9 <vitest pid>`,
   // 慢跑/watch 模式下会把测试进程杀掉。
@@ -90,6 +91,7 @@ vi.mock('../logger', async () => {
     ...actual,
     createLogger: () => mocks.logger,
     disableDevTerminalMirror: mocks.disableDevTerminalMirror,
+    flushMainLogSync: mocks.flushMainLogSync,
   };
 });
 
@@ -1356,6 +1358,151 @@ describe('installQuitHandler', () => {
       expect(mocks.logger.info).not.toHaveBeenCalledWith(
         expect.stringContaining('child-process-gone:'),
       );
+    });
+  });
+
+  // 回归依据：生产 v0.1.159 win32（CN-YNGN-RESW / CN-5QNZ-8QKF）崩溃热路径下异步 WriteStream 未同步刷盘，
+  // 导致 notifyFatalShutdown（crash-immediate）读盘与 app.exit 前核心崩溃日志丢失。
+  // 同时必须守住 arm-first 不变量：外部硬杀 watchdog 始终先于同步刷盘布防，防止坏盘卡死时无人兜底。
+  // 覆盖缺口：此前 lifecycle.test.ts 未断言 watchdog -> flushMainLogSync -> notifyFatalShutdown -> app.exit 的顺序契约，
+  // 也未覆盖 win32 session-end 与退出中途 uncaughtException 的同步刷盘调用。
+  // 最小失败输入：经真实 installQuitHandler 分别触发 uncaughtException、render-process-gone、session-end 与非致命分支。
+  // tier: unit（Electron/logger/spawn mock，无真实子进程）。
+  describe('fatal and exit hot-path synchronous log flushing order', () => {
+    it.each(['uncaughtException', 'render-process-gone'] as const)(
+      'arms watchdog before flushMainLogSync, flushes before notifyFatalShutdown and app.exit on %s',
+      async (trigger) => {
+        const snapshot = snapshotProcessListeners([
+          'SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection',
+        ]);
+        const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+        vi.clearAllMocks();
+        try {
+          const events: string[] = [];
+          mocks.spawn.mockImplementation(() => {
+            events.push('watchdog-spawn');
+            return { unref: vi.fn() };
+          });
+          mocks.flushMainLogSync.mockImplementation((opts?: { enterSyncMode?: boolean }) => {
+            events.push(opts?.enterSyncMode ? 'flush-sync-mode' : 'flush');
+          });
+
+          const lifecycle = await freshLifecycle();
+          const { app } = await import('electron');
+          vi.mocked(app.exit).mockImplementation((code) => {
+            events.push(`app-exit:${code}`);
+          });
+          lifecycle.onFatalShutdown((reason) => {
+            events.push(`notify-fatal:${reason}`);
+          });
+
+          const mainContents = { id: 101, isDestroyed: () => false, getType: () => 'window' };
+          const mainWin = Object.assign(new EventEmitter(), { webContents: mainContents });
+          lifecycle.trackMainWindow(mainWin as unknown as Electron.BrowserWindow, () => false);
+          lifecycle.installQuitHandler(50);
+
+          if (trigger === 'uncaughtException') {
+            const [onUncaught] = snapshot.added('uncaughtException');
+            onUncaught(new Error('fatal-order-boom'), 'uncaughtException');
+          } else {
+            const [, onRenderGone] = (
+              vi.mocked(app.on).mock.calls as unknown as Array<
+                [string, (e: unknown, wc: typeof mainContents, d: { reason: string; exitCode: number }) => void]
+              >
+            ).find(([event]) => event === 'render-process-gone')!;
+            onRenderGone({}, mainContents, { reason: 'crashed', exitCode: 2 });
+          }
+
+          await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+
+          const watchdogIdx = events.indexOf('watchdog-spawn');
+          const firstFlushIdx = events.indexOf('flush-sync-mode');
+          const notifyIdx = events.findIndex((e) => e.startsWith('notify-fatal:'));
+          const exitIdx = events.indexOf('app-exit:1');
+
+          expect(watchdogIdx).toBeGreaterThanOrEqual(0);
+          expect(firstFlushIdx).toBeGreaterThan(watchdogIdx);
+          expect(notifyIdx).toBeGreaterThan(firstFlushIdx);
+          expect(exitIdx).toBeGreaterThan(notifyIdx);
+          // disposer 结束之后、app.exit(1) 之前也必须再次同步刷盘。
+          expect(events.slice(notifyIdx + 1, exitIdx)).toContain('flush-sync-mode');
+        } finally {
+          mocks.spawn.mockImplementation(() => ({ unref: vi.fn() }));
+          mocks.flushMainLogSync.mockReset();
+          for (const listener of process.listeners('SIGBREAK')) {
+            if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+          }
+          snapshot.restore();
+        }
+      },
+    );
+
+    it('flushes synchronously before notifyFatalShutdown on uncaughtException during active quit and on win32 session-end, while skipping non-fatal paths', async () => {
+      const snapshot = snapshotProcessListeners([
+        'SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection',
+      ]);
+      const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+      const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      vi.clearAllMocks();
+      try {
+        const events: string[] = [];
+        mocks.flushMainLogSync.mockImplementation((opts?: { enterSyncMode?: boolean }) => {
+          events.push(opts?.enterSyncMode ? 'flush-sync-mode' : 'flush');
+        });
+
+        const lifecycle = await freshLifecycle();
+        lifecycle.prepareShutdownWatchdogScript({ platform: 'win32', tmpDir: watchdogTmpDir });
+        Object.defineProperty(process, 'platform', { ...platformDesc, value: 'win32' });
+        lifecycle.installQuitHandler(50);
+        Object.defineProperty(process, 'platform', platformDesc);
+
+        const { app } = await import('electron');
+        const [onUncaught] = snapshot.added('uncaughtException');
+        const [, onRenderGone] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<
+            [string, (e: unknown, wc: { id: number; isDestroyed(): boolean; getType(): string }, d: { reason: string; exitCode: number }) => void]
+          >
+        ).find(([event]) => event === 'render-process-gone')!;
+
+        // 非致命路径：瞬时网络错误与 webview guest 崩溃均不触发同步刷盘。
+        onUncaught(Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), 'uncaughtException');
+        onRenderGone({}, { id: 999, isDestroyed: () => false, getType: () => 'webview' }, { reason: 'oom', exitCode: 1 });
+        expect(mocks.flushMainLogSync).not.toHaveBeenCalled();
+
+        // win32 session-end：返回前必须同步刷出主日志。
+        const [, onWindowCreated] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: unknown, w: EventEmitter) => void]>
+        ).find(([event]) => event === 'browser-window-created')!;
+        const win = new EventEmitter();
+        onWindowCreated({}, win);
+        win.emit('session-end', { reasons: ['shutdown'] });
+        expect(events).toEqual(['flush-sync-mode']);
+
+        // 退出中途发生 uncaughtException：在 notifyFatalShutdown 之前同步刷盘。
+        events.length = 0;
+        let releaseQuit!: () => void;
+        const holdQuit = new Promise<void>((r) => { releaseQuit = r; });
+        lifecycle.onQuit('hold', () => holdQuit, 'async');
+        lifecycle.onFatalShutdown((reason) => { events.push(`notify-fatal:${reason}`); });
+        const [, beforeQuit] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: { preventDefault(): void }) => void]>
+        ).find(([event]) => event === 'before-quit')!;
+        beforeQuit({ preventDefault: vi.fn() });
+        events.length = 0;
+
+        onUncaught(new Error('crash-during-quit'), 'uncaughtException');
+        expect(events).toEqual(['flush-sync-mode', 'notify-fatal:uncaughtException']);
+
+        releaseQuit();
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      } finally {
+        Object.defineProperty(process, 'platform', platformDesc);
+        mocks.flushMainLogSync.mockReset();
+        for (const listener of process.listeners('SIGBREAK')) {
+          if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+        }
+        snapshot.restore();
+      }
     });
   });
 });

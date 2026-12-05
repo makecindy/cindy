@@ -22,7 +22,7 @@ import {
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
 import { concurrencyLimitPatch, effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../shared/routeStrategy.js';
-import { providerGroupMemberUsageState } from '../provider-group/usage.js';
+import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
 import {
   coolingScope,
   currentCooling,
@@ -2558,10 +2558,17 @@ export async function readSubscriptionPoolModelAvailability(
     if (imported && !legacyAccess?.legacyCodexAccountCanRun(imported, model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     })) return false;
+    const now = Date.now();
     const usage = providerGroupMemberUsageState(info.usage ?? {},
       provider === 'openai' ? model.replace(/^chatgpt\//, '') : model,
-      Date.now(), provider === 'openai' ? 'codex' : 'claude-code');
-    return (provider === 'openai' || !usage.limited) && usage.quota !== null;
+      now, provider === 'openai' ? 'codex' : 'claude-code');
+    if (provider === 'openai') return usage.quota !== null;
+    if (usage.limited) return false;
+    if (usage.quota !== null) return true;
+    // Ranking needs a general week. A fresh window for this model can independently confirm quota.
+    const snapshot = providerGroupUsageSnapshot(info.usage?.claudeUsage, now);
+    const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
+    return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
   });
 }
 
@@ -3059,8 +3066,8 @@ async function readSubscriptionPoolView(
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
           ? (() => {
               const capacity = provider === 'anthropic'
-                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage)
-                : readCodexCapacityEstimates(account.id, info.usage.codexUsage);
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage, undefined, undefined, { includeShort: true })
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage, undefined, undefined, { includeShort: true });
               return capacity.length > 0 ? { capacity } : {};
             })()
           : {}),

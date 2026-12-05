@@ -1481,6 +1481,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...cloudWindowBridges(process.argv),
   appearanceSettings: {
     ...createPluginFontReader(),
+    onWallpaperPlaylistChanged: createIpcFanOut('appearance-settings:wallpaper-playlist-changed'),
+    wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction): Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist> =>
+      ipcRenderer.invoke('appearance-settings:wallpaper-playlist', action),
     importWallpaper: () => ipcRenderer.invoke('appearance-settings:import-wallpaper'),
     ...createWallpaperAssetsBridge(),
     removeWallpaper: () => ipcRenderer.invoke('appearance-settings:remove-wallpaper'),
@@ -1912,8 +1915,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('forge-oidc-install:resolve-confirm', { requestId, confirmed }),
     onInstallConsentRequest: fanOutGhostInstallConsentRequest,
     onInstallConsentDismissed: fanOutGhostInstallConsentDismissed,
-    resolveInstallConsent: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
-      ipcRenderer.invoke('ghosts:install-consent:resolve', { requestId, confirmed }),
+    resolveInstallConsent: (
+      requestId: string,
+      confirmed: boolean,
+      options?: { deferAfterEngineTurns?: boolean },
+    ): Promise<{ handled: boolean }> =>
+      ipcRenderer.invoke('ghosts:install-consent:resolve', {
+        requestId,
+        confirmed,
+        ...(options?.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : {}),
+      }),
     onPreviewOpen: fanOutGhostPreviewOpen,
     onTaskViewOpen: fanOutGhostTaskViewOpen,
     onScheduleDraft: fanOutGhostScheduleDraft,
@@ -2207,6 +2218,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
     globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
     setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimeTier: (tier, voicePref) =>
+      ipcRenderer.invoke('voice-conversation:set-global-realtime-tier', tier, voicePref),
     setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
     setGlobalSpeechPreference: (selection, sentencePlayback) =>
       ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),
@@ -9832,6 +9845,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
           }
         | UtilityTextFailure
       > => ipcRenderer.invoke('maker:schedule:generate-pre-run-hook', params),
+      feishuDelivery: (id: string, token?: string) =>
+        ipcRenderer.invoke('maker:schedule:feishu-delivery', id, token),
       listRuns: (id: string, limit?: number): Promise<unknown[]> =>
         ipcRenderer.invoke('maker:schedule:list-runs', id, limit),
       // 回传 { runs, inflightRunIds, inflightPolicies }:inflightRunIds 是引擎内存里的

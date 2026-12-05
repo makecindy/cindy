@@ -29,16 +29,21 @@
  */
 
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
+import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
+import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
+import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
 /** Who may call an entry. Only the profile bearer (`local-api:*`) is admitted on the generic route. */
 export type HostIpcAudience = 'local';
@@ -58,6 +63,7 @@ export type HostIpcAccess = 'read' | 'write';
  */
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
+  readonly callerDocument?: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
 }
@@ -78,6 +84,8 @@ export type HostIpcSchema = (
   | { readonly type: 'number'; readonly integer?: boolean }
   | { readonly type: 'boolean'; readonly literal?: boolean }
   | { readonly type: 'void' }
+  /** Open JSON from upstream responses or Skill frontmatter. */
+  | { readonly type: 'json' }
   | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
   | {
@@ -117,6 +125,7 @@ export interface HostIpcEntry {
 export const HOST_IPC_PROTOCOL = 1;
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
+export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;
@@ -156,16 +165,21 @@ export interface HostIpcManifest {
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-mcp': MAKER_MCP_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
+  'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
+  'maker-plugins': MAKER_PLUGINS_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-usage': MAKER_USAGE_IPC,
+  skillhub: SKILLHUB_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
@@ -216,6 +230,16 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
   }));
 }
 
+function isJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 128) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(item => isJsonValue(item, depth + 1));
+  return !!value && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+    && Object.values(value).every(item => item === undefined || isJsonValue(item, depth + 1));
+}
+
 /**
  * Null when `value` matches `schema`; otherwise where and why it does not. The
  * position names object keys but never values; the Host logs it as is, so a
@@ -224,6 +248,8 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
   if (schema.nullable && value === null) return null;
   switch (schema.type) {
+    case 'json':
+      return isJsonValue(value) ? null : at + ' must be JSON data';
     case 'void':
       return value === undefined ? null : `${at} must be undefined`;
     case 'string':
@@ -307,4 +333,21 @@ export function isHostIpcOwnerStamp(value: unknown): value is HostIpcOwnerStamp 
   const owner = value as { dataOwnerId?: unknown; ownerGeneration?: unknown };
   return (owner.dataOwnerId === null || typeof owner.dataOwnerId === 'string')
     && Number.isSafeInteger(owner.ownerGeneration) && (owner.ownerGeneration as number) >= 0;
+}
+
+/** Native-only push counterparts of the synchronous Ghost mirrors. */
+const HOST_GHOST_MIRROR_PUSH = new Set([
+  'ghosts:recommendations-changed', 'ghosts:recent-usage-changed',
+  'ghosts:unread-snapshot', 'ghosts:badge',
+  'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+]);
+
+export function isHostGhostMirrorPush(channel: unknown): boolean {
+  return typeof channel === 'string' && HOST_GHOST_MIRROR_PUSH.has(channel);
+}
+
+/** 事件流受众/代次：只把推送发给仍与当前活动 owner 代次一致的客户端。 */
+export function matchesHostIpcOwnerStamp(stamp: unknown, active: HostIpcOwnerStamp): boolean {
+  return isHostIpcOwnerStamp(stamp) && stamp.dataOwnerId === active.dataOwnerId
+    && stamp.ownerGeneration === active.ownerGeneration;
 }

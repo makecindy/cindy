@@ -89,6 +89,7 @@ import {
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
+import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
@@ -185,6 +186,7 @@ export function KeyboardShortcutsSection({
     globalFailures: AppShortcutId[];
   };
   const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
+  const [vimModeEnabled, setVimModeEnabled] = useVimModeEnabled();
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1124,6 +1126,19 @@ export function KeyboardShortcutsSection({
                 checked={terminalPreferCtrl}
                 onCheckedChange={setTerminalPreferCtrl}
                 aria-label={t('settings.shortcuts.compatibility.terminalPreferCtrl.label')}
+              />
+            }
+          />
+          <SettingsRow
+            id={keyboardShortcutsSettings.vimMode.targetId}
+            title={t('settings.shortcuts.compatibility.vimMode.label')}
+            hint={t('settings.shortcuts.compatibility.vimMode.description')}
+            trailing={
+              <Switch
+                data-setting-id={keyboardShortcutsSettings.vimMode.id}
+                checked={vimModeEnabled}
+                onCheckedChange={setVimModeEnabled}
+                aria-label={t('settings.shortcuts.compatibility.vimMode.label')}
               />
             }
           />

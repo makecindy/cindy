@@ -32270,6 +32270,10 @@ describe('CodexAgent turn lifecycle', () => {
     });
     expect(handle.isTurnRunning?.()).toBe(true);
 
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: 'error', data: { isTerminal: false, willRetry: true, message: 'temporary upstream error' },
+    });
+
     handlers.turnCompleted?.({
       threadId: 'start-thread-id',
       turn: {

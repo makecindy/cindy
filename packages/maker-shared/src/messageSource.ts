@@ -141,6 +141,10 @@ export interface MessageSourcePlugin {
 export interface MessageSourceGroup {
   groupId: string;
   name?: string;
+  /** Group message that triggered this delivery, when known (UI jump anchor only). */
+  messageId?: string;
+  /** Thread root in that group when the triggering message belongs to a thread. */
+  threadRootId?: string;
 }
 
 export function readMessageSourceGroup(meta: unknown): MessageSourceGroup | undefined {
@@ -148,7 +152,14 @@ export function readMessageSourceGroup(meta: unknown): MessageSourceGroup | unde
   const groupId = raw && readString(raw, 'groupId');
   if (!groupId) return undefined;
   const name = sanitizeSourceName(raw?.name);
-  return { groupId, ...(name ? { name } : {}) };
+  const messageId = sanitizeSourceMessageClientId(raw?.messageId);
+  const threadRootId = sanitizeSourceMessageClientId(raw?.threadRootId);
+  return {
+    groupId,
+    ...(name ? { name } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(threadRootId ? { threadRootId } : {}),
+  };
 }
 
 /**
@@ -160,6 +171,10 @@ export interface MessageSourceGroupThread {
   groupName?: string;
   speakerId: string;
   speakerName?: string;
+  /** Group message that triggered this delivery, when known (UI jump anchor only). */
+  messageId?: string;
+  /** Thread root in that group when the triggering message belongs to a thread. */
+  threadRootId?: string;
 }
 
 export function readMessageSourceGroupThread(origin: unknown): MessageSourceGroupThread | undefined {
@@ -184,7 +199,16 @@ function readGroupSpeaker(origin: unknown, field: 'groupThread' | 'groupRequest'
   if (!groupId || !speakerId) return undefined;
   const groupName = sanitizeSourceName(raw?.groupName);
   const speakerName = sanitizeSourceName(raw?.speakerName);
-  return { groupId, speakerId, ...(groupName ? { groupName } : {}), ...(speakerName ? { speakerName } : {}) };
+  const messageId = sanitizeSourceMessageClientId(raw?.messageId);
+  const threadRootId = sanitizeSourceMessageClientId(raw?.threadRootId);
+  return {
+    groupId,
+    speakerId,
+    ...(groupName ? { groupName } : {}),
+    ...(speakerName ? { speakerName } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(threadRootId ? { threadRootId } : {}),
+  };
 }
 
 /**
@@ -238,6 +262,22 @@ export interface MessageSourceHostDevice {
 }
 
 const MAX_SOURCE_NAME_LENGTH = 80;
+const MAX_SOURCE_MESSAGE_CLIENT_ID_LENGTH = 256;
+
+/**
+ * Bounded opaque message clientId / messageId used purely as a UI navigation anchor
+ * back to the sending conversation segment (never a permission or authority cue).
+ */
+export function sanitizeSourceMessageClientId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_SOURCE_MESSAGE_CLIENT_ID_LENGTH) return undefined;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return undefined;
+  }
+  return trimmed;
+}
 
 /** 不可信名字 → 单行、限长、不含书名号，避免伪造说明结构。 */
 export function sanitizeSourceName(value: unknown): string | undefined {

@@ -46,6 +46,14 @@ import {
   type CommandCodeUsageSnapshot,
 } from '../../shared/commandCodeUsage.js';
 import { isKimiCodingProvider, kimiCodingUsageEndpoint, parseKimiCodingUsage } from '../../shared/kimiCodingUsage.js';
+import {
+  MIMO_TOKEN_PLAN_ORIGINS,
+  hasMimoTokenPlanRoute,
+  isMimoTokenPlanPath,
+  isMimoTokenPlanUsageRoute,
+  mimoTokenPlanUsageEndpoint,
+  parseMimoTokenPlanUsage,
+} from '../../shared/mimoTokenPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
@@ -89,6 +97,13 @@ const INTEGRATIONS = {
     // Coding Plan 专属接入路径：/api/anthropic（cc）或 /api/coding/*（codex/pi）。
     // 按量付费连接也在这两个域，但路径是 /api/paas/*，不认领。
     matchesPath: isZhipuCodingPlanPath,
+  },
+  // 小米 MiMo Token Plan 个人版套餐余量（GET /v1/platform/token_plan，Bearer 鉴权）。
+  // CN / SGP / AMS 共享路径，端点跟认领到的 runtime 同域；按量付费（api.xiaomimimo.com）不认领。
+  'mimo-token-plan-quota-v1': {
+    origins: MIMO_TOKEN_PLAN_ORIGINS,
+    endpointFor: (origin: string) => `${origin}/v1/platform/token_plan`,
+    matchesPath: isMimoTokenPlanPath,
   },
 } as const;
 
@@ -331,6 +346,7 @@ export function resolveProviderAccountUsage(
   // 指定 agent 时只认领该 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 会话查询必须对准当前会话实际路由的账户。
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
+  const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   for (const agent of agents) {
     const upstream = provider.routing[agent]?.upstream;
@@ -347,10 +363,11 @@ export function resolveProviderAccountUsage(
       ProviderAccountUsageIntegrationId,
       IntegrationView,
     ][]) {
-      if ((onlyStepFun && integrationId !== 'stepfun-plan-quota-v1') || !integration.origins.includes(origin)) continue;
+      if ((onlyStepFun && integrationId !== 'stepfun-plan-quota-v1') || (onlyMimo && integrationId !== 'mimo-token-plan-quota-v1') || !integration.origins.includes(origin)) continue;
       if (integrationId === 'stepfun-plan-quota-v1' && !stepFunPlanUsageEndpoint(upstream)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
+      if (integrationId === 'mimo-token-plan-quota-v1' && !mimoTokenPlanUsageEndpoint(upstream)) continue;
       if (provider.auth.method === 'oauth' && integrationId !== 'kimi-coding-quota-v1') continue;
       if (integration.matchesPath && !integration.matchesPath(url.pathname)) continue;
       if (
@@ -396,6 +413,7 @@ function matchesAnyIntegration(upstream: string): boolean {
     if (view.origins.includes(STEP_FUN_ORIGIN)) return stepFunPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
     if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
+    if (view.origins.includes(MIMO_TOKEN_PLAN_ORIGINS[0])) return mimoTokenPlanUsageEndpoint(upstream) !== null;
     if (view.matchesPath) return view.matchesPath(url.pathname);
     if (view.pathPrefixes) {
       return view.pathPrefixes.some((p) => url.pathname === p || url.pathname.startsWith(p));
@@ -551,7 +569,12 @@ async function fetchAccountJson<T>(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const headers: Record<string, string> = { Authorization: authorization };
-    if (resolution.integrationId === 'stepfun-plan-quota-v1' || resolution.integrationId === 'opencode-go-quota-v1' || resolution.integrationId === 'command-code-quota-v1') {
+    if (
+      resolution.integrationId === 'stepfun-plan-quota-v1'
+      || resolution.integrationId === 'opencode-go-quota-v1'
+      || resolution.integrationId === 'command-code-quota-v1'
+      || resolution.integrationId === 'mimo-token-plan-quota-v1'
+    ) {
       headers.Accept = 'application/json';
     }
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
@@ -612,7 +635,8 @@ export async function readProviderAccountUsage(
   const ownerStamp = ownerStampReader();
   const provider = providerReader(request.providerId);
   const isStepFunPlan = isStepFunPlanProvider(provider, request.agent);
-  if (isStepFunPlan && !allowLocalOnly) return { status: 'unsupported' };
+  const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
+  if ((isStepFunPlan || isMimoTokenPlan) && !allowLocalOnly) return { status: 'unsupported' };
   if (!isStepFunPlan && provider?.source === 'user' && provider.auth.method === 'apiKey' &&
     (request.agent ? [provider.routing[request.agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute)) {
     return allowLocalOnly ? readBailianPersonalUsage(request) : { status: 'unsupported' };
@@ -719,7 +743,8 @@ async function readResolvedAccountUsage(
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
-    || resolution.integrationId === 'stepfun-plan-quota-v1';
+    || resolution.integrationId === 'stepfun-plan-quota-v1'
+    || resolution.integrationId === 'mimo-token-plan-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   if (record?.lastError && (structuredQuota || (zhipu && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
@@ -770,6 +795,8 @@ async function readResolvedAccountUsage(
         ? await fetchCommandCodeQuota(resolution, cacheKey)
         : resolution.integrationId === 'zhipu-coding-plan-quota-v1'
         ? await fetchZhipuCodingPlanQuota(resolution)
+        : resolution.integrationId === 'mimo-token-plan-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMimoTokenPlanUsage)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
@@ -777,6 +804,8 @@ async function readResolvedAccountUsage(
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'stepfun-plan-quota'
         ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > fetchedAt)
+      : snapshot.kind === 'mimo-token-plan-quota'
+        ? [snapshot.resetsAt].filter(time => time === null || time > fetchedAt)
       : snapshot.kind === 'zhipu-coding-plan-quota'
         ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
         : [];
@@ -911,6 +940,24 @@ export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUs
     if (!isZhipuCodingPlanRoute(provider.routing[agent])) continue;
     matchingRoute = true;
     if (resolveProviderAccountUsage(request.providerId, agent)?.integrationId === 'zhipu-coding-plan-quota-v1') {
+      return readProviderAccountUsage({ ...request, agent });
+    }
+  }
+  return matchingRoute ? { status: 'unavailable', error: 'no-credentials' } : { status: 'unsupported' };
+}
+
+/** Select a local MiMo Token Plan route with its own stored key, even in a mixed connection. */
+export async function readMimoTokenPlanAccountUsage(
+  request: ProviderAccountUsageRequest,
+): Promise<ProviderAccountUsageResult> {
+  const provider = providerReader(request.providerId);
+  if (provider?.auth.method !== 'apiKey') return { status: 'unsupported' };
+  const agents = request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
+  let matchingRoute = false;
+  for (const agent of agents) {
+    if (!isMimoTokenPlanUsageRoute(provider.routing[agent])) continue;
+    matchingRoute = true;
+    if (resolveProviderAccountUsage(request.providerId, agent)?.integrationId === 'mimo-token-plan-quota-v1') {
       return readProviderAccountUsage({ ...request, agent });
     }
   }

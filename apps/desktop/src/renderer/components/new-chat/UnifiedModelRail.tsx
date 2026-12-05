@@ -19,7 +19,8 @@ import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
-import { expiringLeft, QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { poolRecoveryTargetPercent, summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { useModelSourceNow } from './ModelSourceDetails';
 import { formatPluginUsageCardWindowTitle, pluginEngineUsageBalances } from '../status/pluginEngineUsageAccount';
@@ -198,7 +199,8 @@ export function UnifiedModelRail({
                 })
           : undefined;
         // 合并整个供应商的路由：额度按排在最前、没停用的那个成员显示，悬停写明是谁的(它自己没有账号)。
-        const routeMember = item.kind === 'provider' && isSourceRouteProviderId(item.providerId)
+        const isSourceRoute = item.kind === 'provider' && isSourceRouteProviderId(item.providerId);
+        const routeMember = isSourceRoute
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
         // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
@@ -318,7 +320,7 @@ export function UnifiedModelRail({
               }
               label={label}
               customProviderName={provider?.customName}
-              accountIdentity={routeMember ? undefined : accountIdentity}
+              accountIdentity={isSourceRoute ? undefined : accountIdentity}
               {...(routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
                 : groupNote ? { groupNote } : {})}
@@ -327,7 +329,7 @@ export function UnifiedModelRail({
               itemKey={key}
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
-              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
+              provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
@@ -434,10 +436,23 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     overview.primary && typeof overview.primary.resetsAt === 'number' && overview.primary.resetsAt > 0
       ? overview.primary.resetsAt / 1000
       : null;
-  const quota = overview.primary
-    ? { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
-    : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
+  const pluginShortThrottled =
+    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+  const quota = overview.primary
+    ? pluginShortThrottled
+      ? {
+          usedPercent: 100 - overview.shortWindow!.remainingPercent,
+          resetsAt:
+            typeof overview.shortWindow?.resetsAt === 'number' && overview.shortWindow.resetsAt > 0
+              ? overview.shortWindow.resetsAt / 1000
+              : primaryResetsAtSec,
+          cycleRemaining: weeklyRemaining,
+          shortThrottled: true,
+        }
+      : { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
+    : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview([{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }], now)
     : null;
@@ -523,6 +538,8 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
       : {
           usedPercent: 100 - pool.average,
           resetsAt: pool.isPool ? null : pool.members[0]?.resetsAt ?? null,
+          cycleRemaining: pool.shortThrottled ? pool.cycleRemaining : null,
+          shortThrottled: pool.shortThrottled,
         }
     : quota;
   return (
@@ -558,34 +575,54 @@ function RailButtonView({
 }) {
   const { t } = useTranslation();
   const mark = useSelectedSourceIconScheme(selectedUpload);
+  const nowMs = pool?.now ?? Date.now();
   const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
+  const cycleRemaining =
+    mixed?.left != null
+      ? poolRecoveryTargetPercent(mixed.pool, nowMs)
+      : pool?.weightedPool
+        ? poolRecoveryTargetPercent(pool.weightedPool, nowMs)
+        : ownQuota?.shortThrottled && ownQuota.cycleRemaining != null
+          ? ownQuota.cycleRemaining
+          : null;
+  const showDualLayer = cycleRemaining !== null && remaining !== null && cycleRemaining > remaining + 1;
+  const isShortThrottled =
+    mixed?.left != null
+      ? mixed.pool?.shortThrottled === true
+      : pool?.shortThrottled === true || ownQuota?.shortThrottled === true;
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
-      : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
-  const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
+      : showDualLayer && isShortThrottled
+        ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
+        : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+  const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,
+      // A number held down by the 5h window is not the weekly figure: say both, as the tooltip does.
       member.remaining === null
         ? '—'
-        : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: member.remaining })}`,
+        : member.cycleRemaining !== null && member.cycleRemaining > member.remaining + 1
+          ? `${t('quotaCard.remainingPercent', { percent: member.remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: member.cycleRemaining })}`
+          : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: member.remaining })}`,
       member.fiveHourLabel,
       member.recovery,
-      member.reset,
-      member.resetSoon ? t('subscriptionAccounts.quotaResetSoon') : null,
+      member.resetSoon && member.cycleReset
+        ? `${t('subscriptionAccounts.quotaResetSoon')} · ${member.cycleReset}`
+        : member.reset,
     ]
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
-  // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
-  const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额可以尽情用(快重置、还用不完)：一个与提示点一样大的小饼图
+  // (青绿色的那一块是还没用完的部分)，不用黄色或红色(是邀请放手去用，不是报警)。
+  const mixedExpiringLeft = mixed ? (summarizePoolExpiring(mixed.resetSoon, mixed.pool)?.poolPercent ?? null) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
   const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
@@ -651,13 +688,18 @@ function RailButtonView({
             aria-hidden
             data-pool-reset-soon={resetSoonCount ? '' : undefined}
             data-quota-warning={warning?.kind === 'low' ? warning.kind : undefined}
-            className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--warning-fg)]"
+            className={cn(
+              'pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
+              // 余量偏低才是提醒(黄)；只是到重置时用不完，是「尽情用」的邀请(青绿)。
+              warning?.kind === 'low' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--quota-bar-spare)]',
+            )}
           />
         )}
         {quota && (
           <span
             aria-hidden="true"
             data-weekly-remaining={remaining}
+            data-cycle-remaining={showDualLayer ? cycleRemaining : undefined}
             data-mixed-remaining={mixed ? remaining : undefined}
             className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
             style={{
@@ -669,13 +711,22 @@ function RailButtonView({
           >
             <span
               className={cn(
-                'block h-full rounded-full',
+                'relative z-[1] block h-full rounded-full',
                 quotaSeverity(quota.usedPercent) === 'normal'
                   ? 'bg-current'
                   : QUOTA_FILL_COLOR_CLASSES[quotaSeverity(quota.usedPercent)],
               )}
               style={{ width: `${100 - quota.usedPercent}%` }}
             />
+            {showDualLayer && (
+              <span
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 left-0 z-0 block h-full rounded-full bg-current opacity-45',
+                  cycleRemaining < 98.5 && 'border-r border-dashed border-current',
+                )}
+                style={{ width: `${cycleRemaining}%` }}
+              />
+            )}
           </span>
         )}
       </button>
