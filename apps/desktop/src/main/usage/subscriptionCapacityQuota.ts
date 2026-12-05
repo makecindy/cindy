@@ -97,14 +97,20 @@ interface InFlightCapacityTurn {
   model: string | null;
   agentKind: string | null;
   startedAtMs: number;
-  codexPending?: number;
-  codexFinal?: boolean;
-  /** The turn ended and its usage is not recorded yet; held until it is, or until this time. */
+  generation?: number;
+  pendingBookings: number;
+  finalReceived: boolean;
   settleByMs?: number;
+  settledScope?: string | null;
+}
+
+interface CapacitySessionTurns {
+  current?: InFlightCapacityTurn;
+  held: Set<InFlightCapacityTurn>;
 }
 
 let inFlightTurnsOwner = '';
-const inFlightTurnBySession = new Map<string, InFlightCapacityTurn>();
+const inFlightTurnBySession = new Map<string, CapacitySessionTurns>();
 
 function capacityTurnFamily(
   providerId: string | null | undefined,
@@ -152,7 +158,7 @@ function inFlightTurnAccountScope(sessionId: string, turn: InFlightCapacityTurn)
   }
 }
 
-function currentInFlightTurns(nowMs = Date.now()): Map<string, InFlightCapacityTurn> | null {
+function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTurns> | null {
   let owner: string;
   try {
     owner = activeOwnerScopeKey();
@@ -166,11 +172,14 @@ function currentInFlightTurns(nowMs = Date.now()): Map<string, InFlightCapacityT
   }
   // A turn whose end event was missed, or whose usage is never recorded, must not hold the
   // baseline forever.
-  for (const [sessionId, turn] of inFlightTurnBySession) {
-    if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
-      || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
-      inFlightTurnBySession.delete(sessionId);
+  for (const [sessionId, turns] of inFlightTurnBySession) {
+    for (const turn of turns.held) {
+      if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
+        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
+        removeCapacityTurn(turns, turn);
+      }
     }
+    if (!turns.held.size) inFlightTurnBySession.delete(sessionId);
   }
   return inFlightTurnBySession;
 }
@@ -182,6 +191,7 @@ export function markLocalCapacityTurnInFlight(
   model?: string | null,
   agentKind?: string | null,
   isUserProviderRoute = false,
+  generation?: number,
 ): void {
   if (!sessionId) return;
   const id = providerId?.trim() || null;
@@ -192,53 +202,78 @@ export function markLocalCapacityTurnInFlight(
       : id ?? 'anthropic'
     : id;
   const family = capacityTurnFamily(bookingProvider, modelId, agentKind);
+  const sessions = currentInFlightTurns();
+  if (!sessions) return;
+  const turns: CapacitySessionTurns = sessions.get(sessionId) ?? { held: new Set() };
+  const previous = turns.current;
+  if (previous) {
+    const scope = previous.settledScope !== undefined ? previous.settledScope : inFlightTurnAccountScope(sessionId, previous);
+    if (previous.pendingBookings && scope !== undefined) {
+      previous.settledScope = scope;
+      previous.settleByMs ??= Date.now() + CAPACITY_TURN_SETTLE_MS;
+    } else {
+      removeCapacityTurn(turns, previous);
+    }
+    turns.current = undefined;
+  }
   if (!family) return;
-  currentInFlightTurns()?.set(sessionId, {
+  const turn: InFlightCapacityTurn = {
     family,
     providerId: bookingProvider,
     model: modelId,
     agentKind: agentKind ?? null,
     startedAtMs: Date.now(),
-  });
+    generation,
+    pendingBookings: 0,
+    finalReceived: false,
+  };
+  turns.current = turn;
+  turns.held.add(turn);
+  sessions.set(sessionId, turns);
 }
 
-/**
- * The session's turn ended (done, terminal error or stop). Its usage is recorded asynchronously
- * after this; a turn on a known account keeps holding that account's baseline until
- * {@link releaseRecordedCapacityTurn}, so a quota rise in between is not booked as external use.
- */
-export function settleLocalCapacityTurn(sessionId: string | null | undefined): void {
-  if (!sessionId) return;
-  const turns = currentInFlightTurns();
-  const turn = turns?.get(sessionId);
-  if (!turns || !turn) return;
-  if (!(turn.codexFinal && !turn.codexPending) && typeof inFlightTurnAccountScope(sessionId, turn) === 'string') {
-    turn.settleByMs ??= Date.now() + CAPACITY_TURN_SETTLE_MS;
-  } else {
-    // Its account cannot be placed, so no recorded turn would release it.
-    turns.delete(sessionId);
+function capacityTurnForEvent(turns: CapacitySessionTurns | undefined, generation?: number): InFlightCapacityTurn | undefined {
+  const current = turns?.current;
+  if (generation === undefined || current?.generation === generation) return current;
+  for (const turn of turns?.held ?? []) {
+    if (turn.generation === generation) return turn;
+  }
+  return current?.generation === undefined ? current : undefined;
+}
+
+function removeCapacityTurn(turns: CapacitySessionTurns, turn: InFlightCapacityTurn): void {
+  turns.held.delete(turn);
+  if (turns.current === turn) turns.current = undefined;
+}
+
+export function resumeLocalCapacityTurn(sessionId: string, generation?: number): void {
+  const current = currentInFlightTurns()?.get(sessionId)?.current;
+  if (!current || current.finalReceived || current.settleByMs === undefined) return;
+  current.generation = generation ?? current.generation;
+  current.settleByMs = undefined;
+  current.settledScope = undefined;
+}
+
+/** Idle status and errors bound the wait; neither proves the final usage event has arrived. */
+export function settleLocalCapacityTurn(sessionId: string, generation?: number): void {
+  const turn = capacityTurnForEvent(currentInFlightTurns()?.get(sessionId), generation);
+  if (turn && turn.settleByMs === undefined) {
+    turn.settledScope = inFlightTurnAccountScope(sessionId, turn);
+    turn.settleByMs = Date.now() + CAPACITY_TURN_SETTLE_MS;
   }
 }
 
-/** The ended turn's usage was recorded (or found to have nothing to record). */
-export function releaseRecordedCapacityTurn(sessionId: string | null | undefined): void {
-  if (!sessionId) return;
-  const turns = currentInFlightTurns();
-  const turn = turns?.get(sessionId);
-  // A turn still running (incremental receipts) keeps holding until it ends.
-  if (turn?.settleByMs !== undefined && turn.codexPending === undefined) turns?.delete(sessionId);
-}
-
-export function beginCodexCapacityBooking(sessionId: string, final: boolean): (() => void) | undefined {
-  const turn = currentInFlightTurns()?.get(sessionId);
-  if (!turn) return;
-  turn.codexPending = (turn.codexPending ?? 0) + 1;
+/** Capture the exact foreground hold before any async recording or delivery side effects. */
+export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
+  const turns = currentInFlightTurns()?.get(sessionId);
+  const turn = capacityTurnForEvent(turns, generation);
+  if (!turns || !turn) return;
+  turn.pendingBookings += 1;
+  turn.finalReceived ||= final;
   return () => {
-    const turns = currentInFlightTurns();
-    if (turns?.get(sessionId) !== turn) return;
-    turn.codexPending = (turn.codexPending ?? 1) - 1;
-    if (final) turn.codexFinal = true;
-    if (turn.codexFinal && !turn.codexPending && turn.settleByMs !== undefined) turns.delete(sessionId);
+    if (currentInFlightTurns()?.get(sessionId) !== turns || !turns.held.has(turn)) return;
+    turn.pendingBookings -= 1;
+    if (!turn.pendingBookings && (turn.finalReceived || turn !== turns.current)) removeCapacityTurn(turns, turn);
   };
 }
 
@@ -252,10 +287,12 @@ function isLocalCapacityTurnInFlight(family: string | null, accountScopeKey: str
   if (!family) return false;
   const turns = currentInFlightTurns();
   if (!turns) return false;
-  for (const [sessionId, turn] of turns) {
-    if (turn.family !== family) continue;
-    const scope = inFlightTurnAccountScope(sessionId, turn);
-    if (typeof scope !== 'string' || scope === accountScopeKey) return true;
+  for (const [sessionId, sessionTurns] of turns) {
+    for (const turn of sessionTurns.held) {
+      if (turn.family !== family) continue;
+      const scope = turn.settledScope !== undefined ? turn.settledScope : inFlightTurnAccountScope(sessionId, turn);
+      if (scope === null || scope === accountScopeKey) return true;
+    }
   }
   return false;
 }

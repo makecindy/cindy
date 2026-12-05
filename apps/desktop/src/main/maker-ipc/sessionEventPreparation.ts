@@ -28,6 +28,7 @@ import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import {
   markLocalCapacityTurnInFlight,
+  resumeLocalCapacityTurn,
   settleLocalCapacityTurn,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
@@ -294,6 +295,7 @@ export function prepareSessionEvent(
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
   let completedTurnWallClockMs: number | undefined;
+  let finalCapacityBooking = false;
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
   // 探针:continuation 边界命中会跳过 status idle / ended 写 / tracker idle,
   // 若 claim 悬挂会导致 UI 永久「正在生成」。区分「claim 悬挂」与「done 未到达」。
@@ -392,20 +394,25 @@ export function prepareSessionEvent(
         deps.turnUsageContextBySession.set(session.id, context);
       }
       // Quota readings taken while this turn runs must not book its own consumption as external use.
-      if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
-        const providerId = getSessionProvider(session.id);
-        markLocalCapacityTurnInFlight(
-          session.id,
-          providerId,
-          session.model,
-          session.agentKind,
-          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
-            ?? isUserProviderSession(session.id, providerId)),
-        );
+      if (!session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+        if (wasInTurn) {
+          resumeLocalCapacityTurn(session.id, event.sessionTurnGeneration);
+        } else {
+          const providerId = getSessionProvider(session.id);
+          markLocalCapacityTurnInFlight(
+            session.id,
+            providerId,
+            session.model,
+            session.agentKind,
+            session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+              ?? isUserProviderSession(session.id, providerId)),
+            event.sessionTurnGeneration,
+          );
+        }
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
-      settleLocalCapacityTurn(session.id);
+      settleLocalCapacityTurn(session.id, event.sessionTurnGeneration);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -479,14 +486,17 @@ export function prepareSessionEvent(
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
     // The turn is about to be recorded; until then a quota rise may be its own consumption.
-    if (!isContinuationBoundary && !isSilentStopDone) settleLocalCapacityTurn(session.id);
+    if (event.turnScope !== 'background' && !isContinuationBoundary) {
+      finalCapacityBooking = !isSilentStopDone;
+      settleLocalCapacityTurn(session.id, event.sessionTurnGeneration);
+    }
   }
   // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
-    settleLocalCapacityTurn(session.id);
+    if (event.turnScope !== 'background') settleLocalCapacityTurn(session.id, event.sessionTurnGeneration);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在
@@ -571,6 +581,7 @@ export function prepareSessionEvent(
     shouldMarkTurnStatusIdleAfterBroadcast,
     shouldMarkTurnTerminalIdleAfterBroadcast,
     completedTurnWallClockMs,
+    finalCapacityBooking,
     isContinuationBoundary,
     isPlannedUpgradeClose,
     isRemoteAuthRetry,

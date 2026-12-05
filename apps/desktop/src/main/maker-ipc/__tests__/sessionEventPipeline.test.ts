@@ -149,6 +149,7 @@ vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
   settleLocalCapacityTurn: effects.fn('settleLocalCapacityTurn'),
+  beginLocalCapacityBooking: effects.fn('beginLocalCapacityBooking'),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
@@ -610,9 +611,31 @@ describe('production Session event pipeline', () => {
     const current = harness();
     try {
       current.emit(event('status', { isRunning: true }));
-      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex', false);
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex', false, undefined);
       current.emit(event('done'));
-      expect(effects.fn('settleLocalCapacityTurn')).toHaveBeenCalledWith('task');
+      expect(effects.fn('settleLocalCapacityTurn')).toHaveBeenCalledWith('task', undefined);
+    } finally { await current.dispose(); }
+  });
+
+  it.each(['terminal error', 'silent stop'] as const)('does not finalize a Codex capacity booking at a %s', async boundary => {
+    const current = harness(undefined, 'codex');
+    const begin = effects.fn('beginLocalCapacityBooking');
+    const finish = vi.fn();
+    begin.mockReturnValue(finish);
+    try {
+      current.emit(event('status', { isRunning: true }));
+      current.emit(event('status', { isRunning: false }));
+      if (boundary === 'terminal error') {
+        current.emit(event('error', { message: 'Codex stopped', terminal: true, usage: { segments: [] } }));
+      } else {
+        current.emit(event('done', { silentStop: true }));
+      }
+      expect(begin).toHaveBeenCalledExactlyOnceWith('task', false, undefined);
+      expect(finish).toHaveBeenCalledOnce();
+
+      current.emit(event('done'));
+      expect(begin).toHaveBeenLastCalledWith('task', true, undefined);
+      expect(finish).toHaveBeenCalledTimes(2);
     } finally { await current.dispose(); }
   });
 

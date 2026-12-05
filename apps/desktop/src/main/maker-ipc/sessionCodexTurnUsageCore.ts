@@ -32,7 +32,6 @@ import { isCodexGatewayWireModel } from '@cindy/model-providers';
 import { sumMoneyByCurrency, type MoneyCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { recordProviderAccountActivity, recordSubscriptionCapacityTurn, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
-import { beginCodexCapacityBooking } from '../usage/subscriptionCapacityQuota.js';
 import {
   rebroadcastCodexTodayUsage,
   recordCodexTurnUsage,
@@ -147,17 +146,11 @@ export function recordSessionCodexTurnUsage(
     const usage = (event.data as { usage?: CodexUsagePayload } | undefined)?.usage;
     if (!usage || typeof usage !== 'object') return;
     const isRemoteCodexSession = Boolean(session.remoteHostId || session.agentDeviceId);
-    const finishCapacityBooking = !isRemoteCodexSession && event.turnScope !== 'background'
-      ? beginCodexCapacityBooking(session.id, isCodexTerminalErrorWithUsage)
-      : undefined;
     const rawSegments = normalizeTurnUsageSegments(usage.segments);
     const newSegments = rawSegments.filter((segment) =>
       segment.id ? rememberCodexReceiptId(session, segment.id) : true,
     );
-    if (newSegments.length === 0) {
-      finishCapacityBooking?.();
-      return;
-    }
+    if (newSegments.length === 0) return;
     const newSegmentIds = new Set(
       newSegments.map((segment) => segment.id).filter((id): id is string => Boolean(id)),
     );
@@ -171,10 +164,7 @@ export function recordSessionCodexTurnUsage(
       totals.outputTokens +
       totals.cacheReadTokens +
       totals.cacheCreateTokens;
-    if (totalTokens === 0 && reasoningTokens === 0) {
-      finishCapacityBooking?.();
-      return;
-    }
+    if (totalTokens === 0 && reasoningTokens === 0) return;
 
     const recordedAt = Date.now();
     const execution = !isRemoteCodexSession ? usage.execution : undefined;
@@ -211,7 +201,7 @@ export function recordSessionCodexTurnUsage(
     });
     void recordSessionTurnTokens(session.id, totalTokens);
 
-    const booking = (async () => {
+    return (async () => {
       let pricingModel = 'unknown';
       let turnModel = 'unknown';
       try {
@@ -427,14 +417,13 @@ export function recordSessionCodexTurnUsage(
         }
       }
     })();
-    if (finishCapacityBooking) void booking.then(finishCapacityBooking, finishCapacityBooking);
-    return;
   }
 
   // Codex done 事件: 记 today token 累计 (替代老 registerCodexIpc 里的 recordCodexTurnUsage 接入点)。
   // codex/index.ts 在 turn.completed 时把 SDK usage 翻成 camelCase 塞进 done.data.usage, 这里直接转给 broadcaster。
   // Codex SDK 不报 cost, 所以走 token 量(codex chip 显示 "本 session N token"), 跟 Claude 的 $ chip 是两条管道。
   if (event.type === 'done' && event.source === 'codex') {
+    let capacityBooking: Promise<unknown> | undefined;
     const recordedAt = Date.now();
     const capturedContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'codex');
     deps.turnUsageContextBySession.delete(session.id);
@@ -455,9 +444,6 @@ export function recordSessionCodexTurnUsage(
     const modelPromise =
       deps.turnModelPromiseBySession.get(session.id) ?? deps.readSessionModelForUsage(session.id);
     deps.turnModelPromiseBySession.delete(session.id);
-    const finishCapacityBooking = !isRemoteCodexSession && event.turnScope !== 'background'
-      ? beginCodexCapacityBooking(session.id, !isTurnContinuationBoundaryEvent(event))
-      : undefined;
     // 按模型记账: codex done.data.usage 是 **per-turn 增量语义** (maker-core
     // codexDoneUsage 契约: promptTokens=本 turn 未命中输入, completionTokens=完整输出
     // (reasoningTokens 只是其中的诊断子集), cachedTokens=命中缓存, cacheCreationTokens=写入缓存;
@@ -487,7 +473,6 @@ export function recordSessionCodexTurnUsage(
         : [];
       const allSegmentsAlreadyRecorded =
         codexSegmentsReliable && unrecordedSegments.length === 0;
-      if (allSegmentsAlreadyRecorded) finishCapacityBooking?.();
       const partialReceiptOverlap =
         codexSegmentsReliable &&
         unrecordedSegments.length > 0 &&
@@ -852,16 +837,12 @@ export function recordSessionCodexTurnUsage(
           await recordCodexUsageOnly();
         }
       })();
-      if (!allSegmentsAlreadyRecorded && finishCapacityBooking) {
-        void recorded.then(finishCapacityBooking, finishCapacityBooking);
-      }
+      if (!allSegmentsAlreadyRecorded) capacityBooking = recorded;
       if (receipt && device && messageId && typeof event.sessionTurnGeneration === 'number' && isTurnContinuationBoundaryEvent(event)) {
         sharedContinuations.set(session, { generation: event.sessionTurnGeneration, device, clientId: messageId, amounts: sharedAmounts ?? [], recorded });
       } else {
         sharedContinuations.delete(session);
       }
-    } else {
-      finishCapacityBooking?.();
     }
     // 走 Cindy AI gateway/API 口径的 codex turn，done 后通过 Model Access 刷新账号配额
     // (与 cc 同口径, chip 显示 daily/monthly/key cost)。命中:会话显式选了 XD 网关、无 OAuth
@@ -896,5 +877,6 @@ export function recordSessionCodexTurnUsage(
           void triggerClaudeAccountUsageRefresh();
         }
       });
+    return capacityBooking;
   }
 }

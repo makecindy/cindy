@@ -50,7 +50,7 @@ vi.mock('../../appSessionState.js', () => ({
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
 import {
   clearXaiAccountCapacity,
-  beginCodexCapacityBooking,
+  beginLocalCapacityBooking,
   extractCodexCapacityWindows,
   extractPluginCapacityWindows,
   observeCodexProviderCapacityQuota,
@@ -309,11 +309,13 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
 
     // The turn ends and its usage is recorded afterwards; the next reading pairs with it.
     settleLocalCapacityTurn(sessionId);
+    const finishBooking = beginLocalCapacityBooking(sessionId, true);
     expect(recordSubscriptionCapacityTurn({
       sessionId, agentKind: 'pi', providerId, model: 'grok', billingRoute: 'subscription', atMs: now + 2_000,
       money: { amount: 40, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 240_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
+    finishBooking?.();
     observeXaiCapacityQuota(providerId, usedPercentAt(8, now + 3_000), now + 3_000, store);
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples)
       .toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
@@ -378,6 +380,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(active('default')?.active?.baselineUsedPercent).toBe(14);
 
     settleLocalCapacityTurn('on-work');
+    const finishBooking = beginLocalCapacityBooking('on-work', true);
     observeClaudeCapacityQuota('work', claudeAt(26), now + 2_000, store);
     expect(active('work')?.active).toMatchObject({ baselineUsedPercent: 20, segmentTurns: 0 });
     expect(recordSubscriptionCapacityTurn({
@@ -386,6 +389,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       money: { amount: 30, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
+    finishBooking?.();
     observeClaudeCapacityQuota('work', claudeAt(26), now + 4_000, store);
     expect(active('work')?.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
 
@@ -442,11 +446,13 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(store.readPoolRecords('openai:work')[0]?.active?.baselineUsedPercent).toBe(10);
     expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(16);
     settleLocalCapacityTurn('prefixed-provider');
+    const finishBooking = beginLocalCapacityBooking('prefixed-provider', true);
     expect(recordSubscriptionCapacityTurn({
       sessionId: 'prefixed-provider', agentKind, providerId, model, billingRoute: 'subscription', atMs: now + 2_000,
       money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
+    finishBooking?.();
     observeCodexCapacityQuota('work', quota(16), now + 3_000, store);
     expect(store.readPoolRecords('openai:work')[0]?.samples).toMatchObject([{ deltaPercent: 6, usd: 15 }]);
   });
@@ -461,7 +467,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     readCodexUsage.mockReturnValue({ codex: { buckets: { codex: quota(10) } } });
     observeCodexCapacityQuota('default', quota(10), now, store);
     markLocalCapacityTurnInFlight(sessionId, 'openai', 'gpt-5.5', 'codex');
-    const finishReceipt = beginCodexCapacityBooking(sessionId, false);
+    const finishReceipt = beginLocalCapacityBooking(sessionId, false);
     const recordReceipt = () => {
       expect(recordSubscriptionCapacityTurn({
         sessionId, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', billingRoute: 'subscription', atMs: now + 2_000,
@@ -473,7 +479,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     if (order === 'receipt before done') recordReceipt();
 
     settleLocalCapacityTurn(sessionId);
-    beginCodexCapacityBooking(sessionId, true)?.();
+    beginLocalCapacityBooking(sessionId, true)?.();
     if (order === 'done before receipt') {
       observeCodexCapacityQuota('default', quota(16), now + 1_000, store);
       expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(10);
@@ -481,6 +487,40 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     }
     observeCodexCapacityQuota('default', quota(16), now + 3_000, store);
     expect(store.readPoolRecords('openai:default')[0]?.samples).toMatchObject([{ deltaPercent: 6, usd: 15 }]);
+  });
+
+  it.each([1, 2])('keeps both turns held until both bookings finish (turn %i finishes first)', (firstGeneration) => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'overlapping-bookings.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const sessionId = 'overlapping-claude-turns';
+    const observe = (utilization: number, atMs: number) => observeClaudeCapacityQuota('default', {
+      sevenDay: { utilization, resetsAt: now / 1000 + 86_400 },
+    }, atMs, store);
+    const read = () => store.readPoolRecords('anthropic:default')[0];
+    const startBooking = (generation: number) => {
+      markLocalCapacityTurnInFlight(sessionId, 'anthropic', 'claude-opus-5-5', 'claude-code', false, generation);
+      settleLocalCapacityTurn(sessionId, generation);
+      const finish = beginLocalCapacityBooking(sessionId, true, generation);
+      return () => {
+        expect(recordSubscriptionCapacityTurn({
+          sessionId, agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+          billingRoute: 'subscription', atMs: now + generation * 1_000,
+          money: { amount: generation * 10, currency: 'USD', kind: 'actual-cost', approximate: false },
+          tokens: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        }, store)).toBe(true);
+        finish?.();
+      };
+    };
+
+    observe(10, now);
+    const first = startBooking(1);
+    const second = startBooking(2);
+    (firstGeneration === 1 ? first : second)();
+    observe(16, now + 3_000);
+    expect(read()?.samples).toEqual([]);
+    (firstGeneration === 1 ? second : first)();
+    observe(16, now + 4_000);
+    expect(read()?.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
   });
 
   it('does not book an ACP turn to the Claude account of a provider left on its task', () => {

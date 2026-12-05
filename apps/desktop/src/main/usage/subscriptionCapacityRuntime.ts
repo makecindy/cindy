@@ -26,7 +26,6 @@ import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './ref
 import {
   codexCapacityAccountKey,
   getSubscriptionCapacityStore,
-  releaseRecordedCapacityTurn,
   resolveCapacityTurnAccount,
   resolveObservedPluginCapacityPool,
   selectCodexGenericCapacityBucket,
@@ -270,7 +269,5 @@ export function recordSubscriptionCapacityTurn(
     return recorded;
   } catch {
     return false;
-  } finally {
-    releaseRecordedCapacityTurn(signal.sessionId);
   }
 }
