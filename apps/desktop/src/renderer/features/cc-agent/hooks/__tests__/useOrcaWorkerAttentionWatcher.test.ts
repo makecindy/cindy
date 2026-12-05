@@ -32,7 +32,9 @@ function worker(
 }
 
 function states(
-  ...entries: Array<[string, OrcaWorkerStatus, (string | null)?]>
+  ...entries: Array<
+    [workerId: string, status: OrcaWorkerStatus, reportState?: string | null]
+  >
 ): Map<string, WorkerAttentionState> {
   return new Map(
     entries.map(([workerId, status, reportState]) => [
