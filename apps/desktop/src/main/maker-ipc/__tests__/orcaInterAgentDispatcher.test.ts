@@ -768,32 +768,46 @@ describe('Orca lead/worker dispatcher', () => {
   });
 
   // Without the flag the Worker's chat shows the English instruction as a Lead message.
-  it.each(['live', 'queued'] as const)('delivers a host continuation to a %s Worker as the hidden instruction', async (route) => {
-    const h = createHarness(route === 'queued' ? { shouldQueueNewTurn: vi.fn(() => true) } : {});
+  it.each(['live', 'cold', 'superseded'] as const)('admits a %s Worker continuation only through the startup queue, with its plan mode', async (route) => {
+    const startupItems: AgentInputQueuedMessage[] = [];
+    const buildCreateOptsForQueuedSession = vi.fn(async (_sessionId, _meta, inheritTargetPlanMode) => ({
+      agentKind: 'codex' as const, model: 'gpt-5.4', workingDir: 'C:\repo',
+      planMode: inheritTargetPlanMode === true,
+    }));
+    const h = createHarness({
+      buildCreateOptsForQueuedSession,
+      ...(route === 'cold' ? { getLiveSession: () => null } : {}),
+    });
 
-    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    const result = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
       rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
       source: 'lead',
       senderLabel: 'Lead',
       workerId: 'worker-1',
-      hostContinuation: true,
+      hostContinuation: (item) => {
+        if (route === 'superseded') return false;
+        startupItems.push(item);
+        return true;
+      },
       meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
-    })).resolves.toMatchObject({ ok: true, mode: route === 'queued' ? 'queued' : 'dispatched' });
+    });
 
-    if (route === 'queued') {
-      expect(firstQueuedItem(h.queuedItems)).toMatchObject({
+    if (route === 'superseded') {
+      await expect(result).rejects.toThrow('superseded');
+      expect(startupItems).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(firstQueuedItem(startupItems)).toMatchObject({
         text: CONTINUE_AFTER_APP_EXIT_PROMPT,
         persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
         chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+        createOpts: { planMode: true },
       });
-      expect(h.liveSession.send).not.toHaveBeenCalled();
-    } else {
-      expect(h.deps.createDbMessage).toHaveBeenCalledWith('target-session',
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }));
-      expect(h.liveSession.send).toHaveBeenCalledWith(
-        { type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT }, expect.anything());
     }
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {

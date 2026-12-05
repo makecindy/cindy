@@ -765,7 +765,8 @@ describe('OrcaTeamService', () => {
   );
 
   // A startup continuation is still the Lead's dispatch: running, broadcast and the report back stay.
-  it.each([undefined, true] as const)('dispatches worker task through shared primitive after accepted updates running, broadcast, and pending (host continuation: %s)', async (hostContinuation) => {
+  it.each([false, true] as const)('dispatches worker task through shared primitive after accepted updates running, broadcast, and pending (host continuation: %s)', async (startup) => {
+    const hostContinuation = startup ? vi.fn(() => true) : undefined;
     const leadMessages: string[] = [];
     const { calls, deps, service } = createDeps({
       sendAutoBridgeToLead: vi.fn(async (_leadSessionId, message) => {

@@ -766,7 +766,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
 
   // Before this, every interrupted Worker stayed red after a restart (and lit its Lead's row) until
   // someone continued it by hand. Workers continue only through their Lead's dispatch lifecycle.
-  it.each(['local', 'held after enqueue', 'rejected', 'other computer', 'ended team', 'queued input'] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
+  it.each(['local', 'held after enqueue', 'user took over', 'rejected', 'other computer', 'ended team', 'queued input'] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
     const sessionId = 'interrupted-worker';
     const dispatched = vi.fn();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
@@ -784,15 +784,23 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const worker = { sessionId, executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null, session: { agentDeviceId: null } };
     const noteDispatchStarting = vi.fn();
     let assertWorkerCurrent: (() => Promise<void>) | undefined;
-    const dispatchWorkerTask = vi.fn(async (_params: unknown, assertCurrent: () => Promise<void>) => {
+    const dispatchWorkerTask = vi.fn(async (params: { hostContinuation: (item: AgentInputQueuedMessage) => boolean }, assertCurrent: () => Promise<void>) => {
       assertWorkerCurrent = assertCurrent;
       await assertCurrent();
-      if (placement === 'held after enqueue') return { dispatched: false, queued: true, queueHeld: true };
-      return { dispatched: placement !== 'rejected' };
+      if (placement === 'rejected') return { dispatched: false };
+      if (placement === 'user took over') {
+        const generation = coordinator.getGeneration(sessionId);
+        coordinator.enqueue(sessionId, makeQueuedItem('user', 'replacement input'));
+        expect(coordinator.getGeneration(sessionId)).toBe(generation);
+        await expect(assertCurrent()).rejects.toThrow('superseded');
+      }
+      const queued = params.hostContinuation(makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT));
+      return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
     const entry = loadStartupInterruptedEntry({
       agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, networkRecoverySuspended: false,
+      isAppSessionBoundaryPending: () => false,
       sessionTurnActivityTracker: { isSessionInTurn: () => false },
       hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
@@ -811,13 +819,15 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     // The network wait would replay a plain continuation without the Worker's identity.
     expect(await entry.offline(sessionId)).toBe(false);
     expect(saved.size).toBe(0);
-    expect(await entry.online(sessionId)).toBe(placement === 'local' || placement === 'held after enqueue');
-    expect(dispatched).not.toHaveBeenCalled();
-    if (placement === 'local' || placement === 'held after enqueue' || placement === 'rejected') {
+    const admitted = placement === 'local' || placement === 'held after enqueue';
+    expect(await entry.online(sessionId)).toBe(admitted);
+    if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+    if (admitted || placement === 'rejected' || placement === 'user took over') {
       expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        targetSessionId: sessionId, message: CONTINUE_AFTER_APP_EXIT_PROMPT, hostContinuation: true,
+        targetSessionId: sessionId, message: CONTINUE_AFTER_APP_EXIT_PROMPT, hostContinuation: expect.any(Function),
       }), expect.any(Function));
-      expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
+      if (admitted) expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
+      else expect(noteDispatchStarting).not.toHaveBeenCalled();
       owner = 'other-account';
       await expect(assertWorkerCurrent!()).rejects.toThrow('superseded');
     } else {

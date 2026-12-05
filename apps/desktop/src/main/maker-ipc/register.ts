@@ -2861,7 +2861,7 @@ let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = n
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
 /** Continues an interrupted Worker through its Lead's dispatch lifecycle; installed with the team service. */
 let startupOrcaWorkerContinuationHolder:
-  | ((sessionId: string, assertCurrent: () => Promise<void>) => Promise<boolean>)
+  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
   | null = null;
 let startupAutoResumeState: {
   scope: string;
@@ -3103,10 +3103,14 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   if (row.orcaRole === 'worker') {
     const continueWorker = startupOrcaWorkerContinuationHolder;
     if (!continueWorker || !isCurrent()) return false;
-    noteDispatchStarting();
-    // Waking the Worker changes its queue state, so the Lead path rechecks only owner and generation.
     return continueWorker(sessionId, async () => {
-      if (!isOwnerCurrent()) throw new Error('Startup continuation was superseded');
+      if (!isOwnerCurrent() || isAppSessionBoundaryPending() || coordinator.getLastUserActionAt(sessionId) !== null) {
+        throw new Error('Startup continuation was superseded');
+      }
+    }, (item) => {
+      if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      noteDispatchStarting();
+      return true;
     });
   }
   const queued = buildStartupContinueQueuedItem(row);
@@ -20172,11 +20176,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   orcaTeamServiceForEvents = orcaTeamService;
-  startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent) => {
+  startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
     const result = await orcaTeamService.dispatchWorkerTask({
       targetSessionId: sessionId,
       message: CONTINUE_AFTER_APP_EXIT_PROMPT,
-      hostContinuation: true,
+      hostContinuation: enqueue,
       dispatchMeta: { source: 'maker-ipc/startup-auto-continue', context: 'worker interrupted by app exit' },
     }, assertCurrent);
     return result.dispatched || result.queued === true;
