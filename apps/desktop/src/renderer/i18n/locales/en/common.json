@@ -20639,7 +20639,9 @@
           "sessions_dispatch": "Dispatch sessions",
           "feishu_read": "Read Feishu messages",
           "settings_read": "Read share members",
-          "usage_read": "Read usage and computer group status"
+          "usage_read": "Read usage and computer group status",
+          "state_read": "Read state",
+          "state_write": "Write state"
         },
         "project": "Project directory",
         "capabilitiesLabel": "Allowed capabilities",
@@ -20653,7 +20655,9 @@
           "sessions_dispatch": "Create or wake {{appName}} sessions and deliver messages",
           "feishu_read": "List recently-active chats; fetch recent messages from a chat (group or DM)",
           "settings_read": "Read your share members and allowed models on this computer or other authorized computers on the same account; no changes",
-          "usage_read": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
+          "usage_read": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings.",
+          "state_read": "Read a value from this automation’s own state file (found:false when the key is absent).",
+          "state_write": "Write a key/value into this automation’s own state file (atomic write; 256 KB cap)."
         },
         "capabilityWarn": {
           "ghostMissing": "Requires the “{{name}}” plugin, which is not installed — this capability will fail at run time",
