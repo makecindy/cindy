@@ -20,8 +20,12 @@
 | `usage.read` | `usage.get_subscription_usage` | `providerId?`，只读执行电脑 |
 | `usage.read` | `usage.get_provider_usage_history` | `providerId`、`device?` |
 | `usage.read` | `usage.get_provider_group` | `providerId`、`device?` |
+| `state.get` | `state.get` | `key`，读写本自动化自己的状态文件，与其他自动化完全隔离 |
+| `state.set` | `state.set` | `key`、`value`，合并写入并原子落盘，整个文件上限 256 KB |
 
 先调用免授权的 `host.capabilities` 查询方法及 `available`，再处理原 `call_result` 帧。
+状态两项能力不读宿主业务数据：状态文件按自动化编号隔离存放，超限写入整体拒绝
+且原状态保持不变（返回 `STATE_TOO_LARGE`），编号非法返回 `INVALID_SCHEDULE_ID`。
 成功帧的 `result` 是同一宿主处理器的业务结果，不额外套 MCP `content`，不重新聚合或估算。
 两种读取声明均不允许成员暂停／恢复、模型修改、账号登录、配置或其它相邻写操作；
 原始供应商目录与 `subscriptionAccounts/read` 不在脚本白名单内。
