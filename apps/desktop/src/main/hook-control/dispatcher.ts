@@ -97,6 +97,7 @@ import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
+import { officialCompanionLane } from './officialCompanionLane.js';
 import { captureImContext, type ImContextSnapshot } from '../../shared/imMessageSource.js';
 import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js';
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
@@ -211,6 +212,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   /** Host-resolved companion channel lane; never accepted from the wire. */
   companionBotId?: string;
@@ -518,12 +520,15 @@ export interface HookDispatcherDeps {
 }
 
 export interface HookDispatcher {
+  hasBoundFeishuTask?(connectionId: string, sessionId: string): boolean;
+  boundFeishuConversation?(connectionId: string, sessionId: string, dir: string, link?: { botId: string; routeKey: string | null }): { key: string; generation: number } | undefined;
   /** transport 收到 task.dispatch 时调用。send 为该连接当前的发送函数。 */
   handleDispatch(
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
     feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void;
   /**
    * 连接握手完成(welcome)后调用: 更新发送函数并补发离线期间积压的 turn.end。
@@ -2660,7 +2665,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         return { reject: 'disabled' };
       }
       companionTargets.set(target.sessionId, { connectionId, botId: config.companionBotId, workingDir: target.workingDir });
-      bindings.set(connectionId, payload.externalKey, target.sessionId);
+      if (provider !== 'feishu' || bindings.get(connectionId, payload.externalKey) !== target.sessionId)
+        bindings.set(connectionId, payload.externalKey, target.sessionId);
       return { run: {
         sessionId: target.sessionId, workingDir: target.workingDir, companionBotId: config.companionBotId, isNew: false,
         ...(target.initialTopicTitle ? { topicNaming: { initialTitle: target.initialTopicTitle, channel: COMPANION_TOPIC_CHANNEL[provider] ?? provider } } : {}),
@@ -3156,6 +3162,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
     feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void {
     if (!accountActive) return;
     const admittedGeneration = accountGeneration;
@@ -3384,6 +3391,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             ...(source ? { source } : {}),
             ...(payload.source?.userText !== undefined ? { userText: payload.source.userText } : {}),
             ...(feishuCardCaller ? { feishuCardCaller } : {}),
+            ...(sendQuestionReply ? { sendQuestionReply } : {}),
             ...(autoReviewReplyTarget ? { autoReviewReplyTarget } : {}),
             ...(groupHistoryAccess ? { groupHistoryAccess } : {}),
           },
@@ -3503,6 +3511,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   return {
+    hasBoundFeishuTask(connectionId, sessionId) {
+      return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
+    },
+    boundFeishuConversation(connectionId, sessionId, dir, link) {
+      if (!accountActive) return;
+      const matches = bindings.findBySession?.(sessionId, true).filter(row => row.connectionId === connectionId) ?? [];
+      if (matches.length !== 1) return;
+      const key = matches[0].externalKey;
+      const config = getConnection(connectionId);
+      if (!config?.enabled) return;
+      if (config.companionBotId) {
+        // A scheduled run can be the first activity after restart. Verify the durable lane link.
+        if (link?.botId !== config.companionBotId || link.routeKey !== officialCompanionLane('feishu', key).routeKey) return;
+      } else if (link || !dirStillAllowed(connectionId, dir, sessionId)) return;
+      const generation = matches[0].generation;
+      if (generation !== undefined) return { key, generation };
+    },
     handleDispatch,
     activateAccount() {
       if (accountActive) return;

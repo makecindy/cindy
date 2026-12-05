@@ -1,4 +1,5 @@
-import { TaskMenuHeading, TaskTagsPanel } from "./TaskTags";
+import { TaskTagsPanel } from "./TaskTags";
+import { SessionContextHeader } from "./SessionContextHeader";
 import { SessionActionSheetFrame } from "./SessionActionSheetFrame";
 import type { RemoteSession } from "./types";
 /** Task actions share content; Android presents them in a Compose bottom sheet. */
@@ -107,7 +108,7 @@ export function SessionActionSheet({
             overlayColor={colors.sheetActionSurface}
           />
         )}
-        {session && <TaskMenuHeading session={session} />}
+        {session && !tagsExpanded && <SessionContextHeader session={session} />}
         {!tagsExpanded &&
           menu
             .filter(

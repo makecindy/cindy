@@ -87,7 +87,13 @@ export interface CreateWorktreeReq {
 }
 
 export type CreateWorktreeResp =
-  { ok: true; meta: WorktreeMeta } | { ok: false; error: WorktreeError };
+  | {
+    ok: true;
+    meta: WorktreeMeta;
+    /** The repository sits in a folder the system purges; only `worktree:create` reports it. */
+    temporaryLocation?: true;
+  }
+  | { ok: false; error: WorktreeError };
 
 export interface DetectCwdReq {
   cwd: string;

@@ -39,6 +39,8 @@ import {
   DEFAULT_OPENAI_REALTIME_SPEED,
   type GeminiLiveThinkingLevel,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceGuide,
+  guidedRealtimeOutput,
   type RealtimePlaybackPosition,
 } from '../../shared/realtimeVoice.js';
 import type { VoiceConversationEvent } from '../../shared/voiceConversation.js';
@@ -517,6 +519,8 @@ export class RealtimeVoiceSession {
   private dialReject?: (error: Error) => void;
   private serverModel?: string;
   private appliedSpeed?: number;
+  private appliedVoice?: string;
+  private toolsSupported = true;
   private connectionOrigin = '';
   private pendingGreetingCapture: {
     key: string;
@@ -532,6 +536,7 @@ export class RealtimeVoiceSession {
       callId?: string;
       selection: RealtimeVoiceSelection;
       connection(): RealtimeConnection;
+      loadGuide?(force: boolean): Promise<RealtimeVoiceGuide | undefined>;
       assertCurrent(): void;
       reference: string | NativeVoiceCallReference;
       /** Optional Gemini Live thinking-level override (defaults to protocol default). */
@@ -621,6 +626,9 @@ export class RealtimeVoiceSession {
       if (JSON.stringify(this.deps.connection()) !== identity)
         throw new Error('connection_changed');
     };
+    let guide = await this.deps.loadGuide?.(false);
+    this.deps.assertCurrent();
+    if (this.stopped) throw new Error('call_ended');
     const { reference } = this.deps;
     // Use the call prompt's locale, including a remote controller's override.
     const dialBinding = withRealtimeGatewayLocale(
@@ -640,21 +648,32 @@ export class RealtimeVoiceSession {
       socket.terminate();
       throw new Error('call_ended');
     }
-    const configuredSpeed =
-      binding.protocol === 'openai-realtime'
-        ? (this.deps.selection.speed ?? DEFAULT_OPENAI_REALTIME_SPEED)
-        : undefined;
-    this.appliedSpeed = configuredSpeed;
     let retriedWithoutSpeed = false;
+    let refreshingGuide = false;
+    let retriedGuide = false;
+    let lastStartEventId: string | undefined;
     let socketOpenedAt = this.now();
     const sendSessionStart = (omitSpeed = false) => {
-      const speed = omitSpeed ? undefined : configuredSpeed;
+      const { selection, loadGuide } = this.deps;
+      const output = loadGuide
+        ? guidedRealtimeOutput(guide, selection.voice, selection.speed)
+        : {
+            voice: selection.voice,
+            speed: binding.protocol === 'openai-realtime'
+              ? selection.speed ?? DEFAULT_OPENAI_REALTIME_SPEED : undefined,
+          };
+      const speed = omitSpeed ? undefined : output.speed;
+      lastStartEventId = loadGuide ? crypto.randomUUID() : undefined;
+      this.appliedVoice = output.voice ?? '';
       this.appliedSpeed = speed;
+      this.toolsSupported = guide?.tools.supported !== false;
       this.send(
-        this.adapter.start({
+        { ...this.adapter.start({
           kind: 'call',
           model: this.deps.selection.modelId,
-          voice: this.deps.selection.voice,
+          voice: output.voice ?? '',
+          speedRange: guide?.speed,
+          toolsSupported: guide?.tools.supported,
           ...(speed !== undefined ? { speed } : {}),
           ...(this.deps.thinkingLevel ? { thinkingLevel: this.deps.thinkingLevel } : {}),
           instructions: nativeVoiceCallInstructions(reference),
@@ -664,7 +683,7 @@ export class RealtimeVoiceSession {
           ...(this.deps.transcriptionLanguage?.trim()
             ? { transcriptionLanguage: this.deps.transcriptionLanguage.trim() }
             : {}),
-        }),
+        }), ...(lastStartEventId ? { event_id: lastStartEventId } : {}) },
       );
     };
     await new Promise<void>((resolve, reject) => {
@@ -688,8 +707,13 @@ export class RealtimeVoiceSession {
         }
       };
       socket.on('open', opened);
+      const disconnectDuringGuideRetry = () => !this.ready && retriedGuide;
       socket.on('error', (err) => {
         if (handshakeRefused || this.stopped) return;
+        if (disconnectDuringGuideRetry()) {
+          this.fail('realtime_guide_reconnect');
+          return;
+        }
         const errnoCode =
           err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
             ? err.code
@@ -731,6 +755,12 @@ export class RealtimeVoiceSession {
         clearTimeout(timer);
         if (this.dialTimer === timer) this.dialTimer = undefined;
         if (handshakeRefused || this.stopped) return;
+        if (disconnectDuringGuideRetry()) {
+          this.fail('realtime_guide_reconnect', {
+            closeCode: typeof code === 'number' ? code : undefined,
+          });
+          return;
+        }
         const rawReason = Buffer.isBuffer(reasonBuffer)
           ? reasonBuffer.toString('utf8')
           : typeof reasonBuffer === 'string'
@@ -756,12 +786,39 @@ export class RealtimeVoiceSession {
           try {
             for (const event of events) {
               if (this.stopped) break;
+              if (event.type === 'error' && event.error?.code === 'realtime_guide_outdated') {
+                const rejectedId = event.error.event_id;
+                if (lastStartEventId && rejectedId && rejectedId !== lastStartEventId) continue;
+                if (refreshingGuide) continue;
+                if (!this.deps.loadGuide || retriedGuide) {
+                  this.fail('realtime_guide_outdated');
+                  break;
+                }
+                retriedGuide = true;
+                refreshingGuide = true;
+                void this.deps.loadGuide(true).then(next => {
+                  refreshingGuide = false;
+                  clearOpeningGreetingAudioCache();
+                  if (this.stopped) return;
+                  guide = next;
+                  sendSessionStart();
+                }).catch(() => this.fail('realtime_guide_outdated'));
+                continue;
+              }
               if (event.type === 'session.updated' && !this.ready) {
                 this.adapter.checkCallAcknowledgement(event);
                 this.ready = true;
                 const readyAt = this.now();
                 this.startedAt = readyAt;
                 this.serverModel = safeDiagToken(event.session?.model);
+                const ackVoice =
+                  typeof event.session?.audio?.output?.voice === 'string' &&
+                  event.session.audio.output.voice.trim()
+                    ? event.session.audio.output.voice.trim()
+                    : typeof event.session?.voice === 'string' && event.session.voice.trim()
+                      ? event.session.voice.trim()
+                      : undefined;
+                if (ackVoice) this.appliedVoice = ackVoice;
                 const ackSpeed =
                   typeof event.session?.audio?.output?.speed === 'number' &&
                   Number.isFinite(event.session.audio.output.speed)
@@ -794,6 +851,7 @@ export class RealtimeVoiceSession {
                 !this.ready &&
                 event.type === 'error' &&
                 this.appliedSpeed !== undefined &&
+                !this.deps.loadGuide &&
                 !retriedWithoutSpeed &&
                 (event.error?.type === 'invalid_request_error' ||
                   String(event.error?.param ?? '').includes('speed'))
@@ -1161,13 +1219,14 @@ export class RealtimeVoiceSession {
       }
       this.deps.turn(id, 'assistant', output.text, complete);
     } else if (type === 'response.function_call_arguments.done') {
+      if (!this.toolsSupported) return;
       if (!this.adapter.untaggedToolResults || (this.response && e.response_id === this.response)) {
         const tool = this.adapter.readTool(e);
         if (tool) this.receiveTool(tool);
       }
     } else if (type === 'response.done') {
       const responseId = e.response?.id;
-      if (responseId === this.response) {
+      if (this.toolsSupported && responseId === this.response) {
         const tool = this.adapter.readTool(e);
         if (tool && !this.rejectedResponses.has(responseId)) this.receiveTool(tool);
       }
@@ -2080,7 +2139,8 @@ export class RealtimeVoiceSession {
       this.deps.selection.agent ?? '',
       this.connectionOrigin,
       this.deps.selection.modelId,
-      this.deps.selection.voice,
+      this.serverModel ?? '',
+      this.appliedVoice ?? this.deps.selection.voice,
       this.appliedSpeed ?? '',
       text,
     ].join('\0');
@@ -2396,6 +2456,10 @@ export class RealtimeVoiceSession {
   ): void {
     if (this.stopped) return;
     const wasReady = this.ready;
+    if (reason === 'realtime_guide_outdated' || reason === 'realtime_guide_reconnect') {
+      this.dialReject?.(new Error(reason));
+      this.dialReject = undefined;
+    }
     const stage: NonNullable<RealtimeDisconnectInfo['stage']> = wasReady
       ? 'active'
       : this.socketOpened
@@ -2404,7 +2468,7 @@ export class RealtimeVoiceSession {
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
     const info: RealtimeDisconnectInfo = {
       reason,
-      recoverable: isRecoverableDisconnect(reason, details),
+      recoverable: reason !== 'realtime_guide_outdated' && isRecoverableDisconnect(reason, details),
       wasReady,
       uptimeMs,
       stage,
@@ -2432,7 +2496,15 @@ export class RealtimeVoiceSession {
       protocol: this.adapter.protocol,
     });
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
-    if (!handled) this.deps.emit({ type: 'error', text: info.quotaExceeded ? 'quota' : '' });
+    if (!handled && reason !== 'realtime_guide_reconnect') {
+      const errorText =
+        reason === 'realtime_guide_outdated'
+          ? 'realtime_guide_outdated'
+          : info.quotaExceeded
+            ? 'quota'
+            : '';
+      this.deps.emit({ type: 'error', text: errorText });
+    }
   }
   stop(): void {
     if (this.stopped) return;
@@ -2442,7 +2514,14 @@ export class RealtimeVoiceSession {
     this.cancelHandshakeRead?.();
     this.cancelHandshakeRead = undefined;
     this.dialReject?.(
-      new Error(this.lastDisconnect?.quotaExceeded ? 'quota_exceeded' : 'realtime_unavailable'),
+      new Error(
+        this.lastDisconnect?.reason === 'realtime_guide_outdated' ||
+        this.lastDisconnect?.reason === 'realtime_guide_reconnect'
+          ? this.lastDisconnect.reason
+          : this.lastDisconnect?.quotaExceeded
+            ? 'quota_exceeded'
+            : 'realtime_unavailable',
+      ),
     );
     this.dialReject = undefined;
     this.clearServerUserResponseWait();

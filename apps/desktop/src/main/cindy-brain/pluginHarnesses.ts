@@ -742,6 +742,45 @@ export interface PluginEngineTurnProbe {
 
 /** 每个插件实例(`ghostId`)名下尚未关闭的引擎任务会话,仅存于宿主内存。 */
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();
+const engineActivityListeners = new Set<(ghostId: string) => void>();
+const engineIdleListeners = new Set<(ghostId: string) => void>();
+
+/**
+ * 订阅插件执行引擎的真实回合交互事件（启动/发消息/回合结束），供闲时升级冷却记账使用。
+ */
+export function onPluginEngineTurnActivity(listener: (ghostId: string) => void): () => void {
+  engineActivityListeners.add(listener);
+  return () => { engineActivityListeners.delete(listener); };
+}
+
+/**
+ * 订阅某个插件执行引擎的活跃回合归零事件，用于立即触发排队中的手动延迟更新。
+ */
+export function onPluginEngineTurnIdle(listener: (ghostId: string) => void): () => void {
+  engineIdleListeners.add(listener);
+  return () => { engineIdleListeners.delete(listener); };
+}
+
+function schedulePluginEngineIdleCheck(ghostId: string): void {
+  queueMicrotask(() => {
+    if (countRunningPluginEngineTurns(ghostId) !== 0) return;
+    for (const listener of engineIdleListeners) {
+      try { listener(ghostId); } catch { /* 回调异常不阻断其它监听者。 */ }
+    }
+  });
+}
+
+/**
+ * 在引擎会话发送、回合结束或会话关闭时调用：记录交互活跃并在活跃回合归零时通知监听者。
+ */
+export function notifyPluginEngineTurnActivity(ghostId: string, options?: { checkIdle?: boolean }): void {
+  for (const listener of engineActivityListeners) {
+    try { listener(ghostId); } catch { /* 回调异常不阻断会话状态。 */ }
+  }
+  if (options?.checkIdle) {
+    schedulePluginEngineIdleCheck(ghostId);
+  }
+}
 
 /**
  * 登记一个引擎任务会话,返回幂等的注销函数(会话 close 时调用)。后台自动更新据此判断
@@ -756,6 +795,7 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
     if (!current) return;
     current.delete(session);
     if (current.size === 0) liveEngineSessions.delete(ghostId);
+    schedulePluginEngineIdleCheck(ghostId);
   };
 }
 

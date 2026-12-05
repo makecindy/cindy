@@ -123,7 +123,8 @@
       "modeSpeech": "음성 합성",
       "modeSpeechShort": "작업 채팅 모델 + TTS 재생",
       "restoreFollowGlobal": "전역 따르기로 복원",
-      "companionOverrideFootnote": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델과 속도는 전역 음성 설정에서 관리합니다."
+      "companionOverrideFootnote": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델과 속도는 전역 음성 설정에서 관리합니다.",
+      "estimatedPerMinute": "약 {{price}} / 분(사용량 기준 과금)"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "그룹 “{{name}}”에서 보냄",
     "groupSent": "그룹에서 보냄",
     "sourceGroupId": "그룹 ID: {{id}}",
+    "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+    "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
+    "groupViewChat": "그룹 채팅 보기",
     "selectText": "텍스트 선택",
     "you": "나",
     "recentActivity": "최근 활동"

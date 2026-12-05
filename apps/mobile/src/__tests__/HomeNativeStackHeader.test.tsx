@@ -118,7 +118,7 @@ async function renderMenu(displayA11y: string) {
   await act(async () => root.render(el(HomeNativeStackHeader, {
     displayA11y, displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
   })));
   return node.querySelector('[data-testid="display-menu"]')!;
 }
@@ -137,7 +137,7 @@ async function renderTitleWidth(props: { statusRowReserve?: number; remoteDeskto
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onOpenRemoteDesktop: props.remoteDesktop ? vi.fn() : undefined, statusRowReserve: props.statusRowReserve,
     keepMenuTopLeft: props.keepMenuTopLeft,
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'Dash MacBook Pro', titleA11y: 'Select scope',
+    showRemoteGuide: false, title: 'Dash MacBook Pro', titleA11y: 'Select scope',
   })));
   // The outermost sized view is the title frame handed to the native bar.
   return Number(node.querySelector('[data-width]')!.getAttribute('data-width'));
@@ -174,7 +174,7 @@ it('carries visibility into a native title rendered outside the home route', asy
   const props = {
     displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
   };
   // Stable element: visibility must cross memo boundaries without new props.
   const syncingHeader = el(HomeNativeStackHeader, { ...props, syncing: true });
@@ -264,7 +264,7 @@ it('carries visibility into the Duo trailing title item rendered outside the hom
   const props = {
     displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
-    onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
+    showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
     keepMenuTopLeft: true, syncing: true,
   };
   const syncingHeader = el(HomeNativeStackHeader, props);

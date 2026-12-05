@@ -305,6 +305,8 @@ export function OrcaWorkerPanel({
             device={remoteDevice}
             viewVisible={viewVisible}
             chatRealtime={chatRealtime}
+            searchJumpProp={searchJump}
+            onSearchJumpConsumed={onSearchJumpConsumed}
           />
         ) : workerSessionId && !workerOriginReady ? null : workerSessionId ? (
           <CCAgentSessionView

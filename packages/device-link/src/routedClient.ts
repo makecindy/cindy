@@ -83,7 +83,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private readonly legacyOptions?: LegacyPeerConnectionOptions;
   private legacyRunning = false;
   private readonly legacyRoutes = new Set<string>();
-  private readonly legacyPrefersPrimary = new Set<string>();
+  private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
   private readonly legacyReplies = new Set<string>();
   private readonly observedLegacyFrames = new WeakSet<Envelope>();
   private readonly blockedLegacyFrames = new WeakSet<Envelope>();
@@ -432,7 +432,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         if (frame.kind === 'link-open') {
           const caps = (frame.payload as { capabilities?: string[] } | undefined)?.capabilities;
           if (this.legacyOptions?.prefersPrimary?.(frame.payload) ?? (this.legacyOptions?.primaryCapability && caps?.includes(this.legacyOptions.primaryCapability))) {
-            this.legacyPrefersPrimary.add(frame.src); this.legacyRoutes.delete(frame.src);
+            this.notePrimaryPreference(frame.src, frame.payload); this.legacyRoutes.delete(frame.src);
           } else { this.legacyPrefersPrimary.delete(frame.src); this.legacyRoutes.add(frame.src); }
           this.routePresence(frame.src);
         }
@@ -541,6 +541,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return compatible.concat(...this.extraScopedConnections().map(connection => connection.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === connection)));
   }
 
+  private notePrimaryPreference(peer: string, payload: unknown): void {
+    const proof = (payload as { transportAttestation?: { enabled?: unknown } } | null)?.transportAttestation;
+    // A compatibility hint alone must not erase an earlier explicit mode statement.
+    const hintOnly = proof?.enabled !== true && this.legacyPrefersPrimary.get(peer) !== 'primary';
+    this.legacyPrefersPrimary.set(peer, hintOnly ? 'capability-only' : 'primary');
+  }
+
   override openLink(
     dst: string,
     payload: unknown,
@@ -550,10 +557,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     options?.preSend?.();
     const route = this.routed(dst);
     if (this.legacyRunning && this.legacy && !isScopedPeer(dst)
-      && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst))) {
+      && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
+        || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
       return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
         if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
-          this.legacyRoutes.delete(dst); this.legacyPrefersPrimary.add(dst);
+          this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
           // Close the temporary probe link on the legacy connection so its direct-link
           // negotiator does not stay active retrying WebRTC against an Agent-Net peer.

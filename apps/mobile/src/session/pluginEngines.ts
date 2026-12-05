@@ -490,6 +490,8 @@ export interface UnifiedMobilePluginEngineQuota {
   remaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
+  expiringLeft?: number;
   resetSoon?: boolean;
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];

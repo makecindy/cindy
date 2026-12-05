@@ -466,8 +466,13 @@ export function modelGroupAutoSwitchFor(config: ModelGroupsConfig, selection: Mo
 /** 自动供应商路由的 id 前缀(后面是那一家的标识)，以及展开出来的路由的 id 前缀。用户建的都不用这两个前缀。 */
 export const MODEL_GROUP_AUTO_PREFIX = 'auto:';
 export const MODEL_GROUP_EXPANDED_PREFIX = 'src:';
+/** 选模型面板里合并整个供应商的路由生成的虚拟条目 id 前缀(不是真实供应商，没有独立账号/额度接口)。 */
+export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
 export const isAutoModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_AUTO_PREFIX);
 export const isExpandedModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_EXPANDED_PREFIX);
+/** 面板里这一格是不是合并了整个供应商的路由(不是一个真实的供应商)。 */
+export const isSourceRouteProviderId = (providerId: string | null | undefined): boolean =>
+  typeof providerId === 'string' && providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX);
 
 export const MODEL_GROUPS_DEFAULTS: ModelGroupsConfig = { routes: [] };
 
