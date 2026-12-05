@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createBranchSyncHandlers } from '../branchSyncHandlers';
+import { branchSyncFailureMessage, createBranchSyncHandlers } from '../branchSyncHandlers';
 import { GitExecError } from '../gitExec';
 const calls = vi.hoisted(() => ({ status: vi.fn(), sync: vi.fn() }));
 vi.mock('../branchSync', () => ({ readBranchSyncStatus: calls.status, syncBranch: calls.sync }));
@@ -192,6 +192,18 @@ it.each(['status', 'sync'] as const)('explains an unsupported worktree option th
     stderr: "error: unknown switch `z'\n   or: git worktree lock [<options>] <path>",
   }));
   await expect(handlers[action]({}, req)).rejects.toThrow('branch-sync:unsupportedGit');
+});
+
+// Host read-only Git injects configuration before the worktree subcommand.
+it('classifies a Host-prefixed Git error at the shared error boundary', () => {
+  const error = new GitExecError({
+    args: ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.fsmonitor=false',
+      'worktree', 'list', '--porcelain', '-z'],
+    exitCode: 129,
+    stdout: '',
+    stderr: "error: unknown switch `z'",
+  });
+  expect(branchSyncFailureMessage(error)).toBe('branch-sync:unsupportedGit');
 });
 
 it('still reports a genuine ref lock as busy', async () => {
