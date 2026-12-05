@@ -2,7 +2,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import { BUNDLED_CATALOG, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
 import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
 /**
  * AddProviderWizard —— 「添加供应商」三步向导(2026-07 模型供应商重构)。
@@ -20,7 +20,7 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -129,7 +129,7 @@ interface AddProviderWizardProps {
 
 type Selection =
   | { kind: 'oauth'; provider: ProviderView }
-  | { kind: 'preset'; preset: ProviderPreset }
+  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
   | { kind: 'ollama-onboarding' }
@@ -450,6 +450,7 @@ export function AddProviderWizard({
         name: string;
         checked: boolean;
         recommended: boolean;
+        explicitSelection?: boolean;
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
@@ -987,7 +988,8 @@ export function AddProviderWizard({
                 [agent]: model.userModelConfig?.discoveredCost ?? model.discoveredCost },
             });
           }
-          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes } });
+          // Discovery supplies the available routes, not their recommendation defaults.
+          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes }, recommendationPreset: preset });
           setName(config.name);
           setPresetBaseUrls(Object.fromEntries(Object.entries(config.runtimes).map(([a, rt]) => [a, rt!.baseUrl])));
           setPicks(choices);
@@ -1484,11 +1486,16 @@ export function AddProviderWizard({
   const handleFinish = useCallback(async () => {
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
+    const recommendationPreset = sel.recommendationPreset ?? preset;
+    const recommendedModelIds = new Set(configuredPresetAgents(recommendationPreset).flatMap(agent =>
+      recommendationPreset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
+    ));
     const selected = [...picks.entries()]
       .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
+        useRecommendation: v.recommended && !v.explicitSelection && recommendedModelIds.has(id),
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
@@ -1535,6 +1542,13 @@ export function AddProviderWizard({
           .filter((m) => m.agents.includes(agent))
           .map((m) => {
             const presetModel = rt.models.find((candidate) => candidate.id === m.id);
+            // Discovery can add this model to other engines, but only the
+            // preset's recommended engines start enabled without a user pick.
+            const enabled = m.checked && (!m.useRecommendation || (
+              recommendationPreset.runtimes[agent]?.models.some(
+                (candidate) => candidate.id === m.id && candidate.defaultEnabled !== false,
+              ) === true
+            ));
             // Only interface facts belong to discovery. Preset defaults follow a live reference.
             const discoveredMetadata = m.discoveredMetadata?.[agent] ?? {};
             // Current picks own visibility; an old disabled draft must not override
@@ -1550,7 +1564,7 @@ export function AddProviderWizard({
               name: m.name,
               // Selecting a model follows native-engine defaults; it is not an
               // explicit opt-in to every compatibility engine carrying the model.
-              ...(!m.checked ? { defaultEnabled: false } : {}),
+              ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
               discoverySnapshotId: m.discoverySnapshotIds?.[agent],
@@ -1659,17 +1673,34 @@ export function AddProviderWizard({
       isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
-  const setAllGeneralPicks = (checked: boolean) => setPicks(previous => {
+  // Derived from the execution endpoint. Never write this fallback to discoveredMetadata.
+  const specializedDefaults = (id: string, agent: AgentKind) => sel?.kind === 'preset'
+    ? openAiSpecializedModelDefaults(id, detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl
+      ?? picks.get(id)?.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls))
+    : undefined;
+  const pickSections = [
+    { mode: 'audio_transcription', heading: 'newChat.modelSelector.category.stt', rows: [] as typeof generalPicks },
+    { mode: 'realtime', heading: 'newChat.modelSelector.category.realtime', rows: [] as typeof generalPicks },
+    { mode: undefined, heading: 'settings.providers.speechSetup.otherModels', rows: [] as typeof generalPicks },
+  ];
+  for (const pick of generalPicks) {
+    const value = pick[1];
+    const section = pickSections.find(({ mode }) => mode && value.agents.some(agent =>
+      (value.discoveredMetadata?.[agent]?.mode ?? specializedDefaults(pick[0], agent)?.mode) === mode));
+    (section ?? pickSections[2]!).rows.push(pick);
+  }
+  const visibleSections = pickSections.filter(section => section.rows.length > 0);
+  const setAllGeneralPicks = (rows: typeof generalPicks, checked: boolean) => setPicks(previous => {
     const next = new Map(previous);
-    for (const [id] of generalPicks) {
+    for (const [id] of rows) {
       const value = next.get(id);
-      if (value && value.checked !== checked) next.set(id, { ...value, checked });
+      if (value && (value.checked !== checked || checked)) next.set(id, { ...value, checked, explicitSelection: true });
     }
     return next;
   });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
-    if (value) next.set(id, { ...value, checked: !value.checked });
+    if (value) next.set(id, { ...value, checked: !value.checked, explicitSelection: true });
     return next;
   });
   const checkedCount = [...picks.values()].filter((v) => v.checked).length;
@@ -2349,21 +2380,24 @@ export function AddProviderWizard({
                         return next;
                       });
                     }} />}
-                  {(speechPicks.length > 0 || realtimePicks.length > 0) && generalPicks.length > 0 && <p className="text-13 font-medium text-[var(--text-primary)]">{t('settings.providers.speechSetup.otherModels')}</p>}
-                  {generalPicks.length > 0 && (
+                  {visibleSections.map(({ mode, heading, rows }) => (
+                    <Fragment key={heading}>
+                      {(mode || visibleSections.length > 1 || speechPicks.length > 0 || realtimePicks.length > 0) && (
+                        <p className="text-13 font-medium text-[var(--text-primary)]">{t(heading)}</p>
+                      )}
                     <div
                       className="flex flex-col overflow-hidden rounded-xl border"
                       style={{ borderColor: 'var(--border-default)' }}
                     >
                       <div className="flex items-center gap-3 px-3.5 py-2.5">
-                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(true)}>
+                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, true)}>
                           {t('settings.providers.custom.fetch.selectAll')}
                         </Button>
-                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(false)}>
+                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, false)}>
                           {t('settings.providers.custom.fetch.clearAll')}
                         </Button>
                       </div>
-                      {generalPicks.map(([id, v]) => (
+                      {rows.map(([id, v]) => (
                         <label
                           key={id}
                           className="flex cursor-pointer items-center gap-2.5 border-t px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
@@ -2379,6 +2413,11 @@ export function AddProviderWizard({
                             style={{ color: 'var(--settings-section-title)' }}
                           >
                             {v.name}
+                            {v.agents.every(agent => specializedDefaults(id, agent)?.mode === 'web_search') && (
+                              <span className="block whitespace-normal text-12 text-[var(--text-secondary)]">
+                                {t('settings.providers.models.advanced.searchModelUnavailable')}
+                              </span>
+                            )}
                           </span>
                           {/* 双 runtime 预设里单端归属的模型,标注能力事实(与管理页同措辞)。 */}
                           {presetAgents.length > 1 && v.agents.length === 1 && (
@@ -2402,7 +2441,8 @@ export function AddProviderWizard({
                         </label>
                       ))}
                     </div>
-                  )}
+                    </Fragment>
+                  ))}
                   {showManualModelFallback && (
                     <div
                       className="flex flex-col gap-3 rounded-xl border p-3.5"

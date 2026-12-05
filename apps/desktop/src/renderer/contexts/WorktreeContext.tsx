@@ -98,6 +98,21 @@ interface WorktreeContextValue {
 
 const WorktreeContext = createContext<WorktreeContextValue | null>(null);
 
+const unavailableWorktrees: WorktreeContextValue = {
+  metas: {},
+  rawMetas: {},
+  reportLiveness: () => {},
+  observed: createObservedStore(),
+  refreshObserved: async () => {},
+  refreshSession: async () => {},
+};
+
+/** For detached topic windows that render the task view without worktree access. */
+export function UnavailableWorktreeProvider({ children }: { children: ReactNode }) {
+  return <WorktreeContext.Provider value={unavailableWorktrees}>{children}</WorktreeContext.Provider>;
+}
+
+
 export function WorktreeProvider({ children }: { children: ReactNode }) {
   const [observed] = useState(createObservedStore);
   // Sidebar and composer share one in-flight query per session. A tool result arriving
@@ -192,6 +207,8 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
     metas: Record<string, WorktreeMeta>;
     invalid: Set<string>;
   }>({ metas: {}, invalid: new Set() });
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   useEffect(() => {
     // Discovery belongs to the provider, not a visible row or display preference.
     // Query only the task named by a durable tool-message push.
@@ -199,11 +216,12 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
       ({ sessionId, message }, ownerStamp) => {
         if (!sessionId || !isDataOwnerPushCurrent(ownerStamp)) return;
         if (message.role !== 'tool_use' && message.role !== 'tool_result') return;
-        if (snapshot.metas[sessionId] && !snapshot.invalid.has(sessionId)) return;
+        const current = snapshotRef.current;
+        if (current.metas[sessionId] && !current.invalid.has(sessionId)) return;
         void refreshObserved(sessionId, 'recent');
       },
     );
-  }, [snapshot, refreshObserved]);
+  }, [refreshObserved]);
   // 全量刷新彼此只接收最后一次；单条事件另按 sessionId 记代次，避免连续回收时
   // 一个 session 的迟到响应覆盖另一个 session 的新状态。
   const fullRefreshGenerationRef = useRef(0);
@@ -252,11 +270,17 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
       if (!isCurrent()) return;
       setSnapshot((current) => {
         if (!isCurrent()) return current;
+        const existing = current.metas[sessionId];
+        const hadInvalid = current.invalid.has(sessionId);
+        // 普通非 worktree 会话在 sessions:created / worktree:changed 后返回 null 且
+        // 本就无记录时直接复用原 snapshot，避免触发无关 Context 重渲染；有新 meta 时
+        // 必须写入新引用，确保同路径恢复场景能淘汰持有旧引用的滞后 liveness 探测。
+        if (!next && !existing && !hadInvalid) return current;
         const metas = { ...current.metas };
         if (next) metas[sessionId] = next;
         else delete metas[sessionId];
-        const invalid = new Set(current.invalid);
-        invalid.delete(sessionId);
+        const invalid = hadInvalid ? new Set(current.invalid) : current.invalid;
+        if (hadInvalid) invalid.delete(sessionId);
         return { metas, invalid };
       });
     } catch (err) {

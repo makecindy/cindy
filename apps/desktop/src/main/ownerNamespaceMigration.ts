@@ -25,6 +25,7 @@ import {
 } from './utils/readBoundedFile.js';
 import { readAtomicFileSync } from './utils/atomicWriteFile.js';
 import { sharedLegacyGhostRootDirs } from './ownerProjectionRoots.js';
+import { OWNER_NAMESPACE_CLAIM_MARKER as CLAIM_MARKER, parseOwnerNamespaceClaim, type ClaimMarker } from './legacyOwnerMarkersCore.js';
 import {
   findConcurrentLiveInstancePids,
   hasFreshStaleProcessProof,
@@ -39,7 +40,6 @@ import {
   type ProcessIdentityReader,
 } from './concurrentInstanceScan.js';
 
-const CLAIM_MARKER = '.owner-namespace-claim-v1.json';
 const LEGACY_GHOST_RECOVERY_MARKER = '.legacy-ghost-recovery-v1.json';
 const BUILTIN_PROVISIONING_STATE_FILE = '.builtin-provisioning.json';
 const LEGACY_PATHS = [
@@ -71,12 +71,6 @@ interface MigrationSessionState {
   mode: AppSessionMode;
   dataOwnerId: string | null;
   user: { id: string } | null;
-}
-
-interface ClaimMarker {
-  version: 1;
-  ownerKey: string;
-  complete: boolean;
 }
 
 interface LegacyGhostRecoveryMarker {
@@ -862,15 +856,10 @@ function readMarkerSync(
     return cached.result;
   }
   try {
-    const parsed = JSON.parse(
+    const marker = parseOwnerNamespaceClaim(JSON.parse(
       fsSync.readFileSync(markerPath, 'utf-8'),
-    ) as Partial<ClaimMarker>;
-    const result: { marker: ClaimMarker | null; invalid: boolean } =
-      parsed.version === 1 &&
-      typeof parsed.ownerKey === 'string' &&
-      typeof parsed.complete === 'boolean'
-        ? { marker: parsed as ClaimMarker, invalid: false }
-        : { marker: null, invalid: true };
+    ));
+    const result = { marker, invalid: marker === null };
     if (pastRacyWindow) {
       setBoundedMapEntry(claimMarkerCache, cacheKey, { stamp, result });
     } else {

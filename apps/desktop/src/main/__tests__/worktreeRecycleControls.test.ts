@@ -51,11 +51,14 @@ describe('local worktree recycle controls', () => {
     expect(state.record!.retryPolicy!.state).toBe('paused');
     expect(wake).not.toHaveBeenCalled();
   });
-  it('surfaces unmerged-conflict and submodule-unsupported pauses with dedicated reasons', async () => {
+  it('surfaces unmerged-conflict, submodule-unsupported and missing Git data pauses with dedicated reasons', async () => {
     state.record!.reason = 'unmerged-conflict';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'conflict' }]);
     state.record!.reason = 'submodule-unsupported';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'submodule' }]);
+    // A lost .git used to show the generic "retry" text although retrying cannot help.
+    state.record!.reason = 'git-metadata-missing';
+    expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'missing' }]);
   });
   it('does not modify a replacement generation or a completed recovery', async () => {
     state.registeredGeneration = 'g2';

@@ -48,7 +48,7 @@ import {
   loadLiveSessionPathKeys,
   type LiveSessionPathKeys,
 } from './liveSessionRefs';
-import { buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
+import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
 import { listRecycleRecords } from './recycleJournal';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasKeepSentinel } from './safety';
@@ -515,7 +515,6 @@ async function inspectCleanupCandidates(
   const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   for (const item of parsed) {
-    if (targetKey !== undefined && normalizePathKey(item.path) !== targetKey) continue;
     const physical = await safeRealpath(item.path, realpathFn);
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;
@@ -713,13 +712,23 @@ async function cleanupWorktrees(
     if (!requestedPaths.has(key)) requestedPaths.set(key, physicalPath);
   }
 
-  const cleanStaleStoreRecords = async (targetKey: string) => {
+  const findMatchingStoreRecords = async (targetKey: string) => {
+    const matching: ReturnType<typeof store.getAll> = [];
     try {
       for (const meta of store.getAll()) {
         const metaKey = normalizePathKey(await safeRealpath(meta.path, realpathFn));
-        if (metaKey === targetKey) {
-          await store.del(meta.sessionId);
-        }
+        if (metaKey === targetKey) matching.push(meta);
+      }
+    } catch {
+      // Registry synchronization is best-effort, independent of Git removal.
+    }
+    return matching;
+  };
+
+  const cleanStaleStoreRecords = async (matching: ReturnType<typeof store.getAll>) => {
+    try {
+      for (const meta of matching) {
+        await store.del(meta.sessionId, meta);
       }
     } catch {
       // Non-fatal: store sync cleanup failure does not undo directory removal.
@@ -814,6 +823,10 @@ async function cleanupWorktrees(
             }
           }
 
+          // Resolve registry aliases while the leaf still exists. Only clear them after
+          // Git succeeds; once removed, realpath can no longer identify those records.
+          const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+
           // Verify directory is still a real non-symlink directory & clean right before deletion (tightens TOCTOU).
           try {
             const st = await fs.lstat(fresh.path, { bigint: true });
@@ -846,7 +859,7 @@ async function cleanupWorktrees(
           }
           try {
             if (useMultibox) {
-              await exec(buildMultiboxRemoveArgs(fresh.path, { force: false }), physicalRepo);
+              await exec(buildMultiboxRemoveArgs(fresh.path, { force: false }), physicalRepo, { extraEnv: buildMultiboxGitEnv() });
             } else {
               await exec(['worktree', 'remove', fresh.path], physicalRepo);
             }
@@ -855,7 +868,7 @@ async function cleanupWorktrees(
           }
 
           invalidateWorktreeSizeCache(fresh.path);
-          await cleanStaleStoreRecords(targetKey);
+          await cleanStaleStoreRecords(matchingStoreRecords);
 
           // Optionally delete associated merged managed branch with safe `-d`.
           let branchDeleted = false;

@@ -6,6 +6,7 @@ import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.j
 import {
   createOrcaRemoteWorkerRuntime,
   type OrcaRemoteWorkerRuntimeDeps,
+  type RemoteWorkerReportContext,
   type RemoteWorkerRef,
   type RemoteWorkerTurnEnd,
 } from '../orcaRemoteWorkerRuntime.js';
@@ -133,6 +134,7 @@ function setup(device: Partial<FakeDevice> = {}) {
     }
   });
   const onTurnEnded = vi.fn(async (_proxySessionId: string, _turn: RemoteWorkerTurnEnd) => true);
+  const onTurnReport = vi.fn<(report: RemoteWorkerReportContext) => void>();
   let reportId = 0;
   const deps: OrcaRemoteWorkerRuntimeDeps = {
     createReportId: () => `report-${++reportId}`,
@@ -143,7 +145,10 @@ function setup(device: Partial<FakeDevice> = {}) {
     saveReport: vi.fn(async () => undefined),
     notifyBlockedInput: vi.fn(async () => true),
     onTurnStarted: vi.fn(async () => undefined),
-    captureTurnEnded: (proxySessionId) => (turn) => onTurnEnded(proxySessionId, turn),
+    captureTurnEnded: (proxySessionId) => (turn, report) => {
+      onTurnReport(report);
+      return onTurnEnded(proxySessionId, turn);
+    },
     onWorkerStateChanged: vi.fn(),
     now: () => Date.parse('2026-10-09T10:24:00Z'),
     setTimeout: vi.fn(() => ({})),
@@ -157,19 +162,19 @@ function setup(device: Partial<FakeDevice> = {}) {
     if (result.ok) coreRuntime.confirmDispatchAccepted(params.proxySessionId, params.clientId);
     return result;
   } };
-  return { runtime, coreRuntime, deps: { ...deps, onTurnEnded }, state, invoke };
+  return { runtime, coreRuntime, deps: { ...deps, onTurnEnded, onTurnReport }, state, invoke };
 }
 
 describe('orca remote worker runtime', () => {
   // #13817, unit: a durable pending receipt used to hide a failed lazy create indefinitely.
   // Exercise dispatch and polling across an unrelated recovery, a blocked head and its eventual reply.
-  it('notifies the Lead once about its blocked head and still bridges the recovered input', async () => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('notifies the Lead once about its %s head and still bridges the recovered input', async code => {
     const { runtime, deps, state } = setup();
-    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original' });
+    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original', initialTask: code === 'LAZY_CREATE_FAILED' });
     const head = state.enqueued[0] as AgentInputProjection['pendingQueue'][number];
     state.inputProjection = {
       pendingQueue: [head],
-      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details',
+      error: `${code}: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details`,
       recovery: { kind: 'queue-head', clientId: 'unrelated' },
     };
     await runtime.pollNow();
@@ -186,6 +191,26 @@ describe('orca remote worker runtime', () => {
     await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'Finished' });
     expect(state.enqueued).toHaveLength(1);
+  });
+
+  // #14549, unit: A is withdrawn while the proxy still awaits A+B; only B executes.
+  it('settles a withdrawn head with the following assignment after its reply', async () => {
+    const { runtime, deps, state } = setup();
+    for (const clientId of ['a', 'b']) {
+      await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: clientId, clientId, initialTask: clientId === 'a' });
+    }
+    state.receipts.a = 'removed';
+    await runtime.pollNow();
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+    expect(deps.onTurnEnded).not.toHaveBeenCalled();
+    state.receipts.b = 'accepted';
+    state.assistant = { id: 'reply-b', content: 'B finished' };
+    await runtime.pollNow();
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'B finished' });
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+    expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, 'reply-b');
+    expect(state.enqueued).toHaveLength(2);
   });
 
   // #9346 P1, unit: the Lead queue survives but remote retirement fails/crashes.
@@ -1122,29 +1147,42 @@ describe('orca remote worker runtime', () => {
       'proxy-1',
       expect.objectContaining({ status: 'error' }),
     );
+    expect(deps.onTurnReport).toHaveBeenCalledExactlyOnceWith({
+      proxySessionId: 'proxy-1', inputClientIds: ['c-1'], senderMessageClientId: 'c-1',
+    });
   });
 
-  it('reports an error turn when the device marks the session as failed', async () => {
+  it.each([
+    { input: { id: 'input', clientId: 'c-1', role: 'user' as const, content: 'Lead task' }, polls: 1, anchor: 'c-1' },
+    { input: { id: 'hidden', clientId: 'c-1', role: 'user' as const, content: '[UI_ACTION_TRIGGER] hidden' }, polls: 1 },
+    { input: { id: 'other', clientId: 'other-turn', role: 'user' as const, content: 'Other task' }, polls: 15 },
+  ])('reports a failed terminal with a source only for a visible matching input ($input.id)', async ({ input, polls, anchor }) => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'x', clientId: 'c-1' });
     state.receipts['c-1'] = 'accepted';
     state.terminalError = true;
-    await runtime.pollNow();
+    state.history = [input];
+    for (let poll = 0; poll < polls; poll += 1) await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledWith(
       'proxy-1',
       expect.objectContaining({ status: 'error' }),
     );
+    expect(deps.onTurnReport).toHaveBeenCalledExactlyOnceWith({
+      proxySessionId: 'proxy-1', inputClientIds: ['c-1'], ...(anchor ? { senderMessageClientId: anchor } : {}),
+    });
   });
 
   it('reports an error when the message was withdrawn on the device', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'x', clientId: 'c-1' });
     state.receipts['c-1'] = 'removed';
+    state.history = [{ id: 'input', clientId: 'c-1', role: 'user', content: 'Stale lead input' }];
     await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledWith(
       'proxy-1',
       expect.objectContaining({ status: 'error' }),
     );
+    expect(deps.onTurnReport).toHaveBeenCalledExactlyOnceWith({ proxySessionId: 'proxy-1', inputClientIds: ['c-1'] });
   });
 
   it('aborts and releases through the device and treats an already-deleted task as released', async () => {

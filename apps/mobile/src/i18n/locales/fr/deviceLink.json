@@ -102,6 +102,7 @@
     "linkNotOpen": "La liaison de contrôle avec l'ordinateur a été coupée et se reconnecte.",
     "accountChanged": "Le compte ou l'espace de travail Codex a changé. Actualisez le quota et confirmez à nouveau.",
     "offerExpired": "L'offre de réinitialisation Codex a expiré. Actualisez le quota et confirmez à nouveau.",
+    "taskBusyArchiveBlocked": "Cette tâche est encore en cours d'exécution ou a un travail en arrière-plan. Arrêtez-la avant de l'archiver.",
     "preconditionFailed": "Les conditions de l'opération ont changé. Actualisez et confirmez à nouveau.",
     "transient": "Le réseau ou l'ordinateur distant est temporairement indisponible. Resynchronisez plus tard.",
     "callFailed": "L'appel distant n'a pas abouti. Réessayez dans un instant.",

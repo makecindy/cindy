@@ -27,11 +27,12 @@
  *   绝不重放原用户消息（防重复工具副作用）。
  */
 
+import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isBillingDepletionError } from '../../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   interruptedTurnResumeDelayMs,
@@ -219,12 +220,16 @@ export function channelOverloadRetryDelayMs(
   return interruptedTurnResumeDelayMs(attempt, random);
 }
 
-/** 渠道过程区的过载自动重试状态行。 */
-export function formatChannelOverloadRetryNotice(
-  attempt: number,
-  maxAttempts = CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+/** Show the action the channel has actually scheduled, including switches before lookup completes. */
+export function formatChannelRecoveryNotice(
+  decision: Exclude<ChannelFallbackRecoveryDecision, { action: 'stop' }>,
+  error: unknown,
 ): string {
-  return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
+  if (decision.action === 'switch-model-group') return imText('chat.routeRecovery.tryAnotherSource');
+  const { attempt, maxAttempts } = decision;
+  if (decision.requireAccountSwitch) return imText('chat.routeRecovery.tryAnotherSource');
+  if (isChannelOverloadError(error)) return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
+  return `${imText('chat.routeRecovery.retryCurrentSource')} · ${attempt}/${maxAttempts}`;
 }
 
 /** 渠道过程区的智能路由过载换源状态行（与 Desktop SystemCard 共用 12 语言文案）。 */
@@ -240,13 +245,7 @@ export function formatChannelSourceSwitchNotice(
   sourceSwitch?: { from: string; to: string },
   cause: ModelGroupSwitchCause = 'overload',
 ): string {
-  if (sourceSwitch) {
-    return imText(`chat.systemCard.autoResume.agentSwitch.${cause}`, {
-      from: sourceSwitch.from,
-      to: sourceSwitch.to,
-    });
-  }
-  return imText('imBot.text.shared.retry.overloadRetryingNoCount');
+  return sourceSwitch ? formatModelSourceSwitch({ ...sourceSwitch, cause }, imText) : imText('chat.routeRecovery.sourceSwitched');
 }
 
 const KNOWN_HTTP_ERROR_STATUS_RE =
@@ -305,7 +304,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
@@ -329,7 +328,7 @@ export function extractChannelTurnErrorSignals(
     return {
       ...(reason ? { reason } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(extracted.usageLimit ? { usageLimit: true } : {}),
+      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message: errorData,
     };
@@ -349,7 +348,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'

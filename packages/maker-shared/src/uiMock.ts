@@ -49,6 +49,23 @@ function prCardCall(card: keyof typeof UI_MOCK_PR_CARD_IDS, args: Record<string,
   };
 }
 
+/** GitHub 插件 Actions 进度卡的演示卡位(手机 mock 按这些 id 返回卡片内容)。 */
+export const UI_MOCK_ACTIONS_CARD_IDS = {
+  running: `${UI_MOCK_ID_PREFIX}actions-card-running`,
+  settings: `${UI_MOCK_ID_PREFIX}actions-card-settings`,
+  failed: `${UI_MOCK_ID_PREFIX}actions-card-failed`,
+  waiting: `${UI_MOCK_ID_PREFIX}actions-card-waiting`,
+} as const;
+
+function actionsCardCall(card: keyof typeof UI_MOCK_ACTIONS_CARD_IDS, args: Record<string, unknown>): UiMockMessage {
+  return {
+    role: 'tool',
+    name: 'mcp__cindy__ghost_call',
+    input: { ghost_id: 'cindy-github', namespace: null, tool: 'actions_card', args },
+    result: JSON.stringify({ ok: true, xdt_card_id: UI_MOCK_ACTIONS_CARD_IDS[card], xdt_card_turn_end: true }),
+  };
+}
+
 export interface UiMockProject {
   /** Directory name; Desktop creates it under the sandbox, Mobile shows it as a remote path. */
   name: string;
@@ -393,6 +410,31 @@ $$e\in\mathcal{E},\quad x^{12}+y_i$$` },
       { role: 'user', text: '合并了吗？' },
       prCardCall('merged', { card_id: UI_MOCK_PR_CARD_IDS.ask, pr: 'https://github.com/cindy-demo/web/pull/42' }),
       { role: 'assistant', text: '#42 已合并，跟进已结束。' },
+    ],
+  },
+  {
+    id: `${UI_MOCK_ID_PREFIX}actions-card`,
+    title: 'Actions 进度卡各状态',
+    project: 'cindy-demo',
+    agentKind: 'cc',
+    model: 'claude-sonnet-5',
+    effort: 'medium',
+    status: 'active',
+    source: 'desktop',
+    minutesAgo: 50,
+    messages: [
+      { role: 'user', text: '把 Release 跑起来，看下进度。' },
+      actionsCardCall('running', { repo: 'cindy-demo/web', run_id: 6201 }),
+      { role: 'assistant', text: 'Lint 已通过，Unit tests 正在跑测试，Publish 排队中。' },
+      { role: 'user', text: '通知只要最终结果。' },
+      actionsCardCall('settings', { card_id: UI_MOCK_ACTIONS_CARD_IDS.running }),
+      { role: 'assistant', text: '在卡片设置里把「通知时机」切到「仅最终结果」即可。' },
+      { role: 'user', text: '验证那次怎么样了？' },
+      actionsCardCall('failed', { repo: 'cindy-demo/web', run_id: 6202 }),
+      { role: 'assistant', text: 'Verify 失败在 Run tests，点「查看失败日志」直接打开那个作业。' },
+      { role: 'user', text: '部署那步呢？' },
+      actionsCardCall('waiting', { repo: 'cindy-demo/web', run_id: 6203 }),
+      { role: 'assistant', text: '部署在等 production 环境审批，批准后会继续。' },
     ],
   },
   {

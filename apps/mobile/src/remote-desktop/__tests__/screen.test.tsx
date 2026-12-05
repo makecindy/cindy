@@ -199,6 +199,7 @@ const fixture = vi.hoisted(() => ({
   keyFeedbackForSkin: vi.fn(async (_skin: string, _code: string) => {}),
   trickleIce: false,
   iceRegion: false,
+  iceTransportPolicy: false,
   focused: true,
   status: "online",
   appState: null as null | ((state: string) => void),
@@ -586,6 +587,7 @@ beforeEach(async () => {
   fixture.canControl = true;
   fixture.trickleIce = false;
   fixture.iceRegion = false;
+  fixture.iceTransportPolicy = false;
   fixture.size = { width: 390, height: 844 };
   fixture.displaySize = null;
   fixture.openLink.mockResolvedValue({});
@@ -605,6 +607,7 @@ beforeEach(async () => {
           ...(fixture.exitProtection ? { exitProtection: fixture.exitProtection } : {}),
           trickleIce: fixture.trickleIce,
           iceRegion: fixture.iceRegion,
+          iceTransportPolicy: fixture.iceTransportPolicy,
           automaticReconnect: true,
           connectionTakeover: true,
           backgroundViewing: true,
@@ -1167,6 +1170,7 @@ describe("remote desktop controls", () => {
     async (outcome) => {
       fixture.nativeMedia = true;
       fixture.idleSupported = true;
+      fixture.lockOnExit = true;
       act(() => root.render(<RemoteDesktopScreen />));
       await connect();
       await nativePresentation("pipCapability", { supported: true });
@@ -2114,6 +2118,151 @@ describe("remote desktop controls", () => {
     );
   });
 
+  // Unit (§3.2): switching connectionRoute on Mobile must persist per-device preference,
+  // rebuild media without stopping the lease, enforce iceTransportPolicy: 'relay' / offer.iceRoute,
+  // and skip ICE fetches when set to 'direct'.
+  it("switches connectionRoute between relay and direct, persists per device, and keeps the lease", async () => {
+    fixture.trickleIce = fixture.iceRegion = fixture.iceTransportPolicy = true;
+    const iceServers = [
+      {
+        urls: ["turns:sg.example.test:5349?transport=tcp"],
+        username: "unit",
+        credential: "placeholder",
+      },
+    ];
+    fixture.apiFetch.mockResolvedValue({
+      iceServers,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [{ region: "sg", indexes: [0], iceTransportPolicy: "all" }],
+    });
+    await connect();
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "iceConfig", epoch: "lease", attemptId: "1" }) },
+      });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "streaming", epoch: "lease", attemptId: "1" }) },
+      });
+    });
+    // Open operations -> display settings (where RemoteDesktopDisplaySettings renders connectionRoute).
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    const routeButtons = () =>
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.connectionRouteControl"] button',
+        ),
+      );
+    expect(routeButtons()).toHaveLength(3);
+    fixture.apiFetch.mockClear();
+    fixture.post.mockClear();
+    fixture.invoke.mockClear();
+
+    // Select 'relay' (index 2: auto, direct, relay).
+    await act(async () => routeButtons()[2]!.click());
+    expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
+      "relay",
+    );
+    expect(sent()).toContainEqual(expect.objectContaining({ type: "videoSettings" }));
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "iceConfig", epoch: "lease", attemptId: "2" }) },
+      });
+    });
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      type: "iceConfig",
+      attemptId: "2",
+      iceTransportPolicy: "relay",
+      iceServers,
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: JSON.stringify({ type: "offer", epoch: "lease", attemptId: "2", sdp: "offer-2" }),
+        },
+      });
+    });
+    expect(requests().findLast((r) => r.op === "offer")).toMatchObject({
+      op: "offer",
+      iceRegion: "sg",
+      iceRoute: "relay",
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "streaming", epoch: "lease", attemptId: "2" }) },
+      });
+    });
+
+    // Switch to 'direct' (index 1): skips ICE fetch and sends iceRoute: 'direct' without iceRegion.
+    fixture.apiFetch.mockClear();
+    fixture.post.mockClear();
+    fixture.invoke.mockClear();
+    await act(async () => routeButtons()[1]!.click());
+    expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
+      "direct",
+    );
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "iceConfig", epoch: "lease", attemptId: "3" }) },
+      });
+    });
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    const directIceConfig = sent().findLast((m) => m.type === "iceConfig");
+    expect(directIceConfig).toMatchObject({ type: "iceConfig", attemptId: "3" });
+    expect(directIceConfig).not.toHaveProperty("iceTransportPolicy");
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: JSON.stringify({ type: "offer", epoch: "lease", attemptId: "3", sdp: "offer-3" }),
+        },
+      });
+    });
+    const directOffer = requests().findLast((r) => r.op === "offer");
+    expect(directOffer).toMatchObject({ op: "offer", iceRoute: "direct" });
+    expect(directOffer).not.toHaveProperty("iceRegion");
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+  });
+
+  // Unit (§3.2): when the route preference is the last AsyncStorage read to settle after
+  // viewer readiness, RemoteDesktopScreen must immediately start connecting without waiting
+  // for an unrelated timer.
+  it("starts connecting immediately when connectionRoute finishes loading last", async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    let resolveRoute!: (value: string | null) => void;
+    const originalGetItem = storage.getItem;
+    const getItemSpy = vi
+      .spyOn(storage, "getItem")
+      .mockImplementation((key: string) =>
+        key === "cindy.mobile.remote-desktop.route.v1.computer"
+          ? new Promise<string | null>((resolve) => {
+              resolveRoute = resolve;
+            })
+          : originalGetItem(key),
+      );
+    try {
+      fixture.invoke.mockClear();
+      act(() => root.render(<RemoteDesktopScreen />));
+      await act(async () => {
+        fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
+      });
+      // Viewer is ready and all other preferences settled, but route preference is still pending.
+      expect(requests().filter((r) => r.op === "capabilities")).toHaveLength(0);
+      await act(async () => {
+        resolveRoute("direct");
+      });
+      // Resolving the route preference immediately retries connect() without advancing timers.
+      expect(requests().filter((r) => r.op === "capabilities")).toHaveLength(1);
+      expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
+
   describe("control requests over the media channel", () => {
     const withChannel = (enabled: boolean, signalingContinuity = false) => {
       const original = fixture.invoke.getMockImplementation()!;
@@ -2599,6 +2748,55 @@ describe("remote desktop controls", () => {
     );
     act(() => host.querySelector("button")!.click());
     expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit (§3.2): connectionRoute stays interactive even when host lacks videoSettings
+  // and explains fallback when relay is chosen without a TURN server.
+  it("renders connectionRoute selector and surfaces the no-TURN hint in relay mode", () => {
+    const onConnectionRoute = vi.fn();
+    const renderRoute = (
+      connectionRoute: "auto" | "direct" | "relay",
+      turnAvailable: boolean | null,
+    ) => {
+      act(() =>
+        root.render(
+          <RemoteDesktopDisplaySettings
+            connected
+            controlling={false}
+            displayControl={null}
+            video={{
+              supported: false,
+              busy: false,
+              modesSupported: false,
+              connectionRoute,
+              turnAvailable,
+              onConnectionRoute,
+              settings: { fps: 30, quality: "auto", audio: false },
+              onChange: vi.fn(),
+              readModes: async () => [],
+              onResolution: async () => {},
+            }}
+          />,
+        ),
+      );
+    };
+    renderRoute("auto", null);
+    expect(host.textContent).toContain("remoteDesktop.connectionRouteHint");
+    expect(
+      fixture.views["remoteDesktop.connectionRouteControl"].pointerEvents,
+    ).toBe("auto");
+    const routeButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.connectionRouteControl"] button',
+      ),
+    );
+    expect(routeButtons).toHaveLength(3);
+    act(() => routeButtons[2]!.click());
+    expect(onConnectionRoute).toHaveBeenCalledExactlyOnceWith("relay");
+    renderRoute("relay", false);
+    expect(host.textContent).toContain(
+      "remoteDesktop.connectionRouteRelayUnavailable",
+    );
   });
 
   it("offers viewer sizing only with host support and active control", () => {
@@ -4172,9 +4370,13 @@ describe("remote desktop controls", () => {
   });
   // Unit: the real screen loads per-computer policy before connecting and never
   // automatically reopens a protected connection after leaving the foreground.
-  it("sends the default idle policy, saves changes, and locks on background without reopening", async () => {
+  // User decision 2026-12-05 (docs/product-rules/privacy-screen.md): leaving the app is not
+  // someone at the computer leaving its privacy screen. The end asks for protection only
+  // as 「退出后保护电脑」 says (on by default; the host then covers rather than locks).
+  it.each([true, false])("sends the default idle policy, saves changes, and ends on background without reopening (protection %s)", async (protect) => {
     fixture.idleSupported = true;
     fixture.nativeMenus = true;
+    fixture.lockOnExit = protect;
     await connect();
     expect(requests().find((r) => r.op === "start")).toMatchObject({
       idleTimeoutMinutes: 5,
@@ -4198,7 +4400,9 @@ describe("remote desktop controls", () => {
     expect(requests().some((r) => r.lockScreen)).toBe(false);
     await act(async () => fixture.appState?.("background"));
     expect(requests().filter((r) => r.op === "stop")).toEqual([
-      { op: "stop", lease: "lease", lockScreen: true },
+      protect
+        ? { op: "stop", lease: "lease", lockScreen: true }
+        : { op: "stop", lease: "lease" },
     ]);
     await act(async () => fixture.appState?.("active"));
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
@@ -4252,6 +4456,7 @@ describe("remote desktop controls", () => {
   // as a connected viewer; ordinary late-lease cleanup would disable host expiry.
   it("locks a late start reply after protected background exit without reopening", async () => {
     fixture.idleSupported = true;
+    fixture.lockOnExit = true;
     let finish!: (value: unknown) => void;
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation((...args) =>

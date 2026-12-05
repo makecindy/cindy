@@ -176,6 +176,12 @@ export interface RemoteAgentPushFrame {
 export const REMOTE_AGENT_MAX_PUSH_CHARS = 3 * 1024 * 1024;
 export const REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH = 64;
 
+/** A controller-side user prompt for an outstanding exec-server fs/walk. */
+export interface RemoteAgentWalkApproval {
+  connId: string;
+  requestId: number | string;
+}
+
 export type RemoteAgentRequest =
   | { op: 'caps' }
   | { op: 'company-reporting-challenge'; runId: string }
@@ -231,7 +237,7 @@ export type RemoteAgentRequest =
    * hold：控制端这边还有这个任务的工作在进行、被控端看不到(如 Codex 经执行环境在控制端起的后台进程)，
    * 被控端按有活动处理，不按闲置收回。旧被控端忽略。
    */
-  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true }>; waitMs?: number; maxBytes?: number }
+  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
   /** hold: local work has started; protect it with the startup reply before the next poll batch. */
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
@@ -363,6 +369,8 @@ export interface RemoteAgentCaps {
    * same account (`open` with the plugin engine kind). Never declared to shared users.
    */
   pluginEngines?: true;
+  /** The host accepts host-tools-only local applications for opted-in plugin engines. */
+  pluginEngineLocalApplication?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
@@ -810,7 +818,16 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (!Array.isArray(v.runs) || v.runs.length === 0 || v.runs.length > REMOTE_AGENT_MAX_POLL_RUNS) invalid();
       const runs = v.runs.map((item) => {
         const entry = record(item);
+        let walkApproval: RemoteAgentWalkApproval | undefined;
+        if (entry.walkApproval !== undefined) {
+          const { connId, requestId } = record(entry.walkApproval);
+          if (typeof connId !== 'string' || !CONN_ID.test(connId)
+            || !(typeof requestId === 'number' && Number.isSafeInteger(requestId)
+              || typeof requestId === 'string' && requestId.length <= 128)) invalid();
+          walkApproval = { connId, requestId };
+        }
         return {
+          ...(walkApproval ? { walkApproval } : {}),
           runId: id(entry.runId),
           cursor: count(entry.cursor, Number.MAX_SAFE_INTEGER),
           ...(entry.hold === true ? { hold: true as const } : {}),
@@ -979,6 +996,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
+    ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),

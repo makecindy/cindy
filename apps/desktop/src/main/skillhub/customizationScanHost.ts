@@ -61,8 +61,8 @@ export async function inspectSkillListGrants(input: SkillScanGrantInput): Promis
   registerShutdown();
   const result = await client.request({ kind: 'grants', input }, (value): value is SkillScanGrants => {
     const result = value as SkillScanGrants | null;
-    return !!result && Array.isArray(result.entries) && Array.isArray(result.records);
-  }, (error) => ({ entries: [], records: [], error }));
+    return !!result && Array.isArray(result.entries) && Array.isArray(result.records) && Array.isArray(result.files);
+  }, (error) => ({ entries: [], records: [], files: [], error }));
   if (result.error) throw new Error(result.error);
   return result;
 }

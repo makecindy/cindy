@@ -22,7 +22,7 @@ vi.mock('node:fs/promises', async importOriginal => ({
 }));
 const nativeReplace = vi.hoisted(() => vi.fn<(source: string, destination: string) => Promise<void>>());
 vi.mock('../../windowsAtomicRename.js', () => ({ atomicReplaceWindowsDirectoryEntry: nativeReplace }));
-const state = vi.hoisted(() => ({ owner: 'owner-a', boundaryPending: false }));
+const state = vi.hoisted(() => ({ owner: 'owner-a', boundaryPending: false, noteRoot: '' }));
 const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
@@ -71,10 +71,14 @@ vi.mock('../../maker-host/provider-fast-policy-store.js', () => ({ providerFastP
 vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscriptionFastPolicyChanged: fastPolicy.changed }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: modelAccess }));
 vi.mock('../providerShareVisibility.js', () => ({ providerShareVisibility: visibility }));
-vi.mock('../providerShareMemberNotes.js', () => ({ providerShareMemberNotes: memberNotes }));
+vi.mock('../providerShareMemberNotes.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../providerShareMemberNotes')>(),
+  providerShareMemberNotes: memberNotes,
+}));
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.owner,
+  ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
 }));
@@ -239,6 +243,32 @@ function executeMemberCommand(entry: 'local' | 'same-account', command: Provider
     handle.mockRestore();
   }
 }
+
+it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
+  state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
+  try {
+    registerProviderShareIpc();
+    const handler = (channel: string) => vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1];
+    const write = handler(PROVIDER_SHARE_IPC.SET_NOTE);
+    const read = handler(PROVIDER_SHARE_IPC.READ_NOTES);
+    const owner = { dataOwnerId: state.owner, ownerGeneration: 1 };
+    const event = {} as Electron.IpcMainInvokeEvent;
+    await write(event, owner, 'share-2', 'Office');
+    expect(JSON.parse(fs.readFileSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'), 'utf8')))
+      .toEqual({ notes: { 'share-2': 'Office' } });
+    expect(localBroadcast).toHaveBeenCalledWith(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
+    state.owner = 'owner-b';
+    await expect(read(event, { ...owner, dataOwnerId: state.owner })).resolves.toEqual({});
+    await expect(write(event, owner, 'share-2', 'Wrong')).rejects.toThrow('PRECONDITION_FAILED');
+    state.owner = owner.dataOwnerId;
+    await expect(read(event, owner)).resolves.toEqual({ 'share-2': 'Office' });
+    await write(event, owner, 'share-2', '');
+    await expect(read(event, owner)).resolves.toEqual({});
+  } finally {
+    fs.rmSync(state.noteRoot, { recursive: true, force: true });
+    state.noteRoot = '';
+  }
+});
 
 function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
   return executeMemberCommand(entry, { action: 'set-member-note', memberId: 'm1', note: 'Alice' });

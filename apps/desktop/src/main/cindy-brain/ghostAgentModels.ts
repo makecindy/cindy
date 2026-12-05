@@ -5,6 +5,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import type { GhostAgentModelsResult } from '../../shared/ghost.js';
+import type { ModelGroupRoute } from '../../shared/modelGroups.js';
 
 export const GHOST_AGENT_MODELS_CACHE_MS = 60_000;
 export const GHOST_AGENT_MODELS_CACHE_MAX_CATALOGS = 64;
@@ -46,6 +47,23 @@ export function projectGhostAgentModels(views: ProviderView[], availableAgents: 
     }
   }
   return { ok: true, models };
+}
+
+/** Project visible Smart Routing routes (custom + expanded merged-provider routes) for plugin GET /agent-models. */
+export function projectGhostModelGroups(
+  routes: readonly ModelGroupRoute[],
+): NonNullable<GhostAgentModelsOk['modelGroups']> {
+  return routes
+    .filter((route) => !route.hidden)
+    .map((route) => ({
+      id: route.id,
+      name: route.name,
+      ...(route.note ? { note: route.note } : {}),
+      strategy: route.strategy,
+      candidateCount: route.candidates.filter((c) => !c.off).length,
+      ...(route.effort ? { effort: route.effort } : {}),
+      ...(route.parent ? { parent: { id: route.parent.id, name: route.parent.name } } : {}),
+    }));
 }
 
 function displayNames(value: Partial<Record<string, string>> | undefined): { effortDisplayNames?: Record<string, string> } {

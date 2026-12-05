@@ -59,7 +59,9 @@ import {
   mcpHandshakeOutcome,
   isRemoteExecMcpUnreadyError,
   parseMcpHandshakeRequest,
-  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  describeStartupMcpError,
+  normalizedStartupMcpError,
+  startupMcpErrorMessage,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
@@ -567,16 +569,16 @@ async function prepareAndStartRemoteAgentSession(
   signal: AbortSignal,
   startupTiming: ReturnType<typeof remoteAgentStartupTiming>,
 ): Promise<AgentSessionHandle> {
-  const client = opts[LOCAL_AGENT_CLIENT];
-  const hostToolsOnly = client?.hostToolsOnly === true;
+  const applicationClient = opts[LOCAL_AGENT_CLIENT];
+  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
   /**
    * 插件引擎(那台电脑上的插件提供)：本机交过去的 Cindy 工具范围、项目与个人说明文件按内置 Pi 的口径
    * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
    */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
-  if (pluginEngine && client) {
-    throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines are not available to external applications.');
+  if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
+    throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
   }
   // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
   // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
@@ -780,7 +782,7 @@ async function prepareAndStartRemoteAgentSession(
         cwd: workspace.workingDir,
         workspace,
         authorize: (action) => executor.check(action),
-        confirm: (action: ExecutorAction) => executor.confirm(action),
+        confirm: (...args) => executor.confirm(...args),
         push: async (frames) => {
           await active?.push(frames);
         },
@@ -1129,6 +1131,7 @@ async function prepareAndStartRemoteAgentSession(
         else void disposeLocal();
       },
       // Codex 经执行环境在本机起的进程还在跑(对方看不到)：拉取时告诉对方，免得被当成闲置收回。
+      walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
       holdsRemote: () => isCurrent() && relay?.busy() === true,
       canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
       recoverAuthorization: async (options) => {
@@ -1159,17 +1162,18 @@ async function prepareAndStartRemoteAgentSession(
           fastMode: payload.options.fastMode ?? false,
         }, started.model);
       }
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish()) : [];
+      const applicationMcp = payload.options.localApplication?.mcpName;
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
       if (unreadyMcp.length) {
         // 只记个数：自定义 MCP 的名字由用户起，不进日志。
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
-          execReady: !unreadyMcp.includes('cindy_exec'),
+          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
           unreadyServers: unreadyMcp.length,
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
@@ -1409,8 +1413,11 @@ async function prepareAndStartRemoteAgentSession(
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
       }
-      if (client && caps.localApplication !== true) {
+      if (applicationClient && caps.localApplication !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');
+      }
+      if (pluginEngine && applicationClient && caps.pluginEngineLocalApplication !== true) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] This computer does not offer plugin engines to external applications.');
       }
       if (!reconnect && deps.groupSwitch?.requireToken && !caps.directGuestStandby) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] The owner does not support confirmed standby task handoff.');
@@ -1442,13 +1449,15 @@ async function prepareAndStartRemoteAgentSession(
           if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
             retriedMcpUnready = true;
             requireOpen();
-            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete cindy_exec MCP handshake', {
+            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete startup MCP handshake', {
+              detail: describeStartupMcpError(error),
               kind,
               reconnect,
             });
             runId = reserveRun();
             continue;
           }
+          if (pluginEngine && isRemoteExecMcpUnreadyError(error)) throw normalizedStartupMcpError(error);
           if (retriedRunLimit || !deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
           retriedRunLimit = true;
           requireOpen();

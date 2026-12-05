@@ -78,8 +78,6 @@ function checkable(
   };
 }
 
-export const HOME_SCOPE_COLLECTION_PREFIX = "scope.collection:";
-
 /**
  * Collections the home scope menus offer. Teammates are the section at the top of the home, as on
  * desktop, so their collection is never a scope to switch to.
@@ -102,43 +100,6 @@ export function openHomeRemoteCollection(
   });
 }
 
-export function parseHomeScopePullDownAction(
-  id: string,
-): { kind: "select"; filterId: string } | { kind: "collection"; collectionId: string } {
-  if (id.startsWith(HOME_SCOPE_COLLECTION_PREFIX)) {
-    return { kind: "collection", collectionId: id.slice(HOME_SCOPE_COLLECTION_PREFIX.length) };
-  }
-  return { kind: "select", filterId: id };
-}
-
-export function buildHomeScopePullDownActions(
-  filters: readonly MobileHomeDeviceFilterItem[],
-  allConversationsLabel: string,
-  collections: readonly { id: string; title: string }[] = [],
-): NativePullDownAction[] {
-  const allFilter = filters.find((item) => item.deviceId === null) ?? null;
-  const deviceFilters = filters.filter(
-    (item) => item.deviceId !== null && canBrowseMobileHomeDevice(item),
-  );
-  const items: NativePullDownAction[] = [];
-  if (allFilter) {
-    items.push(
-      checkable(allFilter.id, allConversationsLabel, allFilter.selected),
-    );
-  }
-  for (const collection of collections) {
-    items.push({
-      id: `${HOME_SCOPE_COLLECTION_PREFIX}${collection.id}`,
-      title: collection.title,
-    });
-  }
-  for (const item of deviceFilters) {
-    if (!item.deviceId) continue;
-    items.push(checkable(item.id, item.label, item.selected));
-  }
-  return items;
-}
-
 /* ============================== 显示菜单 ============================== */
 
 /**
@@ -158,6 +119,7 @@ export interface HomeDisplayMenuState {
   hasDeviceGroups?: boolean;
   groupDialogue: boolean;
   groupAutomation?: boolean;
+  groupIm?: boolean;
   sortBy: HomeListSortBy;
   projectOrder: HomeProjectOrder;
   statusFilter: HomeStatusFilter;
@@ -167,6 +129,7 @@ export interface HomeDisplayMenuState {
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode: HomeListViewMode;
@@ -252,6 +215,7 @@ export function buildHomeDisplayPullDownActions(input: {
     state.groupByProject ? t(`${MENU}.groupProject`) : null,
     state.groupDialogue ? t(`${MENU}.groupDialogue`) : null,
     state.groupAutomation ? t(`${MENU}.groupAutomation`) : null,
+    state.groupIm ? t(`${MENU}.groupIm`) : null,
   ].filter(Boolean).join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`);
   const narrowFilterCount = activeNarrowFilterCount({
     projects: state.projectFilter,
@@ -327,6 +291,7 @@ export function buildHomeDisplayPullDownActions(input: {
       checkable("group.project", t(`${MENU}.groupProject`), state.groupByProject),
       checkable("group.dialogue", t(`${MENU}.groupDialogue`), state.groupDialogue, true, t(`${MENU}.groupHint.dialogue`)),
       checkable("group.automation", t(`${MENU}.groupAutomation`), state.groupAutomation === true, true, t(`${MENU}.groupHint.automation`)),
+      checkable("group.im", t(`${MENU}.groupIm`), state.groupIm === true, true, t(`${MENU}.groupHint.im`)),
     ]),
     submenu("sort", t(`${MENU}.sortByHeading`), t(sortLabelKey(state.sortBy)), "arrow.up.arrow.down", sortSections),
   ];
@@ -442,6 +407,7 @@ export function buildHomeDisplayPullDownActions(input: {
 
   const hideSummary = [
     state.hideAutomations ? t(`${MENU}.hideOptions.automations`) : null,
+    state.hideIm ? t(`${MENU}.hideOptions.im`) : null,
     state.hideTaskCreated ? t(`${MENU}.hideOptions.taskCreated`) : null,
     state.teammateFilter === "none" ? t(`${MENU}.hideOptions.teammates`) : null,
   ].filter(Boolean).join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`);
@@ -453,6 +419,7 @@ export function buildHomeDisplayPullDownActions(input: {
     "eye.slash",
     [
       checkable("hide.automations", t(`${MENU}.hideOptions.automations`), state.hideAutomations === true, true),
+      checkable("hide.im", t(`${MENU}.hideOptions.im`), state.hideIm === true, true),
       checkable("hide.taskCreated", t(`${MENU}.hideOptions.taskCreated`), state.hideTaskCreated === true, true),
       checkable("hide.teammates", t(`${MENU}.hideOptions.teammates`), state.teammateFilter === "none", true),
     ],
@@ -496,8 +463,16 @@ export function buildHomeDisplayPullDownActions(input: {
         VIEW_OPTIONS.map((mode) =>
           checkable(`view.${mode}`, t(`${MENU}.view.${mode}`), state.viewMode === mode)),
       ),
-      // 字段较多且默认勾 4 项,一级行不堆叠文本副标题,点入子菜单查看和勾选。
-      submenu("taskInfo", t(`${MENU}.taskInfoHeading`), "", "info.circle", [
+      // v3 默认仅勾 2 项(项目图标、时间),在一级行展示精简摘要,与桌面拉齐。
+      submenu(
+        "taskInfo",
+        t(`${MENU}.taskInfoHeading`),
+        HOME_TASK_INFO_FIELDS
+          .filter((field) => state.taskInfoFields.includes(field))
+          .map((field) => t(`${MENU}.taskInfo.${field}`))
+          .join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`),
+        "info.circle",
+        [
         section(
           "taskInfo.identity",
           HOME_IDENTITY_FIELDS.map((field) =>
@@ -530,7 +505,9 @@ export function homeDisplayActionPatch(
   if (id === "group.project") return { groupByProject: !state.groupByProject };
   if (id === "group.dialogue") return { groupDialogue: !state.groupDialogue };
   if (id === "group.automation") return { groupAutomation: !state.groupAutomation };
+  if (id === "group.im") return { groupIm: !state.groupIm };
   if (id === "hide.automations") return { hideAutomations: !state.hideAutomations };
+  if (id === "hide.im") return { hideIm: !state.hideIm };
   if (id === "hide.taskCreated") return { hideTaskCreated: !state.hideTaskCreated };
   if (id === "hide.teammates") return { teammateFilter: state.teammateFilter === "none" ? "all" : "none" };
   // 「重置筛选」只清「筛选」里的条件,保留独立的任务状态与「隐藏」勾选(含隐藏伙伴的任务)。

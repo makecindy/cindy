@@ -64,6 +64,107 @@ const PID_REUSE_QUERY_TIMEOUT_MS = 10_000;
 const DUMP_SCAN_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 /** dump 清单最多列几个(按 mtime 降序),防日志刷屏。 */
 const DUMP_LIST_CAP = 10;
+/** 瞬态读锁(Windows 杀软/并发实例)最多尝试次数(1 次首读 + 2 次重试)。 */
+const MARKER_READ_MAX_ATTEMPTS = 3;
+/** 瞬态读锁重试退避时长(ms)。 */
+const MARKER_READ_RETRY_DELAY_MS = 15;
+/** 单次启动扫描的总重试次数上限,避免异常目录拖慢启动。 */
+const MARKER_SCAN_RETRY_BUDGET = 6;
+/**
+ * 视为「文件系统不支持 fsync」而不阻断 renameSync 的错误码。
+ * 真正的介质/空间错误(EIO/ENOSPC/EDQUOT/EBADF 等)不在此列,必须中止并清理 .tmp。
+ */
+const BENIGN_FSYNC_ERROR_CODES = new Set([
+  'EINVAL',
+  'ENOSYS',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EROFS',
+  'EPERM',
+]);
+/** Windows 杀软扫描、索引器或并发实例导致的瞬态文件锁错误码。 */
+const TRANSIENT_READ_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM', 'EAGAIN']);
+
+let _sleepScratch: Int32Array | null = null;
+function defaultSleepSync(ms: number): void {
+  if (ms <= 0) return;
+  try {
+    _sleepScratch ??= new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(_sleepScratch, 0, 0, ms);
+  } catch {
+    // 禁用 SharedArrayBuffer 时退回无等待重试,不阻塞或抛错。
+  }
+}
+
+/**
+ * 提取并收窄系统错误码:文件系统错误消息、堆栈和 path 可能包含本机路径,
+ * 上报日志只允许带出固定形态的系统错误码。
+ */
+function extractErrnoCode(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code) ? code : 'UNKNOWN';
+}
+
+function isBenignFsyncError(err: unknown): boolean {
+  return BENIGN_FSYNC_ERROR_CODES.has(extractErrnoCode(err));
+}
+
+/**
+ * rename 成功后尽力刷盘父目录项(POSIX)。
+ * - POSIX(macOS/Linux):fsync(tmpFd) 只持久化文件内容,rename 更新的父目录项还需对目录 fd 做 fsync,
+ *   否则断电后新标记可能丢失或退回旧标记。
+ * - Windows:Node 的 openSync/promises.open(dir, 'r') 不支持以 FlushFileBuffers 方式打开目录
+ *   (会报 EISDIR/EPERM),而 NTFS 日志本身持久化目录 rename 元数据,故直接跳过。
+ * - rename 已提交:目录 fsync 遇到虚拟文件系统/容器/权限不支持时静默降级,不把已成功的落盘判为失败。
+ */
+function syncDirBestEffort(dir: string, platform: NodeJS.Platform): void {
+  if (platform === 'win32') return;
+  let dirFd: number | null = null;
+  try {
+    dirFd = fs.openSync(dir, 'r');
+    fs.fsyncSync(dirFd);
+  } catch {
+    // 见上方平台回退说明:rename 已完成,忽略目录 fsync 失败。
+  } finally {
+    if (dirFd !== null) {
+      try {
+        fs.closeSync(dirFd);
+      } catch {
+        // 清理阶段忽略关闭目录 fd 失败。
+      }
+    }
+  }
+}
+
+async function syncDirBestEffortAsync(dir: string, platform: NodeJS.Platform): Promise<void> {
+  if (platform === 'win32') return;
+  let dirHandle: fs.promises.FileHandle | null = null;
+  try {
+    dirHandle = await fs.promises.open(dir, 'r');
+    await dirHandle.sync();
+  } catch {
+    // 见 syncDirBestEffort 平台回退说明。
+  } finally {
+    if (dirHandle !== null) {
+      try {
+        await dirHandle.close();
+      } catch {
+        // 清理阶段忽略关闭目录句柄失败。
+      }
+    }
+  }
+}
+
+function isValidRunMarker(value: unknown): value is RunMarker {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.pid === 'number' &&
+    Number.isInteger(m.pid) &&
+    m.pid > 0 &&
+    (m.state === 'running' || m.state === 'shutdown-begin' || m.state === 'exited')
+  );
+}
 
 /**
  * Windows 结束会话(关机 / 重启 / 注销)时 lifecycle 写入的 shutdownReason。系统随后几秒内
@@ -93,6 +194,9 @@ export interface RunMarker {
   suspendedAt?: string;
 }
 
+/** 标记文件损坏的固定枚举原因(绝不携带原始文件内容或完整路径)。 */
+export type CorruptMarkerReason = 'empty' | 'null-bytes' | 'invalid-json' | 'invalid-schema';
+
 export type PreviousRunReportKind =
   | 'clean' // exited + exitCode 0 — 正常退出
   | 'crash-exit' // exited + 非零退出码或未捕获异常 — 经过 lifecycle 的崩溃退出
@@ -100,7 +204,8 @@ export type PreviousRunReportKind =
   | 'abnormal' // running — 无任何退出记录(crash / kill / hang)
   | 'ended-asleep' // running 且停在睡眠中,之后系统重启过 — 系统结束了进程,不是崩溃
   | 'still-running' // pid 还活着 — 并存实例,跳过
-  | 'corrupt'; // 标记文件解析失败(多半是崩溃瞬间写了一半)
+  | 'corrupt' // 标记文件内容损坏(如断电零填充 / 空文件 / 截断 JSON / 字段非法)
+  | 'unreadable'; // 标记文件因锁或权限暂时不可读 — 跳过且保留文件,不误判为崩溃
 
 export interface PreviousRunReport {
   kind: PreviousRunReportKind;
@@ -110,7 +215,19 @@ export interface PreviousRunReport {
   pidReusedSince?: string;
   /** 由最后一次心跳推算的存活下界(秒);算不出时为 undefined。 */
   aliveAtLeastSec?: number;
+  /** kind === 'corrupt' 时的固定枚举原因。 */
+  corruptReason?: CorruptMarkerReason;
+  /** kind === 'corrupt' 时的文件字节数。 */
+  fileSizeBytes?: number;
+  /** kind === 'unreadable' 时的系统错误码(仅 /^E[A-Z0-9]{1,31}$/ 或 'UNKNOWN')。 */
+  errorCode?: string;
 }
+
+type MarkerReadOutcome =
+  | { status: 'ok'; marker: RunMarker }
+  | { status: 'missing' }
+  | { status: 'unreadable'; errorCode: string }
+  | { status: 'corrupt'; reason: CorruptMarkerReason; sizeBytes: number };
 
 /**
  * 由标记推算的存活下界(秒)。最后一次心跳只证明那一刻进程还活着,不给出退出时刻或
@@ -184,6 +301,10 @@ export interface RunMarkerStoreDeps {
    * 再退回 uptime 估算。测试注入。
    */
   processStartedAtMs?: () => number | null;
+  /** 瞬态读锁重试的同步退避函数;默认使用 Atomics.wait,单测注入无等待桩。 */
+  sleepSync?: (ms: number) => void;
+  /** 目标平台(用于区分 POSIX 目录 fsync 与 Windows 跳过路径);默认 process.platform,测试注入。 */
+  platform?: NodeJS.Platform;
   warn?: (msg: string, err?: unknown) => void;
 }
 
@@ -209,9 +330,13 @@ export class RunMarkerStore {
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly bootTimeMs: () => number | null;
   private readonly processStartedAtMs: () => number | null;
+  private readonly sleepSync: (ms: number) => void;
+  private readonly platform: NodeJS.Platform;
   private readonly warn: (msg: string, err?: unknown) => void;
   private current: RunMarker | null = null;
   private writeFailureLogged = false;
+  private persistSeq = 0;
+  private asyncPersistInFlight = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -221,7 +346,9 @@ export class RunMarkerStore {
     this.isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
     this.bootTimeMs = deps.bootTimeMs ?? defaultBootTimeMs;
     this.processStartedAtMs = deps.processStartedAtMs ?? readProcessStartedAtMs;
-    this.warn = deps.warn ?? ((msg, err) => log.warn(msg, err));
+    this.sleepSync = deps.sleepSync ?? defaultSleepSync;
+    this.platform = deps.platform ?? process.platform;
+    this.warn = deps.warn ?? ((msg, err) => (err === undefined ? log.warn(msg) : log.warn(msg, err)));
   }
 
   private get markerPath(): string {
@@ -230,22 +357,119 @@ export class RunMarkerStore {
 
   /**
    * 落盘当前标记。同步写:调用点要么是低频状态转换,要么是 process 'exit'
-   * 钩子(只能同步)。使用 write-tmp + rename 保证原子性——同目录 rename
-   * 在 macOS/Windows 均为原子替换,消除并存实例读到半写内容的窗口。
+   * 钩子(只能同步)。使用 open → write → fsync → close → rename → (POSIX)dir-fsync 保证原子性与
+   * 掉电持久性:
+   *  - 同目录 rename 在 macOS/Windows 均为原子替换,消除并存实例读到半写内容的窗口;
+   *  - rename 前 fsyncSync 刷盘,防止 Windows NTFS 突然断电/蓝屏时目录项先于数据页
+   *    落盘导致重启后 marker 变成 0 字节或全 `\0` 零填充;
+   *  - rename 后在 POSIX 上对父目录做 best-effort fsync 持久化目录项(Windows 跳过,见 syncDirBestEffort);
+   *  - 对虚拟文件系统/只读卷不支持 fsync 返回的 EINVAL/ENOSYS/ENOTSUP/EOPNOTSUPP/
+   *    EROFS/EPERM 做降级容错,但对真实介质/空间故障(EIO/ENOSPC 等)中止并清理 .tmp,
+   *    确保不破坏既有 marker 文件且不泄漏文件句柄。
    */
   private persist(): void {
     if (!this.current) return;
+    this.persistSeq += 1;
+    const tmp = `${this.markerPath}.${this.pid}.tmp`;
+    let fd: number | null = null;
+    let tmpCreated = false;
     try {
       fs.mkdirSync(this.dir, { recursive: true });
-      const tmp = `${this.markerPath}.${this.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.current));
+      const data = JSON.stringify(this.current);
+      fd = fs.openSync(tmp, 'w');
+      tmpCreated = true;
+      fs.writeFileSync(fd, data, 'utf8');
+      try {
+        fs.fsyncSync(fd);
+      } catch (syncErr) {
+        if (!isBenignFsyncError(syncErr)) throw syncErr;
+      }
+      const handle = fd;
+      fd = null;
+      fs.closeSync(handle);
       fs.renameSync(tmp, this.markerPath);
+      tmpCreated = false;
       this.writeFailureLogged = false;
+      syncDirBestEffort(this.dir, this.platform);
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // 清理阶段忽略 close 失败,仍继续尝试清理半写 .tmp。
+        }
+        fd = null;
+      }
+      if (tmpCreated) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // 忽略清理失败(如文件已不存在或被锁定),既有 markerPath 保持原样。
+        }
+      }
       if (!this.writeFailureLogged) {
         this.writeFailureLogged = true;
-        this.warn('failed to persist run marker (will not repeat)', err);
+        this.warn(`failed to persist run marker (code=${extractErrnoCode(err)}; will not repeat)`);
       }
+    }
+  }
+
+  /**
+   * 异步原子落盘，仅供周期心跳调用（避免每 30s 在 Electron 主线程同步阻塞事件循环）。
+   * 与 persist() 保持同一掉电持久性（open → write → sync → close → rename → POSIX dir-fsync）与脱敏告警；
+   * 若落盘途中发生了同步状态切换（shutdown/exit/suspend），persistSeq 递增，直接放弃覆盖并清理临时文件。
+   */
+  private async persistAsync(): Promise<void> {
+    if (!this.current || this.asyncPersistInFlight) return;
+    const seq = this.persistSeq;
+    const payload = JSON.stringify(this.current);
+    const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
+    this.asyncPersistInFlight = true;
+    let fh: fs.promises.FileHandle | null = null;
+    let tmpCreated = false;
+    try {
+      await fs.promises.mkdir(this.dir, { recursive: true });
+      fh = await fs.promises.open(tmp, 'w');
+      tmpCreated = true;
+      await fh.writeFile(payload, 'utf8');
+      try {
+        await fh.sync();
+      } catch (syncErr) {
+        if (!isBenignFsyncError(syncErr)) throw syncErr;
+      }
+      const handle = fh;
+      fh = null;
+      await handle.close();
+      if (this.persistSeq !== seq || this.current?.state !== 'running') {
+        await fs.promises.unlink(tmp).catch(() => {});
+        tmpCreated = false;
+        return;
+      }
+      // Keep the heavy mkdir + writeFile + sync off-thread while running the final sequence check
+      // and atomic rename in one JS turn so synchronous shutdown/suspend/exit markers can
+      // never race with or be overwritten by an in-flight libuv rename (including Windows).
+      fs.renameSync(tmp, this.markerPath);
+      tmpCreated = false;
+      this.writeFailureLogged = false;
+      await syncDirBestEffortAsync(this.dir, this.platform);
+    } catch (err) {
+      if (fh !== null) {
+        try {
+          await fh.close();
+        } catch {
+          // 清理阶段忽略关闭句柄失败,仍继续尝试清理半写 .async.tmp。
+        }
+        fh = null;
+      }
+      if (tmpCreated) {
+        await fs.promises.unlink(tmp).catch(() => {});
+      }
+      if (!this.writeFailureLogged) {
+        this.writeFailureLogged = true;
+        this.warn(`failed to persist run marker (code=${extractErrnoCode(err)}; will not repeat)`);
+      }
+    } finally {
+      this.asyncPersistInFlight = false;
     }
   }
 
@@ -279,6 +503,13 @@ export class RunMarkerStore {
     if (!this.current) return;
     this.current.heartbeatAt = this.now().toISOString();
     this.persist();
+  }
+
+  /** 周期心跳异步落盘版本：不阻塞 Electron 主线程，且绝不覆盖同步写入的退出/挂起标记。 */
+  heartbeatAsync(): Promise<void> {
+    if (!this.current || this.current.state !== 'running') return Promise.resolve();
+    this.current.heartbeatAt = this.now().toISOString();
+    return this.persistAsync();
   }
 
   /** 系统即将挂起:记下时刻。进程若在睡眠中被系统重启结束,下次启动据此不报崩溃。 */
@@ -341,21 +572,44 @@ export class RunMarkerStore {
       return []; // 目录不存在 = 首次启动
     }
     const reports: PreviousRunReport[] = [];
+    let remainingRetryBudget = MARKER_SCAN_RETRY_BUDGET;
     for (const name of entries) {
-      if (!/^run-\d+\.json$/.test(name)) continue;
-      const file = path.join(this.dir, name);
-      let marker: RunMarker | null = null;
-      try {
-        marker = JSON.parse(fs.readFileSync(file, 'utf8')) as RunMarker;
-      } catch {
-        marker = null;
+      // 清理已死实例遗留的孤立 .tmp / .async.tmp 文件,避免崩溃残留长期堆积;活进程的临时文件绝不动。
+      const tmpMatch = /^run-(\d+)\.json\.(\d+)(?:\.async)?\.tmp$/.exec(name);
+      if (tmpMatch) {
+        const writerPid = Number(tmpMatch[2]);
+        if (writerPid !== this.pid && !this.isPidAlive(writerPid)) {
+          this.remove(path.join(this.dir, name));
+        }
+        continue;
       }
-      if (marker && marker.pid === this.pid) continue; // 理论不可达,防御
-      if (!marker || typeof marker.pid !== 'number' || !marker.state) {
-        reports.push({ kind: 'corrupt', file });
+      const markerMatch = /^run-(\d+)\.json$/.exec(name);
+      if (!markerMatch) continue;
+      const filePid = Number(markerMatch[1]);
+      if (filePid === this.pid) continue; // 理论不可达,防御
+      const file = path.join(this.dir, name);
+      const outcome = this.readMarkerFile(file, () => {
+        if (remainingRetryBudget <= 0) return false;
+        remainingRetryBudget -= 1;
+        return true;
+      });
+      if (outcome.status === 'missing') continue;
+      if (outcome.status === 'unreadable') {
+        reports.push({ kind: 'unreadable', file, errorCode: outcome.errorCode });
+        continue;
+      }
+      if (outcome.status === 'corrupt') {
+        reports.push({
+          kind: 'corrupt',
+          file,
+          corruptReason: outcome.reason,
+          fileSizeBytes: outcome.sizeBytes,
+        });
         this.remove(file);
         continue;
       }
+      const { marker } = outcome;
+      if (marker.pid === this.pid) continue; // 理论不可达,防御
       if (this.isPidAlive(marker.pid)) {
         reports.push({
           kind: 'still-running',
@@ -431,20 +685,59 @@ export class RunMarkerStore {
     });
   }
 
-  private readMarker(file: string): RunMarker | null {
-    try {
-      const marker = JSON.parse(fs.readFileSync(file, 'utf8')) as RunMarker;
-      return marker && typeof marker.pid === 'number' && marker.state ? marker : null;
-    } catch {
-      return null;
+  private readMarkerFile(
+    file: string,
+    consumeRetryBudget: () => boolean = () => true,
+  ): MarkerReadOutcome {
+    let raw: Buffer;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        raw = fs.readFileSync(file);
+        break;
+      } catch (err) {
+        const code = extractErrnoCode(err);
+        if (code === 'ENOENT') return { status: 'missing' };
+        if (
+          attempt < MARKER_READ_MAX_ATTEMPTS &&
+          TRANSIENT_READ_ERROR_CODES.has(code) &&
+          consumeRetryBudget()
+        ) {
+          this.sleepSync(MARKER_READ_RETRY_DELAY_MS);
+          continue;
+        }
+        return { status: 'unreadable', errorCode: code };
+      }
     }
+    if (raw.length === 0) {
+      return { status: 'corrupt', reason: 'empty', sizeBytes: 0 };
+    }
+    if (raw.every((byte) => byte === 0)) {
+      return { status: 'corrupt', reason: 'null-bytes', sizeBytes: raw.length };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString('utf8'));
+    } catch {
+      return { status: 'corrupt', reason: 'invalid-json', sizeBytes: raw.length };
+    }
+    if (!isValidRunMarker(parsed)) {
+      return { status: 'corrupt', reason: 'invalid-schema', sizeBytes: raw.length };
+    }
+    return { status: 'ok', marker: parsed };
+  }
+
+  private readMarker(file: string): RunMarker | null {
+    const outcome = this.readMarkerFile(file);
+    return outcome.status === 'ok' ? outcome.marker : null;
   }
 
   private remove(file: string): void {
     try {
       fs.unlinkSync(file);
     } catch (err) {
-      this.warn(`failed to remove processed run marker ${file}`, err);
+      const code = extractErrnoCode(err);
+      if (code === 'ENOENT') return;
+      this.warn(`failed to remove processed run marker ${path.basename(file)} (code=${code})`);
     }
   }
 }
@@ -469,9 +762,7 @@ export function scanCrashDumps(rootDir: string, sinceMs: number): CrashDumpScanR
   const dumps: CrashDumpEntry[] = [];
   let errorCode: string | null = null;
   const recordError = (err: unknown): void => {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    // 文件系统错误消息、堆栈和 path 可能包含本机路径。这里只保留系统错误码。
-    errorCode ??= typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code) ? code : 'UNKNOWN';
+    errorCode ??= extractErrnoCode(err);
   };
   const walk = (dir: string, depth: number): void => {
     if (depth > 4) return;
@@ -595,7 +886,15 @@ function logPreviousRunReports(reports: PreviousRunReport[]): boolean {
       case 'corrupt':
         hadAbnormal = true;
         log.warn(
-          `[exit-diagnosis] found corrupt run marker ${r.file} — previous process likely died while writing it`,
+          `[exit-diagnosis] found corrupt run marker ${path.basename(r.file)} ` +
+            `(reason=${r.corruptReason ?? 'unknown'}, size=${r.fileSizeBytes ?? '?'}) — ` +
+            `previous process likely died while writing it`,
+        );
+        break;
+      case 'unreadable':
+        log.warn(
+          `[exit-diagnosis] unable to read run marker ${path.basename(r.file)} ` +
+            `(code=${r.errorCode ?? 'UNKNOWN'}) — skipped without deleting`,
         );
         break;
     }
@@ -688,7 +987,9 @@ export function initStartupDiagnostics(): void {
     if (stillRunning.length > 0) scheduleReusedPidCheck(store, stillRunning);
     store.begin();
     _store = store;
-    _heartbeatTimer = setInterval(() => _store?.heartbeat(), HEARTBEAT_INTERVAL_MS);
+    _heartbeatTimer = setInterval(() => {
+      void _store?.heartbeatAsync();
+    }, HEARTBEAT_INTERVAL_MS);
     // 心跳定时器不该阻止进程退出(Electron main 实际由 app 生命周期决定,unref 纯防御)。
     _heartbeatTimer.unref?.();
     // process 'exit' 是 JS 层一切退出路径(含 process.exit 强退)的最后同步时机。

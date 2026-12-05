@@ -207,6 +207,19 @@ describe("settings search coverage gate", () => {
       [],
     );
   });
+  it("indexes context-dependent description text for registered definitions", () => {
+    const definitions =
+      "export const settings = defineSettings({ voice: { descriptionKey: 'settings.voice.hint', descriptionKeyForContext: ({ mode }) => mode === 'local' ? 'settings.voice.localHint' : undefined } });";
+    assert.deepEqual([...indexedSettingsTextKeys(definitions)], []);
+    assert.deepEqual(
+      [
+        ...indexedSettingsTextKeys(
+          definitions + "export default { entries: Object.values(settings) };",
+        ),
+      ],
+      ["settings.voice.hint", "settings.voice.localHint"],
+    );
+  });
   it("does not count unused definitions as searchable text", () => {
     const definitions =
       "export const settings = defineSettings({ enabled: { titleKey: 'settings.new.label' } });";

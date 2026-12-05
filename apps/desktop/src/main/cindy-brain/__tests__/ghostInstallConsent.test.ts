@@ -585,6 +585,31 @@ describe('obtainGhostInstallConsent', () => {
         expect(() => verifyGhostPackageApproval(staleDecision, current, next, reviewedDigest)).not.toThrow();
         expect(() => assertGhostEngineInterruptionConsent(staleDecision, current)).toThrow('未经确认的运行中任务');
       }
+
+      // Deferring after active tasks finishes produces a confirmed decision bound to the package
+      // without interruption clearance, so lock-time commit fails closed if any turn is still running.
+      const deferPrompt = Object.assign(
+        vi.fn<GhostInstallConsentPrompt>(async () => true),
+        { requestOutcome: vi.fn(async () => 'defer' as const) },
+      );
+      const deferredDecision = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: deferPrompt, initiator: 'user', origin: 'market', allowDeferAfterEngineTurns: true },
+        current,
+        next,
+        reviewedDigest,
+      );
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 1,
+          allowDeferAfterEngineTurns: true,
+        }),
+      );
+      expect(deferredDecision).toMatchObject({ mode: 'confirmed', forced: true, deferAfterEngineTurns: true });
+      expect('confirmedEngineTurnCount' in deferredDecision ? deferredDecision.confirmedEngineTurnCount : undefined).toBeUndefined();
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).toThrow('未经确认的运行中任务');
+      runningA = false;
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).not.toThrow();
+      expect(() => verifyGhostPackageApproval(deferredDecision, current, next, reviewedDigest)).not.toThrow();
     } finally {
       stopA();
       stopB();
@@ -804,10 +829,18 @@ describe('interactive page consent', () => {
     if (kind === 'uri-and-domain') await expect(decision).rejects.toThrow();
     else await expect(decision).resolves.toEqual({ mode: 'unprompted' });
   });
-  it.each(['page', 'domain', 'app-access'] as const)('requires consent when adding %s', async kind => {
+  it.each(['page', 'domain', 'exact-origin', 'app-access'] as const)('requires consent when adding %s', async kind => {
     const base = pages(), next = structuredClone(base), old = { ...installed(base), uiCapabilityApproved: true as const };
     if (kind === 'page') getPluginToolUi(next)!.resources.push({ uri: 'ui://second', file: 'ui/second.html' });
     if (kind === 'domain') getPluginToolUi(next)!.resources[0].csp = { connectDomains: ['https://api.weather.test'] };
+    // The network grant is already approved; adding it to the page still expands
+    // page authority and must not disappear from the installation consent diff.
+    if (kind === 'exact-origin') {
+      const origin = 'ws://127.0.0.1:48731';
+      base.network!.hosts!.push(origin);
+      next.network!.hosts!.push(origin);
+      getPluginToolUi(next)!.resources[0].csp = { connectDomains: [origin] };
+    }
     if (kind === 'app-access') getPluginToolUi(next)!.tools.save.visibility = ['model', 'app'];
     await expect(obtainGhostInstallConsent({ mode: 'automatic' }, old, next, reviewedDigest)).rejects.toThrow();
     const reduced = structuredClone(base); getPluginToolUi(reduced)!.tools.open.visibility = ['model'];

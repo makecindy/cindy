@@ -40,7 +40,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
  *     fetchProviderModels,additions-only 合并进配置(与 OAuth 动态发现同语义)。
  */
 
-import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
@@ -159,6 +159,8 @@ import {
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
+import { ProviderTaskPill, ProviderTaskMenuItem, ProviderTaskStatusDot, ProviderTasksDialog } from './ProviderTasksInUse';
+import { useProviderTasksInUse } from './useProviderTasksInUse';
 import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
@@ -715,6 +717,8 @@ function ManagedProviderHeader({
   );
 }
 
+const ProviderTaskCatalogContext = createContext<readonly ProviderView[]>([]);
+
 function DetailHeader({
   children,
   icon,
@@ -756,6 +760,20 @@ function DetailHeader({
   assetModule?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const providerCatalog = useContext(ProviderTaskCatalogContext);
+  const { rows: tasksInUse, summary: taskSummary } = useProviderTasksInUse(provider?.id ?? '', providerCatalog);
+  const [tasksDialogOpen, setTasksDialogOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const taskReturnFocus = useRef<HTMLElement | null>(null);
+  const openTasksDialog = () => setTasksDialogOpen(true);
+  const closeTasksDialog = () => {
+    // The available opener may change while the dialog is visible (resize or task migration).
+    const pill = rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-pill] button');
+    taskReturnFocus.current = pill && !pill.closest('[inert]') ? pill
+      : rootRef.current?.querySelector<HTMLElement>('[data-settings-search-action="Open the provider action menu"]') ?? null;
+    setTasksDialogOpen(false);
+  };
+  useEffect(() => { setTasksDialogOpen(false); }, [provider?.id]);
   const management = useProviderManagement(provider);
   // Model execution can be remote while account management still belongs to this computer.
   const borrowing = useProviderBorrow(provider).borrowed !== null;
@@ -841,7 +859,7 @@ function DetailHeader({
   ) : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader
         icon={provider && (isProviderConnectionIcon(provider.logoKind) || provider.customIcon) ? providerIcon(provider, 18) : icon}
         title={provider ? providerDisplayName(provider, t) : title}
@@ -893,7 +911,8 @@ function DetailHeader({
               ) : null}
               {primaryAction && <PillButton {...primaryAction} />}
         </>}
-        menu={<>
+        usageStatus={taskSummary.total > 0 ? <span data-provider-tasks-pill><ProviderTaskPill summary={taskSummary} onClick={openTasksDialog} /></span> : undefined}
+        overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
             {provider && (
@@ -903,14 +922,16 @@ function DetailHeader({
                     <button data-settings-search-action="Open the provider action menu"
                       type="button"
                       aria-label={t('settings.providers.detail.moreActionsAria')}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                      className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       <MoreHorizontal size={18} />
+                      {collapsed && taskSummary.counts.running > 0 && <span data-testid="provider-tasks-overflow-running" className="absolute right-0.5 top-0.5 inline-flex size-1.5 rounded-full ring-2 ring-[var(--settings-theme-card-bg)]"><ProviderTaskStatusDot status="running" /></span>}
                     </button>
                   </Tip>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (tasksDialogOpen) event.preventDefault(); }}>
+                  {collapsed && <ProviderTaskMenuItem summary={taskSummary} onClick={openTasksDialog} />}
                   {canRename && (
                     <DropdownMenuItem
                       onClick={() => void management.rename()}
@@ -1024,6 +1045,7 @@ function DetailHeader({
           ))}
         {children}
       </div>
+      {tasksDialogOpen && provider && <ProviderTasksDialog key={provider.id} provider={provider} providerCatalog={providerCatalog} rows={tasksInUse} summary={taskSummary} onClose={closeTasksDialog} returnFocus={taskReturnFocus} />}
     </div>
   );
 }
@@ -4161,13 +4183,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <Button data-setting-id={providersSettings.addProvider.id}
                 variant="secondary"
                 size="lg"
+                compact
                 ref={addProviderButtonRef}
                 type="button"
                 onClick={() => setWizard({})}
-                className="w-full"
+                title={t(providersSettings.addProvider.titleKey)}
+                className="w-full min-w-0"
               >
                 <Plus size={15} />
-                {t(providersSettings.addProvider.titleKey)}
+                <span className="min-w-0 truncate">{t(providersSettings.addProvider.titleKey)}</span>
               </Button>
               <ProviderImportFileButton
                 key={`${dataOwnerId}:${ownerGeneration}`}
@@ -4313,7 +4337,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              renderDetailHeader(
+              <ProviderTaskCatalogContext.Provider value={currentProviders}>
+              {renderDetailHeader(
                 effectiveSelected,
                 <>
                   {selectedAccountConnections.length > 1 && (
@@ -4598,7 +4623,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     <LlamaCppProviderDetail onChanged={refetch} />
                   )}
                 </>,
-              )
+              )}
+              </ProviderTaskCatalogContext.Provider>
             ) : (
               <div
                 className="flex flex-1 items-center justify-center px-8 text-center text-13"

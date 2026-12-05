@@ -49,6 +49,7 @@ import {
   updateSecondaryWindowVisibleSessions,
 } from '../secondaryWindowRegistry.js';
 import { groupChatIslandId, type AgentIslandGroupChatInput } from './groupChat.js';
+import { getAgentIslandService, setAgentIslandService } from './current.js';
 import {
   AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL,
   AGENT_ISLAND_MAX_RESIZABLE_WIDTH,
@@ -149,6 +150,7 @@ import {
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
+  readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
   closeAgentIslandSessionPreservingUnread,
   completeAgentIslandSessionWithoutAttention,
@@ -222,6 +224,7 @@ import {
 import { SessionActivityRelay } from './sessionActivityRelay.js';
 import { SilencedRelayHoldRegistry } from './silencedRelayHold.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../maker-ipc/turnNotificationState.js';
 import {
   isLocalSessionHiddenByFallbackRules,
   readAgentIslandSessionSidebarFacts,
@@ -322,7 +325,7 @@ const HEADLESS_AGENT_ISLAND_NATIVE_HOST: AgentIslandNativeRenderer = {
   suspend: () => undefined,
 };
 
-let serviceSingleton: AgentIslandService | null = null;
+export { getAgentIslandService };
 
 /**
  * Creates the process-wide Agent Island activity coordinator.
@@ -332,16 +335,18 @@ let serviceSingleton: AgentIslandService | null = null;
  * activity snapshots.
  */
 export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslandService | null {
-  if (serviceSingleton) return serviceSingleton;
+  const existing = getAgentIslandService();
+  if (existing) return existing;
   const supportsNativeIsland = isAgentIslandSupportedPlatform(process.platform, getOsRelease());
   const liveActivity = deps.liveActivity
     ?? (supportsNativeIsland && process.platform === 'darwin' ? new AgentIslandLiveActivity({ appName: BRAND_NAME }) : null);
-  serviceSingleton = new AgentIslandService({
+  const service = new AgentIslandService({
     ...deps,
     nativeHost: deps.nativeHost ?? (supportsNativeIsland ? undefined : HEADLESS_AGENT_ISLAND_NATIVE_HOST),
     liveActivity,
     playSoundWithoutHelper: deps.playSoundWithoutHelper ?? (liveActivity ? playAgentIslandSoundWithAfplay : undefined),
   });
+  setAgentIslandService(service);
   if (liveActivity) {
     liveActivity.setSuppressed(isLocalPrivacyScreenActive());
     const stopPrivacyWatch = onLocalPrivacyScreenChange((active) => liveActivity.setSuppressed(active));
@@ -352,22 +357,18 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
     });
   }
   setAgentIslandCompanionChangeSink({
-    companionChanged: (botId) => serviceSingleton?.handleCompanionProfileChanged(botId),
-    groupChanged: (groupId) => serviceSingleton?.handleBotGroupChanged(groupId),
-    inboxFactsChanged: (sessionId) => serviceSingleton?.handleSessionInboxFactsChanged(sessionId),
+    companionChanged: (botId) => service.handleCompanionProfileChanged(botId),
+    groupChanged: (groupId) => service.handleBotGroupChanged(groupId),
+    inboxFactsChanged: (sessionId) => service.handleSessionInboxFactsChanged(sessionId),
   });
   // 远程任务同步与原生岛面无关:无原生岛的平台也要靠它发桌面通知。
-  serviceSingleton.registerDeviceSessionIpc();
+  service.registerDeviceSessionIpc();
   if (supportsNativeIsland) {
-    serviceSingleton.registerIpc();
+    service.registerIpc();
   } else {
-    serviceSingleton.setEnabled(false);
+    service.setEnabled(false);
   }
-  return serviceSingleton;
-}
-
-export function getAgentIslandService(): AgentIslandService | null {
-  return serviceSingleton;
+  return service;
 }
 
 function sessionActivitySnapshotsEqual(
@@ -951,7 +952,12 @@ export class AgentIslandService {
     const strings = buildAgentIslandStrings();
     this.cachedStrings = strings;
     this.cachedStringsLocale = locale;
-    setAgentIslandStrings(this.state, strings);
+    setAgentIslandStrings(this.state, strings, {
+      retrying: t('chat.routeRecovery.retrying'),
+      overload: t('chat.errorBanner.overloadRetrying'),
+      overloadWithoutCount: t('chat.errorBanner.overloadRetryingNoCount'),
+      rateLimit: t('chat.errorBanner.rateLimitRetrying'),
+    });
     return strings;
   }
 
@@ -1268,6 +1274,7 @@ export class AgentIslandService {
     event: AgentEvent,
   ): void {
     if (this.archivedSessionIds.has(meta.sessionId)) return;
+    if (event.type === 'status' && isCompletionDoneEvent(event) && !isCancelledTerminalEvent(event)) return;
     const hydrated = this.hydrateMeta(meta);
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
@@ -1405,6 +1412,11 @@ export class AgentIslandService {
     }
     this.clearStreamingPreviewPublishTimer();
     this.publish();
+  }
+
+  releaseSilentTurnHold(sessionId: string): void {
+    const released = this.silencedRelayHolds.release(sessionId);
+    if (released) this.publish();
   }
 
   handleScheduleEvent(event: SchedulerEvent): void {
@@ -2168,7 +2180,7 @@ export class AgentIslandService {
       || this.isGroupLaneEvent(sessionId, event)
       || event.turnOrigin?.surface === 'im'
       || this.silencedSessionRunIds.has(sessionId)
-      || isSilencedSchedulerTurn(event.turnOrigin);
+      || isEventMarkedSilentCompletion(event);
   }
 
   private getInflightSilencedRunId(sessionId: string, event: AgentEvent): string | null {
@@ -2176,6 +2188,9 @@ export class AgentIslandService {
     if (tracked && !this.silencedRunClearTimers.has(tracked)) return tracked;
     if (isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
+    }
+    if (event.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
     }
     return null;
   }
@@ -2290,6 +2305,10 @@ export class AgentIslandService {
   /** Current public activity only; avoids scanning historical Bot Session links. */
   getSessionActivitySnapshots(): SessionActivitySnapshot[] {
     return this.buildSessionActivityPayload().map(canonicalSessionActivity);
+  }
+
+  getSessionActivityFlags(ids: Iterable<string>) {
+    return readSessionActivityFlags(this.state, ids);
   }
 
   /** Complete owned-host list, including unread results past the island's display TTL. */
@@ -2566,7 +2585,7 @@ export class AgentIslandService {
 
   private hasActiveSidebarFallbackRules(): boolean {
     const rules = this.sidebarVisibility?.fallbackRules;
-    return Boolean(rules && (rules.hideAutomations || rules.hideTaskCreated || rules.hideTeammates));
+    return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
   }
 
   private isLocalSessionSidebarHidden(sessionId: string): boolean {

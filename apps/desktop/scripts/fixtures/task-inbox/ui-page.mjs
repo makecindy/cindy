@@ -48,6 +48,12 @@ export default {
     'health-worktree': {
       about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with Storage settings action',
     },
+    'health-worktree-missing': {
+      about: 'Paused worktree cleanup whose Git data was lost names the cause instead of asking to retry',
+    },
+    'health-automation-quota': {
+      about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
+    },
   },
   async check(page, ui) {
     if (ui.case === 'worktree-roundtrip') {
@@ -105,6 +111,13 @@ export default {
       );
       return;
     }
+    if (ui.case === 'health-worktree-missing') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc')).waitFor();
+      await ui.capture('health-worktree-missing');
+      return;
+    }
     if (ui.case === 'health-worktree') {
       const strip = page.getByTestId('inbox-environment-health');
       await strip.waitFor();
@@ -113,6 +126,17 @@ export default {
       assert.equal(
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         '/settings?tab=storage',
+      );
+      return;
+    }
+    if (ui.case === 'health-automation-quota') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await ui.capture('health-automation-quota');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.resolveWithAi'), exact: true }).click();
+      assert.equal(
+        await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
+        'ai-resolve:3',
       );
       return;
     }

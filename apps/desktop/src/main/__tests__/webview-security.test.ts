@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
+import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
@@ -43,7 +44,7 @@ import {
   LOGIN_CAPTCHA_CANCEL_HASH,
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
-import { getEffectiveAppShortcuts, type AppShortcutId } from '../../shared/appShortcuts';
+import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
 import * as appShortcuts from '../app-shortcuts/index';
@@ -314,6 +315,43 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     }
   });
 
+  // #15778, unit. Real guest before-input listener and persisted Windows
+  // overrides. Only an effective binding may consume the guest's key.
+  it('forwards only currently bound Buddy keys from a Windows guest outside recording', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-buddy-'));
+    const store = new AppShortcutStore({ platform: 'win32', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const emit = (code: string) => {
+        const event = { preventDefault: vi.fn() };
+        guest.emit('before-input-event', event, {
+          type: 'rawKeyDown', code, meta: false, control: true, alt: true, shift: false,
+        });
+        return event.preventDefault.mock.calls.length;
+      };
+      const buddy = 'open-companion:synthetic';
+      expect(store.setOverride(buddy, { code: 'KeyJ', meta: false, ctrl: true, alt: true, shift: false })).toBeNull();
+      expect(emit('KeyL')).toBe(0);
+      recording.mockReturnValue(true);
+      expect(emit('KeyJ')).toBe(0);
+      recording.mockReturnValue(false);
+      expect(emit('KeyJ')).toBe(1);
+      store.clearOverride(buddy);
+      expect(emit('KeyJ')).toBe(0);
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: buddy,
+      });
+    } finally {
+      storeSpy.mockRestore();
+      recording.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('leaves a dictation key with voice input and restores the palette after clearing it', () => {
     const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
     const store = new AppShortcutStore({
@@ -379,6 +417,9 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
 
     const returned = response.createWindow({ webContents: popup as never });
     expect(returned).toBe(popup);
+    popup.emit('dom-ready');
+    expect(popup.send).toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+    expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
     // Nested popup handler is installed on the adopted child too.
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
@@ -1416,10 +1457,7 @@ describe('installDeferredPopupRouter', () => {
 describe('resolveGuestShortcutAction', () => {
   // 用 registry 的真实平台默认组合驱动断言 —— 保证「按键 → 动作」映射与
   // app-shortcuts 单一事实来源不漂移。
-  const combosFor = (platform: string) => {
-    const effective = getEffectiveAppShortcuts({}, platform);
-    return (id: AppShortcutId) => effective.get(id) ?? [];
-  };
+  const combosFor = (platform: string) => getEffectiveAppShortcuts({}, platform);
   const key = (
     code: string,
     mods: Partial<{ meta: boolean; control: boolean; alt: boolean; shift: boolean }> = {},
@@ -1547,7 +1585,7 @@ describe('resolveGuestShortcutAction', () => {
     expect(
       resolveGuestShortcutAction(
         key('KeyW', { control: true }),
-        (id) => effective.get(id) ?? [],
+        effective,
       ),
     ).toEqual({ kind: 'command', command: 'close-tab' });
   });

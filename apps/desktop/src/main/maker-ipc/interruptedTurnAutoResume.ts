@@ -234,9 +234,11 @@ export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
   hasLiveSchedule: boolean;
   hasQueuedAutoResume: boolean;
   isContinuationOnly: boolean;
+  /** True when Session.closeFromRuntime() initiated teardown (e.g. 250ms terminal-error drain timeout). */
+  wasClosedByRuntime?: boolean;
 }): boolean {
   if (input.closeReason !== 'unexpected') return false;
-  if (input.isContinuationOnly !== true) return false;
+  if (input.isContinuationOnly !== true && input.wasClosedByRuntime !== true) return false;
   const token =
     input.leasedAttemptToken ??
     (typeof input.coordinatorAttemptToken === 'number' ? input.coordinatorAttemptToken : undefined);
@@ -296,6 +298,32 @@ export function shouldPreservePreSendAutoResumeRebuild(input: {
   );
 }
 
+const DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS = new Set([
+  'authentication_failed',
+  'authentication_error',
+  'billing_error',
+  'rate_limit',
+  'invalid_request',
+  'invalid_request_error',
+  'permission_error',
+  'insufficient_quota',
+  'context_length_exceeded',
+  'model_not_found',
+  'user_model_access_denied',
+  'account_on_hold',
+  'max_output_tokens',
+  'agent_start_failed',
+]);
+
+const DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS = new Set([
+  'contextWindowExceeded',
+  'sessionBudgetExceeded',
+  'unauthorized',
+  'badRequest',
+  'sandboxError',
+  'threadRollbackFailed',
+]);
+
 const ACP_TRANSIENT_ENTITY_NOT_FOUND_RE =
   /\bNOT_FOUND\s*\(code\s+404\):\s*Requested entity was not found\b/i;
 
@@ -305,7 +333,8 @@ export const ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS = 2;
 /**
  * Antigravity / Google Cloud AI Companion 上游在长上下文缓存或服务端实体瞬时失效时会返回
  * `NOT_FOUND (code 404): Requested entity was not found.`，自动重试（或在会话重建后重发）通常即可恢复。
- * 仅对 `acp-request-failed` 且无状态码或状态码为 404 时精准放行，避免把普通的 404（如 model_not_found / 错配路径）误判为可重试；
+ * 仅对 `acp-request-failed` 且无状态码或状态码为 404 时精准放行，同时排除显式 `model_not_found` 错误码，
+ * 避免误伤含 `/models/...:streamGenerateContent` 的正常请求 URL 或把确定性 404 误判为可重试；
  * 当调用方提供 `providerId` 时同时要求属于 Antigravity 家族，避免非 Antigravity ACP 引擎误命中。
  */
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
@@ -317,7 +346,8 @@ export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorS
     signals.reason === 'acp-request-failed' &&
     (status == null || status === 404) &&
     typeof signals.message === 'string' &&
-    ACP_TRANSIENT_ENTITY_NOT_FOUND_RE.test(signals.message)
+    ACP_TRANSIENT_ENTITY_NOT_FOUND_RE.test(signals.message) &&
+    !/\bmodel_not_found\b/i.test(signals.message)
   );
 }
 
@@ -415,11 +445,8 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   const status = signals.errorStatus;
-  if ([
-    'authentication_failed', 'authentication_error', 'billing_error', 'rate_limit',
-    'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded',
-    'model_not_found', 'user_model_access_denied',
-  ].includes(signals.sdkError ?? '')) return false;
+  if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
+  if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
   if (isAcpTransientEntityNotFoundError(signals)) {
     // Brand-new sessions with no prior substantive output and no resumed native
     // session fail fast on first-beat 404 (likely bad model/endpoint config).
