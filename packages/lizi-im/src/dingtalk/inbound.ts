@@ -19,6 +19,15 @@ export interface DingTalkInboundContent {
   text: string;
   downloadCodes: string[];
   unsupported: IMUnsupportedEntry[];
+  /** 文件/视频消息携带的平台附件(与 downloadCodes 无关, 单独走文件/音视频管线)。 */
+  media?: DingTalkInboundMediaRef[];
+}
+
+export interface DingTalkInboundMediaRef {
+  /** 平台消息类型: file=文件消息, video=视频消息(音视频的默认扩展名依据)。 */
+  kind: 'file' | 'video';
+  downloadCode: string;
+  fileName: string;
 }
 
 export function parseInboundEnvelope(
@@ -88,9 +97,31 @@ export function parseInboundContent(
         : unsupported("audio", "语音（没有可用的文字识别结果）");
     }
     case "video":
-      return unsupported("video", "视频");
-    case "file":
-      return unsupported("file", "文件");
+    case "file": {
+      const content = isRecord(raw.content) ? raw.content : raw;
+      const kind = envelope.messageType === "video" ? "video" : "file";
+      const downloadCode =
+        readString(content, "downloadCode") || readString(raw, "downloadCode");
+      if (!downloadCode)
+        return unsupported(
+          envelope.messageType,
+          kind === "video" ? "视频" : "文件",
+        );
+      const fileName =
+        readString(content, "fileName") || readString(raw, "fileName");
+      return {
+        text: "",
+        downloadCodes: [],
+        unsupported: [],
+        media: [
+          {
+            kind,
+            downloadCode,
+            fileName: fileName || (kind === "video" ? "video.mp4" : "file"),
+          },
+        ],
+      };
+    }
     default:
       return unsupported(
         envelope.messageType,

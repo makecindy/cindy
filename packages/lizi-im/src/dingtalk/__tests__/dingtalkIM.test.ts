@@ -1058,4 +1058,146 @@ describe("DingTalkIM", () => {
     expect([...secrets.keys()]).toEqual([]);
     expect(im.getStatus()).toEqual({ kind: "idle" });
   });
+
+  it("stages a direct-chat file message through host file staging", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const staged: Array<{ fileName: string; size: number }> = [];
+    host.files = {
+      stage: vi.fn(async ({ fileName, buffer }) => {
+        staged.push({ fileName, size: buffer.byteLength });
+        return { absPath: `/staged/${fileName}`, discard: async () => undefined };
+      }),
+    };
+    // Access token → downloadUrl → binary body; file bytes are arbitrary (no image magic required).
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ downloadUrl: "https://media.dingtalk.com/report.xlsx" }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response(fileBytes));
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-1",
+        msgtype: "file",
+        content: { downloadCode: "dl-file-1", fileName: "report.xlsx" },
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+
+    expect(staged).toEqual([{ fileName: "report.xlsx", size: fileBytes.byteLength }]);
+    expect(received[0]!.attachments).toEqual([
+      {
+        kind: "file",
+        absPath: "/staged/report.xlsx",
+        originalName: "report.xlsx",
+        mimeType: "application/octet-stream",
+      },
+    ]);
+    expect(received[0]!.unsupported).toEqual([]);
+    await im.dispose();
+  });
+
+  it("routes a video message to host media storage as a file attachment", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("videos must not use the image cache");
+      }),
+      cacheMedia: vi.fn(async () => ({
+        absPath: "/media/clip.mp4",
+        url: "cindy-media://clip.mp4",
+        mimeType: "video/mp4",
+      })),
+      resolveMediaUrl: vi.fn(() => null),
+    };
+    const videoBytes = Uint8Array.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ downloadUrl: "https://media.dingtalk.com/clip.mp4" }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response(videoBytes));
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "video-1",
+        msgtype: "video",
+        content: { downloadCode: "dl-video-1", fileName: "clip.mp4" },
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+
+    expect(host.media!.cacheMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ integration: "dingtalk", mimeType: "video/mp4" }),
+    );
+    expect(received[0]!.attachments).toEqual([
+      {
+        kind: "file",
+        absPath: "/media/clip.mp4",
+        originalName: "clip.mp4",
+        mimeType: "video/mp4",
+        url: "cindy-media://clip.mp4",
+      },
+    ]);
+    expect(received[0]!.unsupported).toEqual([]);
+    await im.dispose();
+  });
+
+  it("marks files unsupported without downloading when the host cannot stage them", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    // No host.files and no host.media: nothing may be downloaded at all.
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-2",
+        msgtype: "file",
+        content: { downloadCode: "dl-file-2", fileName: "notes.docx" },
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+
+    expect(received[0]!.attachments).toEqual([]);
+    expect(received[0]!.unsupported).toEqual([
+      { type: "file:unsupported", label: "文件暂不支持：notes.docx" },
+    ]);
+    // The unsupported path must not download the file body.
+    expect(fetcher.mock.calls.length).toBeLessThanOrEqual(1);
+    await im.dispose();
+  });
 });
