@@ -125,8 +125,10 @@ describe('CCAgentSessionView 接线不变式', () => {
     expect(chatInputSrc).toMatch(
       /const noConnectedSource =\s*enforceConnectedSourceGate &&\s*!!currentModelAgentKind/,
     );
+    expect(chatInputSrc).toContain('const pendingPluginSend = usesPendingPluginEngine(deliveryMode);');
+    expect(chatInputSrc).toContain('const baselineRecovery = !pendingPluginSend && canAttemptBaselineRecovery;');
     expect(chatInputSrc).toMatch(
-      /if\s*\(\s*enforceConnectedSourceGate\s*&&\s*!canAttemptBaselineRecovery\s*&&\s*currentModelAgentKind\s*&&[\s\S]*?\)\s*\{/,
+      /if\s*\(\s*enforceConnectedSourceGate\s*&&\s*!baselineRecovery\s*&&\s*currentModelAgentKind\s*&&\s*!sendRoutesOwnModel\s*&&\s*!pendingPluginSend\s*&&\s*!managedSourceRecovery\s*&&/,
     );
   });
   it('断线缓存的远程 session 可查看,但生命周期/元数据写操作必须走统一 gate', () => {
