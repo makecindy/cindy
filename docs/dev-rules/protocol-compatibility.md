@@ -22,3 +22,8 @@
 ## 任务重试进度
 
 - `autoResumePending` 和 `autoResumeInfo` 可带 `recoveryAction`（`retry`、`retry-source`、`switch-source`）。旧控制端忽略该字段，新控制端在字段缺省或未知时沿用原提示。引擎继续用非终止 `maker:event` 错误的 `willRetry` 和可选的 `retryAttempt/maxRetries`。仅用于展示的 `retryProgressOnly` 不消耗渠道外层预算。自建中转经原通道透传。
+
+## 跨电脑任务窗口与退出智能路由
+
+- `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
+- 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。

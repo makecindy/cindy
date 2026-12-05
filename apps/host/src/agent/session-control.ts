@@ -51,6 +51,11 @@ export function createHostSessionControl(ports: {
   isSelfDeviceId(deviceId: string): boolean;
   getKnownDeviceName(deviceId: string): string | null;
   readProviderGroupBinding(sessionId: string): unknown;
+  /** 与上下文圆环浮层同一份读取与写入（maker-context-window.ts）。 */
+  readSessionContextWindow: SessionControlServiceDeps['readSessionContextWindow'];
+  commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
+  /** 与任务里「退出智能路由」同一条（model-groups unbindSession）。 */
+  detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
@@ -162,6 +167,9 @@ export function createHostSessionControl(ports: {
         lastRouteChange: profiles.control.lastRouteChange,
       };
     },
+    readSessionContextWindow: id => ports.readSessionContextWindow(id),
+    commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
+    detachSessionModelGroup: id => ports.detachSessionModelGroup(id),
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
       ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,
@@ -304,6 +312,10 @@ export function createHostSessionControl(ports: {
       read(params.targetSessionId, () => service.getSessionRuntime(params)),
     setSessionRuntime: (params: Parameters<typeof service.setSessionRuntime>[0]) =>
       write(params.targetSessionId, check => service.setSessionRuntime({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    getSessionContextWindow: (params: Parameters<typeof service.getSessionContextWindow>[0]) =>
+      read(params.targetSessionId, () => service.getSessionContextWindow(params)),
+    setSessionContextWindow: (params: Parameters<typeof service.setSessionContextWindow>[0]) =>
+      write(params.targetSessionId, check => service.setSessionContextWindow({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
@@ -345,6 +357,8 @@ export function createHostSessionControl(ports: {
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
+    /** 跨电脑 set-runtime 可带 modelGroup:null（退出智能路由）。 */
+    supportsModelGroupDetach: true as const,
   };
   return { ...controlled, readLocalActivity: activity };
 }

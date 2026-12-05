@@ -84,7 +84,9 @@ import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { ownTeammateProjectState } from '../../scheduler-host/ownTeammateProject.js';
 import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
 import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
-import { validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
+import { resolveTeammateModelSelections, validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
+import { registerRuntimeSettingsSection } from '../../app-settings/runtime.js';
+import { createTeammateDefaultModelSettingsSection } from '../../maker-ipc/teammateDefaultModelSettings.js';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -1524,6 +1526,15 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       throwIpcError('INTERNAL', 'Could not restore Bot model defaults');
     }
   });
+
+  // 同一份伙伴默认模型，给 AI 的 update_app_settings（分类 teammate-default-model）用。
+  registerRuntimeSettingsSection(createTeammateDefaultModelSettingsSection({
+    readState: () => readBotModelChainSettingsState(),
+    write: (modelChain, options) => writeBotModelChainSettings(modelChain, options),
+    reset: options => resetBotModelChainSettings(options),
+    resolve: resolveTeammateModelSelections,
+    captureOwner: () => captureBotOperationOwner(),
+  }));
 
   // A local metadata query must not provision teammates, resume invitations or hydrate routes.
   ipcMain.handle('local-db:bots:owns-project', async (event, raw: unknown) => {
