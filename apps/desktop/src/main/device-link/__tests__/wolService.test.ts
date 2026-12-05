@@ -30,6 +30,7 @@ import {
   type WolRegistryFsOps,
 } from '../wolRegistryStore.js';
 import {
+  attachWolPeerLinkResetObservers,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
   readTrustedWolProxyIdsForAccount,
@@ -7489,5 +7490,482 @@ describe('WolService & WolRegistryStore', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]!.packet).toHaveLength(102);
     }
+  });
+
+  // Test value (negative capability caching for legacy peers without WOL_WAKE_CHANNEL):
+  // - Production entry & observable result: `syncOnlinePeers`, `getControllerStatusSnapshot`,
+  //   `wakeTargetFromController`, `requestRemotePowerFromController`, `handlePeerPresenceChange`,
+  //   and `handlePeerLinkReset` on `createWolService`; verifies RPC count sent to legacy vs modern
+  //   peers, `outdatedProxyDeviceIds`/`proxyUpdateRequired` projection, and invalidation boundaries.
+  // - Bug / rule basis: auto-triage fingerprints c18882f9c428b471 / 274c40d37fb1bb0f (legacy peers
+  //   emitting ~1 CHANNEL_NOT_ALLOWED WARN per 60s cooldown); docs/dev-rules/server-channel-review.md,
+  //   docs/dev-rules/engineering-conventions.md §8, docs/dev-rules/protocol-compatibility/device-link-wol.md.
+  // - Existing coverage gap: prior tests only checked a single `getControllerStatusSnapshot` call
+  //   returning `WOL_PROXY_UPDATE_REQUIRED`, never repeated 60s sync rounds, cross-entry sharing,
+  //   link-reset/version-change invalidation, or in-flight rejection races.
+  // - Minimal failing input: legacy peer returning CHANNEL_NOT_ALLOWED (`not allowed remotely`) across
+  //   multiple 60s `syncOnlinePeers` rounds and status snapshots within one link generation.
+  // - Tier: unit (in-process fake transport & injectable clock).
+  it('caches unsupported WOL channel per peer across 10-minute sync rounds and status snapshots while keeping outdatedProxyDeviceIds semantics', async () => {
+    const legacyCalls: WolRequest[] = [];
+    const modernCalls: WolRequest[] = [];
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-mac', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'modern-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'sleeping-pc', online: false, platform: 'win32', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, request) => {
+        if (deviceId === 'legacy-mac') {
+          legacyCalls.push(request);
+          throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+            code: 'CHANNEL_NOT_ALLOWED',
+          });
+        }
+        modernCalls.push(request);
+        if (request.op === 'profile') {
+          return {
+            version: 1,
+            interfaces: [
+              { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+            ],
+            remotePowerEnabled: true,
+          };
+        }
+        if (request.op === 'probe') {
+          return {
+            version: 1,
+            selfSubnets: ['192.168.1.0/24'],
+            wakeableTargets: [],
+            remotePowerEnabled: true,
+          };
+        }
+        throw new Error('unexpected');
+      },
+    });
+
+    // Simulate 10 minutes of directory refreshes (one every 60s = 10 rounds).
+    for (let round = 0; round < 10; round += 1) {
+      await h.service.syncOnlinePeers();
+      h.advanceClock(60_000);
+    }
+
+    // Multiple controller status snapshots, wake, and remote power calls share the same negative cache.
+    for (let i = 0; i < 3; i += 1) {
+      const snapshot = await h.service.getControllerStatusSnapshot();
+      expect(snapshot.outdatedProxyDeviceIds).toEqual(['legacy-mac']);
+      expect(snapshot.remotePowerEnabledDeviceIds).toEqual(['modern-mac']);
+      expect(snapshot.offlineTargets['sleeping-pc']).toEqual({
+        deviceId: 'sleeping-pc',
+        canWake: false,
+        proxyDeviceIds: [],
+        proxyUpdateRequired: true,
+      });
+    }
+    const wakeRes = await h.service.wakeTargetFromController('sleeping-pc');
+    expect(wakeRes).toMatchObject({ ok: false, errorCode: 'WOL_PROXY_UPDATE_REQUIRED' });
+
+    const powerRes = await h.service.requestRemotePowerFromController('legacy-mac', 'sleep');
+    expect(powerRes).toMatchObject({ ok: false, errorCode: 'WOL_PROXY_UPDATE_REQUIRED' });
+
+    // Legacy peer was contacted ONLY ONCE across all 10 sync rounds + 3 snapshots + wake + power.
+    expect(legacyCalls).toEqual([{ op: 'profile' }]);
+    // Healthy modern peer stayed completely unaffected (10 profile syncs + 4 probes including wake).
+    expect(modernCalls.filter((r) => r.op === 'profile')).toHaveLength(10);
+    expect(modernCalls.filter((r) => r.op === 'probe')).toHaveLength(4);
+
+    // Reverse entry order: discovering CHANNEL_NOT_ALLOWED via `getControllerStatusSnapshot` also stops `syncOnlinePeers`.
+    const reverseCalls: WolRequest[] = [];
+    const h2 = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-mac', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'sleeping-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (_deviceId, request) => {
+        reverseCalls.push(request);
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+    const firstSnap = await h2.service.getControllerStatusSnapshot();
+    expect(firstSnap.outdatedProxyDeviceIds).toEqual(['legacy-mac']);
+    await h2.service.syncOnlinePeers();
+    h2.advanceClock(60_000);
+    await h2.service.syncOnlinePeers();
+    const secondSnap = await h2.service.getControllerStatusSnapshot();
+    expect(secondSnap.outdatedProxyDeviceIds).toEqual(['legacy-mac']);
+    expect(reverseCalls).toEqual([{ op: 'probe' }]);
+  });
+
+  it('invalidates unsupported WOL peer cache on peer link reset, offline presence, version change, or account switch while rejecting stale in-flight failures', async () => {
+    const callsByPeer: Record<string, number> = { 'legacy-a': 0, 'legacy-b': 0 };
+    let upgradedA = false;
+    let deferredA: { reject: (err: Error) => void } | null = null;
+    let notifyEnteredA: (() => void) | null = null;
+    const enteredA = new Promise<void>((resolve) => {
+      notifyEnteredA = resolve;
+    });
+    let holdNextA = false;
+
+    const makeDevices = (versionA: string, onlineA = true): WolAccountDevice[] => [
+      { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'legacy-a', online: onlineA, platform: 'darwin', appVersion: versionA, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'legacy-b', online: true, platform: 'darwin', appVersion: '0.1.157', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: makeDevices('0.1.160'),
+      invokePeerWol: async (deviceId, req) => {
+        callsByPeer[deviceId] = (callsByPeer[deviceId] ?? 0) + 1;
+        if (deviceId === 'legacy-a' && holdNextA) {
+          holdNextA = false;
+          return new Promise<unknown>((_resolve, reject) => {
+            deferredA = { reject };
+            notifyEnteredA?.();
+          });
+        }
+        if (deviceId === 'legacy-a' && upgradedA) {
+          if (req.op === 'profile') {
+            return {
+              version: 1,
+              interfaces: [
+                { mac: 'AA:BB:CC:DD:EE:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            };
+          }
+          return { version: 1, selfSubnets: ['192.168.1.0/24'], wakeableTargets: [], remotePowerEnabled: false };
+        }
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+
+    // Seed a cached MAC profile for legacy-a to confirm offline presence keeps cached MAC profiles intact.
+    h.registryStore.upsertDevice('global:user-1', 'legacy-a', [
+      { mac: 'AA:BB:CC:DD:EE:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    // 1. Initial sync discovers both legacy peers once.
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 1 });
+
+    // Routine presence with same version and repeated syncs do NOT re-probe.
+    expect(
+      h.service.handlePeerPresenceChange({
+        deviceId: 'legacy-a',
+        online: true,
+        remoteControlEnabled: true,
+        appVersion: '0.1.160',
+      }),
+    ).toEqual({ invalidated: false });
+    h.advanceClock(60_000);
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 1 });
+
+    // 2. Per-peer link reset clears ONLY legacy-a (legacy-b stays cached).
+    h.service.handlePeerLinkReset('legacy-a');
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 2, 'legacy-b': 1 });
+
+    // 3. Offline presence clears legacy-a's negative cache without deleting its persisted MAC profile.
+    expect(
+      h.service.handlePeerPresenceChange({ deviceId: 'legacy-a', online: false }),
+    ).toEqual({ invalidated: false });
+    expect(h.registryStore.getDevice('global:user-1', 'legacy-a')).not.toBeNull();
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 3, 'legacy-b': 1 });
+
+    // 4. Local disconnect (no-arg handlePeerLinkReset) clears all peers.
+    h.service.handlePeerLinkReset();
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 4, 'legacy-b': 2 });
+
+    // 5. In-flight stale CHANNEL_NOT_ALLOWED from before a link reset / version upgrade must NOT poison the new epoch.
+    h.service.handlePeerLinkReset('legacy-a');
+    holdNextA = true;
+    const inFlightSync = h.service.syncOnlinePeers();
+    await enteredA;
+    expect(deferredA).not.toBeNull();
+    // Peer upgrades while old RPC is still in flight.
+    upgradedA = true;
+    h.setDevices(makeDevices('0.1.161'));
+    h.service.handlePeerPresenceChange({
+      deviceId: 'legacy-a',
+      online: true,
+      remoteControlEnabled: true,
+      appVersion: '0.1.161',
+    });
+    // Late stale rejection from pre-upgrade RPC settles.
+    deferredA!.reject(
+      Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+        code: 'CHANNEL_NOT_ALLOWED',
+      }),
+    );
+    await inFlightSync;
+    // Next sync MUST probe the upgraded peer immediately (even without waiting 60s) and succeed!
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 6, 'legacy-b': 2 });
+    const postUpgradeSnap = await h.service.getControllerStatusSnapshot();
+    expect(postUpgradeSnap.outdatedProxyDeviceIds).toEqual(['legacy-b']);
+
+    // 6. Account switch clears negative capability cache for all peers.
+    h.setAccountScope('global:user-2');
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer['legacy-b']).toBe(3);
+  });
+
+  it('prevents stale/older directory versions from flapping against live presence and scopes disconnect resets via predicate', async () => {
+    const callsByPeer: Record<string, number> = { 'legacy-main': 0, 'legacy-direct': 0 };
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-main', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'legacy-direct', online: true, platform: 'darwin', appVersion: '0.1.158', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId) => {
+        callsByPeer[deviceId] = (callsByPeer[deviceId] ?? 0) + 1;
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+
+    // Live presence establishes authoritative version 0.1.160 for legacy-main.
+    h.service.handlePeerPresenceChange({
+      deviceId: 'legacy-main',
+      online: true,
+      remoteControlEnabled: true,
+      appVersion: '0.1.160',
+    });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-main': 1, 'legacy-direct': 1 });
+
+    // Alternating lagging REST directory rows (older 0.1.159, both authoritative and partial/non-pruning)
+    // with live presence 0.1.160 must NOT flap or re-probe either peer.
+    for (let round = 0; round < 3; round += 1) {
+      h.advanceClock(60_000);
+      await h.service.syncOnlinePeers({
+        devices: [
+          { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+          { deviceId: 'legacy-main', online: true, platform: 'darwin', appVersion: '0.1.159', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+          { deviceId: 'legacy-direct', online: true, platform: 'darwin', appVersion: '0.1.157', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        ],
+        authoritative: round % 2 === 0,
+        pruneAuthoritative: false,
+      });
+      // Even an authoritative REST directory row with lagging 0.1.159 cannot override fresher live presence 0.1.160.
+      await h.service.syncOnlinePeers([
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-main', online: true, platform: 'darwin', appVersion: '0.1.159', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'legacy-direct', online: true, platform: 'darwin', appVersion: '0.1.158', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      h.service.handlePeerPresenceChange({
+        deviceId: 'legacy-main',
+        online: true,
+        remoteControlEnabled: true,
+        appVersion: '0.1.160',
+      });
+    }
+    expect(callsByPeer).toEqual({ 'legacy-main': 1, 'legacy-direct': 1 });
+
+    // Predicate-scoped disconnect reset (e.g. main relay dropped while legacy-direct keeps an offline direct path)
+    // invalidates ONLY legacy-main and leaves legacy-direct cached.
+    h.service.handlePeerLinkReset((id) => id === 'legacy-main');
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-main': 2, 'legacy-direct': 1 });
+
+    // Stale/non-pruning directory snapshot consumed by `wakeTargetFromController` must preserve
+    // `pruneAuthoritative: false` so stale offline rows never evict cached legacy peers.
+    let staleDirectory: WolAccountDevicesResult = {
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-main', online: false, platform: 'darwin', appVersion: '0.1.159', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'sleeping-pc', online: false, platform: 'win32', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      authoritative: false,
+      pruneAuthoritative: false,
+    };
+    const hStale = makeHarness({
+      selfDeviceId: 'controller-mac',
+      listAccountDevices: async () => staleDirectory,
+      invokePeerWol: async () => {
+        callsByPeer['legacy-stale'] = (callsByPeer['legacy-stale'] ?? 0) + 1;
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+    const freshList: WolAccountDevice[] = [
+      { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'legacy-main', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'sleeping-pc', online: false, platform: 'win32', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await hStale.service.syncOnlinePeers(freshList);
+    expect(callsByPeer['legacy-stale']).toBe(1);
+    const wakeDuringStale = await hStale.service.wakeTargetFromController('sleeping-pc');
+    expect(wakeDuringStale).toMatchObject({ ok: false, errorCode: 'WOL_LAN_MISMATCH' });
+    staleDirectory = { devices: freshList, authoritative: true, pruneAuthoritative: true };
+    const snapAfterStale = await hStale.service.getControllerStatusSnapshot();
+    expect(snapAfterStale.outdatedProxyDeviceIds).toEqual(['legacy-main']);
+    expect(callsByPeer['legacy-stale']).toBe(1);
+  });
+
+  it('never caches transport/policy denials or explicit revocations as unsupported and preserves revocation purging', async () => {
+    const errors: Error[] = [
+      Object.assign(new Error('Encrypted transport required'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      Object.assign(new Error('Untrusted transport mode'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      Object.assign(new Error('Transport disabled by current host policy'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized'),
+    ];
+    let idx = 0;
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'peer-pc', online: true, platform: 'win32', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async () => {
+        if (idx < errors.length) {
+          throw errors[idx++]!;
+        }
+        return {
+          version: 1,
+          interfaces: [
+            { mac: 'AA:BB:CC:DD:EE:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+          ],
+          remotePowerEnabled: false,
+        };
+      },
+    });
+
+    h.registryStore.upsertDevice('global:user-1', 'peer-pc', [
+      { mac: 'AA:BB:CC:DD:EE:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    // First 3 policy denials do NOT purge cached profile and do NOT block retries after cooldown.
+    for (let i = 0; i < 3; i += 1) {
+      await h.service.syncOnlinePeers();
+      expect(h.registryStore.getDevice('global:user-1', 'peer-pc')).not.toBeNull();
+      const snap = await h.service.getControllerStatusSnapshot();
+      expect(snap.outdatedProxyDeviceIds).toEqual([]);
+      h.advanceClock(60_000);
+    }
+
+    // 4th call hits explicit WOL_PROFILE_FORBIDDEN -> purges cached profile on disk, does NOT cache unsupported.
+    // Note: reset idx to 3 so syncOnlinePeers receives WOL_PROFILE_FORBIDDEN directly.
+    idx = 3;
+    await h.service.syncOnlinePeers();
+    expect(h.registryStore.getDevice('global:user-1', 'peer-pc')).toBeNull();
+
+    // After authorization is granted and cooldown passes, sync succeeds and persists the profile again.
+    h.advanceClock(60_000);
+    await h.service.syncOnlinePeers();
+    expect(h.registryStore.getDevice('global:user-1', 'peer-pc')?.interfaces[0]?.mac).toBe('AA:BB:CC:DD:EE:02');
+  });
+
+  // Regression (#15747, docs/dev-rules/remote-and-mobile-adaptation.md, unit):
+  // `handlePeerLinkReset` and `attachWolPeerLinkResetObservers` must ignore scoped peers,
+  // isolate predicate / callback exceptions so link recovery never breaks, enforce stale
+  // route-offline epoch/generation guards, and detach cleanly.
+  it('isolates handlePeerLinkReset predicate faults and detaches sidecar link-reset observers cleanly', async () => {
+    const callsByPeer: Record<string, number> = { 'legacy-a': 0, 'legacy-b': 0 };
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-a', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'legacy-b', online: true, platform: 'darwin', appVersion: '0.1.158', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId) => {
+        callsByPeer[deviceId] = (callsByPeer[deviceId] ?? 0) + 1;
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 1 });
+
+    // Scoped peer reset is a no-op and a throwing predicate on one peer still invalidates other matching peers.
+    expect(() => h.service.handlePeerLinkReset(sharedTaskGuestPeer('task-1', 'guest-1', 'guest-dev'))).not.toThrow();
+    expect(() => h.service.handlePeerLinkReset((id) => {
+      if (id === 'legacy-a') throw new Error('predicate boom');
+      return id === 'legacy-b';
+    })).not.toThrow();
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 2 });
+
+    // Sidecar observers invalidate on valid route-offline / transport-reset / disconnect and detach cleanly.
+    let routeCb!: (change: { state: string; deviceId: string; connectionEpoch: number; linkGeneration: number }) => void;
+    let resetCb!: (event: { deviceId: string }) => void;
+    let statusCb!: (status: string) => void;
+    const offRoute = vi.fn();
+    const offReset = vi.fn();
+    const offStatus = vi.fn();
+    let connEpoch = 3;
+    let linkGen = 4;
+    const detach = attachWolPeerLinkResetObservers(
+      {
+        connectionFor: () => ({ getConnectionEpoch: () => connEpoch, getPeerLinkGeneration: () => linkGen }),
+        onPeerRouteStateChanged: (cb) => { routeCb = cb; return offRoute; },
+        onPeerTransportReset: (cb) => { resetCb = cb; return offReset; },
+        onStatusChange: (cb) => { statusCb = cb; return offStatus; },
+      },
+      h.service,
+      { shouldResetOnDisconnect: (id) => id === 'legacy-a' },
+    );
+
+    // Stale route-offline (old epoch or old linkGeneration) must NOT invalidate legacy-a.
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 2, linkGeneration: 4 });
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 3 });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 2 });
+
+    // Matching route-offline invalidates legacy-a only.
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 4 });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 2, 'legacy-b': 2 });
+
+    // Transport reset invalidates legacy-b only.
+    resetCb({ deviceId: 'legacy-b' });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 2, 'legacy-b': 3 });
+
+    // Disconnect scopes to shouldResetOnDisconnect (legacy-a only); online status is a no-op.
+    statusCb('online');
+    statusCb('connecting');
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 3, 'legacy-b': 3 });
+
+    // Sidecar swallows errors if a wrapped service throws during observer dispatch.
+    const detachFaulty = attachWolPeerLinkResetObservers(
+      {
+        connectionFor: () => { throw new Error('conn boom'); },
+        onPeerRouteStateChanged: (cb) => { routeCb = cb; return () => {}; },
+        onPeerTransportReset: (cb) => { resetCb = cb; return () => {}; },
+        onStatusChange: (cb) => { statusCb = cb; return () => {}; },
+      },
+      { handlePeerLinkReset: () => { throw new Error('service boom'); } },
+    );
+    expect(() => routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 4 })).not.toThrow();
+    expect(() => resetCb({ deviceId: 'legacy-a' })).not.toThrow();
+    expect(() => statusCb('disconnected')).not.toThrow();
+    detachFaulty();
+
+    detach();
+    detach();
+    expect(offRoute).toHaveBeenCalledTimes(1);
+    expect(offReset).toHaveBeenCalledTimes(1);
+    expect(offStatus).toHaveBeenCalledTimes(1);
   });
 });
