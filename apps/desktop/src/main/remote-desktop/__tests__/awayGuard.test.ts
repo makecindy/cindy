@@ -94,6 +94,23 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
+  it('uncovers after the system verified the owner, and starts the absence again', async () => {
+    // User decision 2026-11-17: resting a finger on the Touch ID sensor while the cover
+    // keeps the display awake is the owner coming back, so it uncovers instead of locking.
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    expect(guard.masked).toBe(true);
+    guard.ownerPresent();
+    expect(guard.masked).toBe(false);
+    expect(state.events).toEqual(['show', 'hide']);
+    expect(state.awake).toBe(false);
+    // The enabled privacy screen re-arms the display on the next tick
+    // (user decision 2026-12-01: stay awake while it is on).
+    await away(1_000);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(true);
+  });
+
   // User decision 2026-12-01 (docs/product-rules/privacy-screen.md): while the privacy
   // screen is enabled, keep the display awake and cover after absence even with no task
   // running so the OS never auto-locks; remote exit covers stay awake until a lock too.

@@ -22,7 +22,7 @@ import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
 import { useRemotePowerControlSetting } from '@/hooks/useRemotePowerControlSetting';
-import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
+import { biometryLabel, isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { BehaviorRow } from './BehaviorRow';
 
@@ -35,6 +35,8 @@ export function AwayFromComputerSection() {
   const platform = window.electronAPI?.platform;
   // Hyprland draws its cover in the compositor; there is no preview there yet.
   const canPreview = platform !== 'linux';
+  // Copy names the owner's biometry the way Apple does (Touch ID / Face ID / Optic ID).
+  const biometry = biometryLabel(awayGuard.state?.biometry ?? 'none');
 
   const idle = awayGuard.preview === 'idle';
   const permissionUnknown = awayGuard.preview === 'checkFailed' ||
@@ -105,6 +107,7 @@ export function AwayFromComputerSection() {
               : platform === 'linux'
                 ? 'settings.windowBehavior.awayGuard.hintLinux'
                 : awayFromComputerSettings.awayGuard.descriptionKey,
+            { biometry },
           )}
           checked={privacyOn}
           disabled={awayGuard.busy || !awayGuard.available}
@@ -165,7 +168,7 @@ export function AwayFromComputerSection() {
                   </Button>
                   {awayGuard.preview === 'starting' ? (
                     <p className={SETTINGS_HINT}>
-                      {t('settings.windowBehavior.awayGuard.previewStarting')}
+                      {t('settings.windowBehavior.awayGuard.previewStarting', { biometry })}
                     </p>
                   ) : null}
                 </div>

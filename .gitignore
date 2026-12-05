@@ -198,6 +198,10 @@ github-result-*.json
 # 内置插件种子已废弃(改走 plugin-store 安装);历史克隆含私有插件与凭证,永不入仓。
 apps/desktop/resources/builtin-ghosts/
 
+# macOS 打包时 prePackage 在源码树里产出的 Touch ID 认证 bundle(postPackage 会拷进
+# 成品 .app/Contents),构建产物不入仓。
+apps/desktop/CindyOwnerPrompt.app/
+
 # Cindy Headless local plans and gateway configuration
 .cindy-headless/
 .cindy-headless.json

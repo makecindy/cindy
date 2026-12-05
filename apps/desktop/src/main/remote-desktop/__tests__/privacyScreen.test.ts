@@ -47,6 +47,7 @@ vi.mock('../inputHost', () => ({
   lockDesktopScreen: away.lock,
   // The owner has not answered the system verification yet.
   verifyDesktopOwner: () => new Promise(() => {}),
+  readDesktopBiometry: async () => 'touchid',
 }));
 vi.mock('../privacyInput', () => ({
   watchPrivacyInput: vi.fn(),
@@ -139,7 +140,7 @@ import {
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
 import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import { isAwayCoverMasked, registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
@@ -794,6 +795,9 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       enabled: () => enabled,
       delaySeconds: () => 30,
       screenLocked: () => false,
+      computerInUse: () => false,
+      onComputerInUseChange: () => () => {},
+      remoteInUse: () => false,
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
     });
@@ -837,10 +841,14 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await settle();
     expect(held.destroyed).toBe(false);
     expect(held.page).toContain('awayGuard.lockFailed.status');
+    // Review P1: a refused lock keeps the windows up while the controller reports no mask,
+    // so a region-screenshot overlay would otherwise start above the still-visible cover.
+    expect(isAwayCoverMasked()).toBe(true);
     // The prior lock notification may have been missed; unlock is OS evidence too.
     powerMonitor.emit('unlock-screen');
     await settle();
     expect.soft(held.destroyed).toBe(true);
+    expect.soft(isAwayCoverMasked()).toBe(false);
     powerMonitor.emit('lock-screen');
 
     // Turning the setting off no longer locks (2026-12-05); a screen that cannot be covered
