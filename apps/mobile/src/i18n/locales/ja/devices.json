@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "システムとバージョン",
+    "viewMode": {
+      "list": "デバイス一覧",
+      "wall": "モニターウォール"
+    },
     "wol": {
       "wakeButton": "リモート起動",
       "wakeA11y": "LAN 経由で {{name}} を起動",

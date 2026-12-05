@@ -140,6 +140,10 @@ export class LinuxPrivacyScreen {
   private resume?: () => Promise<void>;
   private pausing?: Promise<() => Promise<void>>;
   private cleanup: Promise<unknown> = Promise.resolve();
+  private coverEpoch = 0;
+  get transitionEpoch(): number {
+    return this.coverEpoch;
+  }
   get inputShielded(): boolean {
     return this.persistent && this.token !== null;
   }
@@ -200,6 +204,7 @@ export class LinuxPrivacyScreen {
     if (!valid()) throw new Error('DESKTOP_LEASE_EXPIRED');
     const token = randomBytes(16).toString('hex');
     this.token = token;
+    this.coverEpoch += 1;
     try {
       let state = await this.native.call({
         op: 'start',
@@ -301,7 +306,10 @@ export class LinuxPrivacyScreen {
     this.pausing = undefined;
     const token = this.token;
     this.token = null;
-    if (token) this.cleanup = this.native.call({ op: 'stop', token }).catch(() => {});
+    if (token) {
+      this.coverEpoch += 1;
+      this.cleanup = this.native.call({ op: 'stop', token }).catch(() => {});
+    }
   }
 }
 

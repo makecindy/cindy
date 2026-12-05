@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "System & version",
+    "viewMode": {
+      "list": "Devices",
+      "wall": "Monitor Wall"
+    },
     "wol": {
       "wakeButton": "Wake",
       "wakeA11y": "Wake {{name}} over LAN",

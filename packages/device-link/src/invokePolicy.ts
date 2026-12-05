@@ -1,5 +1,6 @@
 import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from './remoteDesktopThumbnail.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
   TASK_MIGRATION_CHANNEL,
@@ -64,6 +65,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:session:prewarm',
   // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.
   SSH_ACCESS_CHANNEL,
+  // Monitor wall thumbnails yield to active task interactions and live controls.
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
 ]);
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {

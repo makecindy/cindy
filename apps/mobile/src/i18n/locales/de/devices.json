@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "System & Version",
+    "viewMode": {
+      "list": "Geräte",
+      "wall": "Monitorwand"
+    },
     "wol": {
       "wakeButton": "Aufwecken",
       "wakeA11y": "{{name}} über LAN aufwecken",

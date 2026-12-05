@@ -28,6 +28,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  SEND_FRAME_TO_TASK: 'remote-desktop-viewer:send-frame-to-task',
+  HAND_BACK_TO_AGENT: 'remote-desktop-viewer:hand-back-to-agent',
 } as const;
 
 /**
@@ -78,6 +80,10 @@ export interface LiveScreenEmbedBridge {
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  /** Optional linked task session ID when opened from an active task. */
+  sessionId?: string;
+  /** Optional linked task title for display in the AI quick-intervene bar. */
+  sessionTitle?: string;
   /** 代输入 live view: only the window this waiting request is about (the host picks it). */
   handoff?: string;
   /**
@@ -110,6 +116,8 @@ export interface RemoteViewerState {
   target: RemoteViewerTarget | null;
   active: boolean;
   generation: number;
+  /** Monotonic counter bumped whenever the linked task session binding changes on this window. */
+  sessionBindingGen?: number;
   resume?: boolean;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
@@ -235,4 +243,19 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
+  /**
+   * Requests a host-authorized frame for the currently viewed computer display and
+   * hands it off to the linked/active task in one atomic check+capture step.
+   * Fails closed on plugin live screens, lock/privacy/disabled/sensitive-handoff, or probe error
+   * with zero media writes.
+   */
+  sendFrameToTask?(
+    generation: number,
+    options?: {
+      displayId?: string;
+      sessionBindingGen?: number;
+    },
+  ): Promise<void>;
+  /** Sends a clear "manual operation finished, hand back to Agent" continuation to the linked/active task. */
+  handBackToAgent?(generation: number, sessionBindingGen?: number): Promise<void>;
 }

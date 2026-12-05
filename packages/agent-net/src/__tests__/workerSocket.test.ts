@@ -816,6 +816,153 @@ it('caches and freezes verified delegations in scopedPeerTarget across guest and
   expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
 });
 
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：真实 `AgentNetWorkerSocket.open`（独立 worker 线程）挂载为生产 `RoutedDeviceLinkClient` 的主连接，
+ *   验证瞬态缩略图像素回复在进入 `worker.postMessage` 队列之前就被拦截并改回无像素 `unavailable`，同时保持「仅使用 Agent-Net」
+ *   策略（兼容连接从不建立）；对启用兼容直写 `ws` 的旧对端则按实时授权出图、撤权零像素。
+ * - Bug／规则依据：PR #15383 评审指出，同账号 Agent-Net 主连接经 `AgentNetWorkerSocket.send` 异步投递给 Worker 后无法在不可延迟的
+ *   提交边界复核防窥／锁屏授权，必须按底层发送能力 fail-closed。
+ * - 现有覆盖缺口：已有单测仅覆盖普通 `ws` 或 `AgentNetSessionLinks`，未覆盖 `RoutedDeviceLinkClient` + 真实 `AgentNetWorkerSocket` 边界。
+ * - 最小失败输入：worker 注入同账号 `remote-desktop:thumbnail` invoke，宿主经 `RoutedDeviceLinkClient.sendInvokeResult` 回传合成 JPEG 帧。
+ * - tier：unit（真实内联 Worker 线程 + `RoutedDeviceLinkClient`，无真实外网）。
+ */
+it('blocks ephemeral thumbnail pixels before AgentNetWorkerSocket postMessage while preserving Agent-Net-only policy', async () => {
+  const { PROTOCOL_VERSION, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, RoutedDeviceLinkClient } = await import('@cindy/device-link');
+  const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_WORKER_BOUNDARY_BASE64';
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ready' });
+    return;
+  }
+  if (m.type === 'frame') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'worker-frame:' + m.frame });
+    const env = JSON.parse(m.frame);
+    if (env.kind === 'hello') {
+      parentPort.postMessage({
+        type: 'frame-in',
+        frame: JSON.stringify({
+          v: 1,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: 1, deviceId: 'host-device', userId: 'unit-user', capabilities: [] },
+        }),
+      });
+      parentPort.postMessage({
+        type: 'frame-in',
+        frame: JSON.stringify({
+          v: 1,
+          kind: 'invoke',
+          id: 'req-worker-thumb-1',
+          src: 'peer-same-account',
+          dst: 'host-device',
+          payload: { channel: ${JSON.stringify(REMOTE_DESKTOP_THUMBNAIL_CHANNEL)}, args: [{ version: 1, maxWidth: 640 }] },
+        }),
+      });
+    }
+    parentPort.postMessage({ type: 'ack', bytes: m.bytes });
+  }
+});
+`));
+  const workerFrames: string[] = [];
+  const agentNetClient = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'host-device' },
+    certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+
+  let workerSocket!: AgentNetWorkerSocket;
+  let legacyOpened = 0;
+  const routed = new RoutedDeviceLinkClient(
+    {
+      getWsUrl: () => 'ws://agent-net-worker.invalid',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: async () => {
+        workerSocket = await AgentNetWorkerSocket.open({
+          workerFile,
+          client: agentNetClient,
+          userId: 'unit-user',
+          uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+          log: {
+            info: (line) => { if (line.startsWith('worker-frame:')) workerFrames.push(line.slice('worker-frame:'.length)); },
+            warn: () => undefined,
+          },
+        });
+        return workerSocket;
+      },
+    },
+    undefined,
+    {
+      active: () => false,
+      useForPeer: () => false,
+      options: {
+        getWsUrl: () => 'ws://legacy.invalid',
+        getToken: async () => 'account-token',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: () => {
+          legacyOpened += 1;
+          throw new Error('LEGACY_MUST_NOT_OPEN_IN_AGENT_NET_ONLY_MODE');
+        },
+      },
+    },
+  );
+  cleanup.push(() => { routed.stop(); workerSocket?.terminate(); });
+
+  const pixelPayload = {
+    ok: true as const,
+    result: {
+      version: 1,
+      status: 'ok',
+      mimeType: 'image/jpeg',
+      dataBase64: SYNTHETIC_JPEG,
+      width: 320,
+      height: 180,
+      capturedAt: '2026-12-03T00:00:00.000Z',
+    },
+  };
+  const fallbackPayload = {
+    ok: true as const,
+    result: { version: 1, status: 'unavailable', capturedAt: '2026-12-03T00:00:00.000Z' },
+  };
+
+  let handledInvoke = false;
+  routed.onFrame((frame) => {
+    if (frame.kind === 'invoke' && frame.id === 'req-worker-thumb-1' && frame.src) {
+      const payload = frame.payload as { channel?: string };
+      expect(payload.channel).toBe(REMOTE_DESKTOP_THUMBNAIL_CHANNEL);
+      handledInvoke = true;
+      routed.sendInvokeResult(frame.src, frame.id, pixelPayload, {
+        authorizeSend: () => true,
+        ephemeral: true,
+        fallbackPayload,
+      });
+    }
+  });
+
+  routed.start();
+  await vi.waitFor(() => {
+    expect(handledInvoke).toBe(true);
+    expect(workerFrames.some((raw) => raw.includes('req-worker-thumb-1'))).toBe(true);
+  });
+
+  expect(workerSocket.asyncQueuedSend).toBe(true);
+  expect(legacyOpened).toBe(0);
+  // Zero pixel bytes ever crossed worker.postMessage.
+  expect(workerFrames.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+  const replyRaw = workerFrames.find((raw) => raw.includes('req-worker-thumb-1'))!;
+  const replyEnv = JSON.parse(replyRaw) as { v: number; kind: string; id: string; payload: unknown };
+  expect(replyEnv.v).toBe(PROTOCOL_VERSION);
+  expect(replyEnv.kind).toBe('invoke-result');
+  expect(replyEnv.payload).toEqual(fallbackPayload);
+
+});
+
 /** 测试价值
  * - 生产入口与可观察结果：Desktop 侧真实 `AgentNetWorkerSocket.sendGuarded()` 经 `worker.postMessage` 将带 `SharedArrayBuffer`
  *   原子代次的 `wireGuard` 传入工作线程（剥离不可克隆的 `isAuthorized` 闭包）；主线程在帧刚入 worker 邮箱、尚未被 worker 消费前

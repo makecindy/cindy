@@ -18,6 +18,7 @@ import { createAgentNetRtcHost } from './webrtcBridge.js';
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
+    readonly asyncQueuedSend?: boolean;
     /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
     relayStalled?(deviceId?: string): void;
     on(event: string, listener: (...args: any[]) => void): void;
@@ -200,6 +201,11 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
 }
 
 export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSocket {
+  /**
+   * `send()` posts whole frames asynchronously to the worker thread (`worker.postMessage`),
+   * so Main-thread `authorizeSend` cannot be re-checked at an undeferrable commit boundary.
+   */
+  readonly asyncQueuedSend = true;
   private worker!: Worker;
   private readonly network = new Map<number, WebSocket>();
   private readonly http = new Map<number, AbortController>();

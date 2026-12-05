@@ -219,5 +219,41 @@
   "keySpace": "空格",
   "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
   "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
-  "protectingOnExit": "方覆隐私画面…"
+  "protectingOnExit": "方覆隐私画面…",
+  "monitorWall": {
+    "subtitle": "计 {{total}} 机，在线者 {{online}} · 省流缩览",
+    "refresh": "重览",
+    "emptyTitle": "尚无他机",
+    "emptyDescription": "于他机登入 Cindy 后，即可于此一览诸幕并启远程桌面。",
+    "previewAlt": "{{name}} 幕景缩览",
+    "openDesktop": "启远程桌面",
+    "badge": {
+      "pendingHandoff": "待君代书",
+      "pendingApproval": "待允"
+    },
+    "status": {
+      "offline": "离线",
+      "loading": "取景中…",
+      "locked": "幕已锁",
+      "privacyCovered": "防窥遮幕启中",
+      "disabled": "未启远程桌面",
+      "permissionRequired": "需授录屏权限",
+      "upgradeRequired": "需升级 Cindy 以预览",
+      "upgradeRequiredHint": "此机 Cindy 版本较旧，暂不支持缩图预览。",
+      "unavailable": "暂难取景"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Agent 捷作列",
+    "sendFrame": "撷今幕附予当前任务",
+    "sendFrameHint": "撷取今所见远程画面，附入关联任务为图。",
+    "captureBlockedSensitive": "敏感代输入密码态下已停用撷取画面，不留痕保护中。",
+    "captureFailed": "未能撷取当前远程画面。",
+    "frameSent": "已附今幕予任务。",
+    "handBack": "人手已毕，交还 Agent",
+    "handBackHint": "告予关联任务人手已毕，令 Agent 续察其果。",
+    "handBackPrompt": "人手已毕远程桌面之事，请察今幕并续行任务。",
+    "handBackSent": "已交还 Agent 续理。",
+    "handBackFailed": "传讯交还未果。"
+  }
 }

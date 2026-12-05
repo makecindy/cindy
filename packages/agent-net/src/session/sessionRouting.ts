@@ -19,7 +19,8 @@
  */
 import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
-  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type LinkClosePayload,
 } from '@cindy/device-link';
@@ -129,6 +130,12 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           }
         },
       });
+    }
+    // Live display thumbnails require synchronous transport-layer send authorization
+    // right before wire write (no async worker/native send queue or retransmission).
+    // Always route them via Device Link (`target`), even when Agent-Net owns the control link.
+    if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      return target.invoke(dst, payload, timeoutMs, options);
     }
     // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
     // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
@@ -308,12 +315,12 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
-      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);
+    sendInvokeResult: (dst, requestId, payload, sendControl, allowClosedLegacyResponse) => {
+      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendControl);
       const allowClosed = allowClosedLegacyResponse === true || links.ownsInbound(dst);
       return allowClosed
-        ? target.sendInvokeResult(dst, requestId, payload, sendGuard, true)
-        : target.sendInvokeResult(dst, requestId, payload, sendGuard);
+        ? target.sendInvokeResult(dst, requestId, payload, sendControl, true)
+        : target.sendInvokeResult(dst, requestId, payload, sendControl);
     },
     // 不需要链路的同账号请求与同步（允许被控请求、插件同步、词典）：有会话就走会话，否则照旧 Device Link 的无链路推送。
     // 远程终端事件推送始终经 Device Link（享受完整写线前撤权门禁），即使同对端存在活跃 Agent-Net 会话。

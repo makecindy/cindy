@@ -57,6 +57,8 @@ export interface DirectRuntimeSession {
   answer(sdp: string): Promise<void>;
   send(text: string): void;
   readonly bufferedAmount: number;
+  /** True when `send()` crosses an async IPC/WebView bridge before reaching RTC. */
+  readonly asyncQueuedSend?: boolean;
   close(): void;
 }
 /** Browser WebRTC is injected by each host; no Electron/React dependency here. */
@@ -426,6 +428,7 @@ export class DirectLinkNegotiator {
           const channel: DeviceLinkDirectChannel = {
             send: (text) => { if (this.touchOnFrame(peerId)) peer.touched = Date.now(); session.send(text); },
             get bufferedAmount() { return session.bufferedAmount; },
+            ...(session.asyncQueuedSend ? { asyncQueuedSend: true } : {}),
             close: (reason) => this.fail(peerId, peer, attempt, true,
               reason === 'send-failed' || reason === 'ack-timeout' || reason === 'buffer-timeout' ? reason : 'channel-closed'),
           };

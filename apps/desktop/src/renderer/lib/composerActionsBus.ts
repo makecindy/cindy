@@ -107,8 +107,8 @@ export function insertPromptIntoEditor(
  */
 export interface ComposerSubmitRequest {
   storageKey: string;
-  /** 草稿里必须已有这张附件 (按 url 比对) 才发送。 */
-  attachmentUrl: string;
+  /** 草稿里必须已有这张附件 (按 url 比对) 才发送；纯文本一键交还时可省略。 */
+  attachmentUrl?: string;
   expiresAt: number;
 }
 

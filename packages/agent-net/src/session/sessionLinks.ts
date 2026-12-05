@@ -758,13 +758,42 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     dst: string,
     requestId: string,
     payload: InvokeResultPayload,
-    sendGuard?: OutboundSendGuard,
+    sendControl?: OutboundSendGuard | { authorizeSend?: () => boolean; ephemeral?: boolean; fallbackPayload?: InvokeResultPayload },
   ): void {
+    const sendGuard = sendControl && 'isAuthorized' in sendControl ? sendControl : undefined;
+    const options = sendControl && 'isAuthorized' in sendControl ? undefined : sendControl;
     if (sendGuard && !sendGuard.isAuthorized()) {
       if (!sendGuard.revokedPayload) return;
       payload = sendGuard.revokedPayload;
     }
     const session = this.requireSession(dst);
+    const respondFallbackOrDrop = (): void => {
+      if (options?.fallbackPayload) {
+        session.respond(requestId, { ok: true, result: options.fallbackPayload });
+      }
+      const peer = this.peers.get(dst);
+      peer?.requests.delete(requestId);
+      if (peer) peer.sentAt = performance.now();
+    };
+    // Agent-Net sessions buffer asynchronously across worker/native/WASM send queues and
+    // cannot guarantee atomic synchronous wire writes with post-queue re-authorization.
+    // Fail closed with the pixel-free fallback payload (live thumbnails route via Device Link).
+    if (options?.ephemeral) {
+      respondFallbackOrDrop();
+      return;
+    }
+    if (options?.authorizeSend) {
+      let authorized = false;
+      try {
+        authorized = options.authorizeSend() === true;
+      } catch {
+        authorized = false;
+      }
+      if (!authorized) {
+        respondFallbackOrDrop();
+        return;
+      }
+    }
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
     if (roughBytes(payload) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');

@@ -206,8 +206,14 @@ export class InputHandoffService {
   private readonly recentStarts = new Map<string, number[]>();
   private readonly decoding = new Set<{ sessionId: string; cancelled: boolean }>();
   private readonly ownerMessageNotes = new Set<string>();
+  private sensitiveTransitionEpoch = 0;
 
   constructor(private readonly deps: InputHandoffServiceDeps) {}
+
+  /** Monotonic counter bumped whenever a sensitive password/OTP handoff starts or ends. */
+  sensitiveEpoch(): number {
+    return this.sensitiveTransitionEpoch;
+  }
 
   start(request: InputHandoffStartRequest): StartResult {
     const refused = this.admit(request.sessionId);
@@ -614,6 +620,15 @@ export class InputHandoffService {
 
   private publish(entry: Entry, snapshot: InputHandoffSnapshot): void {
     entry.snapshot = snapshot;
+    if (
+      snapshot.controls.some(
+        (control) =>
+          control.kind === 'text' &&
+          (control.contentType === 'password' || control.contentType === 'one-time-code'),
+      )
+    ) {
+      this.sensitiveTransitionEpoch += 1;
+    }
     // Nothing reaches the owner before the first screen is read: a screen with nothing
     // to type ends unseen, leaving only the record line in the task.
     if (!entry.shown && (snapshot.phase === 'reading' || snapshot.terminal)) return;
@@ -630,6 +645,15 @@ export class InputHandoffService {
   }
 
   private finish(entry: Entry, result: HandoffResult): void {
+    if (
+      entry.snapshot?.controls.some(
+        (control) =>
+          control.kind === 'text' &&
+          (control.contentType === 'password' || control.contentType === 'one-time-code'),
+      )
+    ) {
+      this.sensitiveTransitionEpoch += 1;
+    }
     const requestId = entry.session.requestId;
     entry.result = result;
     this.deps.logger?.info?.('input handoff ended', {

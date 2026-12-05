@@ -113,5 +113,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    sendFrameToTask: (generation, options) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.SEND_FRAME_TO_TASK, generation, options),
+    handBackToAgent: (generation, sessionBindingGen) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.HAND_BACK_TO_AGENT, generation, sessionBindingGen),
   } satisfies RemoteDesktopViewerApi,
 });

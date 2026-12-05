@@ -220,5 +220,41 @@
   "keySpace": "Espace",
   "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
   "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
-  "protectingOnExit": "Affichage de l'écran de confidentialité…"
+  "protectingOnExit": "Affichage de l'écran de confidentialité…",
+  "monitorWall": {
+    "subtitle": "{{online}}/{{total}} ordinateurs en ligne · Aperçu basse consommation",
+    "refresh": "Actualiser",
+    "emptyTitle": "Aucun autre ordinateur",
+    "emptyDescription": "Connectez-vous à Cindy sur un autre ordinateur pour afficher son aperçu et ouvrir le bureau à distance ici.",
+    "previewAlt": "Aperçu de l'écran de {{name}}",
+    "openDesktop": "Ouvrir le bureau",
+    "badge": {
+      "pendingHandoff": "Saisie requise",
+      "pendingApproval": "Confirmation requise"
+    },
+    "status": {
+      "offline": "Hors ligne",
+      "loading": "Chargement de l'aperçu…",
+      "locked": "Écran verrouillé",
+      "privacyCovered": "Écran de confidentialité actif",
+      "disabled": "Bureau à distance désactivé",
+      "permissionRequired": "Autorisation d'écran requise",
+      "upgradeRequired": "Mettre à jour Cindy",
+      "upgradeRequiredHint": "Cet ordinateur utilise une ancienne version de Cindy.",
+      "unavailable": "Aperçu indisponible"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Actions rapides Agent",
+    "sendFrame": "Envoyer l'écran à la tâche",
+    "sendFrameHint": "Capturer l'écran distant actuel et le joindre à la tâche.",
+    "captureBlockedSensitive": "La capture d'écran est désactivée pendant une saisie sensible.",
+    "captureFailed": "Impossible de capturer l'écran actuel.",
+    "frameSent": "Écran joint à la tâche.",
+    "handBack": "Terminé, rendre la main à Agent",
+    "handBackHint": "Informer Agent que votre action manuelle est terminée pour qu'il vérifie et poursuive.",
+    "handBackPrompt": "J'ai terminé l'opération manuelle sur le bureau à distance. Vérifie l'écran actuel et poursuis la tâche.",
+    "handBackSent": "Main rendue à Agent.",
+    "handBackFailed": "Impossible d'envoyer le signal de reprise."
+  }
 }

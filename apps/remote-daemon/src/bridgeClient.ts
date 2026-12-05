@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import {
   DeviceLinkError,
   MAX_FRAME_BYTES,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   type DesktopVideoIceConfig,
   type DeviceLinkErrorCode,
   type InvokePayload,
@@ -417,9 +418,20 @@ export class RemoteDaemonBridgeClient {
     args: unknown[],
   ): Promise<void> {
     try {
-      const result = channel === REMOTE_DAEMON_LOAD_VIDEO_ICE
+      const rawResult = channel === REMOTE_DAEMON_LOAD_VIDEO_ICE
         ? await this.options.loadDesktopVideoIce?.(srcDeviceId)
         : await this.options.onInvoke(srcDeviceId, channel, args);
+      // 跨进程异步桥接无法在守护进程最终写帧前同步复核宿主隐私授权，严禁瞬态缩略图像素跨越桥接边界。
+      const result = channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL
+        && rawResult !== null
+        && typeof rawResult === 'object'
+        && ((rawResult as { status?: unknown }).status === 'ok' || 'dataBase64' in rawResult)
+        ? {
+            version: 1,
+            status: 'unavailable',
+            capturedAt: new Date().toISOString(),
+          }
+        : rawResult;
       this.send({ type: 'invoke-result', id, ok: true, result });
     } catch (err) {
       this.send({

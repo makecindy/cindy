@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "Sistema y versión",
+    "viewMode": {
+      "list": "Dispositivos",
+      "wall": "Muro de pantallas"
+    },
     "wol": {
       "wakeButton": "Activar",
       "wakeA11y": "Activar {{name}} por LAN",

@@ -26,16 +26,20 @@ import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   MACHINE_STATUS_CHANNEL,
   MAX_FRAME_BYTES,
+  MAX_TRANSPORT_PENDING_MESSAGES,
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   SERVER_CAPABILITY_NOTIFY,
   decodeTransportJson,
   encodeReliableFrames,
   isTransportSkipPayload,
   parseTransportPayload,
+  sharedTaskGuestPeer,
   type Envelope,
   type PresenceSnapshot,
 } from '@cindy/device-link';
@@ -907,6 +911,291 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     } finally {
       edgeManager.dispose();
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经真实 `DeviceLinkEdge` + `RemoteDaemonServer` + `RemoteDaemonBridgeClient` 委托链路，
+  //   在上游 `onInvoke` 返回合成 JPEG 像素的夹具下，验证同账号缩略图请求在正常、撤权、访客、发送背压与断链重连后
+  //   均不会触发抓屏、不会让任何合成像素进入桥接/中继/可靠 pending 队列，且回包均为无像素 `unavailable` 或明确错误码；
+  //   同时验证即便直接调用 `bridgeClient.handleInvoke` 返回合成像素，跨进程桥接层也会在发送前剥离为无像素 `unavailable`。
+  // - Bug／规则依据：PR #15383 合入 #15119 后复审指出，独立守护进程委托路径经异步桥接与普通可靠队列发包，无法在最终写帧前同步复核隐私授权。
+  // - 现有覆盖缺口：此前无测试覆盖 `DeviceLinkEdge` / `RemoteDaemonServer` / `RemoteDaemonBridgeClient` 对 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 的 fail-closed 边界。
+  // - 最小失败输入：向 `DeviceLinkEdge` 发 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 请求且上游 `onInvoke` 返回合成 JPEG 帧。
+  // - tier：unit（本地 loopback WS relay + 内存假适配器）。
+  it('fails closed without queueing or leaking thumbnail pixels across daemon edge, revocation, backpressure, reconnect, and bridge handoff', async () => {
+    const SYNTHETIC_JPEG = 'SYNTHETIC_DAEMON_EDGE_THUMBNAIL_JPEG_BASE64';
+    const syntheticPixelReply = {
+      version: 1 as const,
+      status: 'ok' as const,
+      format: 'jpeg' as const,
+      dataBase64: SYNTHETIC_JPEG,
+      width: 320,
+      height: 180,
+      capturedAt: '2026-12-04T00:00:00.000Z',
+    };
+    const transport = await createLoopbackRelay();
+    relay = transport;
+    const rootDir = path.join(tmpRoot, 'thumbnail-fail-closed');
+    const server = new RemoteDaemonServer({
+      rootDir,
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [],
+        canControl: async () => false,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+
+    const onInvoke = vi.fn().mockResolvedValue(syntheticPixelReply);
+    desktop = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke });
+    await desktop.connect();
+
+    const running = new DeviceLinkEdge({ daemon: server, getWsUrl: () => transport.url, getToken: async () => 'fixture' });
+    edge = running;
+    const waitOnline = () => new Promise<void>((resolve) => {
+      if (running.client.getStatus() === 'online') return resolve();
+      const off = running.client.onStatusChange((s) => {
+        if (s === 'online') {
+          off();
+          resolve();
+        }
+      });
+    });
+    running.start();
+    await transport.nextFrame((env) => env.kind === 'hello');
+    await waitOnline();
+
+    // 1. Authorized same-account controller -> pixel-free unavailable, zero upstream invoke.
+    const openReliableLink = async (requestId: string): Promise<string> => {
+      const acceptPromise = transport.nextFrame((env) => env.kind === 'link-accept' && env.dst === 'ctrl-thumb');
+      transport.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: requestId,
+        payload: {
+          controllerName: 'ThumbCtrl',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: 'stream-ctrl-thumb',
+        },
+      });
+      const acceptFrame = await acceptPromise;
+      const streamId = (acceptFrame.payload as { transportStreamId?: string } | undefined)?.transportStreamId;
+      expect(streamId).toBeTruthy();
+      transport.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: streamId!, ackSeq: 0, linkRequestId: requestId },
+        },
+      });
+      return streamId!;
+    };
+    const daemonStreamId = await openReliableLink('open-thumb-1');
+
+    const thumbReq = [{ version: 1, maxWidth: 320, format: 'jpeg' }];
+    const decodeResult = (env: Envelope) => {
+      const wrapped = parseTransportPayload(env.payload);
+      return wrapped ? JSON.parse(wrapped.data) : env.payload;
+    };
+
+    const reply1Promise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-1');
+    for (const frame of encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: 'thumb-1',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
+      },
+      'stream-ctrl-thumb',
+      1,
+    )) {
+      transport.sendToDaemon(frame);
+    }
+    const reply1 = decodeResult(await reply1Promise);
+    expect(reply1).toEqual({
+      ok: true,
+      result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
+    });
+    expect(JSON.stringify(reply1)).not.toContain(SYNTHETIC_JPEG);
+    expect(onInvoke).not.toHaveBeenCalled();
+
+    // 2. Scoped guest peer -> CHANNEL_NOT_ALLOWED, zero pixels, zero upstream invoke.
+    const guestId = sharedTaskGuestPeer('task-1', 'member-1', 'guest-1');
+    await expect(
+      server.routeInboundInvoke(guestId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, thumbReq),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(onInvoke).not.toHaveBeenCalled();
+
+    // 3. Revoked controller -> ACCESS_REVOKED, zero pixels, zero upstream invoke.
+    await server.updateSettings({ revokedControllers: ['ctrl-thumb'] });
+    const revokedReplyPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-revoked');
+    for (const frame of encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: 'thumb-revoked',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
+      },
+      'stream-ctrl-thumb',
+      2,
+    )) {
+      transport.sendToDaemon(frame);
+    }
+    const revokedReply = decodeResult(await revokedReplyPromise);
+    expect(revokedReply).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(JSON.stringify(revokedReply)).not.toContain(SYNTHETIC_JPEG);
+
+    // 4a. Real freshly-full reliable queue BACKPRESSURE -> deferred fallback is retained and the ORIGINAL
+    // requestId (`thumb-bp`) is delivered once an ACK frees queue capacity, with zero pixels anywhere.
+    await server.updateSettings({ revokedControllers: [] });
+    const peerTransport = (running.client as unknown as {
+      peerTransport: Map<string, {
+        nextSeq: number;
+        pending: Map<number, { envelope: Envelope }>;
+        deferredEphemeralFallbacks?: Map<string, { payload: unknown; expiresAt: number }>;
+      }>;
+    }).peerTransport.get('ctrl-thumb')!;
+    while (peerTransport.pending.size < MAX_TRANSPORT_PENDING_MESSAGES) {
+      running.client.sendInvokeResult('ctrl-thumb', `fill-${peerTransport.pending.size}`, { ok: true, result: 'busy' });
+    }
+    const maxFilledSeq = peerTransport.nextSeq - 1;
+    for (const frame of encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: 'thumb-bp',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
+      },
+      'stream-ctrl-thumb',
+      3,
+    )) {
+      transport.sendToDaemon(frame);
+    }
+    await vi.waitFor(() => expect(peerTransport.deferredEphemeralFallbacks?.has('thumb-bp')).toBe(true));
+    expect(JSON.stringify(Array.from(peerTransport.pending.values()))).not.toContain(SYNTHETIC_JPEG);
+    expect(JSON.stringify(Array.from(peerTransport.deferredEphemeralFallbacks!.values()))).not.toContain(SYNTHETIC_JPEG);
+
+    // Controller ACKs the saturated queue -> ORIGINAL `thumb-bp` pixel-free unavailable is emitted on wire.
+    const bpReplyPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-bp');
+    transport.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      src: 'ctrl-thumb',
+      dst: 'daemon-dev-1',
+      payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: daemonStreamId, ackSeq: maxFilledSeq },
+      },
+    });
+    const bpReply = decodeResult(await bpReplyPromise);
+    expect(bpReply).toEqual({
+      ok: true,
+      result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
+    });
+    expect(JSON.stringify(bpReply)).not.toContain(SYNTHETIC_JPEG);
+    expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+
+    // 4b. Un-ACKed discardable push + shared socket BACKPRESSURE + relay disconnect & reconnect ->
+    // replayPending drops stale push and delivers the ORIGINAL deferred `thumb-bp-reconnect` unavailable without any new ACK or pixels.
+    transport.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      src: 'ctrl-thumb',
+      dst: 'daemon-dev-1',
+      payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: daemonStreamId, ackSeq: peerTransport.nextSeq - 1 },
+      },
+    });
+    await vi.waitFor(() => expect(peerTransport.pending.size).toBe(0));
+    running.client.sendPush('ctrl-thumb', 'maker:event', { idx: 0 });
+    expect(peerTransport.pending.size).toBe(1);
+    const activeClientWs = (running.client as unknown as { ws: { bufferedAmount: number } | null }).ws!;
+    Object.defineProperty(activeClientWs, 'bufferedAmount', {
+      value: 32 * 1024 * 1024,
+      configurable: true,
+    });
+    for (const frame of encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: 'thumb-bp-reconnect',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
+      },
+      'stream-ctrl-thumb',
+      4,
+    )) {
+      transport.sendToDaemon(frame);
+    }
+    await vi.waitFor(() => expect(peerTransport.deferredEphemeralFallbacks?.has('thumb-bp-reconnect')).toBe(true));
+
+    const reconnectHello = transport.nextFrame((env) => env.kind === 'hello');
+    const reconnectedOnline = new Promise<void>((resolve) => {
+      let sawOffline = false;
+      const off = running.client.onStatusChange((s) => {
+        if (s !== 'online') sawOffline = true;
+        else if (sawOffline) {
+          off();
+          resolve();
+        }
+      });
+    });
+    transport.dropConnection();
+    await reconnectHello;
+    await reconnectedOnline;
+    expect(JSON.stringify(Array.from(peerTransport.pending.values()))).not.toContain(SYNTHETIC_JPEG);
+    expect(JSON.stringify(Array.from(peerTransport.deferredEphemeralFallbacks!.values()))).not.toContain(SYNTHETIC_JPEG);
+
+    const replyAfterReconnectPromise = transport.nextFrame(
+      (env) => env.kind === 'invoke-result' && env.id === 'thumb-bp-reconnect',
+    );
+    await openReliableLink('open-thumb-2');
+    const replyAfterReconnect = decodeResult(await replyAfterReconnectPromise);
+    expect(replyAfterReconnect).toEqual({
+      ok: true,
+      result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
+    });
+    expect(JSON.stringify(replyAfterReconnect)).not.toContain(SYNTHETIC_JPEG);
+    expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+    expect(onInvoke).not.toHaveBeenCalled();
+
+    // 5. Defense-in-depth: even direct bridgeClient.handleInvoke strips synthetic pixels before crossing IPC.
+    const bridgeSent: unknown[] = [];
+    const bridgeInternal = desktop as unknown as {
+      send: (msg: unknown) => void;
+      handleInvoke: (id: string, src: string, ch: string, args: unknown[]) => Promise<void>;
+    };
+    const origBridgeSend = bridgeInternal.send.bind(desktop);
+    bridgeInternal.send = (msg: unknown) => {
+      bridgeSent.push(msg);
+      origBridgeSend(msg);
+    };
+    await bridgeInternal.handleInvoke('bridge-direct-1', 'ctrl-thumb', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, thumbReq);
+    expect(onInvoke).toHaveBeenCalledTimes(1);
+    expect(bridgeSent).toContainEqual({
+      type: 'invoke-result',
+      id: 'bridge-direct-1',
+      ok: true,
+      result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
+    });
+    expect(JSON.stringify(bridgeSent)).not.toContain(SYNTHETIC_JPEG);
   });
 
   // 测试价值

@@ -68,6 +68,89 @@ export async function handOffScreenshotToTask(
   sendMainWindowMessage(REGION_SCREENSHOT_COMPOSE_CHANNEL.WAKE, null);
 }
 
+/**
+ * Reuses the exact chat-media ingest and main-window wake pipeline for remote desktop
+ * quick-intervene frame capture (never invoked during sensitive input-handoff).
+ */
+export async function handOffRemoteDesktopFrameToTask(
+  image: NativeImage,
+  options: {
+    sessionId?: string;
+    deviceName?: string;
+    ownerScope?: string;
+  } = {},
+): Promise<void> {
+  const ownerScope = options.ownerScope ?? activeOwnerScopeKey();
+  if (isAppSessionBoundaryPending() || ownerScope !== activeOwnerScopeKey()) return;
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const db = getDbClient().drizzle;
+  const generation = ++requestGeneration;
+  const expiresAt = Date.now() + REQUEST_TTL_MS;
+  pending = null;
+  const png = image.toPNG();
+  const { url, filename } = await ingestChatImageBuffer({ buffer: png, mimeType: 'image/png' }, db);
+  if (
+    generation !== requestGeneration ||
+    Date.now() >= expiresAt ||
+    isAppSessionBoundaryPending() ||
+    ownerScope !== activeOwnerScopeKey()
+  ) {
+    return;
+  }
+  const size = image.getSize();
+  pending = {
+    id: randomUUID(),
+    ownerStamp,
+    action: 'remote-frame',
+    url,
+    filename,
+    bytes: png.byteLength,
+    width: size.width,
+    height: size.height,
+    ...(options.sessionId ? { targetSessionId: options.sessionId } : {}),
+    ...(options.deviceName ? { targetDeviceName: options.deviceName } : {}),
+  };
+  pendingExpiresAt = expiresAt;
+  pendingOwnerScope = ownerScope;
+  log.info('remote desktop frame handed to task', { hasSession: Boolean(options.sessionId) });
+  focusMainWindow();
+  sendMainWindowMessage(REGION_SCREENSHOT_COMPOSE_CHANNEL.WAKE, null);
+}
+
+/**
+ * Signals the main window to send a clear "manual operation complete, hand back to Agent"
+ * continuation through the standard task composer pipeline (no pixels or secrets).
+ */
+export function handBackRemoteDesktopToAgent(
+  options: {
+    sessionId?: string;
+    deviceName?: string;
+    ownerScope?: string;
+  } = {},
+): void {
+  const ownerScope = options.ownerScope ?? activeOwnerScopeKey();
+  if (isAppSessionBoundaryPending() || ownerScope !== activeOwnerScopeKey()) return;
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  requestGeneration += 1;
+  pending = {
+    id: randomUUID(),
+    ownerStamp,
+    action: 'remote-hand-back',
+    url: '',
+    filename: '',
+    bytes: 0,
+    width: 0,
+    height: 0,
+    ...(options.sessionId ? { targetSessionId: options.sessionId } : {}),
+    ...(options.deviceName ? { targetDeviceName: options.deviceName } : {}),
+  };
+  pendingExpiresAt = Date.now() + REQUEST_TTL_MS;
+  pendingOwnerScope = ownerScope;
+  log.info('remote desktop handed back to agent', { hasSession: Boolean(options.sessionId) });
+  focusMainWindow();
+  sendMainWindowMessage(REGION_SCREENSHOT_COMPOSE_CHANNEL.WAKE, null);
+}
+
 function isMainWindowEvent(event: IpcMainInvokeEvent): boolean {
   const main = getDeepLinkMainWindow();
   return (

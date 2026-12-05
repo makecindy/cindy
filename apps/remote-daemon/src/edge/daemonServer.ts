@@ -5,7 +5,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  DeviceLinkError, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
+  DeviceLinkError, isScopedPeer, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL, REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig, type DeviceLinkErrorCode, type LinkClosePayload,
   type PresenceSnapshot,
   type PushOwnerStamp,
@@ -459,6 +460,19 @@ export class RemoteDaemonServer {
     }
     if (!REMOTE_INVOKE_ALLOWLIST.has(channel)) {
       throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+    }
+    if (channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      if (isScopedPeer(srcDeviceId)) {
+        throw new DeviceLinkError(
+          'CHANNEL_NOT_ALLOWED',
+          `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`,
+        );
+      }
+      return {
+        version: 1,
+        status: 'unavailable',
+        capturedAt: new Date().toISOString(),
+      };
     }
     if (this.upgradeController.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
 

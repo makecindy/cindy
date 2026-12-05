@@ -9,7 +9,7 @@ import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
-import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { remoteDesktop, requestRemoteDesktop, requestRemoteDesktopThumbnail } from '../remote-desktop';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -149,6 +149,7 @@ export const {
     signalingLost: (...args) => remoteDesktop.signalingLost(...args),
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
+  requestRemoteDesktopThumbnail: (...args) => requestRemoteDesktopThumbnail(...args),
   remoteCredentialHost: {
     close: (...args) => remoteCredentialHost.close(...args),
     closeAll: (...args) => remoteCredentialHost.closeAll(...args),
