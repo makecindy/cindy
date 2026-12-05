@@ -11,7 +11,7 @@
 
 定时任务选择只跑脚本时，沿原 `scriptConfig.capabilities` 分别声明 `settings.read` 或 `usage.read`。
 这是定时脚本已有的能力白名单，不替代插件的 `agent.hostTools` 声明。
-脚本通过原 `cindy-script/1` JSONL 的 `call` 帧调用以下方法，参数与同名宿主工具一致：
+脚本通过 `cindy-script/1` JSONL 与宿主通信：一次性脚本用 `call` 帧调用以下方法（参数与同名宿主工具一致）；常驻脚本另有 `ready`/`event`/`event_result`/`heartbeat`/`cancel`/`stop` 帧族与同样的调用面。事件逐个顺序派发，前一个处理完才派下一个：
 
 | 能力声明 | 方法 | 允许的参数 |
 | --- | --- | --- |
@@ -20,8 +20,13 @@
 | `usage.read` | `usage.get_subscription_usage` | `providerId?`，只读执行电脑 |
 | `usage.read` | `usage.get_provider_usage_history` | `providerId`、`device?` |
 | `usage.read` | `usage.get_provider_group` | `providerId`、`device?` |
+| `state.get` | `state.get` | `key`，读本自动化自己的状态文件，与其他自动化完全隔离 |
+| `state.set` | `state.set` | `key`、`value`，合并写入并原子落盘，整个文件上限 256 KB |
 
-先调用免授权的 `host.capabilities` 查询方法及 `available`，再处理原 `call_result` 帧。
+先调用免授权的 `host.capabilities` 查询方法及 `available`，再处理 `call_result` 帧。
+状态两项能力不读宿主业务数据：状态文件按自动化编号隔离存放，超限写入整体拒绝
+且原状态保持不变（返回 `STATE_TOO_LARGE`），编号非法返回 `INVALID_SCHEDULE_ID`。
+脚本协议按加法演进：新帧与状态能力对已部署的一次性脚本零影响，不需要迁移。
 成功帧的 `result` 是同一宿主处理器的业务结果，不额外套 MCP `content`，不重新聚合或估算。
 两种读取声明均不允许成员暂停／恢复、模型修改、账号登录、配置或其它相邻写操作；
 原始供应商目录与 `subscriptionAccounts/read` 不在脚本白名单内。

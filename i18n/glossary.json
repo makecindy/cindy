@@ -4085,6 +4085,20 @@
       "checkCase": false
     },
     {
+      "id": "resident-schedule",
+      "status": "proposed",
+      "en": "Resident",
+      "translations": {
+        "zh-CN": "持续运行",
+        "zh-TW": "持續執行",
+        "ja": "常駐実行",
+        "ko": "상시 실행",
+        "id": "Berjalan terus"
+      },
+      "note": "自动化的运行方式（Schedule.lifecycle）：'resident' 表示触发变成给常驻执行体投递事件，执行体由宿主监督器保活；'oneshot'（缺省）表示到点冷启动跑一轮。与远程桌面的「后台运行」不是同一概念。其他语言译名登记为 proposed。",
+      "checkCase": false
+    },
+    {
       "id": "resource-usage",
       "status": "proposed",
       "en": "Activity Monitor",
