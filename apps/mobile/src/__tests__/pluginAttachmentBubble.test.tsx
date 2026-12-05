@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
@@ -81,7 +81,7 @@ vi.mock('@/theme', async () => {
   return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors, mode: 'light' }), useThemedStyles: (make: any) => make(colors) };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 2 }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: viewportHarness.accountGeneration }) }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: cardHarness.read, useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
@@ -635,12 +635,15 @@ it('copies a kept row with the attachment prefix of the current UI language', as
 
 it.each([
   'before mount', 'after mount', 'empty', 'read failed', 'user drag', 'follow latest', 'newer tail', 'message link',
-  'task switch', 'account switch', 'cleared', 'preloaded',
+  'task switch', 'account switch', 'cleared', 'preloaded', 'row arrives later', 'late row after drag',
+  'same task new account', 'same task new device',
 ] as const)('restores a persisted reading bookmark only for the eligible viewport (%s)', async (scenario) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const root = createRoot(document.createElement('div'));
   const items = buildMobileMessageRenderItems([msg('earlier', 'user', 'Earlier'), msg('latest', 'assistant', 'Latest')]);
+  const withoutAnchor = buildMobileMessageRenderItems([msg('other', 'user', 'Other'), msg('latest', 'assistant', 'Latest')]);
+  const lateRow = scenario === 'row arrives later' || scenario === 'late row after drag';
   const account = 'cold-bookmark-reader';
   const device = 'cold-bookmark-device';
   const session = 'cold-bookmark-task';
@@ -654,9 +657,11 @@ it.each([
     removeItem: async () => {},
     getAllKeys: async () => [],
   });
+  let visibleRows = lateRow ? withoutAnchor : items;
+  let activeDevice = device;
   const render = (active = true, task = session, followLatestRequestKey?: number) => act(async () => {
     root.render(<MessageHistoryActive.Provider value={active}>
-      <MessageRenderer items={items} remoteDeviceId={device} scrollResetKey={task}
+      <MessageRenderer items={visibleRows} remoteDeviceId={activeDevice} scrollResetKey={task}
         followLatestRequestKey={followLatestRequestKey}
         focusedItemKey={scenario === 'message link' ? items[1].key : undefined}
         readingTail={{ clientId: scenario === 'newer tail' ? 'new-tail' : 'latest' }} />
@@ -696,21 +701,46 @@ it.each([
       if (scenario === 'follow latest') await render(true, session, 1);
       if (scenario === 'account switch') await act(async () => setMobileAuthOwner('another-reader'));
       if (scenario === 'cleared') clearMessageReadingPositions(device, session);
+      if (scenario === 'same task new account' || scenario === 'same task new device') {
+        if (scenario === 'same task new account') {
+          await act(async () => setMobileAuthOwner('another-reader'));
+          viewportHarness.accountGeneration += 1;
+        } else {
+          activeDevice = 'another-device';
+        }
+        messageReadingPosition(activeDevice, session).write({ anchor: { key: items[0].key, viewportOffset: 40 }, atEnd: false });
+        await render();
+        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+          animated: false, index: 0, viewPosition: 0, viewOffset: 40,
+        });
+        viewportHarness.scrollToIndex.mockClear();
+      }
       await finishRead();
       if (scenario === 'after mount') expect(viewportHarness.scrollToIndex).toHaveBeenCalledTimes(1);
       if (scenario === 'preloaded') {
         expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
         await render();
       }
+      if (lateRow) {
+        expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
+        if (scenario === 'late row after drag') await act(async () => viewportHarness.list.onScrollBeginDrag({
+          nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
+        }));
+        visibleRows = items;
+        await render();
+      }
     }
     if (scenario !== 'task switch') await render();
-    const restores = ['before mount', 'after mount', 'preloaded'].includes(scenario);
+    const restores = ['before mount', 'after mount', 'preloaded', 'row arrives later'].includes(scenario);
     expect(viewportHarness.scrollToIndex).toHaveBeenCalledTimes(restores ? 1 : 0);
     if (restores) expect(viewportHarness.scrollToIndex).toHaveBeenCalledWith({
       animated: false, index: 0, viewPosition: 0, viewOffset: 12,
     });
   } finally {
     act(() => root.unmount());
+    resolveRead(null);
+    await hydration;
+    viewportHarness.accountGeneration = 1;
     installMessageReadingPositionStorage(undefined);
     setMobileAuthOwner(null);
     clearMessageReadingPositions();

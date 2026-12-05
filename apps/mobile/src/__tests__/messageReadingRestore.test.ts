@@ -58,6 +58,7 @@ function restore(
       ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
     }) },
     entryBookmarkRef: { current: undefined },
+    WAITING_FOR_ENTRY_BOOKMARK: Symbol(),
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true,
     readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),

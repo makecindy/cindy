@@ -926,6 +926,9 @@ export function MessageRenderer({
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
   const { accountGeneration } = useAuth();
+  const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
+  const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
+    [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
@@ -933,15 +936,15 @@ export function MessageRenderer({
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
-  ), [scrollResetKey]);
+  ), [historyViewportKey]);
   const tableDocuments = useTableDocumentList(richContent);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPosition = useMemo(() => scrollResetKey && remoteDeviceId
-    ? messageReadingPosition(remoteDeviceId, scrollResetKey) : null, [remoteDeviceId, scrollResetKey, accountGeneration]);
+  const readingPosition = useMemo(() => scrollResetKey && bookmarkDeviceId
+    ? messageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
   const bookmarkHydrating = useSyncExternalStore(
     subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
     noReadingPositionHydration,
@@ -1103,7 +1106,7 @@ export function MessageRenderer({
   const initialRevealAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
   const initialRevealProgress = useMemo(
     () => new Animated.Value(0),
-    [scrollResetKey],
+    [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
   // Animate a disposable cover, never the retained list. Fabric can restore an
@@ -1129,15 +1132,16 @@ export function MessageRenderer({
   // Main immediately requests another page when a prepend only expands the first collapsed
   // `Worked for` row. The app-owned anchor transaction settles first, then consumes this one-shot.
   const regroupedHistoryContinuationRef = useRef(false);
-  // 会话切换(scrollResetKey)的 ref 复位必须在渲染期同步完成,不能只靠下方的 reset effect:
-  // effect 在 paint 后异步执行,而重挂的新列表(key={scrollResetKey})的首批 scroll /
+  // 视口切换的 ref 复位必须在渲染期同步完成,不能只靠下方的 reset effect:
+  // effect 在 paint 后异步执行,而重挂的新列表的首批 scroll /
   // onStartReached 回调、以及先于 reset effect 定义的 eligibility effect,都可能带着上个会话的
   // 「上翻意图」与去重记录先跑——冷开短窗口会在无用户操作时误触发自动拉历史(review P2)。
   // setState 类复位(浮标/红点等)不参与该竞态,仍留在下方 effect。
   const visibleCompanionReplyKeysRef = useRef(new Set<string>());
-  const prevScrollResetKeyRef = useRef(scrollResetKey);
-  if (prevScrollResetKeyRef.current !== scrollResetKey) {
-    prevScrollResetKeyRef.current = scrollResetKey;
+  const prevHistoryViewportKeyRef = useRef(historyViewportKey);
+  if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
+    prevHistoryViewportKeyRef.current = historyViewportKey;
+    lastActiveTailRef.current = undefined;
     processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
@@ -3080,19 +3084,19 @@ export function MessageRenderer({
   const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined) => {
     if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
       saved, canUseReadingTail() ? readingTailRef.current : undefined,
-    )) return false;
+    )) return 'ineligible';
     const anchor = saved.anchor;
     const rows = listDataRef.current;
     const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
     const index = rows.findIndex((item) => item.key === key);
-    if (index < 0) return false;
+    if (index < 0) return 'waiting-for-row';
     reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
     markProgrammaticScroll(false);
     void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: anchor.viewportOffset });
     reconcileReopeningAnchor();
-    return true;
+    return 'applied';
   }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
 
   // 首次落底：完整历史已经在列表里。校验到位即显示，native Animated 只作上限兜底。
@@ -3141,8 +3145,10 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
     } else {
       const saved = readingPosition?.read();
-      if (seekReadingBookmark(saved)) return;
-      if (!saved && entryBookmarkRef.current === undefined && readingPosition?.isHydrating()) {
+      const result = seekReadingBookmark(saved);
+      if (result === 'applied') return;
+      if (entryBookmarkRef.current === undefined
+        && (result === 'waiting-for-row' || (!saved && readingPosition?.isHydrating()))) {
         entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
       }
       nearBottomRef.current = true;
@@ -3155,7 +3161,7 @@ export function MessageRenderer({
     seekReadingBookmark,
     initialRevealProgress,
     listData.length,
-    scrollResetKey,
+    historyViewportKey,
     scrollToEndProgrammatically,
   ]);
 
@@ -3174,13 +3180,13 @@ export function MessageRenderer({
     }
     if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK) {
       if (bookmarkHydrating) return;
-      const saved = readingPosition?.read();
-      entryBookmarkRef.current = saved ?? null;
       if (readingPositionActiveRef.current?.() === false) {
         entryBookmarkRef.current = null;
         return;
       }
-      seekReadingBookmark(saved);
+      const saved = readingPosition?.read();
+      if (seekReadingBookmark(saved) === 'waiting-for-row') return;
+      entryBookmarkRef.current = saved ?? null;
     }
     if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
     if (!canUseReadingTail()) return;
@@ -3189,13 +3195,13 @@ export function MessageRenderer({
     if (!saved || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
     if (!nearBottomRef.current) scrollToBottom(false);
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
-  }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+  }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
 
-  // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
+  // 视口切换：清掉上一条对话的定位与新消息提示。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
     setHasNewMessages(false);
-  }, [scrollResetKey]);
+  }, [historyViewportKey]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {
@@ -3414,7 +3420,7 @@ export function MessageRenderer({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={inlineEditorCount > 0 ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         // 与 main 一致：每个任务用完整历史重挂；首次命令式落底在 opacity 遮罩下完成。
-        key={scrollResetKey}
+        key={historyViewportKey}
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}

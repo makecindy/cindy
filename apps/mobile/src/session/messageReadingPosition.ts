@@ -246,12 +246,12 @@ export function flushMessageReadingPositions(): Promise<void> {
   const epoch = storageEpoch;
   const key = storageKeyFor(capturedOwner.accountKey);
   const ownerDigest = digest(capturedOwner.accountKey);
-  const snapshot = [...positions.values()]
-    .filter((entry): entry is { device: string; session: string; value: MessageReadingPosition } => entry.value !== undefined)
-    .slice(-MAX_POSITIONS);
   dirty = false;
   return enqueue(async () => {
-    if (!storage || epoch !== storageEpoch || owner !== capturedOwner) return;
+    if (!storage || epoch !== storageEpoch || getMobileAuthOwner() !== capturedOwner) return;
+    const snapshot = [...positions.values()]
+      .filter((entry) => entry.value !== undefined)
+      .slice(-MAX_POSITIONS);
     try {
       if (snapshot.length) {
         await storage.setItem(key, JSON.stringify({ version: 1, owner: ownerDigest, entries: snapshot }));
@@ -259,7 +259,7 @@ export function flushMessageReadingPositions(): Promise<void> {
         await storage.removeItem(key);
       }
     } catch {
-      if (epoch === storageEpoch && owner === capturedOwner) dirty = true;
+      if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) dirty = true;
     }
   });
 }
@@ -331,6 +331,7 @@ export function clearMessageReadingPositions(device?: string, session?: string) 
   }
   if (device !== undefined && session !== undefined) {
     touched.add(JSON.stringify([device, session]));
+    if (hydration?.owner === owner && hydration.epoch === storageEpoch) removed = true;
   }
   if (removed) schedulePersist();
 }

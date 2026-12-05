@@ -114,4 +114,42 @@ describe('recent message reading positions', () => {
     await clearPersistedMessageReadingPositions();
     expect(store.size).toBe(0);
   });
+
+  it.each([false, true])('persists untouched bookmarks and honors live changes when a flush overlaps hydration (with writes=%s)', async (withWrites) => {
+    let persisted: string | null = null;
+    let finishRead!: (value: string | null) => void;
+    const pendingRead = new Promise<string | null>((resolve) => { finishRead = resolve; });
+    const storage = {
+      getItem: async () => persisted,
+      setItem: async (_key: string, value: string) => { persisted = value; },
+      removeItem: async () => { persisted = null; },
+      getAllKeys: async () => [],
+    };
+    installMessageReadingPositionStorage(storage);
+    for (const task of ['untouched', 'updated', 'cleared']) messageReadingPosition('dev', task).write(position);
+    await flushMessageReadingPositions();
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage({ ...storage, getItem: () => pendingRead });
+    const hydration = hydrateMessageReadingPositions();
+    const latest = { anchor: null, atEnd: true };
+    if (withWrites) {
+      messageReadingPosition('dev', 'updated').write(latest);
+      messageReadingPosition('dev', 'new').write(latest);
+    }
+    clearMessageReadingPositions('dev', 'cleared');
+    const flush = flushMessageReadingPositions();
+    finishRead(persisted);
+    await Promise.all([hydration, flush]);
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage(storage);
+    await hydrateMessageReadingPositions();
+    expect(messageReadingPosition('dev', 'untouched').read()).toEqual(position);
+    expect(messageReadingPosition('dev', 'updated').read()).toEqual(withWrites ? latest : position);
+    expect(messageReadingPosition('dev', 'new').read()).toEqual(withWrites ? latest : undefined);
+    expect(messageReadingPosition('dev', 'cleared').read()).toBeUndefined();
+  });
 });
