@@ -23,6 +23,8 @@ const actualSections = [...template.matchAll(/^##\s+(.+)$/gm)].map((match) => ma
 for (const section of requiredSections) {
   if (!actualSections.includes(section)) {
     errors.push(`缺少二级标题「${section}」`);
+  } else if (actualSections.indexOf(section) !== actualSections.lastIndexOf(section)) {
+    errors.push(`存在重复的二级标题「${section}」`);
   }
 }
 for (const section of actualSections) {
