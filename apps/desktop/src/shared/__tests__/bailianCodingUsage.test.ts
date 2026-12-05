@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBailianCodingUsageRoute, parseBailianCodingUsage } from '../bailianCodingUsage';
+import { isBailianCodingUsageRoute, limitingBailianCodingWindow, parseBailianCodingUsage } from '../bailianCodingUsage';
 
 const now = 1_785_900_000_000;
 const officialCliSample = {
@@ -10,6 +10,16 @@ const officialCliSample = {
 };
 
 describe('Bailian Coding Plan quota', () => {
+  it('summarizes the tightest current cap, including a depleted five-hour window', () => {
+    const snapshot = parseBailianCodingUsage({
+      ...officialCliSample,
+      per5Hour: { ...officialCliSample.per5Hour, usedQuota: 100 },
+    }, now);
+    expect(limitingBailianCodingWindow(snapshot, now)).toMatchObject({ id: 'per5Hour', remaining: 0 });
+    expect(limitingBailianCodingWindow(snapshot, officialCliSample.per5Hour.resetTime))
+      .toMatchObject({ id: 'perBillMonth', remaining: 50 });
+    expect(limitingBailianCodingWindow(snapshot, officialCliSample.perBillMonth.resetTime)).toBeUndefined();
+  });
   it('projects the official CLI fixture as remaining units and reset times', () => {
     expect(parseBailianCodingUsage(officialCliSample, now)).toEqual({
       kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,

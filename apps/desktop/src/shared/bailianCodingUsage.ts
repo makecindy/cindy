@@ -34,6 +34,19 @@ export interface BailianCodingUsageSnapshot {
   fetchedAt: number;
 }
 
+export function limitingBailianCodingWindow(snapshot: BailianCodingUsageSnapshot | null | undefined, now: number): BailianCodingUsageWindow | undefined {
+  let limiting: BailianCodingUsageWindow | undefined;
+  for (const window of snapshot?.windows ?? []) {
+    if (window.resetsAt !== null && window.resetsAt <= now) continue;
+    const share = window.remaining / window.total;
+    if (!limiting || share < limiting.remaining / limiting.total ||
+        (share === limiting.remaining / limiting.total && (window.resetsAt ?? Infinity) > (limiting.resetsAt ?? Infinity))) {
+      limiting = window;
+    }
+  }
+  return limiting;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }

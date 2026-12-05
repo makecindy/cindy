@@ -362,6 +362,28 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
 // - 现有覆盖缺口：已有 stale 展示只测 Kimi/OpenCodeGo，没有 Bailian 分支。
 // - 最小失败输入与 tier：Bailian ready + stale 快照（已用 37%）；unit。
+it('shows the exhausted five-hour Coding Plan window in the task bar despite available weekly quota', async () => {
+  mocks.providers = [{
+    id: 'coding-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      catalogPresetId: 'aliyun-bailian-coding', authStrategy: 'api-key-header',
+    } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now, windows: [
+      { id: 'per5Hour', remaining: 0, total: 100, resetsAt: now + 3_600_000 },
+      { id: 'perWeek', remaining: 800, total: 1000, resetsAt: null },
+    ] },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="coding-bailian" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('0%');
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('80%');
+});
+
 it('marks a retained Bailian quota snapshot as stale in the task usage card', async () => {
   mocks.providers = [{
     id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },

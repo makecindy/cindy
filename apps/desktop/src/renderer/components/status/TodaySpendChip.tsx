@@ -1,4 +1,5 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
@@ -1655,8 +1656,7 @@ export function TodaySpendChip({
       : null;
   const codingSnapshot = providerAccountSnapshot?.kind === 'bailian-coding-quota' &&
     providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale ? providerAccountSnapshot : null;
-  const codingWindows = codingSnapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > windowLabelNowMs) ?? [];
-  const codingChipWindow = codingWindows.find(window => window.id === 'perWeek') ?? codingWindows[0];
+  const codingChipWindow = limitingBailianCodingWindow(codingSnapshot, windowLabelNowMs);
   const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
   const chipWindows: ChipWindowSegment[] = usesBailianCodingForm && codingChipWindow
     ? [{ key: codingChipWindow.id, label: t(codingChipWindow.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : codingChipWindow.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : 'providerAccountUsage.kimi.limit_month_total'),

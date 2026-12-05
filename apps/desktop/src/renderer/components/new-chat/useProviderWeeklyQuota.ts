@@ -3,7 +3,7 @@ import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type Mi
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
 import { isBailianCodingProviderView, isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
-import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
+import { limitingBailianCodingWindow, type BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -341,8 +341,7 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
   }
   if (source === 'bailian-coding') {
-    const windows = bailianCoding?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
-    const window = windows.find(window => window.id === 'perWeek') ?? windows[0];
+    const window = limitingBailianCodingWindow(bailianCoding, nowMs);
     return window ? { usedPercent: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000, planAllowance: true } : null;
   }
   if (source === 'mimo-token-plan') {

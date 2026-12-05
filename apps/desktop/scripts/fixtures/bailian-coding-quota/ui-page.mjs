@@ -39,6 +39,6 @@ export default {
     }
     await settings.getByText('62%', { exact: true }).waitFor();
     assert.equal(await settings.getByRole('progressbar').count(), 3);
-    await page.getByTestId('bailian-task-chip').getByText(/50%/).waitFor();
+    await page.getByTestId('bailian-task-chip').getByText('5%', { exact: true }).waitFor();
   },
 };

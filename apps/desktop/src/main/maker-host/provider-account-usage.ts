@@ -163,18 +163,33 @@ let bailianUsageAdapter: BailianUsageAdapter | undefined;
 let bailianCodingAdapter: BailianUsageAdapter | undefined;
 let codingBinding: { providerId: string; stamp: string; confirmed: boolean; confirmationId: string; disconnectRequired?: boolean } | undefined;
 let codingConnecting = false;
+type InvalidatedCodingSession = { providerId: string; owner: string; pending?: Promise<boolean> };
+let invalidatedCodingSession: InvalidatedCodingSession | undefined;
 export function setBailianCodingUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianCodingAdapter = adapter;
   clearBailianCodingBinding();
 }
 export function clearBailianCodingBinding(): void {
   codingBinding = undefined;
+  invalidatedCodingSession = undefined;
+}
+function cleanInvalidatedCodingSession(adapter: BailianUsageAdapter, session: InvalidatedCodingSession): Promise<boolean> {
+  return session.pending ??= adapter.disconnect(session.owner).then(
+    result => result.status === 'unavailable' && result.error === 'no-credentials',
+    () => false,
+  ).then(cleaned => {
+    if (cleaned && invalidatedCodingSession === session) invalidatedCodingSession = undefined;
+    return cleaned;
+  }).finally(() => { session.pending = undefined; });
 }
 export function invalidateChangedBailianCodingBinding(): void {
   const binding = codingBinding;
   if (!binding || currentCodingBindingStamp(binding.providerId) === binding.stamp) return;
   codingBinding = undefined;
-  void bailianCodingAdapter?.disconnect(JSON.stringify(ownerStampReader()));
+  const adapter = bailianCodingAdapter;
+  if (!adapter) return;
+  const session = invalidatedCodingSession = { providerId: binding.providerId, owner: JSON.stringify(ownerStampReader()) };
+  void cleanInvalidatedCodingSession(adapter, session);
 }
 function hasBailianCodingRoute(provider: Provider | undefined, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
@@ -207,9 +222,19 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   const stamp = currentCodingBindingStamp(request.providerId);
   if (!stamp || (codingBinding?.providerId === request.providerId && codingBinding.stamp !== stamp)) {
     invalidateChangedBailianCodingBinding();
-    if (!stamp) return unavailable('no-credentials');
   }
   const current = () => currentCodingBindingStamp(request.providerId) === stamp;
+  if (codingConnecting) return unavailable('updating');
+  const invalidated = invalidatedCodingSession;
+  if (invalidated?.owner === owner) {
+    if (invalidated.pending) await invalidated.pending;
+    if (bailianCodingAdapter !== adapter || JSON.stringify(ownerStampReader()) !== owner || !current()) return unavailable('no-credentials');
+    if (invalidatedCodingSession === invalidated && invalidated.providerId === request.providerId) {
+      if (action === 'disconnect' && await cleanInvalidatedCodingSession(adapter, invalidated)) return unavailable('no-credentials');
+      return invalidatedCodingSession === invalidated ? disconnectRequired() : unavailable('no-credentials');
+    }
+  }
+  if (!stamp) return unavailable('no-credentials');
   if (codingConnecting) return unavailable('updating');
   if (action === 'connect' && codingBinding?.stamp === stamp && codingBinding.disconnectRequired) {
     return disconnectRequired();
@@ -226,25 +251,23 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
         return previous?.stamp === stamp && codingBinding === previous ? disconnectRequired() : { ...disconnected, dashboardUrl };
       }
       if (codingBinding !== previous) return unavailable('no-credentials');
+      if (invalidatedCodingSession?.owner === owner) invalidatedCodingSession = undefined;
       codingBinding = undefined;
       if (!current()) return unavailable('no-credentials');
       codingBinding = binding;
       const result = await adapter.connect(owner);
       if (!current() || codingBinding !== binding) {
         // Invalidation may have tried disconnecting before the CLI session existed.
-        const cleaned = await adapter.disconnect(owner);
-        if (cleaned.status !== 'unavailable' || cleaned.error !== 'no-credentials') {
-          if (bailianCodingAdapter === adapter && JSON.stringify(ownerStampReader()) === owner &&
-              (!codingBinding || codingBinding === binding)) {
-            const replacementStamp = currentCodingBindingStamp(request.providerId);
-            if (replacementStamp) {
-              codingBinding = { ...binding, stamp: replacementStamp, disconnectRequired: true };
-              return disconnectRequired();
-            }
-          }
-        }
         if (codingBinding === binding) codingBinding = undefined;
-        return unavailable('no-credentials');
+        if (bailianCodingAdapter !== adapter || JSON.stringify(ownerStampReader()) !== owner) {
+          await adapter.disconnect(owner);
+          return unavailable('no-credentials');
+        }
+        if (invalidatedCodingSession?.pending) await invalidatedCodingSession.pending;
+        if (bailianCodingAdapter !== adapter || JSON.stringify(ownerStampReader()) !== owner) return unavailable('no-credentials');
+        const session = invalidatedCodingSession = { providerId: request.providerId, owner };
+        const cleaned = await cleanInvalidatedCodingSession(adapter, session);
+        return !cleaned && invalidatedCodingSession === session ? disconnectRequired() : unavailable('no-credentials');
       }
       if (result.status !== 'ready') {
         binding.disconnectRequired = true;
