@@ -14,6 +14,7 @@ import {
   CINDY_PLAN_EXTENSION_FILENAME,
   CINDY_PLAN_EXTENSION_SOURCE,
   CINDY_TODO_WRITE_TOOL_NAME,
+  isCindyTodoWriteEnabled,
 } from '../cindy-plan-source.js';
 
 interface RegisteredTool {
@@ -60,6 +61,14 @@ async function loadExtension(): Promise<RegisteredTool> {
 }
 
 describe('cindy-plan extension source', () => {
+  it('keeps the kill switch on the host so remote spawns inherit it', () => {
+    expect(isCindyTodoWriteEnabled(undefined)).toBe(true);
+    expect(isCindyTodoWriteEnabled('')).toBe(true);
+    expect(isCindyTodoWriteEnabled('1')).toBe(true);
+    expect(isCindyTodoWriteEnabled('0')).toBe(false);
+    expect(isCindyTodoWriteEnabled(' OFF ')).toBe(false);
+  });
+
   it('registers the tool name the shared renderer recognises', async () => {
     const tool = await loadExtension();
     expect(CINDY_TODO_WRITE_TOOL_NAME).toBe('TodoWrite');

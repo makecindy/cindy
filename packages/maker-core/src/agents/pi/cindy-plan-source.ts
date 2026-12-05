@@ -13,6 +13,17 @@ export const CINDY_PLAN_EXTENSION_FILENAME = 'cindy-plan.js';
 /** Cindy 共享渲染层按这个工具名识别计划卡；改名要同步改 renderer。 */
 export const CINDY_TODO_WRITE_TOOL_NAME = 'TodoWrite';
 
+/**
+ * 应急关闭开关在宿主侧读取：远端的 spawnEnv 不继承本机 env，扩展内再读
+ * process.env 对 SSH 会话无效。宿主决定是否加载扩展，本地与远端一致。
+ */
+export function isCindyTodoWriteEnabled(
+  raw: string | undefined = process.env.CINDY_PI_TODO_WRITE,
+): boolean {
+  const value = raw?.trim().toLowerCase();
+  return value !== '0' && value !== 'off';
+}
+
 export const CINDY_PLAN_EXTENSION_SOURCE = `
 const TOOL_NAME = '${CINDY_TODO_WRITE_TOOL_NAME}';
 const STATUSES = ['pending', 'in_progress', 'completed'];
@@ -52,8 +63,6 @@ function summarize(todos) {
 }
 
 export default async function cindyPlan(pi) {
-  // 进程级应急开关；产品设置里的开关后续接入，不改变默认行为。
-  if (process.env.CINDY_PI_TODO_WRITE === '0' || process.env.CINDY_PI_TODO_WRITE === 'off') return;
   pi.registerTool({
     name: TOOL_NAME,
     label: TOOL_NAME,
