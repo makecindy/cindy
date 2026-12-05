@@ -1590,6 +1590,7 @@ import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-dup
 import {
   getBuiltinMcpServerNames,
   refreshCustomMcpProviders,
+  noteCustomMcpRemoval,
 } from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
   getDesktopProviderService,
@@ -10169,6 +10170,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
+    noteRemovedCustomMcp: (id) => noteCustomMcpRemoval(id),
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
     // 内置 server 名对自定义 MCP 是保留名：撞名会在装配层顶替内置 server 并继承
     // 它在 MCP 审批策略里的信任，所以 CRUD 阶段就拒收。

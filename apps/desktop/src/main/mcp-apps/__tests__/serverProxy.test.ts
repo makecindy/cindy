@@ -45,6 +45,7 @@ import { McpAppsHost } from '../host.js';
 import { AppToolCancellation } from '../toolCancellation.js';
 import { AppConnection } from '../connection.js';
 import { createAppServerProxy } from '../serverProxy.desktop.js';
+import { CustomMcpProvider } from '../../mcp-integrations/custom-mcp-provider.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
 const capabilities: ServerCapabilities = {
@@ -178,9 +179,17 @@ async function fixture(
   transport: 'http' | 'sse' = 'http',
   empty = false,
   peer?: { capabilities: ClientCapabilities; configure(client: Client): void },
+  /** `custom-mcp` drives the facade through the production provider wiring (#15638). */
+  facadeKind: 'direct' | 'custom-mcp' = 'direct',
 ) {
   const source = empty ? emptyEndpoint : endpoint;
-  const config = { id: 'plain', url: transport === 'http' ? source.url : source.sseUrl, transport };
+  const custom = facadeKind === 'custom-mcp';
+  const config = {
+    id: 'plain',
+    url: transport === 'http' ? source.url : source.sseUrl,
+    transport,
+    ...(custom ? { headers: { Authorization: 'Bearer fixture-token' }, generation: 1 } : {}),
+  };
   let owner: object = {};
   const writeCard = vi.fn();
   const host = new McpAppsHost({
@@ -195,11 +204,18 @@ async function fixture(
   });
   setMcpAppsHost(host);
   registerAppServer(config.id, () => config);
-  const facade = createAppServerProxy(() => config, {
-    agentKind: 'codex',
-    sessionId: 'task',
-    workingDir: '',
-  });
+  const proxyContext = { agentKind: 'codex' as const, sessionId: 'task', workingDir: '' };
+  const facade =
+    facadeKind === 'custom-mcp'
+      ? (
+          new CustomMcpProvider(
+            { id: config.id, name: 'plain', url: config.url, transport: config.transport, headers: { Authorization: 'Bearer fixture-token' } },
+            () => null,
+            createAppServerProxy,
+            1,
+          ).toClaudeSdkConfig(proxyContext) as { instance: McpServer }
+        ).instance
+      : createAppServerProxy(() => config, proxyContext);
   const client = new Client({ name: 'model', version: '1' }, { capabilities: peer?.capabilities ?? {} });
   peer?.configure(client);
   cleanup.push(async () => {
@@ -222,8 +238,16 @@ async function fixture(
     changeConfig: () => {
       registerAppServer(config.id, () => ({
         ...config,
-        headers: { 'x-test-revision': 'changed' },
+        // Custom MCP keeps its saved Authorization across an endpoint edit.
+        headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
       }));
+    },
+    recreateConfig: (generation = 2) => {
+      clearAppServerConfigs();
+      registerAppServer(config.id, () => ({ ...config, generation }));
+    },
+    dropCredential: () => {
+      registerAppServer(config.id, () => ({ ...config, headers: {} }));
     },
   };
 }
@@ -644,6 +668,42 @@ describe('ordinary MCP compatibility through the App facade', () => {
       expect(f.writeCard).not.toHaveBeenCalled();
     },
   );
+
+  // #15638 (unit): 改自定义 MCP 端点只让新会话和 Apps View 换地址；已开着的会话继续用它
+  // 创建时的快照调用工具（registry 注释承诺 existing Agent calls retain their snapshot，
+  // View 由 Host 的 revision 巡检回收）。现有 revocation 用例只覆盖插件 Apps 的立即吊销，
+  // 没有走 provider 的这条快照路径。最小失败输入：同一 id 重新注册使 revision 变化后，
+  // 旧会话 tools/call 修前抛 MCP_APP_SERVER_CHANGED。删掉配置仍然吊销。
+  it('keeps a running custom MCP session on its captured endpoint after the endpoint is edited', async () => {
+    const f = await fixture('http', false, undefined, 'custom-mcp');
+    f.changeConfig();
+    await expect(f.client.callTool({ name: 'plain', arguments: {} })).resolves.toMatchObject({
+      content: [{ type: 'text', text: 'plain result' }],
+    });
+    clearAppServerConfigs();
+    await expect(f.client.callTool({ name: 'plain', arguments: {} })).rejects.toThrow(
+      'MCP_APP_SERVER_CHANGED',
+    );
+  });
+
+  // 设置页删除后会按名字复用同一个 id：删除时 registry 给该 id 的注册代次 +1，重建的配置
+  // 代次不同，旧会话必须吊销，而不是因为「同名又出现了」继续调用已删除的远端。
+  it('revokes a custom MCP session when the server is deleted and recreated under the same id', async () => {
+    const f = await fixture('http', false, undefined, 'custom-mcp');
+    f.recreateConfig(2);
+    await expect(f.client.callTool({ name: 'plain', arguments: {} })).rejects.toThrow(
+      'MCP_APP_SERVER_CHANGED',
+    );
+  });
+
+  // 清空已保存的 token 会刷新 provider 并去掉 Authorization：旧会话不能再用捕获的凭证。
+  it('revokes a custom MCP session when its saved credential is removed', async () => {
+    const f = await fixture('http', false, undefined, 'custom-mcp');
+    f.dropCredential();
+    await expect(f.client.callTool({ name: 'plain', arguments: {} })).rejects.toThrow(
+      'MCP_APP_SERVER_CHANGED',
+    );
+  });
 
   it.each(revocations)(
     'rejects the model result after %s revocation during App result persistence',
