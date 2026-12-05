@@ -26,8 +26,13 @@ import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
 import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+import { isCloudManagementInvocation } from '../../host-settings/managementCalls.js';
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../host-settings/managementCalls.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../host-settings/managementCalls.js')>()),
+  isCloudManagementInvocation: vi.fn(() => false),
+}));
 
 // This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
 vi.mock('electron', async (importOriginal) => {
@@ -46,7 +51,8 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
     id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, transport TEXT NOT NULL, url TEXT NOT NULL,
-    headers TEXT NOT NULL DEFAULT '{}', sort_order INTEGER NOT NULL DEFAULT 0,
+    headers TEXT NOT NULL DEFAULT '{}',
+    stdio TEXT, sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
   CREATE INDEX idx_custom_mcp_servers_sort_order ON custom_mcp_servers (sort_order);
@@ -94,6 +100,7 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
 
 afterEach(() => {
   vi.mocked(assertTrustedAppRendererEvent).mockReset();
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
   resetCustomMcpRegistry();
   if (client) clearCurrentDbClient(client);
   raw?.close();
@@ -483,4 +490,84 @@ describe('MCP setup creation receipt', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'public-failure' })).rejects.toThrow('fake public refresh failure');
     expect(await listCustomMcpServers()).toHaveLength(3);
   });
+});
+
+// Codex P1: a managed cloud instance reads the same catalog through Main's own
+// cloud-management adapter (host-settings/managementData.ts), whose invocation is not a
+// renderer sender. Refusing it left Cloud Settings unable to load its MCP section at all.
+it('lets the cloud-management adapter read the catalog without a renderer sender', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).resolves.toMatchObject({ servers: [] });
+  // A bare event still is not a renderer: the payload stays closed to everything else.
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
+});
+
+// Codex P1: the cloud-management adapter stores an endpoint per row (`new URL(server.url)`),
+// so a saved stdio row (no URL) throws there and Cloud Settings loses every MCP entry.
+// A stdio command belongs to this computer and cannot migrate, so that view omits those rows.
+it('leaves local stdio rows out of the cloud-management catalog', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'local-command', transport: 'stdio', url: '',
+    stdio: { command: 'node', args: [], env: {} } });
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'remote-endpoint' });
+
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  const cloud = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as {
+    servers: Array<{ id: string; url: string }>;
+  };
+  expect(cloud.servers.map((server) => server.id)).toEqual(['remote-endpoint']);
+  for (const server of cloud.servers) expect(() => new URL(server.url)).not.toThrow();
+
+  // The app's own settings form still sees and edits its local command.
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  const local = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as { servers: Array<{ id: string }> };
+  expect(local.servers.map((server) => server.id).sort())
+    .toEqual(['local-command', 'remote-endpoint']);
+});
+
+// Codex P1: the list payload carries the local command's decrypted args/env (and HTTP
+// headers) for the settings form. Only the app's own renderer may read it; an untrusted
+// sender must not be able to recover what the store encrypted for Main.
+it('does not hand decrypted local command credentials to an untrusted sender', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'secret-local', transport: 'stdio', url: '',
+    stdio: { command: 'node', args: ['--token', 'sk-live-123'], env: { API_KEY: 'sk-live-123' } } });
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
+});
+
+// Unit: adding a command upgrades this configuration to local process execution.
+// Exercise the actual IPC handler so an untrusted sender cannot persist it.
+it('requires a trusted Desktop form for local command creation and updates', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  const config = { ...validConfig, transport: 'stdio', url: '',
+    stdio: { command: 'node', args: [], env: {} } };
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, config)).rejects.toThrow('PERMISSION_DENIED');
+  expect(await listCustomMcpServers()).toEqual([]);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, config);
+  expect(await listCustomMcpServers()).toEqual([config]);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...config, name: 'changed' })).rejects.toThrow('PERMISSION_DENIED');
+  expect(await listCustomMcpServers()).toEqual([config]);
 });
