@@ -226,6 +226,38 @@ describe('Bot group lane transactions', () => {
     expect(ensureWorkspaceDir).not.toHaveBeenCalled();
   });
 
+  // bot-group-chat.md §7.0 / botGroupChatService: 组工作目录不可用时调用方靠
+  // `BOT_GROUP_WORKDIR_UNAVAILABLE` 给用户「工作目录不可用」的提示。权限、忙挂载、I/O
+  // 失败都属于「不可用」，不能变成裸 errno 被当成通用的 member-failed。
+  //
+  // 测试价值（engineering-conventions §3.2）
+  // - 生产入口与可观察结果：`prepareBotWorkspaceRuntime()` 的两条组 lane 分支；用户看到的是
+  //   「工作目录不可用」的提示，而不是通用的「成员执行失败」。
+  // - Bug／规则依据：bot-group-chat.md §7.0 —— `botGroupChatService.ts:1186` 只认
+  //   `BOT_GROUP_WORKDIR_UNAVAILABLE` 这一个 code，其余一律降级成 `member-failed`。
+  // - 现有覆盖缺口：本文件其余组 lane 用例只走「目录存在 / 目录不存在」，没有「目录在但
+  //   探测抛错」这条路径；`botProjectModeWorkspace.test.ts` 覆盖的是私有会话分支，走的是
+  //   `privateBotWorkspace`，不经过 `groupWorkspaceUsable()`。
+  // - 最小失败输入：组 lane 记录的工作目录存在，`isDirectory` 抛 `EACCES`；摘掉
+  //   `groupWorkspaceUsable()` 后抛的是裸 errno，用户看到 `member-failed`。
+  // - tier：unit（进程内 `better-sqlite3` 内存库 + 真实临时目录，不触网、不起子进程）。
+  // - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupLaneTx.test.ts`
+  //   → 26 条用例，墙钟 2.42s（用例本身 33ms，其余是模块收集）。
+  it.each(['owner', 'tools'] as const)('reports an unreadable %s group workspace as a workdir failure', async mode => {
+    const routeKey = chatGroupLaneRouteKey('g1', { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) });
+    tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session: laneSession('lane-1') } });
+    const projectDir = path.join(ownerRoot, 'cindy');
+    await mkdir(projectDir);
+    tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session: { ...laneSession('lane-2'), workingDir: projectDir, projectDir, workspaceKind: 'project' }, replaceSessionId: 'lane-1' } });
+    const unreadable = async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    };
+    const opts: MakerSessionCreateOpts = { id: 'lane-2', agentKind: 'claude-code', model: 'model-a', workingDir: '/stale', workspaceKind: 'dialogue' };
+
+    await expect(prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, isDirectory: unreadable }))
+      .rejects.toBeInstanceOf(BotPlanWorkDirUnavailableError);
+  });
+
   it.each(['owner', 'tools'] as const)('fails closed when a %s server plan has no usable recorded workspace', async mode => {
     const routeKey = `${chatGroupLaneRouteKey('g1', { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) })}:plan:server-plan`;
     const session = { ...laneSession('server-step'), workingDir: path.join(ownerRoot, 'missing'), workspaceKind: 'project' };
