@@ -1718,9 +1718,10 @@ import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
+  customMcpRegistryEpoch,
   getBuiltinMcpServerNames,
-  refreshCustomMcpProviders,
   noteCustomMcpRemoval,
+  refreshCustomMcpProviders,
 } from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
   getDesktopProviderService,
@@ -10173,7 +10174,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
-    noteRemovedCustomMcp: (id) => noteCustomMcpRemoval(id),
+    noteRemovedCustomMcp: (id, registryEpoch) => noteCustomMcpRemoval(id, registryEpoch),
+    customMcpRegistryEpoch: () => customMcpRegistryEpoch(),
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
     invalidateCodex: refreshMcpHarnesses,
