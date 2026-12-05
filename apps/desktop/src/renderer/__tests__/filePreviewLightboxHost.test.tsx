@@ -613,6 +613,7 @@ it('applies the newest request after an in-flight file preview guard', async () 
     expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('b.png'),
   );
   expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+});
 
 // PR #15715: the existing host tests cover plain text without a line target.
 // With a CSV line target the editor must be present before it can navigate.
