@@ -8,6 +8,7 @@ import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityShortPoolKey,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota.js';
@@ -314,7 +315,7 @@ describe('menubar snapshot capacity presentation', () => {
       account: null,
       plan: 'Pro',
       windows: [
-        { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', usedPercent: 5, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', usedPercent: 75, resetsAtMs: RESET_5H, windowMinutes: 300 },
         { kind: 'week', label: 'Gemini Models · Weekly', displayLabel: 'Gemini Models · Weekly', usedPercent: 10, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
         { kind: 'session', label: 'Claude and GPT Models · 5h', displayLabel: 'Claude and GPT Models · 5h', usedPercent: 40, resetsAtMs: RESET_5H, windowMinutes: 300 },
         { kind: 'week', label: 'Claude and GPT Models · Weekly', displayLabel: 'Claude and GPT Models · Weekly', usedPercent: 60, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
@@ -324,6 +325,8 @@ describe('menubar snapshot capacity presentation', () => {
       prepaidUsd: null,
       updatedAtMs: NOW,
       capacity: [
+        readyEstimate({ poolKey: capacityShortPoolKey(capacityGroupPoolKey('Claude & GPT')), windowMinutes: 300, fullTokens: 500_000_000 }),
+        readyEstimate({ poolKey: capacityShortPoolKey(capacityGroupPoolKey('Gemini')), windowMinutes: 300, fullTokens: 40_000_000 }),
         readyEstimate({
           poolKey: capacityGroupPoolKey('Gemini'),
           poolLabel: 'Gemini',
@@ -347,6 +350,10 @@ describe('menubar snapshot capacity presentation', () => {
     const geminiGroup = detail.groups!.find((g) => g.label === 'Gemini')!;
     const claudeGptGroup = detail.groups!.find((g) => g.label === 'Claude & GPT')!;
     expect(geminiGroup.facts.find((f) => f.label === 'fact.weeklyCapacity')?.value).toBe('~$140');
+    expect(geminiGroup.facts.find((f) => f.label === 'fact.nextRecovery')).toMatchObject({
+      value: 'fact.nextRecoveryUnlock(percent=65)',
+      sub: expect.stringContaining('tokens=30M'),
+    });
     const warmingFact = claudeGptGroup.facts.find((f) => f.label === 'fact.weeklyCapacity');
     expect(warmingFact?.value).toBe('fact.estimating');
     expect(warmingFact?.sub).toContain('current=6');

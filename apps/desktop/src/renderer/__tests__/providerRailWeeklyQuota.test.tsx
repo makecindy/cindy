@@ -212,20 +212,24 @@ describe('provider weekly quota identity and windows', () => {
     expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('50%');
     expect(button.querySelector('[data-weekly-remaining="50"]')).not.toBeNull();
   });
-  it('counts a verified login once in the picker quota pool without hiding its slots', async () => {
+  it.each([false, true])('counts a verified login once without hiding slots (one login: %s)', async (oneLogin) => {
     const account = (id: string, accountKey: string, utilization: number) => ({
       id, accountKey, identity: 'Same label', paused: false, status: 'ready', running: 0, limit: 4,
-      usage: { claude: { sevenDay: { utilization, resetsAt: Date.now() / 1000 + 6 * 86400 } } },
+      usage: { claude: {
+        fiveHour: { utilization: 75, resetsAt: Date.now() / 1000 + 3600 },
+        sevenDay: { utilization, resetsAt: Date.now() / 1000 + 6 * 86400 },
+      } },
     });
-    const accounts = [account('first', 'verified-a', 0), account('duplicate', 'verified-a', 0), account('second', 'verified-b', 100)];
+    const accounts = [account('first', 'verified-a', 0), account('duplicate', 'verified-a', 0),
+      ...(oneLogin ? [] : [account('second', 'verified-b', 100)])];
     const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts });
     Object.assign(window, { electronAPI: { subscriptionAccounts: { command, onChanged: () => () => {} } } });
     const { result } = renderHook(() => useModelPoolQuota('anthropic'), {
       wrapper: ({ children }) => <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={null}>{children}</ModelPickerAccountProvider>,
     });
     await act(async () => {});
-    expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 50 });
-    expect(result.current?.members).toHaveLength(3);
+    expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: oneLogin ? 1 : 2, usableNowPercent: oneLogin ? 25 : 50 });
+    expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [25, 25] : [100, 100, 0]);
   });
 
   // Retaining a snapshot is allowed only within its scope. Existing rail tests

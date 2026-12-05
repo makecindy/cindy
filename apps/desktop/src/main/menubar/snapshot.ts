@@ -1976,7 +1976,7 @@ class Builder {
       }
       const groupCapacity = this.groupCapacityEstimate(source, group.name);
       if (groupCapacity) facts.push(this.capacityFact(groupCapacity));
-      const groupRecovery = this.recoveryFact(source, entries.map((entry) => entry.state), groupCapacity);
+      const groupRecovery = this.recoveryFact(source, entries.map((entry) => entry.state), capacityGroupPoolKey(group.id));
       if (groupRecovery) facts.push(groupRecovery);
       facts.push(...extraFacts);
       const built: MenubarDetailGroup = {
@@ -2100,7 +2100,7 @@ class Builder {
   private recoveryFact(
     source: MenubarSubscriptionInput,
     windows: readonly WindowState[],
-    scopedPrimary?: SubscriptionCapacityEstimate | null,
+    quotaGroupKey?: string,
   ): MenubarFact | null {
     if (windows.length === 0) return null;
     const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(windows
@@ -2121,7 +2121,8 @@ class Builder {
           label: entry.window.displayLabel ?? entry.window.label,
           groupKey: onePluginPool ? '' : quotaWindowGroupKey(quotaWindowScope(entry.window)),
         })),
-        capacity: scopedPrimary ? [scopedPrimary] : source.capacity ?? null,
+        capacity: source.shared ? null : source.capacity ?? null,
+        quotaGroupKey,
       }],
       this.input.nowMs,
     );

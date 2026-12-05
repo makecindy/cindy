@@ -2395,8 +2395,6 @@ export function UnifiedModelPickerSheet(
     const extractedMembers = quota.members.map((member) =>
       member.usage ? extractAccountQuotaState({ usage: member.usage }, now) : null,
     );
-    const anyRunnable =
-      quota.members.length >= 2 && extractedMembers.some((ext) => ext !== null && ext.usableNowPercent > 0);
     // The pool leaves out accounts it cannot read, so positions do not line up: match by id.
     const weightedMemberOf = (index: number) => {
       const id = quota.members![index]!.id ?? String(index);
@@ -2406,7 +2404,7 @@ export function UnifiedModelPickerSheet(
     const shownRemaining = quota.members.map((member, index) => {
       const ext = extractedMembers[index];
       return ext !== null
-        ? Math.round(anyRunnable ? ext.cycleRemainingPercent : ext.usableNowPercent)
+        ? Math.round(weightedPool.shortThrottled ? ext.usableNowPercent : ext.cycleRemainingPercent)
         : member.remaining ?? null;
     });
     // "Use freely" reads the cycle: its remaining and its own reset, never the 5h countdown.

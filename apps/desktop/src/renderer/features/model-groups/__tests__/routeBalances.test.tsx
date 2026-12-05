@@ -642,6 +642,25 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   const scoped = buildRelationGraph({ ...input, userRoutes: [], scopedModel: { id: 'claude-opus-4-7-thinking' } });
   const scopedMulti = scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id);
   expect(scopedMulti?.left).toBe(60);
+  const sharedWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 2 * HOUR * 1000, windowMinutes: 10_080 };
+  const local = account('local', 20, 48 * HOUR, { usage: { plugin: { updatedAt: now, windows: [
+    { label: sharedWindow.label, remainingPercent: 80, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000 },
+    { label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300, resetsAt: now + HOUR * 1000 },
+  ] } } });
+  const mixedRoute = buildRelationGraph({
+    ...input, standalone: [], userRoutes: [{ ...route, candidates: [
+      { ...route.candidates[0]!, agentDeviceId: shareSingleId },
+      { ...route.candidates[0]!, agentDeviceId: undefined },
+    ] }],
+    pools: new Map([[pluginProviderId, { providerId: pluginProviderId, configured: true, strategy: 'expiring', accounts: [local] }]]),
+    shareQuota: new Map([[shareSingleBareId, { ...sharedSingleQuota, accounts: [{ ...sharedSingleQuota.accounts[0]!, windows: [
+      sharedWindow,
+      { ...sharedWindow, kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300 },
+      { ...sharedWindow, label: 'Gemini Models · weekly', remainingPercent: 0 },
+    ] }] }]]),
+  }).groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey(route.id));
+  expect(mixedRoute?.left).toBe(80);
+  expect(mixedRoute?.poolSummary?.recovery.nextWave).toMatchObject({ atMs: sharedWindow.resetsAt, projectedPercent: 90 });
   standaloneSingle.open?.();
   expect(opened).toEqual([{ providerId: pluginProviderId, agentDeviceId: shareSingleId }]);
 });

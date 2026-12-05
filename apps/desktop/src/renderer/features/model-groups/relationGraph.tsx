@@ -686,6 +686,13 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           label: w.label,
           groupKey: models.length === 1 ? '' : undefined,
         }));
+    const poolMemberForShare = (
+      id: string,
+      family: string,
+      name: string,
+      account: ShareQuotaView['accounts'][number],
+      models: readonly PluginQuotaModelRef[],
+    ) => ({ id, name, family, windows: shareWindowsOf(account, models) });
 
     /**
      * 同一个登录(同一份配额)整张图只画一格：自己另一台电脑上读到的账号与本机某个账号是同一个(账号指纹相同)时，线连到本机
@@ -756,18 +763,13 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
-        const windows = shareWindowsOf(account, scopedModel ? [scopedModel] : []);
-        const shareLeft = tightestRemainingPercent(windows.map((window) => window.remainingPercent));
+        const member = poolMemberForShare(shareMemberId, candidate.providerId, label, account, scopedModel ? [scopedModel] : []);
+        const shareLeft = tightestRemainingPercent(member.windows.map((window) => window.remainingPercent));
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
           left: shareLeft,
-          poolMembers: [{
-            id: shareMemberId,
-            name: label,
-            family: candidate.providerId,
-            windows,
-          }],
+          poolMembers: [member],
           usageCard: shareAccountUsageCard(account, { title: `${providerLabel} · ${label}`, t }),
           ...openProvider(candidate, providerLabel),
         }), false);
@@ -1041,6 +1043,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const view = shareId ? shareQuota.get(shareId) : undefined;
         let singleLeft: number | null = null;
         let singleCard: UsageCardAccount | null = null;
+        let singleMember: QuotaPoolMemberInput | null = null;
         if (shareId && view && view.accounts.length >= 2) {
           const via = nodeId('via', `source\u0000${id}`);
           const shareCandidate: CandidateRef = {
@@ -1057,6 +1060,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         } else if (view && view.accounts.length === 1) {
           const only = view.accounts[0]!;
           singleLeft = shareAccountLeftPercent(only, now, scopedModel);
+          singleMember = poolMemberForShare(id, item.providerId, item.name, only, scopedModel ? [scopedModel] : []);
           if (singleLeft != null || only.windows.length > 0) {
             singleCard = shareAccountUsageCard(only, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
@@ -1072,6 +1076,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           provider: true,
           icon: providerIcon(item.providerId, item.iconDataUrl),
           ...(singleLeft != null ? { left: singleLeft } : {}),
+          ...(singleMember ? { poolMembers: [singleMember] } : {}),
           ...(singleCard ? { usageCard: singleCard } : {}),
           ...openProvider({ providerId: item.providerId, agentDeviceId: item.agentDeviceId }, item.name),
         });
@@ -1213,6 +1218,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? tightestRemainingPercent(models.map((model) => shareAccountLeftPercent(only, now, model)))
           : shareAccountLeftPercent(only, now, null);
         if (left != null) node.left = left;
+        node.poolMembers = [poolMemberForShare(node.id, candidate.providerId, node.name, only, models)];
         if (left != null || only.windows.length > 0) {
           node.usageCard = shareAccountUsageCard(only, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }

@@ -59,7 +59,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       )
     : null;
   const extractedList = accounts.map((member) => extractAccountQuotaState({ usage: member.usage }, now));
-  const anyRunnable = accounts.length >= 2 && extractedList.some((ext) => ext !== null && ext.usableNowPercent > 0);
+  const showCycle = weightedPool?.shortThrottled === false;
   const members = accounts.map((member, index) => {
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
@@ -75,7 +75,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       : status.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(status.reset, now, t) })
       : t('subscriptionAccounts.quotaExhausted');
     const preferredRemaining = extracted !== null
-      ? Math.round(anyRunnable ? extracted.cycleRemainingPercent : extracted.usableNowPercent)
+      ? Math.round(showCycle ? extracted.cycleRemainingPercent : extracted.usableNowPercent)
       : quota ? Math.round(100 - quota.usedPercent) : null;
     return {
       id,
