@@ -572,7 +572,7 @@ export class ToolLoopGuard {
     if (final.kind === 'hard') return final;
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       const repeatedInvalidArgs = !inGrace && isError && output !== null
-        && toolUse.name === 'mcp__cindy_scheduler__call_tool'
+        && (toolUse.name === 'mcp__cindy_scheduler__call_tool' || toolUse.name === 'mcp:cindy_scheduler:call_tool')
         && this.consecutiveLimit <= this.evidence.length
         && this.evidence.slice(-this.consecutiveLimit).every(call => call.isError)
         && isSchedulerArgumentRejection(output);
