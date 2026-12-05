@@ -1,3 +1,5 @@
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -33,12 +35,13 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -170,6 +173,7 @@ export interface HookSessionRunnerPorts {
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   setSessionProviderIdInDb: typeof import('../localDb/ipc/sessions.js').setSessionProviderIdInDb;
   setSessionSourceInDb: typeof import('../localDb/ipc/sessions.js').setSessionSourceInDb;
+  setSessionImChannelInDb?: typeof import('../localDb/ipc/sessions.js').setSessionImChannelInDb;
   setWorktreePathInDb: typeof import('../localDb/ipc/sessions.js').setWorktreePathInDb;
   getWorktree: typeof import('../worktree/worktreeStoreCore.js').get;
   removeWorktree: typeof import('../worktree/WorktreeManager.js').removeWorktreeForSession;
@@ -1315,6 +1319,9 @@ export function createMakerHookSessionRunner(
           if (createOnlySessionSource !== null) {
             assertAccount?.();
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
+          } else if (req.source?.im?.trim()) {
+            assertAccount?.();
+            await ports.setSessionImChannelInDb?.(req.sessionId, req.source.im.trim());
           }
           assertAccount?.();
           if (resolved?.modelGroupStart && accountStillCurrent()) {
@@ -1590,10 +1597,13 @@ export function createMakerHookSessionRunner(
         };
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
+      let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
       let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
+        releaseFeishuCards?.();
+        releaseFeishuCards = undefined;
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
         activeHookTurnScope = undefined;
@@ -1638,6 +1648,8 @@ export function createMakerHookSessionRunner(
         const newSessionSource = hookSessionSource(req.source?.im);
         if (newSessionSource !== null && accountStillCurrent()) {
           await ports.setSessionSourceInDb(session.id, newSessionSource);
+        } else if (req.source?.im?.trim() && accountStillCurrent()) {
+          await ports.setSessionImChannelInDb?.(session.id, req.source.im.trim());
         }
         if (accountStillCurrent()) await recordNewTaskDefaultRoute(session.id);
         if (accountStillCurrent()) ports.emitSessionCreated(session.id);
@@ -1960,6 +1972,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);
@@ -2023,7 +2036,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({

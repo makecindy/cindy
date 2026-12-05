@@ -62,6 +62,7 @@ import {
   localCodexQuotaView,
   remoteCodexQuotaView,
   weeklyQuota,
+  providerUsageReaderSource,
   providerWeeklyQuotaSource,
   useProviderWeeklyQuota,
 } from '@/components/new-chat/useProviderWeeklyQuota';
@@ -252,18 +253,18 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => { resolve(pool); resolveRemote?.({ ...pool, configured: false }); });
   });
 
-  // Approved picker contract / unit: single accounts warn at 10%, pools only
-  // when all accounts are exhausted. Verify actual summary and rail together.
+  // Approved picker contract / unit (updated 2026-12-04): low 5h shows a warn dot on rail &
+  // summary; exhausted/recovery states keep neutral gray text in summary and no red dot on rail.
   it.each([
-    { name: 'single low', used: [92], warning: 'quotaFiveHourRemaining' },
-    { name: 'legacy single low', used: [92], warning: 'quotaFiveHourRemaining', legacy: true },
-    { name: 'single exhausted', used: [100], warning: 'quotaRecoverIn' },
-    { name: 'partial pool', used: [100, 20], warning: null },
-    { name: 'all exhausted', used: [100, 100], warning: 'quotaRecoverIn' },
-    { name: 'unknown member', used: [100, NaN], warning: null },
-    { name: 'expired limit', used: [100], warning: 'resetPending', expired: true },
-    { name: 'unknown reset', used: [100], warning: 'quotaExhausted', unknown: true },
-  ])('$name', async ({ used, warning, expired, unknown, legacy }) => {
+    { name: 'single low', used: [92], warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
+    { name: 'legacy single low', used: [92], warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
+    { name: 'single exhausted', used: [100], warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'partial pool', used: [100, 20], warning: null, railDot: false, limited: false },
+    { name: 'all exhausted', used: [100, 100], warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'unknown member', used: [100, NaN], warning: null, railDot: false, limited: false },
+    { name: 'expired limit', used: [100], warning: 'resetPending', expired: true, railDot: false, limited: true },
+    { name: 'unknown reset', used: [100], warning: 'quotaExhausted', unknown: true, railDot: false, limited: true },
+  ])('$name', async ({ used, warning, expired, unknown, legacy, railDot, limited }) => {
     const providerId = 'anthropic';
     const accounts = used.map((utilization, index) => ({
       id: String(index), identity: `account-${index}`, paused: false, status: 'ready', running: 0, limit: 4,
@@ -287,9 +288,15 @@ describe('provider weekly quota identity and windows', () => {
     const indicator = summary.querySelector('[data-quota-warning]');
     if (warning) {
       expect(indicator?.textContent).toContain(warning);
-      expect(view.container.querySelector('[data-rail-item] [data-quota-warning]')).not.toBeNull();
+      if (limited) {
+        expect(indicator?.className).not.toContain('quota-bar-crit');
+      }
     } else {
       expect(indicator).toBeNull();
+    }
+    if (railDot) {
+      expect(view.container.querySelector('[data-rail-item] [data-quota-warning="low"]')).not.toBeNull();
+    } else {
       expect(view.container.querySelector('[data-rail-item] [data-quota-warning]')).toBeNull();
     }
   });
@@ -1205,5 +1212,32 @@ describe('shared provider rail weekly quota', () => {
     } finally {
       random.mockRestore();
     }
+  });
+});
+
+describe('synthetic source-route rail guard', () => {
+  it('excludes sroute: entries from quota source classification and rail fallback reads', () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    reads.remoteCodex.mockReturnValue(null);
+    const virtualCodex = provider('sroute:auto:openai', {
+      source: 'user',
+      auth: { method: 'oauth', native: 'codex' },
+    });
+    expect(providerWeeklyQuotaSource(virtualCodex)).toBeNull();
+    expect(providerUsageReaderSource(virtualCodex)).toBeNull();
+
+    render(
+      <UnifiedModelRail
+        items={[{ kind: 'provider', providerId: virtualCodex.id }]}
+        active={{ kind: 'all' }}
+        providers={[virtualCodex]}
+        providerLabel={() => 'OpenAI'}
+        onSelect={() => {}}
+        providerUsage={{ deviceId: null }}
+        routeUsageMember={() => null}
+      />,
+    );
+    expect(reads.codex).not.toHaveBeenCalledWith(true, virtualCodex.id);
+    expect(reads.remoteCodex).not.toHaveBeenCalledWith(expect.anything(), virtualCodex.id, expect.anything());
   });
 });

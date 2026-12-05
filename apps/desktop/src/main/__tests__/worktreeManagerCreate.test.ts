@@ -847,6 +847,12 @@ describe('createWorktree naming authority', () => {
         expect(calls.filter(isMultiboxAdd)).toEqual([[
           '-c', 'core.longpaths=true', 'multibox', 'add', '--json', '--no-track', '-b', 'cindy/mb', worktreePath, 'main',
         ]]);
+        const addCall = gitExecMock.mock.calls.find(([args]) => isMultiboxAdd(args as string[]));
+        const addEnv = (addCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+        expect(addEnv).toBeDefined();
+        const addCount = Number.parseInt(addEnv?.GIT_CONFIG_COUNT ?? '', 10);
+        expect(addEnv?.[`GIT_CONFIG_KEY_${addCount - 1}`]).toBe('core.fsmonitor');
+        expect(addEnv?.[`GIT_CONFIG_VALUE_${addCount - 1}`]).toBe('false');
         expect(calls.some(isWorktreeAdd)).toBe(false);
         // Multibox returns a complete tree: no staged or background checkout afterwards.
         expect(calls.some((args) => args[0] === 'checkout')).toBe(false);
@@ -889,10 +895,18 @@ describe('createWorktree naming authority', () => {
       });
 
       await expect(create('mb-rollback')).resolves.toMatchObject({ ok: false });
-      expect(gitExecMock).toHaveBeenCalledWith(
-        ['-c', 'core.longpaths=true', 'multibox', 'remove', '--wait', path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')],
-        baseRepo,
+      const removeCall = gitExecMock.mock.calls.find(
+        ([args, cwd]) =>
+          Array.isArray(args) &&
+          args.join(' ') ===
+            `-c core.longpaths=true multibox remove --wait ${path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')}` &&
+          cwd === baseRepo,
       );
+      expect(removeCall).toBeDefined();
+      const removeEnv = (removeCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+      const removeCount = Number.parseInt(removeEnv?.GIT_CONFIG_COUNT ?? '', 10);
+      expect(removeEnv?.[`GIT_CONFIG_KEY_${removeCount - 1}`]).toBe('core.fsmonitor');
+      expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
     });
 
     it('persists multibox metadata/env and streams stderr progress via onProgress', async () => {

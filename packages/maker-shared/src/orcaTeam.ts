@@ -210,6 +210,8 @@ export interface OrcaWorkerExecutionDevice {
   deviceName: string | null;
   /** false = 被控端当前连不上那台；null = 尚未探测。 */
   reachable: boolean | null;
+  /** 运行设备上的工作目录（对话任务或旧被控端缺省）。 */
+  workingDir?: string;
 }
 
 function executionDevice(value: unknown): OrcaWorkerExecutionDevice | undefined {
@@ -217,11 +219,13 @@ function executionDevice(value: unknown): OrcaWorkerExecutionDevice | undefined 
   const deviceId = text(row?.deviceId);
   const remoteSessionId = text(row?.remoteSessionId);
   if (!row || !deviceId || !remoteSessionId) return undefined;
+  const workingDir = text(row.workingDir);
   return {
     deviceId,
     remoteSessionId,
     deviceName: text(row.deviceName),
     reachable: typeof row.reachable === 'boolean' ? row.reachable : null,
+    ...(workingDir ? { workingDir } : {}),
   };
 }
 
@@ -240,6 +244,10 @@ export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
 
 /** 没有保存过偏好时的产品默认(与桌面 workerCreationPrefs 一致):Full access。 */
 export const DEFAULT_ORCA_WORKER_PERMISSION_MODE: OrcaWorkerPermissionMode = 'bypassPermissions';
+
+export function isFullAccessLeadPermissionMode(leadPermissionMode: unknown): boolean {
+  return leadPermissionMode === 'bypassPermissions';
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)

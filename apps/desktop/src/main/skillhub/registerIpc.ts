@@ -120,7 +120,7 @@ export interface RegisterSkillhubIpcOptions {
    * owner is still being restored.
    */
   prepareSharedSkills?: () => Promise<void>;
-  getAllowedProjectRoots: () => Promise<readonly string[]>;
+  getAllowedProjectRoots: (requestedAliases?: Map<string, string>) => Promise<readonly string[]>;
   marketService?: SkillhubMarketService;
   publishService?: SkillPublishService;
 }
@@ -140,24 +140,40 @@ function projectRootKey(value: unknown): string | null {
 async function validateRequestedProjects(
   requestedProjects: import('./scanner').ProjectInput[] | undefined,
   getAllowedProjectRoots: RegisterSkillhubIpcOptions['getAllowedProjectRoots'],
-): Promise<import('./scanner').ProjectInput[]> {
+): Promise<{ projects: import('./scanner').ProjectInput[]; sources: import('./scanner').SourceReport[] }> {
   const projects = requestedProjects ?? [];
-  if (projects.length === 0) return [];
+  if (projects.length === 0) return { projects: [], sources: [] };
 
+  const aliases = new Map<string, string>();
+  for (const project of projects) {
+    const key = projectRootKey(project.projectRoot);
+    if (key) aliases.set(key, '');
+  }
   const allowedKeys = new Set(
-    (await getAllowedProjectRoots())
+    (await getAllowedProjectRoots(aliases))
       .map(projectRootKey)
       .filter((key): key is string => key !== null),
   );
   const validated: import('./scanner').ProjectInput[] = [];
+  const sources: import('./scanner').SourceReport[] = [];
   for (const project of projects) {
     const key = projectRootKey(project.projectRoot);
-    if (!key || !allowedKeys.has(key)) {
-      throw new Error('projectRoot is not owned by an active local project session');
+    if (key && allowedKeys.has(key)) {
+      validated.push(project);
+      continue;
     }
-    validated.push(project);
+    const owned = key && aliases.get(key);
+    const ownedKey = projectRootKey(owned);
+    if (!owned || !ownedKey || !allowedKeys.has(ownedKey)) {
+      // A rejected root must never reach discovery, but cannot suppress other sources.
+      const rejectedPath = typeof project.projectRoot === 'string' ? project.projectRoot : '';
+      sources.push({ kind: 'skill', scope: 'project', projectRoot: rejectedPath, path: rejectedPath,
+        status: { state: 'error', message: 'projectRoot is not owned by an active local project session' } });
+      continue;
+    }
+    if (!aliases.has(ownedKey)) validated.push({ ...project, projectRoot: owned });
   }
-  return validated;
+  return { projects: validated, sources };
 }
 
 /**
@@ -467,43 +483,49 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       localSkillsBySender.delete(event.sender.id);
       try {
         const scanOwnerId = getCurrentDataOwnerId();
+        const scanOwnerScope = activeOwnerScopeKey();
+        const assertScanCurrent = () => {
+          if (scanGenerationBySender.get(event.sender.id) !== scanGeneration
+            || isAppSessionBoundaryPending() || getCurrentDataOwnerId() !== scanOwnerId
+            || activeOwnerScopeKey() !== scanOwnerScope) {
+            throwIpcError('PRECONDITION_FAILED', 'Skill scan belongs to an inactive account or request');
+          }
+        };
         if (!scanOwnerId || isAppSessionBoundaryPending()) {
           throw new Error('active data owner is unavailable');
         }
         await joinSharedSkillPreparation(options.prepareSharedSkills, 'scan');
-        const projects = await validateRequestedProjects(
+        assertScanCurrent();
+        const validated = await validateRequestedProjects(
           params?.projects,
           options.getAllowedProjectRoots,
         );
-        const result = await scanAllSkills(
-          { projects },
+        assertScanCurrent();
+        const scanned = await scanAllSkills(
+          { projects: validated.projects },
           options.getMaker(),
           options.getManagedSkillRoots(),
           options.getBuiltInSkills?.() ?? [],
         );
-        if (
-          scanGenerationBySender.get(event.sender.id) === scanGeneration
-          && !isAppSessionBoundaryPending()
-          && getCurrentDataOwnerId() === scanOwnerId
-        ) {
-          await rememberScannedSkillRoots(event, scanOwnerId, scanGeneration, result.skills);
-          if (scanGenerationBySender.get(event.sender.id) !== scanGeneration
-            || isAppSessionBoundaryPending() || getCurrentDataOwnerId() !== scanOwnerId) {
-            return { success: true, ...result };
-          }
-          const pendingCleanups = installService.listPendingUninstallCleanups();
-          for (const { token } of pendingCleanups) {
-            cleanupGrants.set(cleanupGrantKey(event.sender.id, token), { ownerId: scanOwnerId, senderId: event.sender.id });
-          }
-          return {
-            success: true,
-            ...result,
-            pendingCleanups,
-            learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []),
-          };
+        const result = { ...scanned, sources: [...scanned.sources, ...validated.sources] };
+        assertScanCurrent();
+        await rememberScannedSkillRoots(event, scanOwnerId, scanGeneration, result.skills);
+        assertScanCurrent();
+        const pendingCleanups = installService.listPendingUninstallCleanups();
+        for (const { token } of pendingCleanups) {
+          cleanupGrants.set(cleanupGrantKey(event.sender.id, token), { ownerId: scanOwnerId, senderId: event.sender.id });
         }
-        return { success: true, ...result, learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []) };
+        return {
+          success: true,
+          ...result,
+          pendingCleanups,
+          learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []),
+        };
       } catch (err) {
+        if (scanGenerationBySender.get(event.sender.id) === scanGeneration) {
+          scannedSkillRootsBySender.delete(event.sender.id);
+          localSkillsBySender.delete(event.sender.id);
+        }
         const message = err instanceof Error ? err.message : String(err);
         log.error('[skillhub:scan] failed:', err);
         return {

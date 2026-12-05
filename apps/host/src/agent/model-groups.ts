@@ -210,7 +210,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         log.warn('model group start commit failed', { error: String(error) });
       }
     },
-    bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+    bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -381,6 +381,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>

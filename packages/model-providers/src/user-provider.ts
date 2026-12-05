@@ -719,6 +719,12 @@ export function buildUserProvider(
         ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
       };
     });
+    if (agent === 'claude-code' && rt.supportsDeferredTools === true &&
+      (rt.wireProtocol ?? defaultWireProtocol(agent)) === 'anthropic-messages' &&
+      models[agent]!.every(model => (!model.route || model.route.wireProtocol === 'anthropic-messages') &&
+        (!model.api || model.api === 'anthropic-messages'))) {
+      routing[agent]!.supportsDeferredTools = true;
+    }
   }
   if (native === 'claude' || native === 'xai') {
     const identity = BUILTIN_PROVIDERS.find((provider) => provider.id === (native === 'claude' ? 'anthropic' : 'xai'))!;

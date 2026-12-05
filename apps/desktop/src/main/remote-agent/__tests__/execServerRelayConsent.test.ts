@@ -67,6 +67,7 @@ function setup(
   const approved = new Set<string>();
   const pending: Array<{ action: ExecutorAction; answer(allowed: boolean): void }> = [];
   const replies: Array<Record<string, unknown>> = [];
+  const warnings = vi.fn();
   const isSecret = (action: ExecutorAction) => action.kind !== 'fetch' && action.kind !== 'exec' && action.path.endsWith('.env');
   const relay = new ExecServerRelay({
     codexPath: 'codex',
@@ -90,12 +91,13 @@ function setup(
       for (const frame of frames) if (frame.kind === 'message' && frame.data) replies.push(JSON.parse(frame.data));
     },
     ...(managed ? { managedSkillOverlays: () => managed.overlays } : {}),
+    log: { warn: warnings },
   });
   relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
   const send = (message: Record<string, unknown>) =>
     relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
   const sentIds = () => spawned.lines.map((line) => (JSON.parse(line) as { id?: unknown }).id);
-  return { relay, workspace, pending, replies, send, sentIds };
+  return { relay, workspace, pending, replies, send, sentIds, warnings };
 }
 
 // 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
@@ -493,7 +495,7 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
       await vi.waitFor(() => expect(
         context.replies.some((item) => item.id === id),
-        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}`,
+        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
       ).toBe(true), { timeout: process.platform === 'win32' ? 5_000 : 1_000 });
       return context.replies.find((item) => item.id === id)!;
     };

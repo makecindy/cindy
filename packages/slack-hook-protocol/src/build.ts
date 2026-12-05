@@ -1,3 +1,4 @@
+import type { FeishuCardRequest, FeishuCardResult, FeishuCardSubmission, FeishuCardReceipt } from './feishuCards';
 /**
  * slack-hook-protocol/build.ts
  * ---------------------------------------------------------------------------
@@ -392,3 +393,8 @@ export function makeLifecyclePreference(
 export function serializeHookMessage(message: HookMessage): string {
   return JSON.stringify(message);
 }
+
+export function makeFeishuCardRequest(payload: FeishuCardRequest) { return envelope('feishu.card.request', payload); }
+export function makeFeishuCardResult(payload: FeishuCardResult) { return envelope('feishu.card.result', payload); }
+export function makeFeishuCardSubmission(payload: FeishuCardSubmission) { return envelope('feishu.card.submit', payload); }
+export function makeFeishuCardReceipt(payload: FeishuCardReceipt) { return envelope('feishu.card.receipt', payload); }

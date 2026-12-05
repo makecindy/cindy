@@ -2226,7 +2226,7 @@ function handleStreamEvent(
         cacheCreateTokens: dCacheCreate,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      });
+      }, { updateContext: !parentToolUseId });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -2334,7 +2334,7 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        });
+        }, { updateContext: !parentToolUseId });
       }
     }
 
@@ -2646,6 +2646,12 @@ function handleResult(
   // it does not depend on `reliable`, which covers the legacy counters: those fail closed when
   // the turn's aggregate includes subagent output (a quarter of real Claude turns lost the chart).
   const generationTrace = liveGeneration.tokenSpeed.trace();
+  // message_start is optional. Full assistant envelopes and proxy-only requests
+  // also contribute to the billing aggregate, including child-agent requests.
+  const resultCanDescribeParentPrompt =
+    ctx.turn.apiCalls <= 1 && (msg.num_turns ?? 1) <= 1 &&
+    turnUsageSegments.length <= 1 && !ctx.rt.generation.sawSubagent &&
+    !ctx.turn.sawCompactBoundary && !isEmptyResponseTurn && !isContextOverflowTurn;
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {
@@ -2654,13 +2660,10 @@ function handleResult(
           cacheReadTokens: resultUsage.cacheReadTokens,
           cacheCreateTokens: resultUsage.cacheCreateTokens,
           costUsd: msg.total_cost_usd,
-          // 空响应轮不 replaceLastApi: 否则用本轮 0 增量覆盖 lastApi, 丢掉上一轮真实 context。
-          // 超限轮同理: markContextOverflow 刚锁上的满载值不能被失败轮的 0 增量冲掉。
-          replaceLastApi:
-            ctx.turn.apiCalls === 1 &&
-            !ctx.turn.sawCompactBoundary &&
-            !isEmptyResponseTurn &&
-            !isContextOverflowTurn,
+          // With no observed request, retain the legacy fallback for an unknown context.
+          replaceLastApi: resultCanDescribeParentPrompt
+            ? (ctx.turn.apiCalls === 1 || undefined)
+            : false,
         }
       : undefined,
   );

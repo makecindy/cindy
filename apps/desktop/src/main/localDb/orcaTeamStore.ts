@@ -3,6 +3,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
+import type { OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
 
 import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
@@ -47,6 +48,8 @@ export interface OrcaTeamRecord {
   id: string;
   leadSessionId: string;
   status: OrcaTeamStatus;
+  /** 团队创建时显式指定的 Worker 权限；null = 未显式选择。 */
+  workerPermissionMode: OrcaWorkerPermissionMode | null;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -300,6 +303,7 @@ export async function isOrphanedTeamInit(teamId: string): Promise<boolean> {
 export async function createActiveTeam(input: {
   id?: string;
   leadSessionId: string;
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
 }): Promise<OrcaTeamRecord> {
   const db = getDbClient().drizzle;
   const now = Date.now();
@@ -314,6 +318,7 @@ export async function createActiveTeam(input: {
       id,
       leadSessionId: input.leadSessionId,
       status: 'active',
+      workerPermissionMode: input.workerPermissionMode ?? null,
       completedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -322,6 +327,20 @@ export async function createActiveTeam(input: {
   const created = await getTeamById(id);
   if (!created) throwIpcError('INTERNAL', `Orca team ${id} not found after create`);
   return created;
+}
+
+/**
+ * 记录团队创建时显式指定的 Worker 权限。null 清除显式选择（回到按 Lead 与偏好解析）。
+ * 只改这一个字段，不动 updatedAt，避免影响按更新时间排序的团队列表。
+ */
+export async function setTeamWorkerPermissionMode(
+  teamId: string,
+  mode: OrcaWorkerPermissionMode | null,
+): Promise<void> {
+  await getDbClient().drizzle
+    .update(orcaTeams)
+    .set({ workerPermissionMode: mode })
+    .where(eq(orcaTeams.id, teamId));
 }
 
 /**
@@ -799,6 +818,7 @@ function teamToRecord(row: typeof orcaTeams.$inferSelect): OrcaTeamRecord {
     id: row.id,
     leadSessionId: row.leadSessionId,
     status: row.status as OrcaTeamStatus,
+    workerPermissionMode: (row.workerPermissionMode as OrcaWorkerPermissionMode | null) ?? null,
     completedAt: msToIso(row.completedAt),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),

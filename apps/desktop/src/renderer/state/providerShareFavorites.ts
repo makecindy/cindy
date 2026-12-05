@@ -58,7 +58,9 @@ export function reconcileProviderShareFavorites(next: ProviderShareReceivedSnaps
       const source = parseProviderShareFavoriteSource(item.providerId);
       if (!source) continue;
       const current = received.get(source.shareId);
-      const replaced = next.confirmedRegions.includes(source.region) && current?.owner.region === source.region
+      const confirmationRegion = (next.shareBudgetRegions && Object.hasOwn(next.shareBudgetRegions, source.shareId)
+        ? next.shareBudgetRegions[source.shareId] : undefined) ?? source.region;
+      const replaced = next.confirmedRegions.includes(confirmationRegion) && current?.owner.region === source.region
         && current.memberId !== source.memberId;
       // List omission suspends the projection; the favorite cannot grant access.
       if (!left.has(source.memberId) && !replaced) continue;

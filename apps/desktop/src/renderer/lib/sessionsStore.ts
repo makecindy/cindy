@@ -4,6 +4,10 @@ import { applySessionRebalancePreferencePatch } from '@/features/provider-group/
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
+import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from './silencedSessionDoneStore';
 /**
  * sessionsStore — CC Agent Session 列表的模块级单例 store
  * ---------------------------------------------------------------------------
@@ -846,6 +850,11 @@ export const sessionsStore = {
     };
   },
 
+  /** 原始桶是否达到查询上限（不含乐观创建预览）；满桶可能还有更早的任务。 */
+  isAtLimit(filter: ListStatusFilter): boolean {
+    return (cache.get(filter)?.length ?? 0) >= DEFAULT_LIMIT;
+  },
+
   /** 当前桶快照；null 表示该桶尚未加载过（hook 据此判定 isLoading 初值）。 */
   getByFilter(filter: ListStatusFilter): Session[] | null {
     const rows = cache.get(filter);
@@ -1539,6 +1548,9 @@ if (typeof window !== 'undefined') {
   if (sessionsPush) {
     sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      if (patch.status === 'archived' || patch.status === 'deleted') {
+        clearSilentTurnArchivePending(sessionId);
+      }
       applySessionRebalancePreferencePatch(sessionId, patch);
       sessionsStore.patchLocal(sessionId, patch);
       // A follow-up may have been absent from every loaded task list until its first worker committed.
@@ -1546,6 +1558,9 @@ if (typeof window !== 'undefined') {
     });
     sessionsPush.onCreated((payload, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      if (payload?.silentPendingArchive === true && typeof payload.sessionId === 'string') {
+        markSilentTurnArchivePending(payload.sessionId, 30_000);
+      }
       // 仅真正新建活跃任务跳过 archived 桶；恢复显示已归档后台任务、导入/迁移含归档任务
       // 等通过 includeArchived（或完整 row 的 archived 状态）同步刷新 archived 桶。
       const includeArchived =

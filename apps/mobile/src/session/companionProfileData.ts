@@ -43,10 +43,10 @@ export interface CompanionModelGroupCandidateEffort {
 
 /** One model group on the host: picked by the host, which fills the saved model on save (model-groups.md §6.2). */
 export interface CompanionModelGroup {
-  id: string; name: string; sources: number; effort?: string;
+  id: string; name: string; note?: string; sources: number; effort?: string;
   /** True when enabled sources have differing custom efforts (or an older host omitted route.effort with non-uniform sources). */
   mixedEffort?: boolean;
-  /** Host route-level default effort (used as fallback for per-source candidate matching on settled sessions). */
+  /** Host route-level default effort, shown in a new task before a source is picked. */
   routeEffort?: string;
   /** Enabled candidate-level effort overrides for matching a settled running session's per-source default. */
   candidateEfforts?: CompanionModelGroupCandidateEffort[];
@@ -57,12 +57,23 @@ export interface CompanionModelGroup {
 }
 const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
 export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
-const GROUP_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+function sanitizeGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, 300)
+    .trim();
+  return cleaned || undefined;
+}
+
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 function sanitizeGroupEffort(value: unknown): string | undefined {
   if (!string(value, 32)) return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (GROUP_EFFORTS.has(trimmed)) return trimmed;
+  if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
   if (trimmed === 'minimal') return 'low';
   if (trimmed === 'ultra') return 'max';
   return undefined;
@@ -77,6 +88,7 @@ export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[]
     // Newer hosts send the real strategy in `pick` and an older stand-in in `strategy` for phones that predate it.
     const strategy = GROUP_STRATEGIES.find(item => item === route?.pick) ?? GROUP_STRATEGIES.find(item => item === route?.strategy);
     if (!string(id, 64) || !id || !string(name, 40) || !name.trim()) return [];
+    const note = sanitizeGroupNote(route?.note);
     const candidates = Array.isArray(route?.candidates) ? route.candidates.slice(0, 16) : [];
     const enabled = candidates.flatMap(item => (record(item) && record(item)!.off !== true ? [record(item)!] : []));
     const first = enabled.find(item => item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi');
@@ -111,7 +123,7 @@ export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[]
       ? routeEffort
       : (effectiveEfforts[0] && effectiveEfforts.every(item => item === effectiveEfforts[0]) ? effectiveEfforts[0] : undefined);
     const mixedEffort = !uniformEffort && (enabled.length > 0 || !routeEffort);
-    return [{ id, name: name.trim(), ...(strategy ? { strategy } : {}), sources: enabled.length,
+    return [{ id, name: name.trim(), ...(note ? { note } : {}), ...(strategy ? { strategy } : {}), sources: enabled.length,
       ...(uniformEffort ? { effort: uniformEffort } : {}),
       ...(mixedEffort ? { mixedEffort: true } : {}),
       ...(routeEffort ? { routeEffort } : {}),

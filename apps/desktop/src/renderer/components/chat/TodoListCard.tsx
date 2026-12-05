@@ -19,7 +19,7 @@
  *   --msg-tool-card-chevron: secondary(completed 置灰)
  */
 
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -164,7 +164,7 @@ function PlanInProgressIcon({
  * composer 上方的 TodoListCard 只在这张卡离开可见区域后接力。两者消费同一份
  * todos，但交互职责不同：流内卡负责阅读与历史，胶囊负责滚动后的轻量提醒。
  */
-export function InlinePlanCard({
+export const InlinePlanCard = memo(function InlinePlanCard({
   todos,
   animated = false,
 }: {
@@ -207,7 +207,7 @@ export function InlinePlanCard({
             <ChevronRight size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
           )}
           <ListTodo size={16} className="shrink-0 text-[var(--msg-tool-card-text)]" />
-          <span className="shrink-0 font-mono text-13 font-medium leading-none text-[var(--msg-tool-card-text)]">
+          <span className="shrink-0 text-13 font-medium leading-none tabular-nums text-[var(--msg-tool-card-text)]">
             {completed}/{total}
           </span>
           <span className="shrink-0 text-13 leading-none text-[var(--msg-tool-card-chevron)]">
@@ -272,13 +272,13 @@ export function InlinePlanCard({
       </div>
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export function TodoListCard({
+export const TodoListCard = memo(function TodoListCard({
   todos,
   animated = false,
   maxWidth,
@@ -507,4 +507,4 @@ export function TodoListCard({
       </div>
     </div>
   );
-}
+});

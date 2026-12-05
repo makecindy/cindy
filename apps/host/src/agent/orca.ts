@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { Maker } from '@cindy/maker-core';
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { parseOrcaCollaborationSettings, DEFAULT_ORCA_COLLABORATION_SETTINGS } from '@cindy/maker-shared/orca-team';
 import type { ProviderView } from '@cindy/model-providers';
 import { and, eq, gte, isNull } from 'drizzle-orm';
@@ -33,6 +34,7 @@ import { createOrcaTeamEnd } from '../../../desktop/src/main/maker-ipc/orcaTeamE
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from '../../../desktop/src/main/maker-ipc/orcaLifecycleService.js';
 import { createOrcaWorkerReportQueue } from '../../../desktop/src/main/maker-ipc/orcaWorkerReportQueue.js';
 import { createOrcaInterAgentDispatcher, type DispatchOrcaInterAgentMessageResult } from '../../../desktop/src/main/maker-ipc/orcaInterAgentDispatcher.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { hasCurrentOrcaReportMembers, readOrcaReportMembers } from '../../../desktop/src/main/maker-ipc/orcaReportRestore.js';
 import { resolveOrcaImageAttachment } from '../../../desktop/src/main/maker-ipc/orcaImageAttachmentsCore.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
@@ -217,8 +219,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     const row = await getSessionRowSnapshotStrict(id);
     if (row?.orcaRemoteLead) {
       const lead = parseOrcaRemoteLead(row.orcaRemoteLead);
+      const expectedLeadSenderIds = lead
+        ? [lead.leadSessionId, `${lead.leadDeviceId}::${lead.leadSessionId}`]
+        : [];
       if (row.status !== 'active' || !lead || lead.releasedAt !== undefined ||
-          lead.leadSessionId !== origin.senderSessionId || item?.fromDeviceLinkClient !== true)
+          !origin.senderSessionId || !expectedLeadSenderIds.includes(origin.senderSessionId) || item?.fromDeviceLinkClient !== true)
         throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
       await assertOrcaTaskExecution(id, row);
       assertOwner();
@@ -368,6 +373,19 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return link ? (await store.listWorkersByLead(link.leadSessionId)).find(w => w.id === workerId)?.role ?? fallback : fallback;
     },
     resolveWorkerSessionLink: workerId => store.getWorkerLink({ workerId }),
+    async resolveSenderMessageClientId(senderSessionId, candidateOrRemoteClientId) {
+      if (await remoteWorkers.isRemoteWorker(senderSessionId).catch(() => false)) {
+        return sanitizeSourceMessageClientId(candidateOrRemoteClientId);
+      }
+      const candidates = [
+        candidateOrRemoteClientId,
+        coordinator().getActiveInputClientId(senderSessionId),
+        coordinator().getAcceptedInputProvenance(senderSessionId)?.retrySourceClientId,
+      ];
+      return readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, senderSessionId, {
+        candidateClientIds: candidates,
+      });
+    },
     async validateImageAttachments(inputs) {
       const images = [];
       for (const input of inputs) {
@@ -404,6 +422,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     broadcastOrcaWorkerChanged: publishWorkerChanged,
     async readLeadTitle(id) { return (await getSessionRowSnapshotStrict(id))?.title ?? ''; },
+    resolveSenderMessageClientId: id =>
+      readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, id, {
+        candidateClientIds: [
+          coordinator().getActiveInputClientId(id),
+          coordinator().getAcceptedInputProvenance(id)?.retrySourceClientId,
+        ],
+      }),
     log,
   });
   let remoteWorkerBridge: ReturnType<typeof createOrcaRemoteWorkerBridge> | null = null;
@@ -525,8 +550,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return { stopOutcome: result?.status ?? 'no-active-turn', queuePaused: coordinator().isQueuePaused(id) };
     },
     getWorkerQueuePaused: id => coordinator().isQueuePaused(id),
-    async sendAutoBridgeToLead(id, message, workerId, _report, reportClientId) {
+    getActiveInputClientId: id => coordinator().getActiveInputClientId(id),
+    async sendAutoBridgeToLead(id, message, workerId, _report, reportClientId, sourceMessageClientId) {
       const result = await dispatch({ targetSessionId: id, rawContent: message, workerId, reportClientId,
+        ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
         source: 'worker', senderLabel: 'Worker', autoBridge: true,
         meta: { source: 'maker-ipc/auto-bridge', context: `worker_auto_bridge/${id}/${workerId}` } });
       if (result.ok) return { accepted: true };
@@ -673,11 +700,20 @@ export function createHostOrca(ports: HostOrcaPorts) {
       orcaRole: null, orcaWorkflowId: null, orcaLeadSessionId: null, initialWorker: null,
     });
   }
+  async function getLeadPermissionMode(id: string): Promise<string | null> {
+    const liveMode = ports.getMaker()?.getSession(id)?.stablePermissionModeState?.mode;
+    if (typeof liveMode === 'string' && liveMode) return liveMode;
+    const row = await getSessionRowSnapshotStrict(id);
+    return typeof row?.permissionMode === 'string' ? row.permissionMode : null;
+  }
+
   const lifecycle = createOrcaLifecycleService({
     getActiveTeamByLead: store.getActiveTeamByLead,
     createActiveTeam: leadSessionId => store.createActiveTeam({ leadSessionId }),
+    setTeamWorkerPermissionMode: (teamId, mode) => store.setTeamWorkerPermissionMode(teamId, mode),
     isOrphanedTeamInit: store.isOrphanedTeamInit,
     getWorkerPermissionMode: () => permissionMode,
+    getLeadPermissionMode,
     getWorkerPermissionModeOverride: async () => {
       const assertCurrent = captureAuthority();
       return { assertCurrent: async () => { assertCurrent(); } };
@@ -946,6 +982,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         await admitLead(id, assertStartCurrent);
         const result = await startOrcaTeamWithPermissionGate({ leadSessionId: id, workerPermissionMode: mode }, {
           getCurrentWorkerPermissionMode: () => permissionMode,
+          getLeadPermissionMode,
           requestFullAccessConfirmation: async sessionId => {
             assertStartCurrent();
             if (!ports.hasConfirmationChannel(sessionId)) {

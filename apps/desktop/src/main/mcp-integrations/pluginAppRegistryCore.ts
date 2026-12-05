@@ -42,6 +42,13 @@ function refreshPluginApps(
     find(instance: string): InstalledGhost | null;
     evidence(instance: string): { packageSha256: string | null } | null;
     available(): boolean;
+    /**
+     * Single-pass live authorization check avoiding double receipt, market-ledger and
+     * migration-ledger reads. Returns `undefined` only when the instance registry cannot
+     * answer (degraded/unloaded) so callers may fall back to `find` + `evidence`; `null`
+     * is an authoritative rejection and never falls back.
+     */
+    verify?(instance: string): (InstalledGhost & { packageSha256: string | null }) | null | undefined;
   },
 ): void {
   const configs = new Map<string, () => AppServerConfig>();
@@ -55,20 +62,25 @@ function refreshPluginApps(
     const instance = installedGhostStoragePart(ghost),
       revision = ghost.approval.revision;
     const directory = path.resolve(ghost.dir);
-    const packageSha256 = deps.evidence(instance)?.packageSha256;
+    const initialVerified = deps.verify?.(instance);
+    const packageSha256 = initialVerified !== undefined
+      ? initialVerified?.packageSha256
+      : deps.evidence(instance)?.packageSha256;
     if (!packageSha256) continue;
     const owner = activeOwnerScopeKey();
     const assertCurrent = () => {
-      const latest = deps.find(instance);
+      if (owner !== activeOwnerScopeKey() || !deps.available())
+        throw new Error('MCP_APP_SERVER_CHANGED');
+      const verified = deps.verify?.(instance);
+      const latest = verified !== undefined ? verified : deps.find(instance);
+      const latestSha256 = verified !== undefined ? verified?.packageSha256 : deps.evidence(instance)?.packageSha256;
       if (
-        owner !== activeOwnerScopeKey() ||
-        !deps.available() ||
         !latest ||
         (hasUi ? !hasGhostUiPermission(latest) : !getApprovedGhostHostUi(latest)) ||
         latest.approval.state !== 'approved' ||
         latest.approval.revision !== revision ||
         path.resolve(latest.dir) !== directory ||
-        deps.evidence(instance)?.packageSha256 !== packageSha256
+        latestSha256 !== packageSha256
       )
         throw new Error('MCP_APP_SERVER_CHANGED');
     };

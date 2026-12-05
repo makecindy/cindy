@@ -289,7 +289,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
   providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
-  payAsYouGo(id: string): boolean;
+  payAsYouGo: RelationGraphInput['payAsYouGo'];
   decisions: readonly ModelGroupDecision[];
   liveQuota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   liveNames: ReadonlyMap<string, string>;
