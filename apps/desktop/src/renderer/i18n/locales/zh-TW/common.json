@@ -20393,7 +20393,7 @@
     "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
     "feishuDelivery": {
       "SILENT": "靜默執行，未傳送",
-      "boundConversation": "{{name}}綁定的飛書對話",
+      "boundConversation": "「{{name}}」連結的飛書對話",
       "owner": "與機器人主人的私聊",
       "sent": "{{kind}}已送達飛書。",
       "failed": "{{kind}}未送達飛書。{{reason}}",
