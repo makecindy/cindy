@@ -48,15 +48,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     /* BEGIN NETWORK_STATS */
     function networkStats(stats, previous) {
       const rows = [...stats.values()];
-      const video = rows.find(
+      const videos = rows.filter(
         (s) =>
           s.type === "inbound-rtp" &&
           (s.kind === "video" || s.mediaType === "video"),
       );
-      const transport = rows.find(
-        (s) => s.type === "transport" && s.selectedCandidatePairId,
-      );
-      const pair = transport
+      const video = videos[0];
+      const transport = video?.transportId
+        ? stats.get(video.transportId)
+        : rows.find((s) => s.type === "transport" && s.selectedCandidatePairId);
+      const pair = transport?.selectedCandidatePairId
         ? stats.get(transport.selectedCandidatePairId)
         : rows.find(
             (s) =>
@@ -74,29 +75,44 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               direct.includes(remote?.candidateType)
             ? "direct"
             : "video";
-      const sample =
-        video &&
-        Number.isFinite(video.bytesReceived) &&
-        Number.isFinite(video.timestamp)
-          ? {
-              id: video.id,
-              path: pair?.id,
-              bytes: video.bytesReceived,
-              time: video.timestamp,
-            }
-          : null;
-      let bytesPerSecond = null;
+      const counter = (value, signed = false) =>
+        Number.isSafeInteger(value) && (signed || value >= 0) ? value : null;
+      let sample = video && Number.isFinite(video.timestamp)
+        ? {
+            id: video.id,
+            ssrc: video.ssrc,
+            path: pair?.id,
+            bytes: counter(video.bytesReceived),
+            frames: counter(video.framesDecoded),
+            received: counter(video.packetsReceived),
+            lost: counter(video.packetsLost, true),
+            time: video.timestamp,
+            unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
+          }
+        : null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
       if (
-        sample &&
-        previous &&
-        sample.id === previous.id &&
-        sample.path === previous.path &&
-        sample.time > previous.time &&
-        sample.bytes >= previous.bytes
-      )
-        bytesPerSecond =
-          ((sample.bytes - previous.bytes) * 1000) /
-          (sample.time - previous.time);
+        sample && previous && sample.id === previous.id &&
+        sample.ssrc === previous.ssrc && sample.path === previous.path
+      ) {
+        const elapsed = sample.time - previous.time;
+        if (elapsed <= 0) sample = null;
+        else {
+          const delta = (metric) => {
+            const value = sample[metric], before = previous[metric];
+            return value !== null && before !== null && value >= before ? value - before : null;
+          };
+          const bytes = delta("bytes");
+          if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
+          // Do not include the interval spanning a suspended viewer or an unknown path.
+          if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
+            const frames = delta("frames"), received = delta("received"), lost = delta("lost");
+            if (frames !== null) decodedFps = frames * 1000 / elapsed;
+            if (received !== null && lost !== null && received + lost > 0)
+              packetLossPercent = lost * 100 / (received + lost);
+          }
+        }
+      }
       const latencyMs =
         Number.isFinite(pair?.currentRoundTripTime) &&
         pair.currentRoundTripTime >= 0
@@ -128,7 +144,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         transport: route,
         bytesPerSecond,
         latencyMs,
-        sample,
+        decodedFps,
+        packetLossPercent,
+        sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
         route: path,
       };
     };
@@ -283,8 +301,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelY = null;
     wheelGrip.style.transform = "translateY(0px)";
   }
-  let statsTimer = null,
-    statsSample = null;
+  listen(document, "visibilitychange", () => resetStats());
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
@@ -413,7 +430,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function clipNetworkStatus(r = layout()) {
     const status = find("network-status");
     if (!status) return;
-    if (!nativeVideoActive || status.style.display === "none") {
+    if (!nativeVideoActive || status.style.display === "none" || status.hasAttribute("data-quality")) {
       status.style.clipPath = "";
       return;
     }
@@ -499,10 +516,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    // Keep the backing store at stage resolution (capped) so the stretched
-    // edges stay crisp without oversized allocations.
-    bgDpr = Math.min(2, window.devicePixelRatio || 1);
-    const bw = Math.round(stage.clientWidth * bgDpr),
+    // The layer is shown blurred by 16 CSS px, so a quarter-resolution backing
+    // store looks the same while each repaint moves a sixteenth of the pixels.
+    bgDpr = config.desktop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
+    const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
     if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
       bgCanvas.width = bw;
@@ -519,7 +536,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     bgAxis = "x",
     bgDpr = 1,
     bgDrawFrame = null,
-    bgLoopFrame = null;
+    bgLoopFrame = null,
+    bgDrawnAt = -Infinity,
+    bgTrailing = null;
+  // Desktop: the blurred bars need no more than this between repaints while
+  // video plays; a trailing repaint still lands the last picture.
+  const bgDesktopIntervalMs = 100;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
@@ -533,8 +555,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     // Cursor updates can schedule a repaint while the next JPEG is loading.
     // Keep the last backdrop until the replacement has drawable pixels.
     if ((!useVideo && !image.complete) || !(sw > 0 && sh > 0)) return;
+    bgDrawnAt = performance.now();
     bgContext.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
-    bgContext.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
+    bgContext.clearRect(0, 0, bgCanvas.width / bgDpr, bgCanvas.height / bgDpr);
     const horizontal = bgAxis === "x";
     const sourceLength = horizontal ? sw : sh;
     const cuts = [0, bgEdgeFraction, 1 - bgEdgeFraction, 1];
@@ -574,16 +597,32 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const frame = video.requestVideoFrameCallback(() => {
       if (bgLoopFrame !== frame) return;
       bgLoopFrame = null;
-      drawBackground();
+      drawStreamingBackground();
       startBackgroundLoop();
     });
     bgLoopFrame = frame;
+  }
+  function drawStreamingBackground() {
+    const wait = config.desktop
+      ? bgDesktopIntervalMs - (performance.now() - bgDrawnAt)
+      : 0;
+    if (wait <= 0) {
+      clearTimeout(bgTrailing);
+      bgTrailing = null;
+      drawBackground();
+    } else if (bgTrailing === null)
+      bgTrailing = setTimeout(() => {
+        bgTrailing = null;
+        drawBackground();
+      }, wait);
   }
   // Only the streaming loop stops here; a pending one-shot draw is harmless
   // (it re-paints the preserved frame) and must survive reconnects.
   function stopBackgroundLoop() {
     if (bgLoopFrame !== null) video.cancelVideoFrameCallback?.(bgLoopFrame);
     bgLoopFrame = null;
+    clearTimeout(bgTrailing);
+    bgTrailing = null;
   }
   function clearBackground() {
     stopBackgroundLoop();
@@ -802,17 +841,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function render() {
     const r = layout();
-    const v = cursorViewport(0),
-      shownX = r.x + cx * r.width,
-      shownY = r.y + cy * r.height;
     shown = {
       ...r,
       stageWidth: stage.clientWidth,
-      cursorVisible:
-        shownX >= v.minX &&
-        shownX <= v.maxX &&
-        shownY >= v.minY &&
-        shownY <= v.maxY,
+      cursorBounds: cursorViewport(0),
     };
     if (config.nativeMedia && epoch)
       post({
@@ -1198,14 +1230,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       scrollMouse(e.key === "ArrowUp" ? -120 : 120);
     }
   });
-  function insideDesktop(p) {
-    const r = layout();
+  function insideDesktop(p, r = layout()) {
     return (
       p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
     );
   }
-  function point(p, constrain = true) {
-    const r = layout(), x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
+  function point(p, constrain = true, r = layout()) {
+    const x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
     // Host input is bounded to the desktop. A camera gesture may start in the
     // surrounding space and must keep that actual anchor to avoid a jump.
     return { x: constrain ? clamp(x) : x, y: constrain ? clamp(y) : y };
@@ -1324,8 +1355,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     render();
     edgeFrame = requestAnimationFrame(edgePanTick);
   }
-  function trackEdgePointer(e) {
-    const p = desktopPoint(e);
+  function trackEdgePointer(p, picture) {
     if (
       !epoch ||
       desktopPan ||
@@ -1333,7 +1363,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       p.x > viewportLeft() + viewportWidth() ||
       p.y < 0 ||
       p.y > viewportHeight() ||
-      !insideDesktop(p)
+      !insideDesktop(p, picture)
     ) {
       stopEdgePan();
       return;
@@ -1593,15 +1623,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pan(dx, dy);
         return;
       }
-      trackEdgePointer(e);
-      if (!control) return;
       const local = desktopPoint(e);
-      if (!heldMouse.size && !insideDesktop(local)) return;
-      const p = point(local);
+      const picture = shown ?? layout();
+      trackEdgePointer(local, picture);
+      if (!control) return;
+      if (!heldMouse.size && !insideDesktop(local, picture)) return;
+      const p = point(local, true, picture);
       cx = p.x;
       cy = p.y;
       queue({ kind: "move", x: cx, y: cy });
-      render();
       return;
     }
     if (!pointers.has(e.pointerId)) return;
@@ -1852,7 +1882,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   // where it was on screen, then move only as far as the new size requires.
   function keepCursorAcrossResize() {
     const before = shown;
-    if (!before?.cursorVisible) {
+    if (!before) return settlePan();
+    const bounds = before.cursorBounds;
+    const x = before.x + cx * before.width, y = before.y + cy * before.height;
+    if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) {
       settlePan();
       return;
     }
@@ -1912,6 +1945,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   /* BEGIN RTC */
+
+  let statsTimer = null,
+    statsSample = null,
+    statsRevision = 0,
+    statsHidden = false;
+  function resetStats() {
+    statsSample = null;
+    statsRevision++;
+  }
 
   let trickleIce = false,
     attemptId = null,
@@ -2012,7 +2054,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
-    statsSample = null;
+    resetStats();
     if (dc) dc.close();
     if (pc) pc.close();
     pc = null;
@@ -2168,7 +2210,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
-    await startRtc(generation, message.iceServers);
+    await startRtc(generation, message.iceServers, message.iceTransportPolicy);
   }
   function isLinkLocalHostCandidate(line) {
     const parts = String(line || "")
@@ -2187,10 +2229,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
-  async function startRtc(g, servers) {
+  async function startRtc(g, servers, transportPolicy) {
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,
+        ...(transportPolicy === "relay" || transportPolicy === "all"
+          ? { iceTransportPolicy: transportPolicy }
+          : {}),
         bundlePolicy: "max-bundle",
       });
       pc = rtc;
@@ -2246,28 +2291,39 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         } catch {}
       };
       let readingStats = false;
+      const canSample = () => g === generation && pc === rtc &&
+        rtc.connectionState === "connected" && !document.hidden && !statsHidden;
       statsTimer = setInterval(async () => {
-        if (readingStats || g !== generation) return;
+        if (readingStats || !canSample()) return;
         readingStats = true;
+        const revision = statsRevision;
         try {
           const stats = await rtc.getStats();
-          if (g !== generation || pc !== rtc) return;
+          if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
           post({
             type: "network",
+            attemptId,
             transport: result.transport,
             bytesPerSecond: result.bytesPerSecond,
             latencyMs: result.latencyMs,
+            decodedFps: result.decodedFps,
+            packetLossPercent: result.packetLossPercent,
             ...(result.route ? { route: result.route } : {}),
           });
         } catch {
+          if (canSample() && statsRevision === revision) {
+            resetStats();
+            post({ type: "network", attemptId, transport: "video" });
+          }
         } finally {
           readingStats = false;
         }
       }, 1000);
       rtc.ontrack = (e) => {
         if (g !== generation) return;
+        if (e.track.kind === "video") resetStats();
         video.srcObject = e.streams[0] || new MediaStream([e.track]);
         video.play().catch(() => {});
       };
@@ -2298,6 +2354,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           return;
         }
         if (rtc.connectionState === "disconnected") {
+          resetStats();
           clearTimeout(stableTimer);
           stableTimer = null;
           if (!disconnectTimer) {
@@ -2449,14 +2506,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         retries = 0;
         if (!config.nativeMedia) connect();
         break;
-      // The host kept the stream across a display change: layout only.
+      // The host kept this peer, but the picture may now come from another display.
       case "displayGeometry":
+        resetStats();
         applyDisplayGeometry(message);
+        break;
+      case "statsVisibility":
+        if (statsHidden !== (message.hidden === true)) {
+          statsHidden = message.hidden === true;
+          resetStats();
+        }
         break;
       case "keyboard":
         showKeyboard(message.enabled === true);
         break;
       case "resume":
+        resetStats();
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
@@ -2494,6 +2559,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         status.textContent =
           typeof message.text === "string" ? message.text : "";
         status.style.display = status.textContent ? "block" : "none";
+        if (message.quality === true) status.setAttribute("data-quality", "");
+        else status.removeAttribute("data-quality");
         for (const key of ["top", "right", "fontSize"]) {
           if (Number.isFinite(message[key]) && message[key] >= 0)
             status.style[key] = message[key] + "px";
@@ -2907,6 +2974,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       closeRtc(false);
       if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
       bgDrawFrame = null;
+      clearTimeout(bgTrailing);
+      bgTrailing = null;
       for (const cleanup of cleanups) cleanup();
     },
   };

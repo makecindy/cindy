@@ -1,7 +1,6 @@
-import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { BotRosterView } from '../../../src/renderer/features/bots/BotRosterView';
-import { refreshBotProfiles, type BotProfile } from '../../../src/renderer/features/bots/botStore';
+import { refreshBotProfiles } from '../../../src/renderer/features/bots/botStore';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
@@ -11,14 +10,11 @@ const model = { id: route.model, name: 'GPT', contextWindow: 200000, efforts: ['
 const provider: ProviderView = { ...BUNDLED_CATALOG.providers.find(p => p.id === 'openai')!,
   connected: true, agents: ['codex'], access: { kind: 'subscription' }, models: { codex: [model] } };
 
-function Fixture() {
-  const [created, setCreated] = useState<BotProfile | null>(null);
-  return created ? <p role="status">{created.name}</p> : <BotRosterView onCreated={setCreated} />;
-}
-
 void mountPage({
   route: '/bots',
   host: () => {
+    // The isolated HTTP fixture lacks the desktop secure context's randomUUID.
+    if (!crypto.randomUUID) crypto.randomUUID = () => '00000000-0000-4000-8000-000000000001';
     Math.random = () => 0; // Keep the portrait identical in before/after captures.
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
@@ -41,5 +37,5 @@ void mountPage({
       },
     };
   },
-  render: () => { refreshBotProfiles(); return <Fixture />; },
+  render: () => { refreshBotProfiles(); return <BotRosterView />; },
 });

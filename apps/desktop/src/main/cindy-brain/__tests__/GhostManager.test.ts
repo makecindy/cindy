@@ -219,6 +219,23 @@ describe('official simulator identity migration', () => {
     },
   );
 
+  // 契约 V2.10（PR #12731 推送前自审）：迁移后实例键沿用旧名、内容目录是新名；按实例键读批准事实必须与 list()
+  // 一致，否则远程归属复核会把迁移后的模拟器永远读成未证实。改前失败（返回 undefined）。
+  it('reads the approval of a migrated simulator instance by its kept instance key', async () => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: null });
+    const old = manager.list()[0]!;
+    await manager.update(await makeCindy('new.cindy', goodManifest('cindy-simulator')), { namespace: null,
+      simulatorPreviousRelId: installedGhostPhysicalRelId(old), expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+    });
+    const [migrated] = manager.list();
+    expect(migrated!.manifest.id).toBe('cindy-simulator');
+    const key = installedGhostStoragePart(migrated!);
+    expect(manager.readInstalledInstanceApproval(key)).toEqual({
+      revision: migrated!.approval.state === 'approved' ? migrated!.approval.revision : 'missing',
+      manifest: expect.objectContaining({ id: 'cindy-simulator', version: migrated!.manifest.version }),
+    });
+  });
+
   it('does not take over an organization installation', async () => {
     await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: 'acme' });
     const old = manager.list()[0]!;
@@ -840,7 +857,8 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
   /** 带 skill 槽的旧布局清单 + 配套 SKILL.md(frontmatter 与声明逐字一致)。 */
   const legacySkillManifest = (id = 'skilled'): Record<string, unknown> => ({
     ...goodManifest(id),
-    slots: ['tool', 'skill'],
+    slots: ['tool', 'skill', 'subscribe'],
+    subscribe: { defaultOn: false }, // Old Hosts accepted this without granting any subscription.
     skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo skill' }] },
   });
   const legacySkillFiles = (): Record<string, string> => ({
@@ -3765,6 +3783,31 @@ describe('GhostManager · install', () => {
     await expect(manager.uninstall(installedGhostPhysicalRelId(local))).resolves.toEqual({ ok: true });
     expect(manager.list().map(item => item.namespace)).toEqual(expect.arrayContaining([null, 'acme']));
     expect(manager.list()).toHaveLength(2);
+  });
+
+  /* 测试价值（PR #12731 维护者评审 6069999202：安装代次）
+   * - 生产入口与可观察结果：真实 GhostManager 的 install / update / uninstall 与 installationRevision()。
+   * - 覆盖缺口：市场在途读取按这个计数判断「是否早于某次变更」；它不前进，变更后的读取就会并入变更前的读取；
+   *   读取本身让它前进，没有变更时的复用就会被拆开。
+   * - 最小失败输入：装一个、更新、卸载，各自之后计数前进；只读 list() 不前进。
+   * - tier：unit。
+   */
+  it('advances the installation revision after every committed change and never on reads', async () => {
+    const start = manager.installationRevision();
+    const installed = await manager.install(await makeCindy('revision.cindy', goodManifest()));
+    if (!('ghost' in installed)) throw new Error('expected committed install');
+    const afterInstall = manager.installationRevision();
+    expect(afterInstall).toBeGreaterThan(start);
+    manager.list();
+    await manager.listAsync();
+    expect(manager.installationRevision()).toBe(afterInstall);
+    await manager.update(await makeCindy('revision-next.cindy', { ...goodManifest(), version: '2.0.0' }), {
+      expectedInstalledApproval: ghostInstallApprovalToken(installed.ghost.approval),
+    });
+    const afterUpdate = manager.installationRevision();
+    expect(afterUpdate).toBeGreaterThan(afterInstall);
+    await manager.uninstall(installedGhostPhysicalRelId(manager.list()[0]!));
+    expect(manager.installationRevision()).toBeGreaterThan(afterUpdate);
   });
 
   it('reads namespaced receipts from storage part and install rel id', async () => {
@@ -7578,4 +7621,196 @@ it('keeps an old receipt usable when its original archive already carried an unk
   expect(old.approval.state).toBe('approved');
   expect(old.approvedAutoTools).toBeUndefined();
   expect(old.manifest.tools?.[0].approval).toBeUndefined();
+});
+
+/* 测试价值（契约 V2.10，PR #12731 维护者复审 5c7575414a：按候选复核不得重复读市场账本）
+ * - 生产入口与可观察结果：真实 GhostManager（12 个真实安装的实例）＋与生产接线相同、读真实 PluginMarketLedger 的
+ *   sourcesForInstance；readInstalledInstanceApproval 与 findInstalledInstance 每次调用实际发生的文件读取与 stat，
+ *   以及安装来源投影（即市场账本读取）的次数。
+ * - 缺口：远程归属复核原来用 findInstalledInstance 读每个候选，它会走完整实例投影，每个候选都同步读取、解析并合并
+ *   三份市场账本；替身计数只数到 deps.instance()，看不到这层读取。
+ * - 最小失败输入：0／1／12 个候选，逐个按实例键读取。
+ * - 改前失败：新路径改前不存在；对照组 findInstalledInstance 的账本读取随候选数增长（12 个候选 12 次），即改前的生产路径。
+ * - tier：unit（临时目录，真实包、真实账本文件）。
+ */
+describe('instance reads for remote attribution (V2.10)', () => {
+  it('reads one instance\'s approval without touching the market ledger, a constant cost per candidate', async () => {
+    const ledgerDir = path.join(workDir, 'plugin-market');
+    const ledger = new PluginMarketLedger(path.join(ledgerDir, 'ledger.v1.json'));
+    let sourceProjections = 0;
+    manager.disposeNotificationIndex();
+    manager = new GhostManager({
+      getRootDir: () => rootDir,
+      // Same wiring as production (cindy-brain/index.ts): every projected instance looks its source up in the ledger.
+      sourcesForInstance: (record) => {
+        sourceProjections++;
+        ledger.lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace });
+        return {};
+      },
+    });
+    for (let index = 0; index < 12; index++) {
+      await manager.install(await makeCindy(`candidate-${index}.cindy`, goodManifest(`candidate-${index}`)));
+    }
+    const keys = manager.list().map(installedGhostStoragePart);
+    expect(keys).toHaveLength(12);
+
+    const touched: string[] = [];
+    const names = ['readFileSync', 'statSync', 'lstatSync', 'readdirSync', 'existsSync', 'openSync'] as const;
+    const originals = names.map((name) => (fs[name] as (...args: unknown[]) => unknown).bind(fs));
+    const spies = names.map((name, index) => vi.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+      touched.push(`${name}:${String(args[0])}`);
+      return originals[index]!(...args);
+    }) as never));
+    const measure = (read: (key: string) => unknown, count: number) => {
+      touched.length = 0;
+      sourceProjections = 0;
+      for (const key of keys.slice(0, count)) expect(read(key)).toBeTruthy();
+      return {
+        ledger: touched.filter((entry) => entry.includes(ledgerDir)).length,
+        sources: sourceProjections,
+        total: touched.length,
+      };
+    };
+    try {
+      const light = [0, 1, 12].map((count) => measure((key) => manager.readInstalledInstanceApproval(key), count));
+      // No market-ledger read and no source projection, whatever the number of candidates.
+      expect(light.map((row) => [row.ledger, row.sources])).toEqual([[0, 0], [0, 0], [0, 0]]);
+      // The filesystem cost is the same for every candidate (its own registry entry, directory and approval record).
+      expect(light[2]!.total).toBe(light[1]!.total * 12);
+      // The full projection used before reads the ledger once per candidate.
+      const full = [1, 12].map((count) => measure((key) => manager.findInstalledInstance(key), count));
+      expect(full.map((row) => row.sources)).toEqual([1, 12]);
+      expect(full[1]!.ledger).toBeGreaterThan(full[0]!.ledger);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    // Same facts as the listed instance.
+    const [first] = manager.list();
+    expect(manager.readInstalledInstanceApproval(keys[0]!)).toEqual({
+      revision: first!.approval.state === 'approved' ? first!.approval.revision : '', manifest: expect.objectContaining({ version: '1.0.0' }),
+    });
+    expect(manager.readInstalledInstanceApproval('_root__missing')).toBeUndefined();
+
+    // readInstalledInstanceTarget 复用同一单次读操作物理根校验（单次调用仅核对一次 contentRoot + stateRoot），
+    // 并返回与 list() 一致的 dir/instanceKey/namespace/approval 事实，同时对根被换成软链立即 fail closed。
+    const rootResolved = fs.realpathSync.native(rootDir);
+    const stateResolved = fs.realpathSync.native(`${rootDir}-install-state`);
+    const rootLstats: string[] = [];
+    const origLstat = fs.lstatSync.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: unknown) => {
+      const resolved = path.resolve(String(target));
+      if (resolved === rootResolved || resolved === stateResolved) rootLstats.push(resolved);
+      return (origLstat as (...a: unknown[]) => unknown)(target, options);
+    }) as never);
+    try {
+      const target = manager.readInstalledInstanceTarget(keys[0]!);
+      expect(target).toEqual({
+        dir: first!.dir,
+        instanceKey: first!.instanceKey,
+        enabled: first!.enabled,
+        manifest: expect.objectContaining({ id: first!.manifest.id, version: '1.0.0' }),
+        approval: first!.approval,
+        namespaceState: first!.namespaceState,
+        namespace: first!.namespace,
+      });
+      expect(rootLstats).toEqual([rootResolved, stateResolved]);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    // 停用标记（.disabled）或 receipt.enabled=false 必须实时把 readInstalledInstanceTarget().enabled 压成 false，且不触碰市场账本。
+    const disabledMarker = path.join(first!.dir, '.disabled');
+    fs.writeFileSync(disabledMarker, '');
+    try {
+      sourceProjections = 0;
+      expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(false);
+      expect(sourceProjections).toBe(0);
+    } finally {
+      fs.rmSync(disabledMarker, { force: true });
+    }
+    expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(true);
+    // 注册表已就绪时，缺失/未通过实时校验的实例返回 null（权威未命中，调用方不得回退旧投影），而非 undefined。
+    expect(manager.readInstalledInstanceTarget('_root__missing')).toBeNull();
+
+    // 把受管根替换成指向根外的软链/junction 时，下一次 readInstalledInstanceTarget 必须立即 fail closed。
+    const outside = path.join(workDir, 'outside-target-root');
+    fs.mkdirSync(outside, { recursive: true });
+    const parked = path.join(workDir, 'ghosts-target-parked');
+    fs.renameSync(rootDir, parked);
+    let swappedToLink = false;
+    try {
+      fs.symlinkSync(outside, rootDir, process.platform === 'win32' ? 'junction' : 'dir');
+      swappedToLink = true;
+    } catch {
+      fs.renameSync(parked, rootDir);
+    }
+    if (swappedToLink) {
+      try {
+        expect(() => manager.readInstalledInstanceTarget(keys[0]!)).toThrow(
+          /ghost content root is not a real directory/,
+        );
+      } finally {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+        fs.renameSync(parked, rootDir);
+      }
+    }
+  });
+
+  /* 测试价值（PR 2 审查 P1：单次同步读复用 activeReadRoots 时重入切 owner，不得用新 owner 键去恢复旧 owner 目录）
+   * - 生产入口与可观察结果：GhostManager.list() 回调期间 owner 切换并重入读方法，新 owner 目录上的中断 staging 残留被清理、
+   *   旧 owner 目录残留不被误删；回调抛错后 activeReadRoots 干净释放。
+   * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §2/§3（按 owner 严格隔离，绝不跨账号操作目录）。
+   * - 现有覆盖缺口：此前无 withResolvedReadRootsSync 期间重入切换 owner 的回归用例。
+   * - 最小失败输入：owner A list() 触发 sourcesForInstance 回调，将 owner 切至 B 并在回调中同步重入 manager.list()。
+   * - tier：unit（临时目录，毫秒级）。
+   * - 实测耗时：~0.9s（该 describe 块含 12 插件安装与重入回归）。
+   */
+  it('switches activeReadRoots cleanly when a callback re-enters after an owner change and clears on throw', async () => {
+    const ownerARoot = path.join(workDir, 'owner-a', 'ghosts');
+    const ownerAState = path.join(workDir, 'owner-a', 'state');
+    const ownerBRoot = path.join(workDir, 'owner-b', 'ghosts');
+    const ownerBState = path.join(workDir, 'owner-b', 'state');
+    fs.mkdirSync(ownerARoot, { recursive: true });
+    fs.mkdirSync(ownerAState, { recursive: true });
+    fs.mkdirSync(ownerBRoot, { recursive: true });
+    fs.mkdirSync(ownerBState, { recursive: true });
+
+    let activeOwner: 'a' | 'b' = 'a';
+    let reenterOnce = false;
+    let throwOnce = false;
+    const ownerManager = new GhostManager({
+      getRootDir: () => (activeOwner === 'a' ? ownerARoot : ownerBRoot),
+      getStateDir: () => (activeOwner === 'a' ? ownerAState : ownerBState),
+      getOwnerContextKey: () => `owner-${activeOwner}`,
+      sourcesForInstance: () => {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error('boom-in-callback');
+        }
+        if (reenterOnce) {
+          reenterOnce = false;
+          activeOwner = 'b';
+          ownerManager.list();
+        }
+        return {};
+      },
+    });
+    try {
+      await ownerManager.install(await makeCindy('owner-a-plugin.cindy', goodManifest('owner-a-plugin')));
+      const stagingA = path.join(ownerARoot, '.cindy-installing-owner-a');
+      const stagingB = path.join(ownerBRoot, '.cindy-installing-owner-b');
+      fs.mkdirSync(stagingA, { recursive: true });
+      fs.mkdirSync(stagingB, { recursive: true });
+
+      throwOnce = true;
+      expect(() => ownerManager.list()).toThrow('boom-in-callback');
+
+      reenterOnce = true;
+      ownerManager.list();
+      expect(fs.existsSync(stagingB)).toBe(false);
+      expect(fs.existsSync(stagingA)).toBe(true);
+    } finally {
+      ownerManager.disposeNotificationIndex();
+    }
+  });
 });

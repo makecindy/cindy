@@ -14,28 +14,30 @@ import {
 } from '@/session/sessionSelection';
 
 /** swipe / 选项菜单可触发的全部动作。rename 无补丁形态(走重命名弹窗),单独排除。 */
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 /**
- * Where the options sheet was opened. The pinned section is a shortcut list without the inbox
- * actions (snooze / wake; 2026-11-25 user decision). Every other row, including shared tasks and
- * search results, keeps the list mode's default.
+ * Where the options sheet was opened. The pinned section (shortcut list, 2026-11-25) and the
+ * inbox working section (running / active follow-up, 2026-12-03) leave out the inbox actions
+ * (snooze / wake). Every other row, including shared tasks and search results, keeps the list
+ * mode's default.
  */
 export interface SessionOptionsContext {
-  pinnedSection: true;
+  pinnedSection?: true;
+  workingSection?: true;
 }
 
 /** Whether the options sheet offers the inbox actions. */
 export function sessionOptionsInboxMode(listInboxMode: boolean, context?: SessionOptionsContext): boolean {
-  return listInboxMode && context?.pinnedSection !== true;
+  return listInboxMode && context?.pinnedSection !== true && context?.workingSection !== true;
 }
 
 export interface SwipeRowRegistry {
   /**
    * 行开始滑开时上报(swipe 手势起手即调):自动关掉上一个打开的行,并把自己记为当前行。
-   * 同一行重复上报是 no-op(不会自己关自己)。
+   * 同一行重新开始手势时换新登记，但不会自己关自己。
    */
-  onRowOpen(key: string, close: () => void): void;
+  onRowOpen(key: string, close: () => void, sessionId?: string): void;
   /**
    * 行自己关闭 / 卸载时注销。只有当前记录仍是自己时才清除 —— 关闭动画的回调可能晚于
    * 下一行的 onRowOpen 到达,晚到的注销不能抹掉新行的记录。
@@ -43,24 +45,34 @@ export interface SwipeRowRegistry {
   onRowClose(key: string): void;
   /** 关闭当前打开的行;返回是否真的关了(供「打开态点击 = 只关闭不进会话」判断)。 */
   closeOpenRow(): boolean;
+  captureSessionRowClose(sessionId: string, rowKey?: string): (() => void) | undefined;
 }
 
 /** 页面级单例(useMemo 持有),SectionList 各行共享同一实例实现互斥。 */
 export function createSwipeRowRegistry(): SwipeRowRegistry {
-  let current: { key: string; close: () => void } | null = null;
+  let current: { key: string; close: () => void; sessionId?: string } | null = null;
+  const closeOpenRow = () => {
+    if (!current) return false;
+    const { close } = current;
+    current = null;
+    close();
+    return true;
+  };
   return {
-    onRowOpen(key, close) {
+    onRowOpen(key, close, sessionId) {
       if (current && current.key !== key) current.close();
-      current = { key, close };
+      current = { key, close, sessionId };
     },
     onRowClose(key) {
       if (current?.key === key) current = null;
     },
-    closeOpenRow() {
-      if (!current) return false;
-      current.close();
-      current = null;
-      return true;
+    closeOpenRow,
+    captureSessionRowClose(sessionId, rowKey) {
+      const entry = current;
+      if (entry?.sessionId !== sessionId || (rowKey !== undefined && entry.key !== rowKey)) return;
+      return () => {
+        if (current === entry) closeOpenRow();
+      };
     },
   };
 }
@@ -358,12 +370,16 @@ export function buildSessionActionMenu(
   pinnedAt: string | null | undefined,
   status?: string | null,
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
+  allowAiRename = false,
+  allowFork = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
   return [
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
+    ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
       ...(taskSnoozeUntil(snooze) > Date.now() ? [{ action: 'wake' as const, label: i18n.t('devices.list.menu.inbox.wake') }] : []),
@@ -375,7 +391,7 @@ export function buildSessionActionMenu(
 
 /** swipe 动作 → patchSessionMeta 补丁(rename 走重命名弹窗,不在此列)。 */
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'snooze' | 'wake'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

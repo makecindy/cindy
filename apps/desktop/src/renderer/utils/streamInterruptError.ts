@@ -9,7 +9,10 @@
 
 export const UPSTREAM_STREAM_INTERRUPTED_REASON = 'upstream-stream-interrupted';
 
-const STREAM_INTERRUPTED_RE = /Response API in-stream error/i;
+// 与 packages/maker-core/src/agents/shared/stream-interrupt-error.ts 同源；
+// Codex 提前闭流与流内失败分支均行首行尾锚定，避免误命中 `Reconnecting... N/M (...)` 进行中重连提示或 HTTP 502/503/504 后缀。
+const STREAM_INTERRUPTED_RE =
+  /Response API in-stream error|^\s*(?:stream disconnected before completion:\s*stream closed before response\.completed|The request failed during streaming\.?)\s*$/i;
 
 export function isStreamInterruptedErrorMessage(message: string, reason?: string | null): boolean {
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON) return true;

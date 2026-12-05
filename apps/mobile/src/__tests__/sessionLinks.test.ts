@@ -148,6 +148,16 @@ describe('session links', () => {
     expect(resolveSessionLinkDeviceId({ linkedDeviceId: null, currentDeviceId: undefined })).toBeNull();
   });
 
+  // MCP Apps unit regression: the destination task screen resolves its route
+  // again even when an old pairing still supplies a cache hit.
+  it('keeps an MCP App route bound to its execution computer over stale cache', () => {
+    expect(resolveSessionLinkDeviceId({
+      listedDeviceId: 'old-cache',
+      linkedDeviceId: 'execution-device',
+      deviceIdSource: 'mcp-app',
+    })).toBe('execution-device');
+  });
+
   it('shortens long session ids for display', () => {
     expect(shortSessionId('03e0c22d-19db-4ac5-814f-1ea04040b471')).toBe('03e0c22d…b471');
     expect(shortSessionId('short-id')).toBe('short-id');

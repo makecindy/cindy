@@ -147,6 +147,8 @@ export interface AnthropicCompatProxyHostPorts {
   getResponsesBridgeHandler: typeof import('./anthropic-responses-bridge-host.js').getResponsesBridgeHandler;
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   withSubscriptionFastRequestPolicy: typeof import('./subscription-fast-request-policy.js').withSubscriptionFastRequestPolicy;
+  /** Optional cross-Harness `will-model-request` payload transform for local Claude Code sessions. */
+  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withScopedRuntimeModelRequestPolicy'];
   resolveDesktopOutboundProxy: typeof import('./outbound-proxy-resolver.js').resolveDesktopOutboundProxy;
   claudeUpstreamEndpoint: typeof import('./runtime-configs.js').claudeUpstreamEndpoint;
   readSilentEncryptedRetrySettings: typeof import('./silent-encrypted-retry-store.js').readSilentEncryptedRetrySettings;
@@ -636,6 +638,7 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
  */
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
+  const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
   // guest：供应商分享受邀者的 Claude Code 请求(带路由令牌，已核对模型)，按其会话显式来源路由，
   // 不走隐式推断与默认网关(分享的就是网关时除外)。缺省 = 本机用户自己的请求，路由不变。
   const route = async (
@@ -859,6 +862,9 @@ function createModelRoutingTransform(): RoutingTransform {
 
     const selectedProviderId = sessionId ? getSessionProvider(sessionId) : null;
     fastIdentities.set(ctx.headers, { sessionId, providerId: piSessionId ? piProviderId : selectedProviderId });
+    if (!piSessionId && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
+      runtimePluginIdentities.set(ctx.headers, { sessionId: ccSessionId, providerId: selectedProviderId });
+    }
     // CC may resolve a different provider for this request (subscriptions and
     // implicit child routes). Check the grant where the actual route is known.
     const authorizeClaudeRoute = (providerId: string | null | undefined, model = wireModel): RoutingDecision | null =>
@@ -1197,7 +1203,7 @@ function createModelRoutingTransform(): RoutingTransform {
         ],
       };
     };
-    const finalize = (resolved: RoutingDecision | null): RoutingDecision | null => {
+    const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       // beginAppSessionBoundary 的 fail-closed:teardown 期间 getActiveAppSession() 仍是
       // 上一任 owner。订阅桥 / PI 原生转发 / oauth headerOverride 都会读那份凭证,不能
       // 因为 localHandler 不是「默认上游透传」就放行。
@@ -1210,10 +1216,22 @@ function createModelRoutingTransform(): RoutingTransform {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
-      return withOwnerBoundaryDispatchGate(
-        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(resolved)), ctx),
+      const finish = (decision: RoutingDecision | null) => withOwnerBoundaryDispatchGate(
+        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
         ctx,
       );
+      const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
+      const policy = ports.withRuntimeModelRequestPolicy;
+      if (!policy || !runtimePluginIdentity) return finish(resolved);
+      const adjusted = policy(resolved, {
+        sessionId: runtimePluginIdentity.sessionId,
+        agentKind: 'cc',
+        providerId: runtimePluginIdentity.providerId,
+        companionEligible: () => !ownerBoundDispatchUnsafe(ctx)
+          && _resolveCcSessionId?.(ctx.headers['x-claude-code-session-id'] ?? '') === runtimePluginIdentity.sessionId
+          && !hasHostedSessionModelAccess(runtimePluginIdentity.sessionId),
+      }, ctx);
+      return adjusted instanceof Promise ? adjusted.then(finish) : finish(adjusted);
     };
     // 供应商分享受邀者的 Claude Code 请求(带路由令牌)：令牌无效、带着 Pi 会话头、或分享的
     // 供应商不提供这个模型时本地拒绝；无 body 的控制面请求只在分享的就是网关(默认上游)时放行。

@@ -8,12 +8,8 @@ import {
   botGroupPlanFollowUp,
   botGroupPlanStepState,
   botGroupMentionMemberRoleBadge,
-  BOT_GROUP_RECENT_MENTION_LIMIT,
   canMentionAllInBotGroup,
   groupShareSpeaker,
-  extractOwnRecentBotGroupMentions,
-  mergeBotGroupMentionRecency,
-  recordBotGroupMentionRecency,
   sortBotGroupMentionCandidates,
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
@@ -47,7 +43,10 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
-import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
+import {
+  ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
+  splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
+} from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -55,9 +54,60 @@ import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GR
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
   const directory = [{ deviceId: 'b', name: 'Studio' }, { deviceId: 'other', name: 'Laptop' }];
-  const expected = [{ id: 'c', name: 'Computer (2)' }, { id: 'a', name: 'Computer (1)' }, { id: 'b', name: 'Studio' }];
+  const expected = [
+    { id: 'c', name: 'Computer (2)', isSelf: false, online: null },
+    { id: 'a', name: 'Computer (1)', isSelf: false, online: null },
+    { id: 'b', name: 'Studio', isSelf: false, online: null },
+  ];
   expect(groupAssistantComputerOptions(computers, directory, 'Computer')).toEqual(expected);
   expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
+});
+
+// Unit: filter retired devices only once an authoritative directory is loaded, disambiguate names
+// after filtering, retain the bound selection, never empty a non-empty list, and order self/online first.
+it('filters retired computers, keeps selected/self fallback, disambiguates remaining names, and sorts self and online first', () => {
+  const computers = [
+    { id: 'old-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'offline-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'self-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'retired-selected', name: 'Old VM' },
+  ];
+  const directory = [
+    { deviceId: 'offline-mbp', name: 'Work MBP', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Work MBP', online: true, isSelf: false },
+    { deviceId: 'self-studio', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  const registeredIds = new Set(directory.map(device => device.deviceId));
+
+  // Authoritative directory drops retired devices (keeping selectedId) before numbering duplicates.
+  expect(groupAssistantComputerOptions(computers, directory, 'Computer', {
+    registeredIds,
+    selectedId: 'retired-selected',
+  })).toEqual([
+    { id: 'self-studio', name: 'Dash Studio', isSelf: true, online: true },
+    { id: 'online-mbp', name: 'Work MBP (2)', isSelf: false, online: true },
+    { id: 'retired-selected', name: 'Old VM', isSelf: false, online: null },
+    { id: 'offline-mbp', name: 'Work MBP (1)', isSelf: false, online: false },
+  ]);
+
+  // Partial/unloaded directory (registeredIds: null) keeps all rows while still honoring selfDeviceId.
+  const whileLoading = groupAssistantComputerOptions(computers, null, 'Computer', {
+    registeredIds: null,
+    selfDeviceId: 'self-studio',
+  });
+  expect(whileLoading?.map(item => [item.id, item.isSelf])).toEqual([
+    ['self-studio', true],
+    ['old-studio', false],
+    ['offline-mbp', false],
+    ['online-mbp', false],
+    ['retired-selected', false],
+  ]);
+
+  // Never empty a non-empty server list into a dead end when no ID matches registeredIds.
+  expect(groupAssistantComputerOptions([{ id: 'legacy', name: 'Legacy' }], [], 'Computer', {
+    registeredIds: new Set(['unrelated']),
+  })).toEqual([{ id: 'legacy', name: 'Legacy', isSelf: false, online: null }]);
 });
 
 // Unit: a public export shares a person's group name, not directory or ownership metadata.
@@ -814,6 +864,33 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(target('@Cindy 看一下')).toEqual(['cindy']);
     expect(target('@Cindy (Chris) 看一下')).toEqual(['cindy-namesake']);
   });
+
+  // Basis: task-and-conversation-naming.md「新建任务的自动标题」— strip leading @mentions
+  // from group task title seeds without touching mid-sentence mentions or @scope/pkg tokens.
+  it.each([
+    ['@小助理🐈‍⬛ 排查 429 报错', '排查 429 报错'],
+    ['@小助理🐈‍⬛排查 429 报错', '排查 429 报错'],
+    ['@Cindy @小助理🐈‍⬛，一起看下', '一起看下'],
+    ['@所有人：今天发版检查', '今天发版检查'],
+    ['@Everyone please check', 'please check'],
+    ['@All buddies', ''],
+    ['@Alle Freunde bitte prüfen', 'bitte prüfen'],
+    ['@すべての仲間 確認', '確認'],
+    ['@모든 동반자 확인', '확인'],
+    ['＠Cindy: review PR', 'review PR'],
+    ['@小助理🐈‍⬛', ''],
+    ['帮我查下 @小助理🐈‍⬛ 的配置', '帮我查下 @小助理🐈‍⬛ 的配置'],
+    ['@Anna check login', '@Anna check login'],
+    ['@cindy/maker-shared 构建失败', '@cindy/maker-shared 构建失败'],
+  ])('strips only leading group mentions for title seed: %s -> %s', (input, expected) => {
+    const members = [
+      { botId: 'cat', name: '小助理🐈‍⬛', displayName: '小助理🐈‍⬛' },
+      { botId: 'cindy', name: 'Cindy', displayName: 'Cindy' },
+      { botId: 'cindy-lower', name: 'cindy', displayName: 'cindy' },
+      { botId: 'ann', name: 'Ann', displayName: 'Ann' },
+    ];
+    expect(stripLeadingBotGroupMentions(input, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS })).toBe(expected);
+  });
 });
 
 // Basis: bot-group-chat.md §10「群聊里的话题索引与提示」— decouples findability (participated /
@@ -958,9 +1035,7 @@ describe('in-group thread index filtering and quiet unread projection', () => {
 });
 
 // Unit: `@` mention candidate ranking and role badges shared by Desktop & Mobile
-// (docs/product-rules/bot-group-chat.md). Covers cold-start tiering, top-5 recency cap,
-// owner/admin badge gating, own-message cold-start seeding, and legacy local-group stability.
-describe('group @ mention candidate sorting and recency', () => {
+describe('group @ mention candidate sorting', () => {
   const mk = (overrides: Partial<BotGroupMemberView> & { botId: string; name: string }): BotGroupMemberView => ({
     avatar: '',
     avatarColor: '',
@@ -968,7 +1043,7 @@ describe('group @ mention candidate sorting and recency', () => {
     ...overrides,
   });
 
-  it('orders group Cindy first, then managers, owned/other companions, humans, and sinks self without recency', () => {
+  it('orders the group assistant, own and other buddies, managers including self, and other members', () => {
     const roster = [
       mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
       mk({ botId: 'self-owner', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true }),
@@ -982,7 +1057,7 @@ describe('group @ mention candidate sorting and recency', () => {
     ];
 
     expect(sortBotGroupMentionCandidates(roster).map(member => member.botId)).toEqual([
-      'cindy', 'owner', 'admin-2', 'admin-1', 'my-bot', 'other-bot', 'h1', 'h2', 'self-owner',
+      'cindy', 'my-bot', 'other-bot', 'self-owner', 'owner', 'admin-2', 'admin-1', 'h1', 'h2',
     ]);
     expect(roster.map(member => [member.botId, botGroupMentionMemberRoleBadge(member)])).toEqual([
       ['h1', null],
@@ -990,91 +1065,23 @@ describe('group @ mention candidate sorting and recency', () => {
       ['other-bot', 'buddy'],
       ['admin-2', 'admin'],
       ['my-bot', 'buddy'],
-      ['cindy', 'buddy'],
+      ['cindy', 'assistant'],
       ['owner', 'owner'],
       ['admin-1', 'admin'],
       ['h2', null],
     ]);
-    // A bot or group assistant always receives the Buddy badge instead of a human manager role badge.
+    // An assistant's group identity takes priority over ownership and manager roles.
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBe('buddy');
-    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, role: 'admin' }))).toBe('buddy');
+    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, isOwned: true, role: 'admin' }))).toBe('assistant');
   });
 
-  it('keeps group Cindy first, floats up to 5 most recently @mentioned members next, and keeps overflow recency as in-tier tie-breaker', () => {
-    const roster = [
-      mk({ botId: 'owner', name: 'Chris', actorKind: 'human', role: 'owner' }),
-      mk({ botId: 'admin', name: 'Timon', actorKind: 'human', role: 'admin' }),
-      mk({ botId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true }),
-      mk({ botId: 'h1', name: 'H1', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h2', name: 'H2', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h3', name: 'H3', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h4', name: 'H4', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h5', name: 'H5', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h6', name: 'H6', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h7', name: 'H7', actorKind: 'human', role: 'member' }),
-      mk({ botId: 'h8', name: 'H8', actorKind: 'human', role: 'member' }),
-    ];
-    const recency = { h6: 600, h2: 500, h7: 400, h1: 300, h5: 200, h8: 150, h3: 100 };
-    expect(BOT_GROUP_RECENT_MENTION_LIMIT).toBe(5);
-    expect(sortBotGroupMentionCandidates(roster, recency).map(member => member.botId)).toEqual([
-      'cindy',
-      'h6', 'h2', 'h7', 'h1', 'h5',
-      'owner', 'admin',
-      'h8', 'h3', 'h4',
-    ]);
-  });
-
-  it('keeps legacy local-group member order untouched without recency and promotes mentioned bots', () => {
+  it('keeps legacy local-group member order', () => {
     const localBots = [
       mk({ botId: 'mimi', name: '咪咪' }),
       mk({ botId: 'abu', name: '阿布' }),
       mk({ botId: 'xiaoman', name: '小满' }),
     ];
     expect(sortBotGroupMentionCandidates(localBots).map(member => member.botId)).toEqual(['mimi', 'abu', 'xiaoman']);
-    expect(sortBotGroupMentionCandidates(localBots, { xiaoman: 100 }).map(member => member.botId)).toEqual(['xiaoman', 'mimi', 'abu']);
-  });
-
-  // §9 (unit): a reply may be delivered to the root author even with no explicit mention.
-  it('counts only named recipients of thread replies when seeding the recent picker', () => {
-    const members = [
-      mk({ botId: 'author', name: 'Atlas', nickname: '小满' }), mk({ botId: 'buddy', name: 'Mimi', nickname: '小米' }),
-      mk({ botId: 'long', name: '小满满' }), mk({ botId: 'twin1', name: '阿青' }), mk({ botId: 'twin2', name: '阿青' }),
-      mk({ botId: 'pico', name: 'Pico', actorKind: 'bot', isOwned: true, ownerName: 'Chris' }),
-      mk({ botId: 'literal', name: 'Pico (Chris)', actorKind: 'bot', isOwned: true, ownerName: 'Chris' }),
-    ];
-    const reply = (content: string, createdAt: number, ...botIds: string[]) => ({
-      kind: 'message' as const, authorKind: 'user' as const, isSelf: true, threadRootId: 'root',
-      content, createdAt, mentions: { all: false, botIds },
-    });
-    expect(extractOwnRecentBotGroupMentions([
-      reply('@Atlas 谢谢', 1, 'author'), reply('收到', 2, 'author'),
-      reply('a@Atlas.com @AtlasX', 3, 'author'), reply('@小米 看一下', 4, 'buddy'),
-      { ...reply('@小米 好', 5, 'author', 'buddy'), threadRootId: null, quote: { messageId: 'quoted',
-        authorName: 'Atlas', authorKind: 'bot', excerpt: '@Atlas 原文', attachmentCount: 0, attachmentName: null, sequence: 1 } },
-      reply('@小满满 帮忙', 6, 'author', 'long'), reply('@小满满', 7, 'author'),
-      reply('@阿青', 8, 'twin2'), reply('@阿青', 9, 'twin1', 'twin2'),
-      // The persisted delivery ID distinguishes an old full name from a literal current name.
-      reply('@Pico (Chris)', 10, 'pico'), reply('@Pico (Chris)', 11, 'pico', 'literal'),
-    ], members)).toEqual({ author: 1, buddy: 5, long: 6, twin2: 8, pico: 10 });
-  });
-
-  it('extracts own recent mentions from loaded messages and bounds persisted recency records', () => {
-    const messages = [
-      { isSelf: false, authorKind: 'user' as const, kind: 'message' as const, createdAt: 900, mentions: { all: false, botIds: ['other-only'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 300, mentions: { all: false, botIds: ['a', 'b'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 500, mentions: { all: false, botIds: ['b'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 800, deleted: true, mentions: { all: false, botIds: ['deleted-target'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'notice' as const, createdAt: 850, mentions: { all: false, botIds: ['notice-target'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 901, mentions: { all: true, botIds: ['everyone-recipient'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 902, mentions: { all: false, allBots: true, botIds: ['broadcast-buddy'] } },
-      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 903, mentions: { all: false, botIds: ['self'] },
-        threadShare: { messageId: 'reply', threadRootId: 'root', status: 'loading' as const, sharedByAuthor: true,
-          authorKind: 'user' as const, authorBotId: null, authorName: '', content: '', attachments: [], createdAt: null, edited: false } },
-      { isSelf: undefined, authorKind: 'user' as const, kind: 'message' as const, createdAt: 400, mentions: { all: false, botIds: ['local-bot'] } },
-    ];
-    expect(extractOwnRecentBotGroupMentions(messages.map(message => ({ content: '', ...message })), [])).toEqual({ a: 300, b: 500, 'local-bot': 400 });
-    expect(mergeBotGroupMentionRecency({ a: 100, bad: NaN, zero: 0 }, { a: 250, c: 50 })).toEqual({ a: 250, c: 50 });
-    expect(recordBotGroupMentionRecency({ a: 100, b: 200, c: 300 }, ['d', 'a'], 400, 3)).toEqual({ a: 400, d: 400, c: 300 });
   });
 });
 

@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "來自「",
+    "metaSuffix": "」· 已去識別化",
+    "recordingInfo": "開啟後只記錄連線、語音裝置等運作資訊，不含對話內容，最多 {{mb}} MB、保留 {{days}} 天。",
+    "recordingStatus": "正在記錄 · {{size}}",
+    "reproduceHint": "去重現問題，回來點「已重現，上傳」",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "最近 30 分鐘",
+    "all": "全部（{{days}} 天內）",
+    "reproducedUpload": "已重現，上傳",
+    "autoClose": "24 小時後自動關閉記錄",
+    "noUpload": "不上傳",
+    "noThanks": "不用了",
+    "enable": "開啟記錄",
+    "upload": "上傳",
+    "working": "正在準備…",
+    "uploading": "正在上傳…",
+    "sending": "正在傳送到任務…",
+    "failed": "未能完成，請重試。",
+    "retry": "重試",
+    "messageRecent": "手機診斷日誌（最近 30 分鐘）",
+    "messageAll": "手機診斷日誌（全部記錄）",
+    "messageSinceEnabled": "手機診斷日誌（開啟記錄以來）",
+    "fileName": "手機診斷日誌 {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "安裝",
+    "installSourceUnverified": "這台電腦沒有提供這個自訂市場的儲存庫資訊，無法從手機安裝。可以先在那台電腦上更新 Cindy 並重新整理這個市場，再讓 Agent 重試；這裡只能拒絕，要安裝請在電腦上確認。",
     "mcpComplete": "已完成",
     "mcpCancel": "取消",
     "mode": {
@@ -44,6 +70,8 @@
     "exit": "退出計劃模式"
   },
   "panel": {
+    "recommended": "推薦",
+    "recommendedOption": "{{label}}（推薦）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "無需再回答",
     "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",
@@ -169,6 +197,10 @@
       "title": "需要處理遠端請求",
       "label": "請求"
     },
+    "phone_diagnostics": {
+      "title": "手機診斷日誌",
+      "label": "診斷日誌"
+    },
     "input_handoff": {
       "title": "需要你代為輸入",
       "label": "代輸入"
@@ -178,6 +210,7 @@
     "readError": "無法讀取回退預覽結果，請重新同步後再試。",
     "noFilesNote": "這則訊息之後沒有偵測到專案檔案改動，繼續後會移除後續對話記錄。",
     "conversationOnlyNote": "目前無法恢復專案檔案，因為沒有可用的 Git 保存點；繼續後會移除這則訊息之後的對話記錄，專案檔案不會回到之前的狀態。",
+    "queuedBatchMessages": "以下同一輪中的訊息將一起撤回：",
     "gitSafetyDisabledNote": "Git 安全保存點未開啟，因此目前無法恢復專案檔案。請在電腦端設定中開啟；繼續後會移除這則訊息之後的對話記錄。",
     "moreFiles": "另有 {{count}} 個檔案",
     "stats": "{{count}} 個檔案 · +{{insertions}} / -{{deletions}} 行",
@@ -210,6 +243,17 @@
     "fromWorkerNamed": "來自 Worker「{{role}}」的訊息",
     "fromWorker": "來自 Worker 的訊息",
     "fromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 條 Worker 回報",
+      "task": "其他任務",
+      "autoDone": "Worker 完成後自動回傳",
+      "autoFailed": "Worker 異常終止 · 自動回傳",
+      "openTask": "開啟任務",
+      "expand": "展開全文",
+      "collapse": "收合"
+    },
     "emptyMessageBody": "（空訊息）"
   },
   "contextSheet": {
@@ -221,7 +265,8 @@
       "complete": "已完成",
       "budgetLimited": "已達上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服務繁忙"
+      "capacityLimited": "模型服務繁忙",
+      "networkWaiting": "等待網路恢復"
     },
     "goalLabel": "目標",
     "goalObjectiveAccessibility": "目標內容",
@@ -246,7 +291,8 @@
     "enablePhotoPermission": "開啟照片權限",
     "enable": "去開啟",
     "icloudTimeout": "照片還在從 iCloud 下載，等待逾時。請檢查網路，稍後重試。",
-    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。"
+    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。",
+    "goalNetworkHint": "網路或 Proxy 暫時無法連線，恢復後會自動繼續目標"
   },
   "pluginSetup": {
     "remoteDesktop": "開啟桌面",

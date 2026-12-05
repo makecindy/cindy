@@ -112,6 +112,11 @@ export interface PresenceWipeTimerDeps {
   /** Deferred consumers must claim immediately before wiping, keeping recovery protection alive. */
   deferWipe?(deviceId: string, claim: () => boolean): void;
   isConfirmationInFlight?(deviceId: string): boolean;
+  /**
+   * The device is offline only because this phone's connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
+   * Unlike a confirmation in flight, this defers cleanup only within PRESENCE_WIPE_MAX_LIFETIME_MS of the first offline report.
+   */
+  isReconnectPending?(deviceId: string): boolean;
 }
 
 export const PRESENCE_WIPE_MAX_LIFETIME_MS = 30_000;
@@ -190,12 +195,14 @@ function schedulePresenceWipeAt(
   deps: PresenceWipeTimerDeps,
 ): void {
   const delayMs = Math.max(0, deadlineAt - deps.now());
+  const deferred = () => deps.isConfirmationInFlight?.(deviceId) === true
+    || (deps.now() < firstScheduledAt + PRESENCE_WIPE_MAX_LIFETIME_MS && deps.isReconnectPending?.(deviceId) === true);
   const entry: PresenceWipeTimerEntry = {
     deadlineAt,
     firstScheduledAt,
     timer: deps.setTimer(() => {
       if (timers.get(deviceId) !== entry) return;
-      if (deps.isConfirmationInFlight?.(deviceId)) {
+      if (deferred()) {
         schedulePresenceWipeAt(
           timers,
           availabilityByDevice,
@@ -208,7 +215,7 @@ function schedulePresenceWipeAt(
       }
       const claim = (): boolean => {
         if (timers.get(deviceId) !== entry) return false;
-        if (deps.isConfirmationInFlight?.(deviceId)) {
+        if (deferred()) {
           schedulePresenceWipeAt(
             timers, availabilityByDevice, deviceId, firstScheduledAt,
             deps.now() + PRESENCE_WIPE_CONFIRMATION_POLL_MS, deps,

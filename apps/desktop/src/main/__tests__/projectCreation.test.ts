@@ -2,11 +2,12 @@
 // Existing registration tests require an existing folder and cannot cover allocation.
 // Minimum failures: two creates with the same name; rejected clone; owner switch.
 // Exercises prepareNewProject on isolated temporary folders with injected Git.
-import { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { prepareNewProject } from '../projectCreation';
+import { GitRunError } from '../git-review/gitRunner';
+import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
@@ -76,6 +77,27 @@ it('allocates non-conflicting directories atomically without replacing existing 
   );
   expect(await readFile(path.join(root, 'Demo', 'keep'), 'utf8')).toBe('mine');
 });
+// Unit: the create form needs the first free sibling and whether it may offer to reuse the base.
+it('checks only the sanitized siblings and skips files as well as directories', async () => {
+  await mkdir(path.join(root, 'A-B'));
+  await writeFile(path.join(root, 'A-B-2'), 'existing project');
+  expect(await inspectProjectFolder('A/B', root)).toEqual({
+    requestedPath: path.join(root, 'A-B'), existingKind: 'directory', availablePath: path.join(root, 'A-B-3'),
+  });
+  expect((await inspectProjectFolder('A-B-2', root)).existingKind).toBe('other');
+  expect(await readdir(root)).toEqual(['A-B', 'A-B-2']);
+});
+// #15174: choosing the occupied folder itself must reuse it and preserve its files.
+it('uses the explicitly selected non-empty folder even when its name matches the project', async () => {
+  const folder = path.join(root, 'Demo');
+  await mkdir(folder);
+  await writeFile(path.join(folder, 'notes.txt'), 'existing project');
+  const prepared = await prepareNewProject({ name: 'Demo', directory: folder }, () => {}, deps());
+  expect(prepared.directory).toBe(folder);
+  await prepared.cleanup();
+  expect(await readdir(root)).toEqual(['Demo']);
+  expect(await readFile(path.join(folder, 'notes.txt'), 'utf8')).toBe('existing project');
+});
 it('clones with argument boundaries and keeps SSH ports', async () => {
   const d = deps();
   const prepared = await prepareNewProject(
@@ -83,23 +105,62 @@ it('clones with argument boundaries and keeps SSH ports', async () => {
     () => {},
     d,
   );
+  expect(d.git.mock.calls[0]?.[1]).toMatchObject({ cloneIdleTimeoutMs: 300_000, timeoutMs: 3_600_000, killProcessGroup: true });
   expect(d.git.mock.calls[0]?.[0]).toEqual([
     '-c',
     'core.hooksPath=',
     'clone',
+    '--progress',
     '--',
     'ssh://git@gitlab.example.com:2222/group/repo.git',
     prepared.directory,
   ]);
 });
-it('removes only the allocated folder after clone failure, leaving other projects intact', async () => {
+// #15173 (unit): a partial clone can fail at Cindy's deadline or exit with a
+// Git diagnostic mentioning a timeout. Only the former reports the deadline.
+it.each([
+  [300_000, true, 'Git reported no clone progress for 5 minutes. The clone timed out.'],
+  [3_600_000, false, 'Repository clone timed out after 60 minutes.'],
+  [undefined, false, 'Could not clone repository. Check its address and Git access on this computer.'],
+] as const)('reports clone failure with deadline %s and cleans its partial directory', async (timeoutMs, cloneStalled, message) => {
   await mkdir(path.join(root, 'keep'));
   const d = deps();
-  d.git.mockRejectedValueOnce(new Error('credential detail must not escape'));
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({
+      args, timeoutMs, cloneStalled, exitCode: timeoutMs ? null : 128, stdout: '',
+      stderr: 'connection timed out: private diagnostic',
+    });
+  });
   await expect(
     prepareNewProject({ repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
-  ).rejects.toThrow('Could not clone');
+  ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
+});
+// #15627 (unit): the existing timeout test assumes cleanup succeeds. Inject
+// a Windows sharing violation on the first removal and check that no second
+// recursive removal is attempted at the public path.
+it('preserves the clone timeout without retrying a busy directory by path', async () => {
+  const d = deps();
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({
+      args, timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
+    });
+  });
+  const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(
+    Object.assign(new Error('sharing violation'), { code: 'EBUSY' }),
+  );
+  try {
+    await expect(
+      prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
+    ).rejects.toMatchObject({
+      message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
+    });
+    expect(await readFile(path.join(root, 'stalled', 'partial'), 'utf8')).toBe('incomplete');
+  } finally {
+    remove.mockRestore();
+  }
 });
 it('never clones over a non-empty selected directory', async () => {
   await writeFile(path.join(root, 'keep'), 'mine');

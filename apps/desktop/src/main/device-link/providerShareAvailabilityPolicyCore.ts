@@ -8,7 +8,10 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { createLogger } from '../logger.js';
 
 
-export function createAvailabilityPolicy(disableShareAvailability: (shareId: string) => Promise<void>) {
+export function createAvailabilityPolicy(
+  disableShareAvailability: (shareId: string) => Promise<void>,
+  options?: { assertWritable?: () => void },
+) {
 /** Remember before publishing, so a restart/offline settings edit cannot forget a cloud grant. */
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
@@ -51,19 +54,27 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
   const owner = activeOwnerScopeKey();
   const run = async () => {
     if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+    options?.assertWritable?.();
     registry.invalidateIfChanged();
     const registered = registry.read().shares;
     if (registered === null) throw new Error('Shared standby registrations could not be read');
     const shares = Object.entries(registered).filter(([, provider]) => !providerId || provider === providerId);
     if (shares.length) {
-      for (const [id] of shares) await disableShareAvailability(id);
+      for (const [id] of shares) {
+        options?.assertWritable?.();
+        await disableShareAvailability(id);
+      }
       if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+      options?.assertWritable?.();
       await registry.updateAtomic(({ value }) => {
+        options?.assertWritable?.();
         const retained = { ...value.shares };
         for (const [id] of shares) delete retained[id];
         return { shares: retained };
       });
     }
+    if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+    options?.assertWritable?.();
     return work();
   };
   if (mutation.getStore()?.active) return run();

@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "From “",
+    "metaSuffix": "” · Redacted",
+    "recordingInfo": "Connection/audio diagnostics only, no chats. Up to {{mb}} MB, {{days}} days.",
+    "recordingStatus": "Recording · {{size}}",
+    "reproduceHint": "Reproduce the issue, then tap “Reproduced, upload” here",
+    "estimateSize": "About {{size}} KB",
+    "recent": "Last 30 min",
+    "all": "All ({{days}} days)",
+    "reproducedUpload": "Reproduced, upload",
+    "autoClose": "Automatically stop recording after 24 hours",
+    "noUpload": "Don’t upload",
+    "noThanks": "Not now",
+    "enable": "Enable recording",
+    "upload": "Upload",
+    "working": "Preparing…",
+    "uploading": "Uploading…",
+    "sending": "Sending to task…",
+    "failed": "Couldn't finish. Try again.",
+    "retry": "Retry",
+    "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
+    "messageAll": "Mobile diagnostic logs (all records)",
+    "messageSinceEnabled": "Mobile diagnostic logs (since recording started)",
+    "fileName": "Mobile diagnostic logs {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Install",
+    "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
     "mcpComplete": "Done",
     "mcpCancel": "Cancel",
     "mode": {
@@ -44,6 +70,8 @@
     "exit": "Exit plan mode"
   },
   "panel": {
+    "recommended": "Recommended",
+    "recommendedOption": "{{label}} (Recommended)",
     "questionUnanswered": "Unanswered",
     "questionWithdrawn": "No longer needs an answer",
     "withdrawnDraft": "This question no longer needs an answer.\n{{reason}}\nYour draft is kept; you can send it as additional information.",
@@ -169,6 +197,10 @@
       "title": "Remote Request Needs Attention",
       "label": "Request"
     },
+    "phone_diagnostics": {
+      "title": "Phone diagnostic logs",
+      "label": "Diagnostics"
+    },
     "input_handoff": {
       "title": "Input Handoff Needed",
       "label": "Input Handoff"
@@ -178,6 +210,7 @@
     "readError": "Couldn't read the rewind preview. Sync again and retry.",
     "noFilesNote": "No project file changes were detected after this message. Continuing will remove the later chat.",
     "conversationOnlyNote": "Project files cannot be restored because no Git savepoint is available. Continuing will remove the chat after this message; files will not return to their earlier state.",
+    "queuedBatchMessages": "Messages from this turn that will be withdrawn together:",
     "gitSafetyDisabledNote": "Git safety savepoints are disabled, so project files cannot be restored. Enable them in Settings on your computer; continuing will remove the chat after this message.",
     "moreFiles": "{{count}} more files",
     "stats": "{{count}} files · +{{insertions}} / -{{deletions}} lines",
@@ -210,6 +243,17 @@
     "fromWorkerNamed": "Message from Worker “{{role}}”",
     "fromWorker": "Message from Worker",
     "fromWorkerBatch": "System report: {{count}} Worker results",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker reports",
+      "task": "Another task",
+      "autoDone": "Sent back automatically when the Worker finished",
+      "autoFailed": "Worker stopped with an error · sent back automatically",
+      "openTask": "Open task",
+      "expand": "Show full message",
+      "collapse": "Collapse"
+    },
     "emptyMessageBody": "(Empty message)"
   },
   "contextSheet": {
@@ -221,7 +265,8 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "goalLabel": "Goal",
     "goalObjectiveAccessibility": "Goal content",
@@ -246,7 +291,8 @@
     "enablePhotoPermission": "Turn on photo access",
     "enable": "Turn on",
     "icloudTimeout": "The photo is still downloading from iCloud and timed out. Check your network and retry.",
-    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later."
+    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later.",
+    "goalNetworkHint": "Network or proxy is temporarily unavailable — the goal will resume automatically once connected"
   },
   "pluginSetup": {
     "remoteDesktop": "Open Desktop",

@@ -20,6 +20,7 @@
  *  - 读 tool（list/get/list_runs）payload 与 maker.schedule.list() 同形透传
  */
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
 import { z } from 'zod';
@@ -77,7 +78,7 @@ const D_LIST_TOOLS =
   '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。' +
   '不传 category → 返回类目、用途与作用范围、工具数量。' +
   '传 category=scheduler → 返回该类目下每个工具的名称和简介。' +
-  '获取工具名后用 call_tool({name, args}) 执行；参数错误会返回完整 JSON Schema。';
+  '获取工具名后用 call_tool({name, args}) 执行；用 list_tools({name}) 可读取完整参数 schema。';
 
 const D_CALL_TOOL =
   '调用 cindy_scheduler 中的某个具体工具。先用 list_tools 拿工具名 + 简介，再用本工具执行。' +
@@ -86,7 +87,7 @@ const D_CALL_TOOL =
   '`NOT_FOUND` = 指定 schedule id 在所查的电脑上不存在；' +
   '`REMOTE_*` / `DEVICE_*` = 目标电脑离线、未开启远程控制、版本不支持或超时，按 code 如实报告；`REMOTE_TIMEOUT` / `REMOTE_RESULT_UNKNOWN` 的写操作可能已生效，先查询再决定是否重试；' +
   '`INVALID_PARAMS` = 参数格式错（cron / timezone / 字段缺失等），按 message 修正；' +
-  '`INVALID_ARGS` = zod schema 校验失败（返回 schema 自纠）；' +
+  '`INVALID_ARGS` = zod schema 校验失败（首次返回参数 schema）；' +
   '`INTERNAL` = 其他底层错。';
 
 const CATEGORY_ENUM = ['scheduler'] as const;
@@ -118,7 +119,7 @@ function registerListToolsEntry(
       if (name) {
         const tool = registry.get(name);
         const value = tool ? { ok: true, tool: { name: tool.name, description: tool.description,
-          inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } }
+          inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape), { io: 'input' }) } }
           : { ok: false, errorCode: 'UNKNOWN_TOOL' };
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
       }
@@ -165,22 +166,28 @@ function registerListToolsEntry(
   );
 }
 
-function registerCallToolEntry(
-  server: McpServer,
+function createSchedulerCallHandler(
   registry: SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
   authorizeCall: ToolCallAuthorizer | undefined,
 ): HostToolRuntime['call'] {
-  const call: HostToolRuntime['call'] = async (name, args) => {
-    const sessionId = getSessionContext().sessionId;
+  return async (name, args) => {
+    const context = getSessionContext();
+    const sessionId = context.sessionId;
     return withToolCallAuthority(
       authorizeCall,
       { sessionId, server: 'cindy_scheduler', tool: name, args,
-        ...(getSessionContext().hostCaller ? { caller: getSessionContext().hostCaller } : {}) },
+        ...(context.hostCaller ? { caller: context.hostCaller } : {}) },
       () => withAccountDataAccess(access, sessionId, () => registry.call(name, args)),
     );
   };
+}
+
+function registerCallToolEntry(
+  server: McpServer,
+  call: HostToolRuntime['call'],
+): void {
   server.tool(
     'call_tool',
     D_CALL_TOOL,
@@ -188,26 +195,22 @@ function registerCallToolEntry(
       name: z
         .string()
         .describe('工具名，从 list_tools 获取（如 schedule_create / schedule_list）'),
-      args: jsonObjectArg('工具参数（JSON 对象）。不确定 schema 时可先传 {} 触发错误反馈。'),
+      args: jsonObjectArg('工具参数（JSON 对象）。用 list_tools({name}) 查看参数 schema。'),
     },
     ({ name, args }) => call(name, args),
   );
-  return call;
 }
 
 // ── Factory ────────────────────────────────────────────────────────────────
 
-export function createSchedulerMcpServer(
+function createSchedulerCore(
   deps: SchedulerMcpDeps,
   sessionCtx?: SchedulerMcpSessionCtx,
-): HostToolMcpServer {
-  const server = new McpServer({
-    name: 'cindy_scheduler',
-    version: '1.0.0',
-  });
-
-  const registry = new SchedulerToolRegistry();
-
+): {
+  registry: SchedulerToolRegistry;
+  getSessionContext: () => LiziMcpSessionContext;
+  call: HostToolRuntime['call'];
+} {
   // 解析"是谁在调我":cc 路径取闭包 ctx,codex 路径由 AsyncLocalStorage 补回当前
   // thread 的 ctx。未绑定 session 时回退到 sessionId:undefined,silence 工具会退回
   // 到 agent 传的 runId。
@@ -217,6 +220,8 @@ export function createSchedulerMcpServer(
   };
   const getSessionContext = (): LiziMcpSessionContext =>
     resolveLiziMcpSessionContext(fallbackCtx);
+
+  const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
   // 注册顺序 = list_tools 里的位次。读优先 → 写次之 → 危险写在最后。
   registerScheduleListTool(registry, deps);
@@ -242,16 +247,51 @@ export function createSchedulerMcpServer(
   registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleDeleteTool(registry, deps, getSessionContext);
 
-  registerListToolsEntry(server, registry, deps.withAccountDataAccess, getSessionContext);
-  const call = registerCallToolEntry(server, registry, deps.withAccountDataAccess, getSessionContext, deps.authorizeCall);
+  const call = createSchedulerCallHandler(
+    registry,
+    deps.withAccountDataAccess,
+    getSessionContext,
+    deps.authorizeCall,
+  );
+  return { registry, getSessionContext, call };
+}
 
-  return Object.assign(server, { hostTools: {
+function buildSchedulerHostTools(
+  registry: SchedulerToolRegistry,
+  call: HostToolRuntime['call'],
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
     list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe(name: string) {
+    describe: (name: string) => {
       const tool = registry.get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
     call,
-    close: () => server.close(),
-  } });
+    close,
+  };
+}
+
+export function createSchedulerHostTools(
+  deps: SchedulerMcpDeps,
+  sessionCtx?: SchedulerMcpSessionCtx,
+): HostToolRuntime {
+  const { registry, call } = createSchedulerCore(deps, sessionCtx);
+  return buildSchedulerHostTools(registry, call, async () => {});
+}
+
+export function createSchedulerMcpServer(
+  deps: SchedulerMcpDeps,
+  sessionCtx?: SchedulerMcpSessionCtx,
+): HostToolMcpServer {
+  const server = new McpServer({
+    name: 'cindy_scheduler',
+    version: '1.0.0',
+  });
+  const { registry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
+
+  registerListToolsEntry(server, registry, deps.withAccountDataAccess, getSessionContext);
+  registerCallToolEntry(server, call);
+
+  return Object.assign(server, { hostTools: buildSchedulerHostTools(registry, call, () => server.close()) });
 }

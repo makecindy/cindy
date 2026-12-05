@@ -225,6 +225,8 @@ export function createHostCodexRuntime(options: {
   publish(channel: string, payload: unknown): void;
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile. */
   isProfileHeld?: () => boolean;
+  /** Shared cross-Harness `will-model-request` proxy policy for local sessions. */
+  runtimeModelRequestPolicy?: ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>;
 }) {
   const owner = activeOwnerScopeKey();
   let closed = false;
@@ -260,6 +262,12 @@ export function createHostCodexRuntime(options: {
     authorizeInbound: ctx => inbound.authorizeInbound(ctx),
     bearerKeyFromHeaders, reportCindyGatewayKeyRejected: options.modelAccess.reportRejectedKey,
     ...createAttachmentRecoveryService({ getUserDataDir, media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal } }), ...requestPolicy,
+    ...(options.runtimeModelRequestPolicy ? {
+      withRuntimeModelRequestPolicy: (...args: Parameters<ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withRuntimeModelRequestPolicy']>) =>
+        options.runtimeModelRequestPolicy!.withRuntimeModelRequestPolicy(...args),
+      transformWebSocketModelRequest: (...args: Parameters<ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['transformWebSocketModelRequest']>) =>
+        options.runtimeModelRequestPolicy!.transformWebSocketModelRequest(...args),
+    } : {}),
     peekGrokAccessToken: options.config.grok.peekGrokAccessToken,
     isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId,
     buildCodexGatewayBaseUrl: () => buildCodexGatewayBaseUrl(endpoint()), CODEX_OAUTH_UPSTREAM,
@@ -405,7 +413,7 @@ export function createHostCodexRuntime(options: {
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
   } satisfies Partial<AgentDeps>;
-  return { deps, proxy, native, readRoute, modelContext,
+  return { deps, proxy, native, readRoute, publishRuntimeRoute: () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()), modelContext,
     /** This runtime's native Codex history, read only (context recovery's history classification). */
     codexHistory: {
       readCodexThreadStorageReadOnly: threadStorage.readCodexThreadStorageReadOnly,

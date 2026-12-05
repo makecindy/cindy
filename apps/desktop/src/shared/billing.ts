@@ -91,6 +91,8 @@ export const BILLING_INVOKE = {
   SEND_PURCHASED_GIFT_CARD_EMAIL: 'billing:send-purchased-gift-card-email',
   CREATE_REFUND_REQUEST: 'billing:create-refund-request',
   CANCEL_REFUND_REQUEST: 'billing:cancel-refund-request',
+  CREATE_TAX_INVOICE: 'billing:create-tax-invoice',
+  CANCEL_TAX_INVOICE: 'billing:cancel-tax-invoice',
 } as const;
 
 /**
@@ -300,6 +302,52 @@ export type BillingOrderList = {
   nextCursor: string | null;
 };
 
+export type BillingTaxInvoiceStatus =
+  | 'REQUESTED'
+  | 'SENT'
+  | 'ISSUED'
+  | 'VOID_REQUESTED'
+  | 'VOIDED'
+  | 'REJECTED'
+  | 'CANCELED';
+
+export type BillingTaxInvoiceTitleType = 'personal' | 'company';
+
+export type BillingTaxInvoice = {
+  id: string;
+  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
+  sourceId: string;
+  status: BillingTaxInvoiceStatus;
+  titleType: BillingTaxInvoiceTitleType;
+  title: string;
+  deliveryEmail: string | null;
+  amount: string;
+  currency: string;
+  invoiceNumber: string | null;
+  issuedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateBillingTaxInvoiceRequest = {
+  sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
+  sourceId: string;
+  titleType: BillingTaxInvoiceTitleType;
+  title: string;
+  taxId?: string | null;
+  deliveryEmail: string;
+  contactName?: string | null;
+  contactPhone?: string | null;
+};
+
+export type BillingCreateTaxInvoiceResult =
+  | { ok: true; invoice: BillingTaxInvoice }
+  | { ok: false; reason: 'INVALID_PARAMS' | 'NOT_AVAILABLE' | 'UNSUPPORTED' };
+
+export type BillingCancelTaxInvoiceResult =
+  | { ok: true; invoice: BillingTaxInvoice }
+  | { ok: false; reason: 'NOT_ALLOWED' | 'NOT_FOUND' | 'CHANGED' };
+
 /** Settled payment facts; independent of checkout, contract and fulfillment state. */
 export type BillingPaymentHistoryRecord = {
   recordId: string;
@@ -325,7 +373,9 @@ export type BillingPaymentHistoryRecord = {
     refundedAmount: string;
   };
   /** 这笔订单最新一张退款申请（含已结束的）；旧服务端不下发时为 null。 */
-  refundRequest: BillingRefundRequest | null;
+  refundRequest?: BillingRefundRequest | null;
+  /** 该订单最新一张增值税发票记录；旧服务端不下发时为 undefined。 */
+  taxInvoice?: BillingTaxInvoice | null;
 };
 
 /** 退款申请进度；由 AI 运营核查处理，结果写回申请。 */
@@ -370,6 +420,8 @@ export type BillingCancelRefundRequestResult =
 export type BillingPaymentHistory = {
   records: BillingPaymentHistoryRecord[];
   nextCursor: string | null;
+  /** 新服务端在订单记录上附带 taxInvoice 字段时为 true；旧服务端为 false，界面回退到邮件申请。 */
+  taxInvoiceSupported?: boolean;
 };
 
 export type BillingCurrentSubscription = {
@@ -556,4 +608,8 @@ export interface BillingRendererApi {
     reason: string;
   }) => Promise<BillingCreateRefundRequestResult>;
   cancelRefundRequest: (payload: { requestId: string }) => Promise<BillingCancelRefundRequestResult>;
+  createTaxInvoice: (
+    payload: CreateBillingTaxInvoiceRequest,
+  ) => Promise<BillingCreateTaxInvoiceResult>;
+  cancelTaxInvoice: (payload: { invoiceId: string }) => Promise<BillingCancelTaxInvoiceResult>;
 }

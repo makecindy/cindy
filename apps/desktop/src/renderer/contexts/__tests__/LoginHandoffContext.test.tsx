@@ -82,6 +82,7 @@ import { AuthProvider, useAuth } from '../AuthContext';
 import { AppShellCoverProvider, useAppShellCover, type StartupTarget } from '../AppShellCoverContext';
 import { LocalDbGate } from '@/components/auth/LocalDbGate';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
+import * as themeSignature from '@/components/branding/ThemeSignature';
 import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginPage } from '@/components/login/LoginPage';
 import {
@@ -90,6 +91,8 @@ import {
 } from '@/components/login/loginScale';
 import '@/themes/colors';
 import { colorRegistry } from '@/themes/color-registry';
+import { defaultLight } from '@/themes/builtin/default-light';
+import { themeService } from '@/themes/theme-service';
 
 /* ── 探针:抓取 context 值供命令式驱动 ── */
 const probe: { current: LoginHandoffContextValue | null } = { current: null };
@@ -548,6 +551,46 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(screen.queryByTestId('splash-panel')).toBeNull();
     if (outcome === 'ready') expect(screen.getByTestId('main-content')).toBeTruthy();
     else expect(screen.getByText('localDbFatal.initFailed.title')).toBeTruthy();
+  });
+
+  // unit：主题包签名替换了 wordmark 图片，品牌层不能再等这张图的 load。
+  // 最小失败输入：带 decorations.signature 的主题 + 只加载 hero/slogan → 停在品牌屏不进 settle。
+  it('a theme signature writes on startup without holding the handoff and stays static after logout', async () => {
+    svc.service.initialize.mockResolvedValue({
+      isAuthenticated: true, canEnterApp: true, mode: 'cloud',
+      dataOwnerId: 'owner', ownerGeneration: 1, user: { id: 'owner', name: 'Owner' }, deviceId: 'device',
+    });
+    themeService.applyTheme({ ...defaultLight, id: 'signed-local', decorations: {
+      signature: { viewBox: [0, 0, 120, 40], lines: ['M4 30 C30 4 60 4 116 30'], lineWidth: 3, writeMs: 1000 },
+    } });
+    const claim = vi.spyOn(themeSignature, 'claimStartupSignatureWrite').mockReturnValueOnce(true);
+    try {
+      renderColdStart();
+      await flush();
+      expect(screen.queryByTestId('login-brand-wordmark')).toBeNull();
+      const brand = screen.getByTestId('login-brand-content');
+      expect(brand.querySelector('[data-signature-writing]')).not.toBeNull();
+      expect(brand.querySelector('svg[role="img"] path')?.getAttribute('d'))
+        .toBe('M4 30 C30 4 60 4 116 30');
+      fireEvent.load(screen.getByTestId('login-brand-hero'));
+      fireEvent.load(screen.getByTestId('login-slogan'));
+      await act(async () => { vi.advanceTimersByTime(3_000); });
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(probe.current!.phase).toBe('done');
+      expect(screen.queryByTestId('login-brand-content')).toBeNull();
+      await act(async () => {
+        svc.authListener!({
+          isAuthenticated: false, canEnterApp: false, mode: 'signed-out',
+          dataOwnerId: null, ownerGeneration: 2, user: null, deviceId: 'device',
+        });
+      });
+      const wordmark = screen.getByTestId('login-brand-content').querySelector('svg[role="img"]');
+      expect(wordmark).not.toBeNull();
+      expect(wordmark?.hasAttribute('data-signature-writing')).toBe(false);
+    } finally {
+      claim.mockRestore();
+      act(() => themeService.applyTheme(defaultLight));
+    }
   });
 
   it('browser-redirect 无 footer 时，面板与品牌层统一使用 0 bottom reserve', async () => {

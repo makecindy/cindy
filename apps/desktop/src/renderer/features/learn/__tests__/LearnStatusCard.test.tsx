@@ -132,6 +132,17 @@ function runWithError(toolLoop: unknown): LearnRunPublic {
   };
 }
 
+// Unit: the real card previously displayed the bridge's English error because its reason
+// was missing from the shared map; existing tests cover only tool-loop errors. The smallest
+// failing input is a failed run with bridge_stream_closed and the real bridge message.
+it('localizes a bridge closure in the failed learn card', () => {
+  const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend.';
+  useLearnRunMock.mockReturnValue({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
+  render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
+  expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+  expect(screen.queryByText(raw)).toBeNull();
+});
+
 describe('LearnStatusCard tool-loop error projection', () => {
   it('uses localized structured copy and hides the internal terminal message', () => {
     useLearnRunMock.mockReturnValue(runWithError({ kind: 'contract', count: 3 }));

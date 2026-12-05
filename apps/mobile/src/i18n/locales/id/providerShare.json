@@ -1,0 +1,128 @@
+{
+  "picker": {
+    "shareName": "Dibagikan oleh {{owner}}",
+    "numbered": "{{name}} ({{index}})",
+    "unavailable": "Berbagi yang sudah tidak tersedia",
+    "offline": "{{name}} · sedang offline",
+    "offlineNote": "Komputer tujuan sedang offline; bisa dipakai lagi setelah online."
+  },
+  "link": {
+    "title": "Berbagi penyedia",
+    "heading": "Buka tautan ini di komputer",
+    "body": "Berbagi penyedia hanya bisa diminta dan dipakai di {{appName}} pada komputer. Kirim tautan ke komputermu lalu buka di sana, atau tempel di “Pengaturan → Penyedia model → Penyedia yang dibagikan kepadaku”.",
+    "note": "Tautan berbagi berlaku 5 menit setelah dibuat dan hanya bisa dipakai sekali.",
+    "copy": "Salin tautan berbagi",
+    "copied": "Tautan berbagi disalin",
+    "copyFailed": "Gagal menyalin tautan berbagi. Coba lagi nanti."
+  },
+  "manage": {
+    "loadFailed": "Detail berbagi tidak bisa dimuat. Coba lagi sebentar lagi.",
+    "notReady": "Berbagi belum tersedia sekarang. Pastikan sudah masuk dan jaringan normal; akan dicoba ulang otomatis.",
+    "needsUpdate": "Perbarui Cindy di komputer penyedia untuk mengelola berbagi ini dari ponsel.",
+    "offline": "Komputer penyedia tidak bisa dijangkau sekarang. Akan dicoba ulang setelah koneksi pulih.",
+    "list": {
+      "title": "Penyedia yang kamu bagikan",
+      "separator": ", ",
+      "membersCount_one": "Dibagikan ke {{count}} orang",
+      "membersCount_other": "Dibagikan ke {{count}} orang",
+      "pendingCount_one": "{{count}} permintaan berbagi menunggu",
+      "pendingCount_other": "{{count}} permintaan berbagi menunggu",
+      "shareOther": "Bagikan penyedia lain",
+      "emptyTitle": "Tidak ada komputer untuk dikelola",
+      "emptyCopy": "Biarkan Cindy tetap online di komputer yang mengizinkan kontrol jarak jauh, lalu kamu bisa memeriksa kuota, membuat tautan berbagi, dan menangani permintaan di sini.",
+      "unreachable": "Offline atau kontrol jarak jauh tidak diizinkan: {{devices}}. Komputer akan muncul di sini setelah bisa dijangkau.",
+      "needsUpdate": "Perbarui Cindy di {{devices}} untuk mengelola berbagi dari ponsel.",
+      "failed": "Detail berbagi dari {{devices}} tidak bisa dimuat. Tarik ke bawah untuk mencoba lagi.",
+      "note": "Berbagi disimpan di komputer penyedia, jadi komputer itu harus online saat kamu mengelolanya."
+    },
+    "pick": {
+      "title": "Pilih penyedia untuk dibagikan",
+      "empty": "Tidak ada penyedia yang bisa dibagikan di komputer ini",
+      "footer": "Hanya penyedia yang tersambung dan sudah menyalakan “Izinkan pemakaian jarak jauh” yang ditampilkan. Sakelar itu ada di Pengaturan → Penyedia model pada komputer tersebut."
+    },
+    "link": {
+      "title": "Tautan berbagi",
+      "create": "Buat tautan berbagi",
+      "regenerate": "Buat tautan baru",
+      "generating": "Membuat tautan…",
+      "copy": "Salin tautan",
+      "copied": "Disalin",
+      "copyFailed": "Gagal menyalin tautan, pilih lalu salin secara manual",
+      "send": "Kirim tautan",
+      "oneTime": "Hanya bisa dipakai sekali",
+      "expiresIn": "Kedaluwarsa dalam {{time}}",
+      "expired": "Kedaluwarsa",
+      "waiting": "Menunggu permintaan mereka…",
+      "checking": "Memeriksa penyedia ini…",
+      "footer": "Tautan hanya bisa dipakai sekali dan kedaluwarsa 5 menit setelah dibuat. Setelah mengirimnya, tetap di halaman ini: saat permintaan mereka masuk, cocokkan kode pemasangan di atas sebelum menyetujui.",
+      "gateInvocation": "“Izinkan pemakaian jarak jauh” belum aktif untuk penyedia ini, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
+      "gateMissing": "Penyedia ini tidak ditemukan di komputer itu. Mungkin sudah dihapus.",
+      "failed": "Tautan berbagi tidak bisa dibuat. Coba lagi sebentar lagi.",
+      "needsUpdate": "Untuk membuat tautan dari ponsel, Cindy di komputer penyedia atau layanan berbagi perlu diperbarui."
+    },
+    "pending": {
+      "title": "Menunggu",
+      "heading": "{{name}} meminta akses ke {{provider}} yang kamu bagikan",
+      "requestedAt": "Diminta {{time}}",
+      "pairingLabel": "Kode pemasangan",
+      "pairingAria": "Kode pemasangan {{digits}}",
+      "pairingHint": "Sebelum menyetujui, kamu bisa bertanya lewat kanal yang kamu pakai untuk mengirim tautan: “Kode pemasangan apa yang kamu lihat?” Setujui jika sama.",
+      "callout": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di sesinya sendiri. Agent berjalan di komputer tempat penyedia ini berada, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
+      "calloutGroup": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di sesinya sendiri. Grup penyedia memilih komputer yang menjalankan Agent, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
+      "calloutClaudeEmail": "Saat {{name}} memakainya, Agent bisa melihat alamat email yang kamu pakai untuk masuk ke Claude.",
+      "calloutUnknown": "Jika tidak mengenal orang ini, tolak; setelah ditolak tautan ini tidak berlaku lagi.",
+      "approve": "Setujui berbagi",
+      "reject": "Tolak permintaan",
+      "approved": "{{provider}} dibagikan ke {{name}}",
+      "rejected": "Permintaan {{name}} ditolak; tautan sudah tidak berlaku",
+      "gone": "Permintaan ini sudah ditangani di tempat lain, ditarik, atau kedaluwarsa.",
+      "uncertain": "Komputer itu tidak merespons, jadi permintaan mungkin sudah ditangani. Periksa daftar yang diperbarui.",
+      "failed": "Tidak berhasil. Coba lagi sebentar lagi.",
+      "checking": "Sedang memeriksa detail penyedia. Kamu bisa menyetujui setelah selesai."
+    },
+    "computers": {
+      "title": "Komputer dan kuota",
+      "footer": "Kuota berasal dari akun yang masuk di tiap komputer dan diperbarui sekitar sekali per menit. Komputer yang dibagikan orang lain tidak menampilkan kuota di sini.",
+      "runningCount_one": "{{count}} tugas berjalan",
+      "runningCount_other": "{{count}} tugas berjalan",
+      "shareComputer": "Komputer {{name}}",
+      "shareComputerUnknown": "Komputer yang dibagikan",
+      "status": {
+        "idle": "Idle",
+        "full": "Penuh",
+        "paused": "Penugasan dijeda",
+        "cooling": "Masa jeda",
+        "quotaExhausted": "Kuota habis",
+        "offline": "Offline",
+        "unavailable": {
+          "provider-off": "“Izinkan pemakaian jarak jauh” belum dinyalakan untuk penyedia ini di komputer itu",
+          "disconnected": "Penyedia belum tersambung atau dinonaktifkan",
+          "share-paused": "Berbagi dijeda",
+          "share-removed": "Berbagi dihapus"
+        }
+      },
+      "quota": {
+        "loading": "Membaca kuota…",
+        "unavailable": "Kuota komputer ini belum bisa dibaca",
+        "none": "Penyedia ini tidak punya info kuota",
+        "offline": "Komputer ini offline, jadi kuotanya tidak bisa dibaca",
+        "needsUpdate": "Perbarui Cindy di komputer ini untuk melihat kuotanya",
+        "unsupported": "Kuota penyedia ini tidak bisa dibaca",
+        "unlimited": "Batas pengeluaran pribadi belum diatur",
+        "session": "Periode saat ini",
+        "week": "Mingguan",
+        "scoped": "Periode terpisah",
+        "account": "Akun {{number}}"
+      }
+    },
+    "members": {
+      "title": "Orang yang kamu beri akses",
+      "statusActive": "Normal",
+      "statusRunning_one": "Normal · {{count}} tugas berjalan",
+      "statusRunning_other": "Normal · {{count}} tugas berjalan",
+      "statusPaused": "Dijeda",
+      "empty": "Kamu belum berbagi dengan siapa pun. Buat tautan berbagi dan kirimkan; setelah mereka meminta akses dan kamu setujui, mereka akan muncul di sini.",
+      "footer": "Untuk menjeda atau menghapus berbagi, atau mengubah grup penyedia, gunakan Pengaturan → Penyedia model di komputer."
+    }
+  }
+}

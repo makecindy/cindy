@@ -53,6 +53,8 @@ import { normalizeGiftCardCode } from '../shared/giftCard.js';
 import { isLocalPluginSnapshotId, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { app, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { createLogger } from './logger';
@@ -117,7 +119,7 @@ export type DeepLinkPayload =
    */
   | {
       type: 'settings';
-      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot';
+      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
       connect?: string;
       focusDeviceId?: string;
       intent?: 'topup';
@@ -144,7 +146,12 @@ export type DeepLinkPayload =
    * 「设置 → 模型供应商」里某个插件引擎的页面。只由 main 在插件页面的请求通过校验后发出
    * (cindy-brain 的 /harnesses/open-settings)，没有对应的 cindy:// 链接，外部无法构造。
    */
-  | { type: 'plugin-engine-settings'; engineKey: string };
+  | { type: 'plugin-engine-settings'; engineKey: string }
+  /**
+   * 「状态与设备」弹窗的设备页。只由 main 发出（菜单栏 / 托盘设备页底部的「设备管理」），
+   * 没有对应的 cindy:// 链接，外部无法构造。
+   */
+  | { type: 'device-management' };
 
 /**
  * 解析 cindy:// / xdt-maker:// URL 为 typed payload(两种 scheme 都认,
@@ -535,9 +542,9 @@ export function sendWindowDeepLink(
 }
 
 /** Queue a validated navigation request; this never changes a setting. */
-export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget): void {
+export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget, owner?: DataOwnerBroadcastScope): void {
   if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
-  dispatchDeepLink({ type: 'settings-navigation', target });
+  dispatchDeepLink({ type: 'settings-navigation', target }, true, owner);
 }
 
 /**
@@ -559,9 +566,9 @@ export function openMainWindowVoiceSettings(tab: 'voice-input' | 'providers'): v
   dispatchDeepLink({ type: 'settings', tab });
 }
 
-/** Internal menu-bar entry; reuse the existing main-window navigation queue. */
-export function openMainWindowRemoteControlSettings(): void {
-  dispatchDeepLink({ type: 'settings', tab: 'remote-control' });
+/** Internal menu-bar / tray entry to the Devices & Status dialog; reuses the main-window navigation queue. */
+export function openMainWindowDeviceManagement(): void {
+  dispatchDeepLink({ type: 'device-management' });
 }
 
 /** 主进程内部入口(菜单栏余量面板)打开账单页的充值流程;URL 深链不开放这个 tab。 */
@@ -743,8 +750,45 @@ export function findOpenFolderInArgv(argv: readonly string[]): string | null {
   return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
 }
 
+function normalizeLocalFileArg(value: string): string | null {
+  if (!value || value.startsWith('-')) return null;
+  if (value.toLowerCase().startsWith('file://')) {
+    try {
+      const url = new URL(value);
+      if (url.hostname && url.hostname.toLowerCase() !== 'localhost') return null;
+      return fileURLToPath(url);
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
+
+function hasShareFileExtension(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return SHARE_FILE_EXTS.some((ext) => lower.endsWith(ext));
+}
+
 export function findOpenShareFileInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_SHARE_FILE_FLAG);
+  const flagged = findAbsolutePathAfterFlag(argv, OPEN_SHARE_FILE_FLAG);
+  if (flagged) return flagged;
+
+  // OS file association launch (e.g. Linux .desktop Exec=... %U): double-clicking
+  // a .cshare / .xdtshare passes a positional path or local file:// URI without
+  // --open-share-file. Scan from the end, skipping values paired with --open-folder
+  // or --open-share-file flags.
+  for (let i = argv.length - 1; i >= 1; i--) {
+    const prev = argv[i - 1];
+    if (prev === OPEN_FOLDER_FLAG || prev === OPEN_SHARE_FILE_FLAG) continue;
+    const raw = argv[i];
+    if (typeof raw !== 'string') continue;
+    const normalized = normalizeLocalFileArg(raw);
+    if (!normalized) continue;
+    if (hasShareFileExtension(normalized) && isAbsoluteFilesystemPath(normalized)) {
+      return normalized;
+    }
+  }
+  return null;
 }
 
 function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {

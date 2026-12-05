@@ -71,7 +71,7 @@ describe('Cindy Make composer presentation', () => {
           expect(hidesComposer(isSharedTaskPeer, deviceId, viewerState, ...prompts.map((name) => name === active)),
             `${deviceId ?? 'local'}: ${active}/${viewerState}`).toBe(
               deviceId !== sharedTaskHostPeer('m', 'desktop') &&
-              (active !== 'pendingIssueConfirm' || deviceId === undefined) &&
+              ((active !== 'pendingIssueConfirm' && active !== 'pendingGhostGrantConfirm') || deviceId === undefined) &&
               (active !== 'pendingAskUser' || viewerState !== 'minimized'),
             );
         }

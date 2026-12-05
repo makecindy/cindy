@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "自「",
+    "metaSuffix": "」· 已去識別",
+    "recordingInfo": "唯錄連線、語音裝置等運作資訊，不記對話，至多 {{mb}} MB、留 {{days}} 日。",
+    "recordingStatus": "方記錄 · {{size}}",
+    "reproduceHint": "重現其事，返此點「已重現，上傳」",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "近 30 分鐘",
+    "all": "全錄（{{days}} 日內）",
+    "reproducedUpload": "已重現，上傳",
+    "autoClose": "24 小時後自動止錄",
+    "noUpload": "不上傳",
+    "noThanks": "毋須",
+    "enable": "開錄",
+    "upload": "上傳",
+    "working": "方備…",
+    "uploading": "方上傳…",
+    "sending": "方送任務…",
+    "failed": "未成，請重試。",
+    "retry": "重試",
+    "messageRecent": "手機診斷日誌（近 30 分鐘）",
+    "messageAll": "手機診斷日誌（全錄）",
+    "messageSinceEnabled": "手機診斷日誌（自開錄以來）",
+    "fileName": "手機診斷日誌 {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "納",
+    "installSourceUnverified": "此機未示此自訂之坊之庫，不能自手機納之。可先於彼機更新 Cindy 並刷新此坊，再令 Agent 試之；此處唯可卻之，欲納請於電腦定之。",
     "mcpComplete": "已畢",
     "mcpCancel": "罷",
     "mode": {
@@ -44,6 +70,8 @@
     "exit": "出謀劃式"
   },
   "panel": {
+    "recommended": "所薦",
+    "recommendedOption": "{{label}}（所薦）",
     "questionUnanswered": "未答",
     "questionWithdrawn": "無須再答",
     "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",
@@ -169,6 +197,10 @@
       "title": "遠端之請待理",
       "label": "請"
     },
+    "phone_diagnostics": {
+      "title": "手機診斷日誌",
+      "label": "診斷日誌"
+    },
     "input_handoff": {
       "title": "待君代書",
       "label": "代書"
@@ -178,6 +210,7 @@
     "readError": "回退之先覽無從讀取，請再同步後重試。",
     "noFilesNote": "此訊之後未察案中卷有改；續則除其後之言談錄。",
     "conversationOnlyNote": "今無可用之 Git 保存點，案中卷不可復原；續則除此訊之後之言談錄，卷不復舊態。",
+    "queuedBatchMessages": "同輪以下諸訊將一併撤回：",
     "gitSafetyDisabledNote": "Git 安全保存點未啟，故今案中卷不可復原。請於機上規制中啟之；續則除此訊之後之言談錄。",
     "moreFiles": "另有 {{count}} 卷",
     "stats": "{{count}} 卷 · +{{insertions}} / -{{deletions}} 行",
@@ -210,6 +243,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之訊",
     "fromWorker": "Worker 之訊",
     "fromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所報凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事畢，自動回報",
+      "autoFailed": "Worker 中輟 · 自動回報",
+      "openTask": "啟此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空訊）"
   },
   "contextSheet": {
@@ -221,7 +265,8 @@
       "complete": "已畢",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "goalLabel": "鵠",
     "goalObjectiveAccessibility": "鵠之所在",
@@ -246,7 +291,8 @@
     "enablePhotoPermission": "啟照片權柄",
     "enable": "往啟",
     "icloudTimeout": "圖猶自 iCloud 取下，候之逾時。請察網路，稍後再試。",
-    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。"
+    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。",
+    "goalNetworkHint": "絡道暫阻，待其復通自續其志"
   },
   "pluginSetup": {
     "remoteDesktop": "啟桌面",

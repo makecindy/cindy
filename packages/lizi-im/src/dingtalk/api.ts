@@ -59,12 +59,33 @@ export class DingTalkApiClient {
   }
 
   async sendText(target: DingTalkOutboundTarget, text: string): Promise<void> {
+    await this.sendReply(
+      target,
+      { msgtype: "text", text: { content: text } },
+      "sampleText",
+      { content: text },
+    );
+  }
+
+  async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
+    const markdown = { title: "Cindy", text };
+    await this.sendReply(
+      target,
+      { msgtype: "markdown", markdown },
+      "sampleMarkdown",
+      markdown,
+    );
+  }
+
+  private async sendReply(
+    target: DingTalkOutboundTarget,
+    webhookBody: Record<string, unknown>,
+    msgKey: "sampleText" | "sampleMarkdown",
+    params: { content: string } | { title: string; text: string },
+  ): Promise<void> {
     if (target.sessionWebhook && this.isWebhookUsable(target)) {
       try {
-        await this.postJson(target.sessionWebhook, {
-          msgtype: "text",
-          text: { content: text },
-        });
+        await this.postJson(target.sessionWebhook, webhookBody);
         return;
       } catch {
         // The proactive API is the durable fallback after a session webhook expires.
@@ -72,23 +93,17 @@ export class DingTalkApiClient {
     }
 
     const token = await this.getAccessToken();
-    const body =
-      target.kind === "group"
-        ? {
-            robotCode: this.appKey,
-            openConversationId: target.id,
-            msgKey: "sampleText",
-            msgParam: JSON.stringify({ content: text }),
-          }
-        : {
-            robotCode: this.appKey,
-            userIds: [target.id],
-            msgKey: "sampleText",
-            msgParam: JSON.stringify({ content: text }),
-          };
+    const recipient = target.kind === "group"
+      ? { openConversationId: target.id }
+      : { userIds: [target.id] };
     await this.postJson(
       target.kind === "group" ? GROUP_SEND_URL : DIRECT_SEND_URL,
-      body,
+      {
+        robotCode: this.appKey,
+        ...recipient,
+        msgKey,
+        msgParam: JSON.stringify(params),
+      },
       token,
     );
   }

@@ -29,8 +29,9 @@ env:
   NODE_OPTIONS: '--max-old-space-size=8192'
 
 jobs:
-  # 只对明确的文档或独立工作流改动跳过客户端回归。静态检查始终运行，
-  # 比较失败或被截断时运行全量检查。
+  # 按影响面精细拆分客户端与 Host 回归：纯文档只跑静态门禁；纯 Mobile 与纯 Desktop
+  # 仅在命中跨端真实引用或共享依赖时互相触发；纯测试改动走定向单测；push(main)、
+  # workflow_dispatch、根基础设施变更或比较失败/截断一律回退全量检查。
   changes:
     name: Select CI jobs
     runs-on: ubuntu-latest
@@ -38,12 +39,38 @@ jobs:
     outputs:
       client: ${{ steps.changes.outputs.client }}
       host: ${{ steps.changes.outputs.host }}
+      desktop_unit_mode: ${{ steps.changes.outputs.desktop_unit_mode }}
+      desktop_files_json: ${{ steps.changes.outputs.desktop_files_json }}
+      desktop_main_typecheck: ${{ steps.changes.outputs.desktop_main_typecheck }}
+      desktop_renderer_typecheck: ${{ steps.changes.outputs.desktop_renderer_typecheck }}
+      desktop_companion_db: ${{ steps.changes.outputs.desktop_companion_db }}
+      mobile_unit: ${{ steps.changes.outputs.mobile_unit }}
+      mobile_typecheck: ${{ steps.changes.outputs.mobile_typecheck }}
+      packages_unit: ${{ steps.changes.outputs.packages_unit }}
+      packages_workspaces: ${{ steps.changes.outputs.packages_workspaces }}
+      pi_manager_integration: ${{ steps.changes.outputs.pi_manager_integration }}
+      verify_guards: ${{ steps.changes.outputs.verify_guards }}
+      guard_workspaces: ${{ steps.changes.outputs.guard_workspaces }}
+      runner_full: ${{ steps.changes.outputs.runner_full }}
+      verify_deep_history: ${{ steps.changes.outputs.verify_deep_history }}
+      built_in_skills: ${{ steps.changes.outputs.built_in_skills }}
+      db_validate: ${{ steps.changes.outputs.db_validate }}
+      device_link_smoke: ${{ steps.changes.outputs.device_link_smoke }}
+      git_integration: ${{ steps.changes.outputs.git_integration }}
+      windows_git_checks: ${{ steps.changes.outputs.windows_git_checks }}
+      database_maybe: ${{ steps.changes.outputs.database_maybe }}
+      windows_runner_checks: ${{ steps.changes.outputs.windows_runner_checks }}
     steps:
       - name: Checkout CI scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            scripts
+            /package.json
+            /pnpm-workspace.yaml
+            /scripts/
+            /apps/*/package.json
+            /packages/*/package.json
 
       - name: Classify changed paths
         id: changes
@@ -51,16 +78,33 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-changes.mjs
 
-  # 静态检查和 runner 自测始终运行，与变更分类并行。
+  # 静态门禁与跨端仓级契约始终运行（永不跳过）；仅内置 Skill / 迁移冻结等需要完整
+  # 历史的检查触发 --unshallow，其余 PR 使用浅克隆 + 单提交 base fetch。
   verify-checks:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+
+      - name: Fetch comparison base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+          DEEP_HISTORY: ${{ needs.changes.outputs.verify_deep_history }}
+        run: |
+          if [ "$DEEP_HISTORY" = "true" ]; then
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --no-tags --unshallow origin "$GITHUB_REF" || git fetch --no-tags --unshallow origin
+            fi
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main || true
+          fi
+          if echo "$BASE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$' && ! echo "$BASE_SHA" | grep -Eq '^0+$'; then
+            if ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --unshallow origin
+            fi
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -75,6 +119,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Check built-in Skill bundle versions
+        if: needs.changes.outputs.built_in_skills == 'true'
         env:
           SKILLS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD' }}
         run: node scripts/check-built-in-skills.mjs --base-ref "$SKILLS_BASE_REF"
@@ -97,24 +142,24 @@ jobs:
       - name: Check unit test hygiene
         run: pnpm check:test-hygiene
 
+      - name: Check engineering architecture and security guards
+        run: pnpm check:engineering-guards
+
       - name: Check settings search coverage
         env:
           SETTINGS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
         run: pnpm check:settings-search --base-ref "$SETTINGS_BASE_REF"
 
-      # test:unit 的 runner 自测不能跟着 Vitest 分片重复执行；在检查 job 中跑一次，
-      # Linux 单测分片只负责 workspace unit tier。
-      - name: Run test runner self-tests
-        run: pnpm test:runner
-
-      # Cross-file security, permission, and design contracts are intentionally
-      # outside the ordinary behavior-test pool, but remain a required gate.
-      - name: Run Desktop and Mobile source-contract guards
-        run: pnpm test:guard
+      # 全量 runner 自测仅在脚本/基础设施变更或主干推送时由并行 job linux-runner-tests 执行；
+      # 日常业务 PR 在此处执行轻量仓级契约子集，避免在关键路径上重复跑 50+ 脚本单测。
+      - name: Run repo contract tests
+        if: needs.changes.outputs.runner_full != 'true'
+        run: pnpm test:runner:contracts
 
       # No private service checkout or secrets: exercise production clients over real
       # loopback WebSockets with bounded fault injection. Failure blocks verify.
       - name: Run Device Link connection integration tests
+        if: needs.changes.outputs.device_link_smoke == 'true'
         run: |
           pnpm --filter desktop exec tsc --project ../../scripts/device-link/tsconfig.json
           pnpm test:device-link
@@ -146,6 +191,7 @@ jobs:
         run: pnpm check:i18n-glossary
 
       - name: Validate SQLite migrations
+        if: needs.changes.outputs.db_validate == 'true'
         env:
           XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
         run: pnpm --filter desktop db:validate
@@ -156,12 +202,93 @@ jobs:
       - name: Run mobile scope guard
         run: pnpm --filter mobile test:scope
 
-  # Desktop main / renderer 与 Mobile 的类型检查拆为三个并行 job，避免串行拉长
-  # 反馈时间；只装当前 Linux x64 依赖并复用主干的 pnpm 锁文件校验结果。
+  # Cross-file security, permission, and design contracts run in parallel with
+  # verify-checks and unit shards instead of blocking verify-checks serially.
+  verify-guards:
+    name: Source-contract guards
+    needs: changes
+    if: needs.changes.outputs.verify_guards == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 runner dependencies
+        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Run source-contract guards
+        env:
+          GUARD_WORKSPACES: ${{ needs.changes.outputs.guard_workspaces }}
+        run: |
+          if [ -n "$GUARD_WORKSPACES" ]; then
+            pnpm run test:workspaces --tier guard --workspace "$GUARD_WORKSPACES"
+          else
+            pnpm test:guard
+          fi
+
+  # 完整 runner 自测拆到独立并行 job，仅在脚本/基础设施变动或全量回退时执行。
+  linux-runner-tests:
+    name: Linux test runner self-tests
+    needs: changes
+    if: needs.changes.outputs.runner_full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run test runner self-tests
+        run: pnpm test:runner
+
+  # Desktop main / renderer 与 Mobile 的类型检查拆为三个并行 job，按实际受影响端门控；
+  # 只装当前 Linux x64 依赖并复用主干的 pnpm 锁文件校验结果。
   typecheck-desktop-main:
     name: Typecheck (Desktop main)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.desktop_main_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -205,11 +332,12 @@ jobs:
           node scripts/check-typecheck-shards.mjs
           node scripts/typecheck-shard.mjs tsconfig.main.json
           node scripts/typecheck-shard.mjs tsconfig.main-tests.json
+          node scripts/typecheck-shard.mjs tsconfig.main-tests-b.json
 
   typecheck-desktop-renderer:
     name: Typecheck (Desktop renderer)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.desktop_renderer_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -254,7 +382,7 @@ jobs:
   typecheck-mobile:
     name: Typecheck (Mobile)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.mobile_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -291,14 +419,14 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck mobile
-        run: pnpm --filter mobile typecheck
+        run: pnpm mobile:typecheck
 
-  # Linux Desktop 单测使用与 Windows 相同的确定性按耗时 8 分片；Mobile 与轻量 packages
-  # 拆到独立并行 job，避免压在 8 片关键路径上，也避免小包在 16 个分片里反复冷启动 Vitest。
+  # Linux Desktop 单测使用与 Windows 相同的确定性按耗时 8 分片；Desktop 局部源码改动走
+  # 静态反向依赖图裁剪（scoped），纯 Desktop 单测改动改由单 runner 定向执行（targeted）。
   linux-unit-shards:
     name: Linux desktop unit tests (${{ matrix.shard }}/8)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.desktop_unit_mode == 'full' || needs.changes.outputs.desktop_unit_mode == 'scoped'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -307,6 +435,8 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/8
+      XDT_CI_DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
 
     steps:
       - name: Checkout client
@@ -399,10 +529,10 @@ jobs:
         # XDT_VITEST_FILE_TIMINGS 让 Desktop 额外写出每个测试文件的耗时，供按耗时分片。
         env:
           XDT_VITEST_FILE_TIMINGS: ${{ runner.temp }}/vitest-file-timings/desktop-linux-shard-${{ matrix.shard }}.json
-        run: pnpm run test:workspaces --tier unit --workspace desktop
+        run: pnpm run test:desktop:ci
 
       - name: Upload Desktop file timings
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.desktop_unit_mode == 'full' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-file-timings-linux-shard-${{ matrix.shard }}
@@ -412,13 +542,94 @@ jobs:
 
       # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
       - name: Run companion database regressions
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
         run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts
+
+  linux-desktop-targeted:
+    name: Linux desktop targeted unit tests
+    needs: changes
+    if: needs.changes.outputs.desktop_unit_mode == 'targeted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      XDT_CI_DESKTOP_UNIT_MODE: targeted
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 unit-test dependencies
+        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Install Linux user-installer test tools
+        timeout-minutes: 5
+        run: |
+          missing_packages=()
+          command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
+          command -v ar >/dev/null 2>&1 || missing_packages+=(binutils)
+          if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
+            missing_packages+=(desktop-file-utils)
+          fi
+          command -v xdg-mime >/dev/null 2>&1 || missing_packages+=(xdg-utils)
+          if [ "${#missing_packages[@]}" -eq 0 ]; then
+            exit 0
+          fi
+
+          apt_options=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=1
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+          )
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
+
+      - name: Run targeted Desktop unit tests
+        run: pnpm run test:desktop:ci -- --mode targeted
 
   linux-mobile-unit:
     name: Linux mobile unit tests
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.mobile_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -460,7 +671,7 @@ jobs:
   linux-packages-unit:
     name: Linux package unit tests
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.packages_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -509,10 +720,18 @@ jobs:
         run: pnpm install:ripgrep
 
       - name: Run package unit tests
-        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile
+        env:
+          PACKAGES_WORKSPACES: ${{ needs.changes.outputs.packages_workspaces }}
+        run: |
+          if [ -n "$PACKAGES_WORKSPACES" ]; then
+            pnpm run test:workspaces --tier unit --workspace "$PACKAGES_WORKSPACES"
+          else
+            pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile
+          fi
 
       # 真实进程与 Unix socket 覆盖独立执行一次，不混入日常 unit 或其他分片。
       - name: Run Pi manager integration tests
+        if: needs.changes.outputs.pi_manager_integration == 'true'
         run: pnpm run test:workspaces --tier integration --workspace @cindy/maker-pi-manager
 
   # Host's Node tests are outside the Vitest workspace tiers. Exercise its
@@ -533,6 +752,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+      - name: Keep Windows temp files on the workspace drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'cindy-tmp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -541,10 +768,48 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
+          package-manager-cache: false
+      # Host acceptance can use the full job budget. Restore setup-node's existing
+      # store caches, but do not archive the multi-GB store in a post-job hook:
+      # a cold macOS cache has cancelled this job after every acceptance passed.
+      - name: Locate pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path=$(pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+          node -p '"arch=" + process.arch' >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store (read only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          # Match the runner-only store key used by the unit jobs.
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+      - name: Select native Host dependencies (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+      - name: Select native Host dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+      - name: Restore pnpm lockfile verification
+        id: pnpm-verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
       - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
+      - name: Save verified lockfile from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-verification.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
         run: pnpm --filter @cindy/host test
       - name: Run Host companion integration
@@ -577,6 +842,12 @@ jobs:
       - name: Typecheck Host
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @cindy/host typecheck
+      # Static channel inventory invariants are platform independent: ensure no new
+      # IPC registration escapes static analysis and no window-class channel drops
+      # out of client mode.
+      - name: Check Host channel coverage invariants
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm check:host-channels
 
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
@@ -585,10 +856,13 @@ jobs:
     needs:
       - changes
       - verify-checks
+      - verify-guards
+      - linux-runner-tests
       - typecheck-desktop-main
       - typecheck-desktop-renderer
       - typecheck-mobile
       - linux-unit-shards
+      - linux-desktop-targeted
       - linux-mobile-unit
       - linux-packages-unit
       - host-regressions
@@ -597,13 +871,23 @@ jobs:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          CLIENT_REQUIRED: ${{ needs.changes.outputs.client }}
           VERIFY_CHECKS_RESULT: ${{ needs.verify-checks.result }}
+          VERIFY_GUARDS_REQUIRED: ${{ needs.changes.outputs.verify_guards }}
+          VERIFY_GUARDS_RESULT: ${{ needs.verify-guards.result }}
+          RUNNER_FULL_REQUIRED: ${{ needs.changes.outputs.runner_full }}
+          LINUX_RUNNER_TESTS_RESULT: ${{ needs.linux-runner-tests.result }}
+          TYPECHECK_DESKTOP_MAIN_REQUIRED: ${{ needs.changes.outputs.desktop_main_typecheck }}
           TYPECHECK_DESKTOP_MAIN_RESULT: ${{ needs.typecheck-desktop-main.result }}
+          TYPECHECK_DESKTOP_RENDERER_REQUIRED: ${{ needs.changes.outputs.desktop_renderer_typecheck }}
           TYPECHECK_DESKTOP_RENDERER_RESULT: ${{ needs.typecheck-desktop-renderer.result }}
+          TYPECHECK_MOBILE_REQUIRED: ${{ needs.changes.outputs.mobile_typecheck }}
           TYPECHECK_MOBILE_RESULT: ${{ needs.typecheck-mobile.result }}
+          DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
           LINUX_UNIT_SHARDS_RESULT: ${{ needs.linux-unit-shards.result }}
+          LINUX_DESKTOP_TARGETED_RESULT: ${{ needs.linux-desktop-targeted.result }}
+          MOBILE_UNIT_REQUIRED: ${{ needs.changes.outputs.mobile_unit }}
           LINUX_MOBILE_UNIT_RESULT: ${{ needs.linux-mobile-unit.result }}
+          PACKAGES_UNIT_REQUIRED: ${{ needs.changes.outputs.packages_unit }}
           LINUX_PACKAGES_UNIT_RESULT: ${{ needs.linux-packages-unit.result }}
           HOST_REQUIRED: ${{ needs.changes.outputs.host }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
@@ -615,23 +899,33 @@ jobs:
               *) echo "$3 did not pass (required=$1 result=$2)"; exit 1 ;;
             esac
           }
+          check_desktop_gate() {
+            case "$1:$2:$3" in
+              full:success:skipped|scoped:success:skipped) ;;
+              targeted:skipped:success) ;;
+              none:skipped:skipped) ;;
+              *) echo "Linux Desktop unit gate did not pass (mode=$1 shards=$2 targeted=$3)"; exit 1 ;;
+            esac
+          }
           test "$VERIFY_CHECKS_RESULT" = "success"
-          check_gate "$CLIENT_REQUIRED" "$TYPECHECK_DESKTOP_MAIN_RESULT" "typecheck-desktop-main"
-          check_gate "$CLIENT_REQUIRED" "$TYPECHECK_DESKTOP_RENDERER_RESULT" "typecheck-desktop-renderer"
-          check_gate "$CLIENT_REQUIRED" "$TYPECHECK_MOBILE_RESULT" "typecheck-mobile"
-          check_gate "$CLIENT_REQUIRED" "$LINUX_UNIT_SHARDS_RESULT" "linux-unit-shards"
-          check_gate "$CLIENT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
-          check_gate "$CLIENT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
+          check_gate "$VERIFY_GUARDS_REQUIRED" "$VERIFY_GUARDS_RESULT" "verify-guards"
+          check_gate "$RUNNER_FULL_REQUIRED" "$LINUX_RUNNER_TESTS_RESULT" "linux-runner-tests"
+          check_gate "$TYPECHECK_DESKTOP_MAIN_REQUIRED" "$TYPECHECK_DESKTOP_MAIN_RESULT" "typecheck-desktop-main"
+          check_gate "$TYPECHECK_DESKTOP_RENDERER_REQUIRED" "$TYPECHECK_DESKTOP_RENDERER_RESULT" "typecheck-desktop-renderer"
+          check_gate "$TYPECHECK_MOBILE_REQUIRED" "$TYPECHECK_MOBILE_RESULT" "typecheck-mobile"
+          check_desktop_gate "$DESKTOP_UNIT_MODE" "$LINUX_UNIT_SHARDS_RESULT" "$LINUX_DESKTOP_TARGETED_RESULT"
+          check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
+          check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
           check_gate "$HOST_REQUIRED" "$HOST_REGRESSIONS_RESULT" "host-regressions"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
-  # Windows Desktop 分片并行运行，与独立的 Mobile/Packages job 组成完整 unit tier，
-  # 不再让 Mobile 与小包压在每片 Desktop 的关键路径上。
+  # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop
+  # 单测改动走单 runner 定向执行（windows-desktop-targeted）。
   # 分片数与实测依据见 docs/dev-rules/desktop-unit-test-performance.md。
   windows-unit-shards:
     name: Windows desktop unit tests (${{ matrix.shard }}/8)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.desktop_unit_mode == 'full' || needs.changes.outputs.desktop_unit_mode == 'scoped'
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -640,6 +934,8 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/8
+      XDT_CI_DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
 
     steps:
       - name: Checkout client
@@ -736,10 +1032,10 @@ jobs:
         # XDT_VITEST_FILE_TIMINGS 让 Desktop 额外写出每个测试文件的耗时，供按耗时分片。
         env:
           XDT_VITEST_FILE_TIMINGS: ${{ runner.temp }}/vitest-file-timings/desktop-windows-shard-${{ matrix.shard }}.json
-        run: pnpm run test:workspaces --tier unit --workspace desktop
+        run: pnpm run test:desktop:ci
 
       - name: Upload Desktop file timings
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.desktop_unit_mode == 'full' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-file-timings-windows-shard-${{ matrix.shard }}
@@ -747,10 +1043,79 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  windows-desktop-targeted:
+    name: Windows desktop targeted unit tests
+    needs: changes
+    if: needs.changes.outputs.desktop_unit_mode == 'targeted'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      XDT_CI_DESKTOP_UNIT_MODE: targeted
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+
+      - name: Keep temp files on the workspace drive
+        shell: pwsh
+        run: |
+          $temp = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'cindy-tmp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        id: setup-node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Windows x64 unit-test dependencies
+        shell: pwsh
+        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          PNPM_STORE_CACHE_HIT: ${{ steps.setup-node.outputs.cache-hit }}
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: ./scripts/ci-windows-install.ps1 -ReportPath (Join-Path $env:RUNNER_TEMP 'pnpm-install.json')
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Run targeted Desktop unit tests
+        run: pnpm run test:desktop:ci -- --mode targeted
+
   windows-mobile-unit:
     name: Windows mobile unit tests (${{ matrix.shard }}/2)
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.mobile_unit == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
@@ -809,7 +1174,7 @@ jobs:
   windows-packages-unit:
     name: Windows package unit tests
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.packages_unit == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
 
@@ -857,14 +1222,22 @@ jobs:
         run: ./scripts/ci-windows-install.ps1 -ReportPath (Join-Path $env:RUNNER_TEMP 'pnpm-install.json')
 
       - name: Run package unit tests
-        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile
+        shell: pwsh
+        env:
+          PACKAGES_WORKSPACES: ${{ needs.changes.outputs.packages_workspaces }}
+        run: |
+          if ($env:PACKAGES_WORKSPACES) {
+            pnpm run test:workspaces --tier unit --workspace $env:PACKAGES_WORKSPACES
+          } else {
+            pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile
+          }
 
-  # Windows runner 自测和伴侣数据库回归各只需执行一次。单独并行运行，避免给
-  # 某一个 unit 分片额外叠加约 4 分钟、拖长整条关键路径。
+  # Windows runner 自测、Windows Git 回归、伴侣数据库与真实迁移回放各按实际改动面执行；
+  # 浅克隆 + 单提交 base fetch 替代 fetch-depth: 0，避免每次拉取整仓历史。
   windows-runner-checks:
     name: Windows runner and database checks
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.windows_runner_checks == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
 
@@ -872,8 +1245,27 @@ jobs:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           lfs: true
+
+      - name: Fetch comparison base commit
+        if: needs.changes.outputs.database_maybe == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+        run: |
+          if echo "$BASE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$' && ! echo "$BASE_SHA" | grep -Eq '^0+$'; then
+            if ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --unshallow origin
+            fi
+          fi
+
+      - name: Keep temp files on the workspace drive
+        shell: pwsh
+        run: |
+          $temp = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'cindy-tmp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -887,48 +1279,68 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
       - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
 
       # 缓存 bundled ripgrep：各分片都要装，GitHub Releases 偶发 504 时会整批变红。
       # 命中后 install:ripgrep 按 .version 标记直接跳过下载。
       - name: Cache bundled ripgrep
+        if: needs.changes.outputs.desktop_companion_db == 'true' || needs.changes.outputs.windows_git_checks == 'true' || needs.changes.outputs.database_maybe == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
           key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
+        if: needs.changes.outputs.desktop_companion_db == 'true' || needs.changes.outputs.windows_git_checks == 'true' || needs.changes.outputs.database_maybe == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install:ripgrep
 
-      # 保留 Windows 路径、进程与锁的自测覆盖。
+      # 保留 Windows 路径、进程与锁的自测覆盖（仅脚本/基础设施或全量回退时执行）。
       - name: Run Windows test runner self-tests
+        if: needs.changes.outputs.runner_full == 'true'
         run: pnpm test:runner
 
       - name: Check Windows Codex credential publication
+        if: needs.changes.outputs.windows_git_checks == 'true' || needs.changes.outputs.runner_full == 'true'
         run: node --experimental-strip-types apps/desktop/scripts/check-windows-codex-auth-move.mjs
 
       # The two-round real-Git chain belongs to the Git integration tier. Keep
       # Windows coverage outside the unit pool, with one worker and the same timeout.
       - name: Run Desktop to Host Git snapshot chain
+        if: needs.changes.outputs.windows_git_checks == 'true'
         run: pnpm --dir apps/desktop exec vitest run --project git-integration src/main/maker-host/__tests__/hostGitSnapshotChain.git-integration.test.ts --maxWorkers=1
+
+      # Real commits run outside the parallel unit pool, behind the same required gate.
+      - name: Run Windows bot group Git regression
+        if: needs.changes.outputs.windows_git_checks == 'true'
+        run: pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts --maxWorkers=1
 
       # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
       - name: Run companion database regressions
+        if: needs.changes.outputs.desktop_companion_db == 'true'
         run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts
 
       # Reuse this supported runner and its native dependencies. Do not filter the
       # workflow itself: PRs, merge queue and main pushes must keep the stable gate.
       - name: Select database regressions
+        if: needs.changes.outputs.database_maybe == 'true'
         id: database-changes
         run: node scripts/ci-database-tests.mjs detect
 
       # Includes real empty/old database upgrades and reopen/idempotency checks.
       # The runner rejects unsupported platforms and skipped migration replay.
       - name: Run database and migration regressions
-        if: steps.database-changes.outputs.required == 'true'
+        if: needs.changes.outputs.database_maybe == 'true' && steps.database-changes.outputs.required == 'true'
         run: node scripts/ci-database-tests.mjs run
 
   # 保留稳定的必需检查名，并确保任一必需分片、子套件或一次性检查失败、取消都会阻断汇总门禁。
@@ -938,6 +1350,7 @@ jobs:
     needs:
       - changes
       - windows-unit-shards
+      - windows-desktop-targeted
       - windows-mobile-unit
       - windows-packages-unit
       - windows-runner-checks
@@ -946,10 +1359,14 @@ jobs:
       - name: Require selected Windows unit suites and runner checks
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          CLIENT_REQUIRED: ${{ needs.changes.outputs.client }}
+          DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
           WINDOWS_UNIT_SHARDS_RESULT: ${{ needs.windows-unit-shards.result }}
+          WINDOWS_DESKTOP_TARGETED_RESULT: ${{ needs.windows-desktop-targeted.result }}
+          MOBILE_UNIT_REQUIRED: ${{ needs.changes.outputs.mobile_unit }}
           WINDOWS_MOBILE_UNIT_RESULT: ${{ needs.windows-mobile-unit.result }}
+          PACKAGES_UNIT_REQUIRED: ${{ needs.changes.outputs.packages_unit }}
           WINDOWS_PACKAGES_UNIT_RESULT: ${{ needs.windows-packages-unit.result }}
+          WINDOWS_RUNNER_CHECKS_REQUIRED: ${{ needs.changes.outputs.windows_runner_checks }}
           WINDOWS_RUNNER_CHECKS_RESULT: ${{ needs.windows-runner-checks.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
@@ -959,15 +1376,23 @@ jobs:
               *) echo "$3 did not pass (required=$1 result=$2)"; exit 1 ;;
             esac
           }
-          check_gate "$CLIENT_REQUIRED" "$WINDOWS_UNIT_SHARDS_RESULT" "windows-unit-shards"
-          check_gate "$CLIENT_REQUIRED" "$WINDOWS_MOBILE_UNIT_RESULT" "windows-mobile-unit"
-          check_gate "$CLIENT_REQUIRED" "$WINDOWS_PACKAGES_UNIT_RESULT" "windows-packages-unit"
-          check_gate "$CLIENT_REQUIRED" "$WINDOWS_RUNNER_CHECKS_RESULT" "windows-runner-checks"
+          check_desktop_gate() {
+            case "$1:$2:$3" in
+              full:success:skipped|scoped:success:skipped) ;;
+              targeted:skipped:success) ;;
+              none:skipped:skipped) ;;
+              *) echo "Windows Desktop unit gate did not pass (mode=$1 shards=$2 targeted=$3)"; exit 1 ;;
+            esac
+          }
+          check_desktop_gate "$DESKTOP_UNIT_MODE" "$WINDOWS_UNIT_SHARDS_RESULT" "$WINDOWS_DESKTOP_TARGETED_RESULT"
+          check_gate "$MOBILE_UNIT_REQUIRED" "$WINDOWS_MOBILE_UNIT_RESULT" "windows-mobile-unit"
+          check_gate "$PACKAGES_UNIT_REQUIRED" "$WINDOWS_PACKAGES_UNIT_RESULT" "windows-packages-unit"
+          check_gate "$WINDOWS_RUNNER_CHECKS_REQUIRED" "$WINDOWS_RUNNER_CHECKS_RESULT" "windows-runner-checks"
 
   git-integration:
     name: Desktop Git integration
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.git_integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
