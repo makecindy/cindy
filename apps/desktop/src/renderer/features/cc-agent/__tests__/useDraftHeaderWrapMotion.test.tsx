@@ -35,8 +35,8 @@ function element(geometry: () => Geometry, key: 'chips' | 'content') {
 
 let geometry: Geometry;
 let triggers: Array<() => void>;
-const framesOf = (animate: ReturnType<typeof vi.fn>) =>
-  animate.mock.calls[0][0] as Array<Record<string, string>>;
+const framesOf = (animate: ReturnType<typeof vi.fn>, call = 0) =>
+  (animate.mock.calls as unknown as Array<Array<Array<Record<string, string>>>>)[call][0];
 
 beforeEach(() => {
   geometry = { chipsLeft: 400, chipsTop: 20, chipsHeight: 30, contentTop: 65 };
@@ -82,17 +82,61 @@ function mount() {
 it('lands the input on the new layout when the button row grows taller as it wraps', () => {
   const { chipsAnimate, contentAnimate } = mount();
 
-  // A width jump that crosses both wrap points: the row stacks and the button block
-  // grows from one line to two (30 → 68), pushing the input down by the same 38px.
-  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 103 };
+  // A width jump that crosses both wrap points: the row stacks (top 20 → 60) and the
+  // button block grows from one line to two (30 → 68). A reachable final layout keeps the
+  // same 15px gap under the taller row: content top = 60 + 68 + 15 = 143.
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 143 };
   triggers.at(-1)?.();
 
   // The button row slides from where it was drawn.
   expect(chipsAnimate).toHaveBeenCalledOnce();
   expect(framesOf(chipsAnimate)[0].transform).toBe('translate(400px, -40px)');
-  // The input is already where it belongs: animating it from the old position would put
-  // it under the taller button block for the first half of the move.
-  expect(contentAnimate).not.toHaveBeenCalled();
+  // The input enters below the taller row (old top + the 38px it grew), never under it,
+  // then slides down the remaining 40px together with the row.
+  expect(contentAnimate).toHaveBeenCalledOnce();
+  expect(framesOf(contentAnimate)[0].marginTop).toBe('-40px');
+});
+
+it('refreshes the FLIP baseline when the row wraps internally mid-animation', () => {
+  // Keep the first animation running so the hook still thinks it owns the frame.
+  let finishFirst!: () => void;
+  const firstFinished = new Promise<void>((resolve) => { finishFirst = resolve; });
+  const chips = element(() => geometry, 'chips');
+  const content = element(() => geometry, 'content');
+  const chipsAnimate = vi.fn(() => ({
+    finished: firstFinished,
+    cancel() {},
+  }) as unknown as Animation);
+  const contentAnimate = vi.fn(() => ({
+    finished: firstFinished,
+    cancel() {},
+  }) as unknown as Animation);
+  chips.animate = chipsAnimate as unknown as Element['animate'];
+  content.animate = contentAnimate as unknown as Element['animate'];
+  renderHook(() => useDraftHeaderWrapMotion(
+    { current: document.createElement('div') }, { current: chips }, { current: content }, LOGO_HEIGHT));
+
+  // The row stacks at its original one-line height.
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 30, contentTop: 95 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledOnce();
+
+  // Still stacked, but the narrower width wraps the buttons inside the row (30 → 68).
+  // The baseline must follow the live layout, not the geometry the animation began with.
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 143 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledOnce();
+
+  // Reverse: back beside the logo at the already-grown height.
+  geometry = { chipsLeft: 400, chipsTop: 20, chipsHeight: 68, contentTop: 103 };
+  triggers.at(-1)?.();
+  expect(chipsAnimate).toHaveBeenCalledTimes(2);
+  expect(framesOf(chipsAnimate, 1)[0].transform).toBe('translate(-400px, 40px)');
+  // Height is already 68, so there is no growth to absorb; the input starts where it was
+  // drawn (40px below its new slot) instead of the 30px a stale baseline would produce.
+  expect(contentAnimate).toHaveBeenCalledTimes(2);
+  expect(framesOf(contentAnimate, 1)[0].marginTop).toBe('40px');
+  finishFirst();
 });
 
 it('still slides the input when only the wrap position changes', () => {

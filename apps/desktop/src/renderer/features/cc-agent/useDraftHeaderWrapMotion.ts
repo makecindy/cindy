@@ -47,11 +47,19 @@ export function useDraftHeaderWrapMotion(
     // 按钮排落到 logo 底边以下 = 已折行。
     let stacked = chips.offsetTop >= logoHeight;
     let animations: Animation[] = [];
+    // 记一次稳定布局基线。动画进行中 contentTop 带着 margin 动画的中间值,减掉当前
+    // 偏移还原成布局值;按钮排的 offsetTop/Height 本来就只反映布局,可以直接用。
+    const settleBaseline = () => {
+      const live = read();
+      const margin = parseFloat(getComputedStyle(content).marginTop) || 0;
+      from = { ...live, contentTop: live.contentTop - (margin - baseMargin) };
+    };
     const observer = new ResizeObserver(() => {
       const next = chips.offsetTop >= logoHeight;
       if (next === stacked) {
-        // 动画进行中量到的是中间值,等它收尾再记录基线。
-        if (animations.length === 0) from = read();
+        // 折行状态没变也要更新基线:按钮排自身内折行(30→68)会改高度,
+        // 留住旧高度会让下一次反向折行的起点算错。
+        settleBaseline();
         return;
       }
       const start = animations.length > 0 ? shifted() : from;
