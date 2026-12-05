@@ -40,6 +40,36 @@ const fileContentSource = readFileSync(
   'utf8',
 );
 
+const fileBodySource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'FileBodyView.tsx'),
+  'utf8',
+);
+
+const markdownImageHostSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'markdown', 'MarkdownImageLightboxHost.tsx'),
+  'utf8',
+);
+
+const imagePreviewSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'ImagePreview.tsx'),
+  'utf8',
+);
+
+const generatedFilesCardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'GeneratedFilesCard.tsx'),
+  'utf8',
+);
+
+const composerAttachmentsSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'new-chat', 'ComposerAttachments.tsx'),
+  'utf8',
+);
+
+const userMessageSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'UserMessage.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -233,6 +263,114 @@ describe('workdir browse remote safety', () => {
     expect(sidebarBrowseSource).not.toContain('__nav-away__');
     expect(sidebarBrowseSource).toContain('confirmSwitchAway(currentSelectedFile, null)');
     expect(dirtyConfirmSource).toContain('nextRelPath: string | null');
+  });
+
+
+  // 测试价值
+  // - 生产入口与可观察结果：文件树切文件、搜索跳转和关闭 active tab 前，
+  //   active FileBodyView 的嵌套图片未保存预览会阻止宿主卸载。
+  // - Bug／规则依据：#11952 round 52 review PRRT_kwDOTgdRUs7AC6XS。
+  // - 现有覆盖缺口：切文件守卫只检查文本编辑器 dirty，Markdown 图片预览没有宿主身份。
+  // - 最小失败输入：FileBodyView 内打开图片并标注 -> 选择另一个文件；修复前直接卸载宿主。
+  // - tier：guard；本文件集中校验跨兄弟组件的切文件守卫契约，失效会丢失未保存笔迹。
+  it('checks the active file body preview before every file-switch host unmount', () => {
+    expect(dirtyConfirmSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(routeSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(fileBodySource).toContain('focusAnnotationPreviewForHost(fileBodyHostId)');
+    expect(fileBodySource).toContain('hostId={fileBodyHostId}');
+    expect(markdownImageHostSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(markdownImageHostSource).toContain('requestId: ++requestIdRef.current');
+    expect(markdownImageHostSource).toContain('imageSourceSnapshotFields(opening)');
+    expect(imagePreviewSource).toContain('PreviewHostScope.Provider value={hostId ?? null}');
+    const imagePreviewCalls = fileBodySource.match(/<ImagePreview[\s\S]*?\/>/g) ?? [];
+    expect(imagePreviewCalls.length).toBe(3);
+    for (const call of imagePreviewCalls) {
+      expect(call).toMatch(/hostId=\{(fileBodyHostId|hostId)\}/);
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：FileBodyView 的 Source 按钮、查找快捷键和跳转 effect 三条
+  //   svgSource 切换路径都先走文件体宿主守卫，避免卸载带未保存标注的 SVG 预览。
+  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCS。
+  // - 现有覆盖缺口：上一轮只保护文件切换，未覆盖同一文件内的预览/源码切换。
+  // - 最小失败输入：SVG 预览标注后点 Source；修复前直接 setSvgSource 卸载 ImagePreview。
+  // - tier：guard；本文件集中校验跨兄弟组件的宿主守卫契约。
+  it('guards every SVG source-mode transition before unmounting the preview host', () => {
+    const guardCalls = fileBodySource.match(/focusAnnotationPreviewForHost\(fileBodyHostId\)/g) ?? [];
+    expect(guardCalls.length).toBeGreaterThanOrEqual(4);
+    expect(fileBodySource).toContain(
+      'if (mermaidModalOpen() || getTextPreviewHost() || focusAnnotationPreviewForHost(fileBodyHostId))',
+    );
+    expect(fileBodySource).toContain('if (focusAnnotationPreviewForHost(fileBodyHostId)) return;');
+    expect(fileBodySource).toContain('setSvgSource((value) => !value)');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：生成文件列表的折叠按钮与托盘缩略图激活分别守住未保存预览、
+  //   分配新 requestId；这两条路径上一轮会直接卸载 chip 或保留旧集合页。
+  // - Bug／规则依据：#11952 round 59 review PRRT_kwDOTgdRUs7AGg05 / PRRT_kwDOTgdRUs7AGg1A。
+  // - 现有覆盖缺口：既有静态守卫只覆盖文件浏览宿主与 Markdown 图片宿主，没有生成文件 / 托盘入口。
+  // - 最小失败输入：展开第七张图并标注后点 Show less；或翻到 B 后重点 A 托盘缩略图。
+  // - tier：guard；本文件集中校验跨兄弟组件的宿主身份契约。
+  it('guards generated-file folds and gives tray activations a fresh request', () => {
+    const foldGuardCalls =
+      generatedFilesCardSource.match(/focusAnnotationPreviewForHosts\(/g) ?? [];
+    expect(foldGuardCalls.length).toBe(3);
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(file)}');
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(f)}');
+    expect(
+      generatedFilesCardSource.match(/hostId=\{chipHostId\((file|f)\)\}/g)?.length,
+    ).toBe(4);
+    expect(generatedFilesCardSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(composerAttachmentsSource).toContain('setImageRequestId((id) => id + 1)');
+    expect(composerAttachmentsSource).toContain('requestId={imageRequestId}');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：普通/伙伴成果/相关文件三种折叠只检查实际会被卸载的 chip 宿主；
+  //   前六张保留 chip 的未保存标注不再阻止收起。
+  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。
+  // - 现有覆盖缺口：上一轮所有 chip 共享 generatedFilesHostId，守卫无法区分保留项与移除项。
+  // - 最小失败输入：展开超过阈值的列表，标注第一张图，点 Show less；修复前折叠被误拦截。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('scopes generated-file fold guards to chips being removed', () => {
+    expect(generatedFilesCardSource).toContain(
+      'const chipHostId = (file: GeneratedFileRef): string =>',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'primary.slice(MAX_VISIBLE_BOT_ARTIFACTS).map(chipHostId)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(hiddenPrimaryHostIds)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(related.map(chipHostId))',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'filesForList.slice(MAX_VISIBLE_FILES).map(chipHostId)',
+    );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：伙伴私聊进入/退出编辑会把附件从气泡内布局切到兄弟布局；
+  //   两个布局共用宿主 ID，所有 setEditing 入口先守住未保存标注预览。
+  // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kv。
+  // - 现有覆盖缺口：上一轮只保护工作区文件/生成文件宿主，UserMessage 编辑态仍直接卸载 ChatImageView。
+  // - 最小失败输入：历史图打开并标注 -> 点编辑；修复前 setEditing(true) 立即卸载预览宿主。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('guards companion edit transitions that move image attachment hosts', () => {
+    expect(userMessageSource).toContain('const userMessageHostId = useId();');
+    expect(userMessageSource).toContain(
+      '<PreviewHostScope.Provider value={userMessageHostId}>',
+    );
+    expect(userMessageSource).toContain(
+      'focusAnnotationPreviewForHost(userMessageHostId)',
+    );
+    expect(userMessageSource).toContain('setEditingWithPreviewGuard(true)');
+    expect(
+      userMessageSource.match(/setEditingWithPreviewGuard\(false\)/g)?.length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it('keeps empty workdir from reading local files', () => {

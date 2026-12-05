@@ -19,7 +19,10 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     PlaintextEditor: forwardRef(({ initialValue }: { initialValue: string }, ref) => {
-      useImperativeHandle(ref, () => ({ scrollToLine: vi.fn(), search: { clear: vi.fn(), findAll: vi.fn(() => 0), setActive: vi.fn() } }));
+      useImperativeHandle(ref, () => ({
+        scrollToLine: vi.fn(),
+        search: { clear: vi.fn(), findAll: vi.fn(() => 0), setActive: vi.fn() },
+      }));
       return <pre>{initialValue}</pre>;
     }),
   };
@@ -131,6 +134,114 @@ describe('TextLightbox Markdown document image preview', () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 TextLightbox + MarkdownRenderer + ImageLightbox；
+  //   点击「查找」或「更多 → 源码」时，同文档未保存标注预览会阻止阅读态 Markdown 子树被卸载。
+  // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW8。
+  // - 现有覆盖缺口：现有用例只验证图片打开与 Escape 层级，没有覆盖阅读态 → 源码态的宿主替换。
+  // - 最小失败输入：打开文档内嵌图片后置 data-preview-annotation-unsaved="true"，再触发两个切源入口。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps an unsaved annotated image host mounted before leaving Markdown view', async () => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={vi.fn()} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    expect(imagePreview.dataset.previewHost).toBe('/repo/docs/guide.md');
+    imagePreview.dataset.previewAnnotationUnsaved = 'true';
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.find') }));
+    expect(document.querySelector('[data-text-lightbox-search-root]')).not.toBeNull();
+    expect(document.querySelector('pre')?.textContent).not.toBe(SAMPLE_MD);
+    expect(document.activeElement).toBe(imagePreview);
+
+    const textHeaderMore = document.querySelector(
+      `[data-text-lightbox-card] button[aria-label="${i18n.t('attachmentPreview.more')}"]`,
+    ) as HTMLElement;
+    fireEvent.keyDown(textHeaderMore, { key: 'Enter' });
+    fireEvent.click(screen.getByText(i18n.t('attachmentPreview.source')));
+    expect(document.querySelector('[data-text-lightbox-search-root]')).not.toBeNull();
+    expect(document.querySelector('pre')?.textContent).not.toBe(SAMPLE_MD);
+    expect(document.activeElement).toBe(imagePreview);
+  });
+
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 TextLightbox 的关闭按钮和遮罩；同文档未保存标注预览
+  //   存在时不调用 onClose，文稿继续打开且预览获得焦点。
+  // - Bug／规则依据：#11952 round 51 review PRRT_kwDOTgdRUs7ACjUE。
+  // - 现有覆盖缺口：上一轮只保护阅读态 → 源码态，没覆盖文稿宿主整体卸载。
+  // - 最小失败输入：同文档 data-preview-host + 未保存标记 -> 关闭按钮／遮罩。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it.each(['close button', 'scrim'])('keeps the document host open before an unsaved image preview closes via %s', async (entry) => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    const onClose = vi.fn();
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={onClose} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    imagePreview.dataset.previewAnnotationUnsaved = 'true';
+    const target = entry === 'close button'
+      ? document.querySelector(`[data-text-lightbox-card] button[aria-label="${i18n.t('chat.lightbox.close')}"]`)
+      : document.querySelector('[data-preview-scrim]');
+    fireEvent.click(target as HTMLElement);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-text-lightbox-overlay]')).not.toBeNull();
+    expect(document.activeElement).toBe(imagePreview);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 MarkdownRenderer + ImageLightbox；图库翻到下一张后
+  //   从背景重新点击初始图片，浮窗回到该图片而不是停留在翻页后的项。
+  // - Bug／规则依据：#11952 round 51 review PRRT_kwDOTgdRUs7ACjUL。
+  // - 现有覆盖缺口：既有测试只验证首次打开和 Escape 层级，没有覆盖同源重新打开。
+  // - 最小失败输入：打开 A -> 图库下一张 -> 背景再次点击 A；修复前仍显示下一张。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('resets the gallery to the clicked image when the same source is reopened', async () => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={vi.fn()} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    expect(screen.getByText('2 / 3')).toBeTruthy();
+    fireEvent.click(
+      imagePreview.querySelector(`button[aria-label="${i18n.t('chat.media.nextImage')}"]`) as HTMLElement,
+    );
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(screen.getByText('3 / 3')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(screen.getByText('2 / 3')).toBeTruthy();
   });
 
   it('rewrites Markdown document images to cindy-remote-media:// in remote device sessions', async () => {

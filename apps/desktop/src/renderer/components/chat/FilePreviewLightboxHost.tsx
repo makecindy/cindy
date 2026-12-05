@@ -41,24 +41,31 @@ import {
 } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
-import { ImageLightbox } from './ImageLightbox';
+import { ImageLightbox, imageSourceSnapshotFields } from './ImageLightbox';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
-import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollectionContext';
+import {
+  AttachmentCollectionContext,
+  MessageStreamPreviewScope,
+  type AttachmentCollectionItem,
+  type PreviewLeaveGuard,
+  type PreviewLeaveOutcome,
+} from './AttachmentCollectionContext';
 import { ChatSessionFileProvider, type ChatSessionFileContextValue, useChatSessionFile } from './ChatSessionFileContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox, type ToolPayloadMode } from './ToolPayloadLightbox';
 
+type FilePreviewImageSource = ReturnType<typeof imageSourceSnapshotFields>;
+
 /** 一次「打开文件预览」的请求。 */
 export type FilePreviewRequest =
-  | {
+  | ({
       kind: 'image';
-      sessionId: string | undefined;
-      src: string;
       file: ChatSessionFileContextValue;
       images: readonly GalleryImage[] | null;
       scope: string | null;
       attachments: readonly AttachmentCollectionItem[] | null;
-    }
+    } & FilePreviewImageSource)
   | {
       kind: 'document';
       /** 会话 id:决定「文件已变更」看哪个会话的消息。 */
@@ -111,9 +118,15 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
  * 挂在 MessageStream 顶层(会话文件上下文之内),所以远程会话的文件来源与
  * 工作目录都跟着会话走,浮层内容与右侧栏文件浏览器一致。
  */
-export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
+export function FilePreviewLightboxProvider({ children, messageStreamId = null }: { children?: ReactNode; messageStreamId?: string | null }) {
   const { workingDir } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
+  const previewRef = useRef<FilePreviewRequest | null>(null);
+  previewRef.current = preview;
+  const imageLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
+  // `undefined` = no later request, `null` = close requested during a guard.
+  const pendingPreviewRef = useRef<FilePreviewRequest | null | undefined>(undefined);
+  const guardInFlightRef = useRef(false);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   // 变化代次:每检测到一次新的文件变化 +1。
@@ -121,24 +134,78 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   // 新变化,取到的还是旧版本,提示必须留着让用户能再点一次。
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
+  const documentHostBlocked = useCallback(() => {
+    const current = previewRef.current;
+    return Boolean(
+      current?.kind === 'document' && focusAnnotationPreviewForHost(current.filePath),
+    );
+  }, []);
 
-  const open = useCallback((request: FilePreviewRequest) => {
+  const applyPreview = useCallback((request: FilePreviewRequest | null) => {
+    pendingPreviewRef.current = undefined;
+    previewRef.current = request;
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
   }, []);
+  const open = useCallback(
+    (request: FilePreviewRequest) => {
+      // While a leave guard is settling, every later request (including image
+      // retargets and close) queues; only the newest one is applied.
+      if (guardInFlightRef.current) {
+        pendingPreviewRef.current = request;
+        return;
+      }
+      if (documentHostBlocked()) return;
+      // Switching away from an image unmounts ImageLightbox. Settle its
+      // annotation leave guard first so unsaved strokes are not silently lost.
+      if (previewRef.current?.kind === 'image' && request.kind !== 'image') {
+        const guard = imageLeaveGuardRef.current;
+        if (guard) {
+          guardInFlightRef.current = true;
+          pendingPreviewRef.current = request;
+          const applyLatest = () => {
+            const pending = pendingPreviewRef.current;
+            applyPreview(pending === undefined ? request : pending);
+          };
+          void guard(applyLatest).then((outcome: PreviewLeaveOutcome) => {
+            guardInFlightRef.current = false;
+            if (outcome === 'applied') return;
+            // A later image request can retarget the still-mounted viewer; a
+            // queued close still closes it. Cancelled non-image switches drop.
+            const pending = pendingPreviewRef.current;
+            if (pending === null || pending?.kind === 'image') applyPreview(pending);
+            else if (outcome !== 'busy') pendingPreviewRef.current = undefined;
+          });
+          return;
+        }
+      }
+      applyPreview(request);
+    },
+    [applyPreview, documentHostBlocked],
+  );
+  const settlePendingPreviewAfterLeave = useCallback(() => {
+    const pending = pendingPreviewRef.current;
+    if (pending === undefined || pending === null || pending.kind === 'image') return;
+    void open(pending);
+  }, [open]);
 
   const close = useCallback(() => {
-    setPreview(null);
-    setChanged(false);
-  }, []);
+    if (guardInFlightRef.current) {
+      pendingPreviewRef.current = null;
+      return;
+    }
+    if (documentHostBlocked()) return;
+    applyPreview(null);
+  }, [applyPreview, documentHostBlocked]);
 
   const refresh = useCallback(() => {
+    if (documentHostBlocked()) return;
     // 只递增加计数,不在这里清提示:刷新可能只拿到历史副本(远端不可达)或直接失败,
     // 那时提示要留着,用户才能再点一次 —— 清了就再也看不到「视图不是最新的」。
     refreshGen.current = changeGen.current;
     setRefreshToken((token) => token + 1);
-  }, []);
+  }, [documentHostBlocked]);
 
   // 预览真的换成了最新内容才收起提示(issue #12851)。
   // 代次对不上 = 刷新在途时又来了新变化:面板里的还是旧版本,提示留着。
@@ -204,7 +271,9 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
 
   return (
     <FilePreviewLightboxContext.Provider value={value}>
-      {children}
+      <MessageStreamPreviewScope.Provider value={messageStreamId}>
+        {children}
+      </MessageStreamPreviewScope.Provider>
       {preview?.kind === 'diff' ? (
         <ToolPayloadLightbox
           payload={preview.payload}
@@ -216,7 +285,22 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
           <AttachmentCollectionContext.Provider value={preview.attachments}>
             <ImageGalleryContext.Provider value={preview.images}>
               <ImageGalleryScopeContext.Provider value={preview.scope}>
-                <ImageLightbox src={preview.src} onClose={close} />
+                <ImageLightbox
+                  {...imageSourceSnapshotFields(preview)}
+                  onClose={close}
+                  leaveGuardRef={imageLeaveGuardRef}
+                  onLeaveSettled={settlePendingPreviewAfterLeave}
+                  onSourceChangeCancelled={(displayed) =>
+                    setPreview((current) =>
+                      current?.kind === 'image'
+                        ? ({
+                            ...current,
+                            ...imageSourceSnapshotFields(displayed),
+                          } as FilePreviewRequest)
+                        : current,
+                    )
+                  }
+                />
               </ImageGalleryScopeContext.Provider>
             </ImageGalleryContext.Provider>
           </AttachmentCollectionContext.Provider>

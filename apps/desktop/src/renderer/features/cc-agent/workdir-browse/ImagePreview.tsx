@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { PreviewHostScope } from '@/components/chat/AttachmentCollectionContext';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { cn } from '@/lib/utils';
 
@@ -19,6 +20,8 @@ export interface ImagePreviewProps {
    * 会话缓存副本场景)时 lightbox 只提供查看/缩放/复制/另存。
    */
   sessionId?: string;
+  /** Stable FileBodyView identity for the host switch guard. */
+  hostId?: string;
   /** Already-read SVG bytes; never resolve a remote path on this computer. */
   src?: string;
   remote?: boolean;
@@ -30,6 +33,7 @@ export function ImagePreview({
   size,
   mtimeMs,
   sessionId,
+  hostId,
   src: providedSrc,
   remote = false,
 }: ImagePreviewProps) {
@@ -69,7 +73,9 @@ export function ImagePreview({
         />
       </div>
       {lightboxOpen ? (
-        <ImageLightbox src={src} sessionId={sessionId} onClose={() => setLightboxOpen(false)} />
+        <PreviewHostScope.Provider value={hostId ?? null}>
+          <ImageLightbox src={src} sessionId={sessionId} onClose={() => setLightboxOpen(false)} />
+        </PreviewHostScope.Provider>
       ) : null}
       <div className="shrink-0 text-xs text-[var(--text-secondary)]">
         {name} · {formatBytes(size)} ·{' '}

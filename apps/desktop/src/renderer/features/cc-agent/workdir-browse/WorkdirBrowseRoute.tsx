@@ -263,6 +263,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
       const handle = fileBodyRef.current;
+      if (handle?.hasUnsavedAnnotationPreview()) return false;
       if (!handle || !handle.isDirty()) return true;
       const choice = await confirmThree({
         title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),

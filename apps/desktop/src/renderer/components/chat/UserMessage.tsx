@@ -28,7 +28,7 @@ import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -90,6 +90,8 @@ import {
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import { ChatImageView } from './ChatImageView';
+import { PreviewHostScope } from './AttachmentCollectionContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox } from './ToolPayloadLightbox';
@@ -210,6 +212,8 @@ interface UserMessageProps {
   messageClientId?: string;
   /** Queued messages carry their stable row id before they have history actions. */
   clientId?: string;
+  /** Render item key used to build stable attachment collection IDs. */
+  messageItemKey?: string;
   /** Whether this session currently has an in-flight SDK turn. Rewind uses it
    *  to select stop-then-rewind confirmation; fork is allowed from stable history. */
   sessionRunning?: boolean;
@@ -872,6 +876,7 @@ export function UserMessage({
   remoteHostId,
   messageClientId,
   clientId,
+  messageItemKey,
   sessionRunning,
   delivery,
   queuedBatchHeadClientId,
@@ -890,6 +895,8 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  // One stable host identity for both bubble and sibling attachment layouts.
+  const userMessageHostId = useId();
   // Capability gate: 没传 agentKind (调用方未升级) → 默认两者都允许 (兼容旧路径)
   // 传了 agentKind → 按 capabilities.fork/rewind.supported 决定 icon 显示
   // renderer 'cc' ↔ maker 'claude-code' 别名映射 (DB / Session 用 'cc', maker IPC 用 'claude-code')
@@ -1266,6 +1273,16 @@ export function UserMessage({
     makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
+  // Editing moves attachments between the bubble and sibling layout. Keep a
+  // viewer-local unsaved image editor mounted and focused until it settles.
+  const setEditingWithPreviewGuard = useCallback(
+    (next: boolean) => {
+      if (focusAnnotationPreviewForHost(userMessageHostId)) return;
+      setEditing(next);
+    },
+    [userMessageHostId],
+  );
+
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
   // 原语,点编辑就停会让「误点 / 改主意取消」白白丢掉这轮工作。中断推迟到
   // 编辑框点「发送」:EditBox 经 onRequestStop 中断并等 sessionRunning 翻 false
@@ -1287,12 +1304,15 @@ export function UserMessage({
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
-    setEditing(true);
-  }, [sessionId, t]);
+    setEditingWithPreviewGuard(true);
+  }, [sessionId, t, setEditingWithPreviewGuard]);
 
   // 稳定引用:内联箭头会让 EditBox 的 doCommit(依赖 onSent)每次父组件
   // 重渲都重建,连带"等待停止接力" effect 无谓重跑(bot review 指出)。
-  const exitEditing = useCallback(() => setEditing(false), []);
+  const exitEditing = useCallback(
+    () => setEditingWithPreviewGuard(false),
+    [setEditingWithPreviewGuard],
+  );
 
   // 分享选择模式只克隆已发送消息的只读 DOM。仅在本条实际处于编辑态时订阅
   // share store,避免让所有 user 消息都因选择模式切换而重渲染。
@@ -1310,8 +1330,8 @@ export function UserMessage({
   // 退出无内容损失风险 —— 用户改到一半的文本被放弃,但这是极罕见路径,
   // 保数据正确性优先)。
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (editing && (!isLastUserMessage || batchFollower)) setEditingWithPreviewGuard(false);
+  }, [editing, isLastUserMessage, batchFollower, setEditingWithPreviewGuard]);
 
   // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
   // （2026-11-10 主人裁决；普通任务页不变）。
@@ -1386,23 +1406,28 @@ export function UserMessage({
   const imageRepeats = repeatIndexes(imageSrcs);
   const imageAttachmentNodes =
     !orcaCommunication && hasImages
-      ? images.map((img, idx) => {
-          const isUrlMode = 'url' in img;
-          const src = imageSrcs[idx]!;
-          const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
-          return (
-            <ChatImageView
-              key={`img-${idx}`}
-              src={src}
-              filename={filename ?? `image-${idx + 1}`}
-              variant="user-attached"
-              sessionId={sessionId}
-              annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
-              annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
-              galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
-            />
-          );
-        })
+      ? (
+          <PreviewHostScope.Provider value={userMessageHostId}>
+            {images.map((img, idx) => {
+              const isUrlMode = 'url' in img;
+              const src = imageSrcs[idx]!;
+              const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
+              return (
+                <ChatImageView
+                  key={`img-${idx}`}
+                  itemId={messageItemKey ? `${messageItemKey}:image:${idx}` : undefined}
+                  src={src}
+                  filename={filename ?? `image-${idx + 1}`}
+                  variant="user-attached"
+                  sessionId={sessionId}
+                  annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                  annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                  galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
+                />
+              );
+            })}
+          </PreviewHostScope.Provider>
+        )
       : null;
 
   const fileAttachmentNodes =
@@ -1959,6 +1984,9 @@ export function UserMessage({
         <ImageLightbox
           src={rewriteToRemoteMediaOrigin(lightboxSrc, remoteMediaOrigin)}
           onClose={() => setLightboxSrc(null)}
+          onSourceChangeCancelled={(displayed) =>
+            setLightboxSrc(rewriteToRemoteMediaOrigin(displayed.src, remoteMediaOrigin))
+          }
         />
       )}
       {/* text-lightbox F1: Text Lightbox for file chip click */}

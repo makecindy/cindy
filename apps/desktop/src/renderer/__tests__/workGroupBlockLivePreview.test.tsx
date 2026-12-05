@@ -68,6 +68,10 @@ import {
   collectLiveWorkActivities,
   type WorkGroupChild,
 } from '@/components/chat/WorkGroupBlock';
+import {
+  focusAnnotationPreviewForHost,
+  focusAnnotationPreviewForHosts,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type RenderItem, type WorkGroupChildItem } from '@/components/chat/messageWorkGroups';
@@ -375,6 +379,190 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     expect(screen.getByTestId('assistant-progress')).toBeTruthy();
     clickGroup('chat.workGroup.workDetails');
     await waitFor(() => expect(screen.queryByTestId('assistant-progress')).toBeNull());
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：展开工作过程后，portal 到 document.body 的同组未保存预览
+  //   会阻止折叠、保持展开并获得焦点；其它组的预览不阻止折叠。
+  // - Bug／规则依据：#11952 round 41 review PRRT_kwDOTgdRUs6-crR-。
+  // - 现有覆盖缺口：上一轮把标记节点直接放进组内，真实 ImageLightbox 却 portal 到组外。
+  // - 最小失败输入：body 下同组 data-work-group-preview + 未保存标记 -> 点击组头；
+  //   修复前 groupRef 查询不到，Collapse 退场卸载宿主。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('finds a portaled unsaved preview by work-group identity before collapsing', () => {
+    const makePortalPreview = (workGroupPreview: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = workGroupPreview;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const portalPreview = makePortalPreview('work:annotation');
+    const childItems: WorkGroupChild[] = [rendered('progress', 'Checking the market')];
+    try {
+      render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        compact: true,
+        blockId: 'work:annotation',
+        isStreaming: false,
+        durationMs: 3000,
+        childItems,
+      }));
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(portalPreview);
+
+      portalPreview.remove();
+      makePortalPreview('work:other');
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：focusAnnotationPreviewForHost 对嵌套组的祖先宿主链命中，
+  //   外层折叠守卫会聚焦并保留后代浮窗；修复前只按精确 ID 匹配而返回 false。
+  // - Bug／规则依据：#11952 round 56 review PRRT_kwDOTgdRUs7AFWjw。
+  // - 现有覆盖缺口：上一轮只覆盖单层 data-work-group-preview，没有祖先链。
+  // - 最小失败输入：portal 预览标记 inner + ancestor hosts [outer, inner] -> 查询 outer。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps an outer group expanded for a nested descendant preview', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：persistent narration 标记只豁免保留它的外层摘要；
+  //   内层组自己的折叠仍会聚焦并保留未保存预览，去掉标记后外层也被阻止。
+  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCP。
+  // - 现有覆盖缺口：上一轮用 boolean 标记，嵌套组折叠被一起豁免。
+  // - 最小失败输入：ancestor hosts [outer, inner] + persistent narration=outer -> 查询 inner。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('limits persistent-tail exemptions to the retaining summary', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.dataset.previewPersistentNarration = 'work:outer';
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(false);
+      expect(focusAnnotationPreviewForHost('work:inner')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+      delete preview.dataset.previewPersistentNarration;
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：多宿主守卫只聚焦请求集合内的预览；保留 chip 的预览不会
+  //   因为另一个 chip 将被卸载而被误拦截。
+  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。
+  // - 现有覆盖缺口：上一轮所有生成文件 chip 共享一个宿主 ID，无法表达“只检查移除项”。
+  // - 最小失败输入：两个不同 chip 宿主，仅查询将被移除的宿主；修复前会命中任意共享宿主预览。
+  // - tier：unit；复用当前 jsdom 文件，单独运行低于 5s。
+  it('focuses only previews owned by the requested host set', () => {
+    const makePreview = (hostId: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.previewHost = hostId;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const retained = makePreview('chip:retained');
+    let removed: HTMLElement | null = null;
+    try {
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(false);
+      removed = makePreview('chip:removed');
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(true);
+      expect(document.activeElement).toBe(removed);
+    } finally {
+      retained.remove();
+      removed?.remove();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；正文预览不阻挡无关工具段，
+  //   段内预览只阻挡该段收起，记录级预览仍阻挡记录标题收起。
+  // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW1 与 round 51 PRRT_kwDOTgdRUs7ACjUS。
+  // - 现有覆盖缺口：上一轮把整个记录当成一个宿主，正文图片会锁住无关工具段。
+  // - 最小失败输入：正文 record 级预览 -> 收起工具段；段内 data-preview-host -> 收起该段。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('scopes journal collapse guards to the subtree that owns the unsaved preview', async () => {
+    const makePortalPreview = (workGroupPreview: string, previewHost?: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = workGroupPreview;
+      if (previewHost) preview.dataset.previewHost = previewHost;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const childItems: WorkGroupChild[] = [
+      rendered('progress', 'Checking the market'),
+      tools('tools', [mkTool('search')], new Map([['search', 'ok']]), new Set(['search'])),
+    ];
+    try {
+      const { container } = render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        journal: true,
+        blockId: 'work:journal',
+        isStreaming: false,
+        autoExpand: false,
+        expandable: true,
+        childItems,
+      }));
+      const header = container.querySelector('[data-teammate-process] > button') as HTMLElement;
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      const segmentRoot = container.querySelector('[data-teammate-segment]') as HTMLElement;
+      const segmentHost = segmentRoot.dataset.workGroupSegmentHost as string;
+      const segment = segmentRoot.querySelector('button') as HTMLElement;
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+
+      const bodyPreview = makePortalPreview('work:journal', 'work:journal');
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(bodyPreview);
+      fireEvent.click(segment);
+      await waitFor(() => expect(segment.getAttribute('aria-expanded')).toBe('false'));
+
+      bodyPreview.remove();
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      const segmentPreview = makePortalPreview('work:journal', segmentHost);
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
+
+      segmentPreview.remove();
+      makePortalPreview('work:other');
+      fireEvent.click(header);
+      await waitFor(() => expect(header.getAttribute('aria-expanded')).toBe('false'));
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
   });
 
   it('keeps lazy teammate history load and retry controls reachable without a live preview', () => {
