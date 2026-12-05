@@ -1357,7 +1357,7 @@ describe('model group session bindings', () => {
   });
 
   // unit: picking a route in an archived task stages it for the next send, which restores
-  // the task first; only a deleted or missing task is refused (#105 「专家」里现在没有…).
+  // the task first; only a deleted or missing task is refused (#15910).
   it('stages a route for an archived task and refuses only a deleted or missing one', async () => {
     const sampleRoute = route('order');
     modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });

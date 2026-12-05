@@ -297,7 +297,7 @@ describe('the host computer\'s model groups over device-link', () => {
     });
   });
 
-  // unit (#105): a refused stage keeps the host's reason so the app can say what stopped it,
+  // unit (#15910): a refused stage keeps the host's reason so the app can say what stopped it,
   // and a task the host no longer has is told apart from an older host lacking the channel.
   it('returns the host refusal when staging a route fails', async () => {
     const refusal = Object.assign(new Error('[NOT_FOUND] Task not found'), { code: 'NOT_FOUND' });
@@ -309,7 +309,7 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(isHostModelGroupTaskMissing(new Error('[HARNESS_SWITCH_NOT_READY] Model selection changed'))).toBe(false);
   });
 
-  // unit (#105): with no usable source the notice says why each source was skipped.
+  // unit (#15910): with no usable source the notice says why each source was skipped.
   it('explains why each source of an unavailable route was skipped', () => {
     const unavailable = parseHostModelGroupResult({
       outcome: 'unavailable', groupName: 'Expert', trace: [
