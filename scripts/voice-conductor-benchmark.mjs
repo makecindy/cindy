@@ -246,6 +246,7 @@ async function runViaCdp(args) {
       !t.url.includes('sidebarWindow') &&
       !t.url.includes('resourceUsageWindow') &&
       !t.url.includes('secondaryWindow') &&
+      !t.url.includes('deviceTerminal') &&
       !t.url.includes('view=voice-input-overlay') &&
       !t.url.includes('mode=files') &&
       !t.url.includes('mode=direct'),

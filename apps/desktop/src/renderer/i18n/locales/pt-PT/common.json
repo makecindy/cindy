@@ -3783,7 +3783,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz em tempo real",
-          "hint": "Usado em chamadas de voz bidirecionais."
+          "hint": "Usado em chamadas de voz bidirecionais.",
+          "tiers": {
+            "standard": "Predefinido (Padrão)",
+            "pro": "Alta qualidade (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível"
+          },
+          "tierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+          "tierActiveHint": "A utilizar atualmente {{model}}",
+          "tierActiveHintWithPrice": "A utilizar atualmente {{model}} · cerca de {{price}} / min consoante utilização",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Escolha entre modelos em tempo real compatíveis da Cindy AI ou os seus próprios fornecedores.",
+          "byokGroup": "Chave própria (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntese de voz",
@@ -9454,6 +9466,10 @@
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Prima f fora de campos de texto (ou no modo Normal) para mostrar marcadores de navegação rápida; prima Esc na caixa de conversação para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
           "description": "Configure os atalhos de voz nas definições de Entrada de voz"
@@ -14926,6 +14942,7 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
+        "estimatedPerMinute": "Cerca de {{price}}/min",
         "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens; varia conforme a densidade e a duração da conversa).",
         "proCostHint": "O nível Pro oferece melhor compreensão falada e cumprimento de instruções, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens a uma tarifa superior ao padrão; varia conforme a densidade e a duração da conversa).",
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
@@ -15031,6 +15048,7 @@
         "quota": "Quota ou saldo esgotado. Verifique a sua conta do fornecedor ou mude para outro modelo.",
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
+        "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido"
       },
       "voiceIdHint": "Introduza um ID de voz disponível para esta conta do fornecedor.",
@@ -17513,6 +17531,9 @@
       "directDoneToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos em segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26799,5 +26820,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Prima ? ou Esc para fechar. Enter continua a enviar mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e deslocação",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Deslocar vista principal para baixo / cima",
+        "scrollHalfPage": "Deslocar meia página para baixo / cima",
+        "scrollSidebar": "Deslocar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (prima novamente para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Palavra seguinte / anterior / fim de palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro carácter / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Eliminar intervalo / linha / até ao fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até ao fim da linha",
+        "deleteChar": "Eliminar sob / antes do cursor / substituir carácter",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   }
 }

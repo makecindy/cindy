@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "실시간 음성 모델",
-          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+          "hint": "양방향 실시간 음성 통화에 사용됩니다.",
+          "tiers": {
+            "standard": "기본값(표준)",
+            "pro": "고품질(Pro)",
+            "custom": "사용자 지정",
+            "customHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택"
+          },
+          "tierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+          "tierActiveHint": "현재 {{model}} 사용 중",
+          "tierActiveHintWithPrice": "현재 {{model}} 사용 중 · 약 {{price}} / 분(사용량 기준 과금)",
+          "customModelLabel": "사용자 지정 모델",
+          "customModelHint": "호환되는 Cindy AI 실시간 음성 모델 또는 직접 구성한 제공자 모델을 선택할 수 있습니다.",
+          "byokGroup": "직접 API 키(BYOK)"
         },
         "speechModel": {
           "label": "음성 합성 모델",
@@ -9298,6 +9310,10 @@
           "label": "내장 터미널에서 Ctrl 단축키 우선 사용",
           "description": "터미널 포커스 시 Shell, Vim, Tmux의 Ctrl+B/C/E/K/N/F/R 키를 유지하고 Ctrl+`만 빠져나오는 키로 유지합니다."
         },
+        "vimMode": {
+          "label": "Vim 모드",
+          "description": "입력 중이 아니거나 Normal 모드에서 f 키를 눌러 클릭 가능한 요소의 빠른 탐색 힌트를 표시합니다. 채팅 입력창에서 Esc를 누르면 Normal 모드로 전환되어 w/b/e/$/^/d/y/c 등의 편집 키를 사용할 수 있습니다."
+        },
         "voiceInput": {
           "label": "음성 입력 단축키",
           "description": "음성 입력 설정에서 눌러서 말하기 및 받아쓰기 단축키를 구성합니다"
@@ -14722,6 +14738,7 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
+        "estimatedPerMinute": "약 {{price}}/분",
         "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
@@ -14827,6 +14844,7 @@
         "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
+        "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
       },
       "voiceIdHint": "이 제공자 계정에서 사용할 수 있는 음성 ID를 입력하세요.",
@@ -17267,6 +17285,9 @@
       "directDoneToast": "worktree {{count}}개 정리, 약 {{size}} 확보",
       "directNothingRemoved": "선택한 worktree는 현재 자동 정리할 수 없습니다",
       "directFailed": "worktree 정리에 실패했습니다"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26336,5 +26357,37 @@
     "allow": "원격 터미널 허용",
     "allowHint": "같은 계정의 기기에서 현재 시스템 사용자 권한으로 이 컴퓨터의 대화형 셸을 열도록 허용합니다. 공유 작업 게스트에게는 절대 허용되지 않으며, 끄면 활성 원격 터미널이 즉시 종료됩니다.",
     "saveError": "원격 터미널 설정을 업데이트할 수 없습니다. 다시 시도해 주세요."
+  },
+  "vimium": {
+    "hintsOverlayAria": "빠른 탐색 힌트",
+    "help": {
+      "title": "Vim 모드 단축키",
+      "footerHint": "? 또는 Esc로 닫습니다. Normal 모드에서도 Enter로 메시지를 보낼 수 있습니다.",
+      "groups": {
+        "navigation": "탐색 및 스크롤",
+        "motions": "입력창 모드 및 이동",
+        "editing": "입력창 편집"
+      },
+      "items": {
+        "hints": "클릭 가능한 탐색 힌트 표시 (Esc로 취소)",
+        "scrollMain": "메인 화면 아래 / 위 스크롤",
+        "scrollHalfPage": "메인 화면 반 페이지 아래 / 위 스크롤",
+        "scrollSidebar": "왼쪽 사이드바 아래 / 위 스크롤",
+        "toggleHelp": "단축키 안내 표시 / 숨기기",
+        "enterNormal": "Normal 모드 진입 (한 번 더 누르면 실행 중인 작업 중지)",
+        "enterInsert": "Insert 모드 진입",
+        "moveCharLine": "왼쪽 / 아래 / 위 / 오른쪽 이동",
+        "moveWord": "다음 단어 / 이전 단어 / 단어 끝 (W/B/E는 공백 기준)",
+        "moveLineEdge": "줄 시작 / 첫 비공백 문자 / 줄 끝",
+        "moveDocEdge": "문서 처음 / 끝으로 이동",
+        "delete": "범위 삭제 / 줄 삭제 / 줄 끝까지 삭제",
+        "yank": "범위 복사 / 줄 복사",
+        "change": "범위 변경 / 줄 변경 / 줄 끝까지 변경 후 Insert",
+        "deleteChar": "커서 문자 / 앞 문자 삭제 / 문자 교체",
+        "paste": "커서 뒤 / 앞에 붙여넣기",
+        "undoRedo": "실행 취소 / 다시 실행",
+        "countPrefix": "숫자 접두사로 N회 반복"
+      }
+    }
   }
 }
