@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
@@ -520,6 +521,28 @@ it('keeps the newest user origin when historical automation input is edited or a
   await createMessage('s1', { clientId: 'late', role: 'user', content: 'delayed', agentMeta, createdAt: 2 });
   expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
     sessionId: 's1', patch: { lastUserTurnFromAutomation: false },
+  });
+});
+
+// Unit: the real message write and realtime list patch must agree with the
+// SQL list read when a background completion resumes an automation turn.
+it('keeps the automation marker in the live patch after a background command wakes the task', async () => {
+  await createMessage('s1', {
+    clientId: 'scheduled',
+    role: 'user',
+    content: 'Check PR',
+    agentMeta: { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } },
+    createdAt: 1,
+  });
+  h.broadcast.mockClear();
+  await createMessage('s1', {
+    clientId: `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`,
+    role: 'user',
+    content: { text: `${UI_ACTION_TRIGGER_PREFIX}background command finished` },
+    createdAt: 2,
+  });
+  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+    sessionId: 's1', patch: expect.objectContaining({ lastUserTurnFromAutomation: true }),
   });
 });
 

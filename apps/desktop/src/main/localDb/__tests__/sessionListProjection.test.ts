@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it } from 'vitest';
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../mapper';
 import type { SessionRowWithCount } from '../mapper';
@@ -491,7 +492,7 @@ describe('session list projection backfill SQL', () => {
 
   // Unit: LAST_USER_TURN_FROM_AUTOMATION_SQL matches the latest visible non-autoResume user turn,
   // distinguishing real scheduler messages from human turns, official IM hooks, rewound rows, and cleared history.
-  it('projects lastUserTurnFromAutomation accurately across scheduler, human, hook, autoResume, rewind, and clear', () => {
+  it('projects lastUserTurnFromAutomation accurately across scheduler, human, hook, continuations, rewind, and clear', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(`
@@ -502,6 +503,7 @@ describe('session list projection backfill SQL', () => {
         );
         CREATE TABLE messages (
           id TEXT PRIMARY KEY,
+          client_id TEXT,
           session_id TEXT NOT NULL,
           role TEXT NOT NULL,
           content TEXT NOT NULL,
@@ -554,6 +556,23 @@ describe('session list projection backfill SQL', () => {
       insertSession.run('cleared-sched', 'desktop', 50);
       insertMsg.run('m11', 'cleared-sched', 'user', '"old cron"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-4' } }), null, 20);
 
+      // A synthetic scheduler prompt still opens a new turn. A later host
+      // wake only continues it and must leave its origin intact.
+      insertSession.run('background-wake', 'desktop', null);
+      insertMsg.run('scheduled-turn', 'background-wake', 'user', JSON.stringify({
+        text: `${UI_ACTION_TRIGGER_PREFIX}scheduled input`,
+      }), JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'real-schedule' } }), null, 10);
+      insertMsg.run('host-wake', 'background-wake', 'user',
+        JSON.stringify({ text: `${UI_ACTION_TRIGGER_PREFIX}background command finished` }), null, null, 20);
+      sqlite.prepare("UPDATE messages SET client_id = ? WHERE id = 'host-wake'")
+        .run(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`);
+
+      // A subsequent manual turn supersedes the scheduler even if it also
+      // receives a background completion notification.
+      insertMsg.run('second-wake', 'human-replied', 'user', '"background command finished"', null, null, 30);
+      sqlite.prepare("UPDATE messages SET client_id = ? WHERE id = 'second-wake'")
+        .run(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture-2`);
+
       const db = drizzle(sqlite);
       const rows = db
         .select({ id: sessions.id, flag: LAST_USER_TURN_FROM_AUTOMATION_SQL })
@@ -565,6 +584,7 @@ describe('session list projection backfill SQL', () => {
       expect(byId.get('pr-followup')).toBe(true);
       expect(byId.get('human-replied')).toBe(false);
       expect(byId.get('auto-resumed')).toBe(true);
+      expect(byId.get('background-wake')).toBe(true);
       expect(byId.get('official-slack-hook')).toBe(false);
       expect(byId.get('hook-prefix-only')).toBe(false);
       expect(byId.get('hook-meta-only')).toBe(false);
