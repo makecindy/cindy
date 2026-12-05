@@ -286,14 +286,14 @@ async function assertSource(
     // 含另一台电脑上 Worker 的团队也在此被拒：那名 Worker 的本机代理行没有目录。
     !row.workingDir ||
     row.remoteHostId ||
-    // Agent 在另一台电脑运行的任务：Agent 会话记录在那台，本机无法完整复制。
-    row.agentDeviceId ||
     // 另一台电脑上协同 Lead 派来的 Worker：协同归属在那台，不随任务复制。
     row.orcaRemoteLead ||
     (worker ? row.orcaRole !== 'worker' : row.orcaRole === 'worker') ||
     !['desktop', 'shared', 'feishu'].includes(row.source)
   )
     throw new Error('MIGRATION_TASK_UNSUPPORTED');
+  // The native agent session is on another computer and cannot be copied in full.
+  if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT');
   const queued = await scope.db.queryOne<{ payload: string }>(
     'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?',
     [sessionId],
