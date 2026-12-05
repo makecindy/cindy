@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
 
+import type { XdGatewayModelInfo } from '../../maker-host/active-catalog.js';
+
 type Handler = (...args: unknown[]) => unknown;
 const h = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
@@ -14,6 +16,8 @@ const h = vi.hoisted(() => ({
   boundary: false,
   gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
+  gatewayModels: [] as XdGatewayModelInfo[],
+  realtimeVoiceDefaults: null as { standard?: string; pro?: string } | null,
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
@@ -38,8 +42,13 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   },
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
+vi.mock('../../model-access/index.js', () => ({
+  loadGatewayRealtimeGuide: async () => undefined,
+  peekGatewayRealtimeGuide: () => undefined,
+}));
 vi.mock('../../maker-host/active-catalog.js', () => ({
-  getXdGatewayModels: () => [],
+  getXdGatewayModels: () => h.gatewayModels,
+  getXdRealtimeVoiceDefaults: () => h.realtimeVoiceDefaults,
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {
@@ -112,6 +121,7 @@ beforeEach(() => {
   h.boundary = false;
   h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
+  h.gatewayModels = [];
   h.oauthToken.mockReset().mockReturnValue(null);
   h.oauthRequestToken.mockReset().mockImplementation(async () => h.oauthToken());
   h.readKey.mockReset().mockReturnValue(null);
@@ -462,6 +472,15 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('listener');
   h.gatewayBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+  h.gatewayModels = [
+    {
+      id: 'cindy/realtime',
+      name: 'Cindy Realtime',
+      mode: 'realtime',
+      availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    },
+  ];
   try {
     const realtimeSelection = {
       mode: 'realtime',
@@ -543,6 +562,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       } as unknown as Catalog['providers'][number],
     ],
   };
+  expect(await call('realtime-models')).toEqual([]);
+  const row = (id: string): XdGatewayModelInfo => ({
+    id, mode: 'realtime', availability: 'available',
+    modalities: { input: ['audio'], output: ['audio'] },
+  });
+  h.gatewayModels = ['cindy/realtime', 'cindy/realtime-pro'].map(row);
   const aliasOnly = await call('realtime-models');
   expect(aliasOnly).toEqual([
     expect.objectContaining({
@@ -583,40 +608,34 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
     realtimeSelection: proSelection,
   });
 
-  h.catalog = {
-    ...BUNDLED_CATALOG,
-    providers: [
-      {
-        id: 'xd',
-        name: 'Cindy AI',
-        audioModels: [
-          { id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' },
-          { id: 'qwen3-asr-flash-realtime', name: 'ASR', mode: 'realtime', availability: 'available' },
-        ],
-      } as unknown as Catalog['providers'][number],
-    ],
-  };
+  h.gatewayModels = [row('gpt-realtime-mini')];
+  h.realtimeVoiceDefaults = { standard: 'gpt-realtime-mini' };
   const listed = await call('realtime-models');
   expect(listed).toEqual([
-    expect.objectContaining({
-      id: 'cindy/realtime',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
-    expect.objectContaining({
-      id: 'cindy/realtime-pro',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
     expect.objectContaining({
       id: 'gpt-realtime-mini',
       providerId: 'xd',
       protocol: 'openai-realtime',
       protocolLocked: true,
+      recommendedTier: 'standard',
     }),
   ]);
+  const tierPref = await call('set-global-realtime-tier', 'pro', { voice: 'cedar', speed: 1.15 });
+  expect(tierPref).toMatchObject({
+    realtimeTier: 'pro',
+    realtimeTierCustomized: true,
+    realtimeSelection: null,
+    realtimeTierVoicePreferences: { pro: { voice: 'cedar', speed: 1.15 } },
+  });
+  await expect(call('set-global-realtime-tier', 'invalid')).rejects.toThrow('PRECONDITION_FAILED');
+  await expect(call('set-global-realtime-tier', 'pro', { speed: 99 })).rejects.toThrow('PRECONDITION_FAILED');
+  const resetTier = await call('set-global-realtime-tier', null);
+  expect(resetTier).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierCustomized: false,
+    realtimeSelection: null,
+  });
+  h.realtimeVoiceDefaults = null;
   expect(JSON.stringify(listed)).not.toContain('test-key');
   const gatewaySelection = {
     mode: 'realtime',

@@ -7886,6 +7886,7 @@ function CCAgentSessionContent({
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
+                  queuePaused={queuePaused}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

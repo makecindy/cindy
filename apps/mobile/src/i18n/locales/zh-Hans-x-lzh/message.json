@@ -123,7 +123,8 @@
       "modeSpeech": "语音合成",
       "modeSpeechShort": "承本事模型配 TTS 朗读",
       "restoreFollowGlobal": "复归随全局",
-      "companionOverrideFootnote": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于全局语音之设。"
+      "companionOverrideFootnote": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于全局语音之设。",
+      "estimatedPerMinute": "约 {{price}} / 分，按实用计费"
     }
   },
   "piSubagentControl": {

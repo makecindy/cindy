@@ -3783,7 +3783,19 @@
         },
         "realtimeModel": {
           "label": "Modèle vocal temps réel",
-          "hint": "Utilisé pour les appels vocaux bidirectionnels."
+          "hint": "Utilisé pour les appels vocaux bidirectionnels.",
+          "tiers": {
+            "standard": "Par défaut (Standard)",
+            "pro": "Haute qualité (Pro)",
+            "custom": "Personnalisé",
+            "customHint": "Choisir un modèle vocal temps réel Cindy AI ou BYOK compatible"
+          },
+          "tierOptionWithPrice": "{{model}} · env. {{price}} / min",
+          "tierActiveHint": "Actuellement utilisé : {{model}}",
+          "tierActiveHintWithPrice": "Actuellement utilisé : {{model}} · env. {{price}} / min selon utilisation",
+          "customModelLabel": "Modèle personnalisé",
+          "customModelHint": "Choisissez parmi les modèles temps réel compatibles de Cindy AI ou vos propres fournisseurs.",
+          "byokGroup": "Clé API personnelle (BYOK)"
         },
         "speechModel": {
           "label": "Modèle de synthèse vocale",
@@ -9454,6 +9466,10 @@
           "label": "Donner la priorité aux raccourcis Ctrl dans le terminal intégré",
           "description": "Préserve les touches Shell, Vim et Tmux (Ctrl+B, C, E, K, N, F, R) dans le terminal tout en gardant Ctrl+` pour en sortir."
         },
+        "vimMode": {
+          "label": "Mode Vim",
+          "description": "Appuyez sur f hors saisie (ou en mode Normal) pour afficher les repères de navigation cliquables ; appuyez sur Échap dans la zone de saisie pour passer en mode Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Raccourci de saisie vocale",
           "description": "Configurer les raccourcis de dictée dans les paramètres de saisie vocale"
@@ -14926,6 +14942,7 @@
         "add": "Ajouter des modèles audio en temps réel",
         "off": "Utiliser la synthèse vocale",
         "proTitle": "Voix en temps réel Pro",
+        "estimatedPerMinute": "Env. {{price}}/min",
         "standardCostHint": "Le niveau standard offre une réponse rapide à moindre coût, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens ; varie selon la densité et la durée de l’échange).",
         "proCostHint": "Le niveau Pro offre une meilleure compréhension vocale et un suivi plus précis, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens à un tarif plus élevé que le standard ; varie selon la densité et la durée de l’échange).",
         "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
@@ -15031,6 +15048,7 @@
         "quota": "Quota ou solde épuisé. Vérifiez votre compte fournisseur ou passez à un autre modèle.",
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
+        "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
         "speechTimeout": "Délai de réponse vocale dépassé"
       },
       "voiceIdHint": "Saisissez un ID de voix disponible pour ce compte fournisseur.",
@@ -16171,6 +16189,7 @@
           "companionDmNew": "Ici, vous partagez une même session de longue durée avec l’ami : l'historique et la mémoire sont conservés. Pour faire le ménage dans le contexte, redémarrez l’ami dans Cindy.",
           "newConversation": "Nouvelle conversation démarrée.",
           "unknownCommand": "Commande inconnue. Envoyez /help pour voir les commandes disponibles.",
+          "queueExpired": "[{{receivedAt}}] Ce message WeChat a attendu 30 minutes sans être traité. Veuillez le renvoyer avec ses pièces jointes.",
           "overloaded": "Trop de tâches WeChat en cours. Réessayez plus tard."
         },
         "preDispatch": {
@@ -17513,6 +17532,9 @@
       "directDoneToast": "{{count}} worktree(s) nettoyé(s), ~{{size}} libérés",
       "directNothingRemoved": "Les worktrees sélectionnés ne peuvent pas être nettoyés en toute sécurité",
       "directFailed": "Échec du nettoyage des worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26114,6 +26136,7 @@
     "failed": "Impossible de lire ou de mettre à jour le compte. Vérifiez la connexion CLI et le réseau, puis réessayez.",
     "unreachable": "Impossible de joindre le service du compte : l’état de la connexion ne peut pas être confirmé. Vérifiez le réseau, puis réessayez.",
     "openDirectory": "Ouvrir le dossier du compte",
+    "claudeSettingsDirectoryHint": "Les hooks utilisateur sont lus depuis settings.json dans ce dossier. Cindy ne synchronise pas automatiquement les hooks entre les dossiers des comptes, y compris ~/.claude.",
     "openDirectoryFailed": "Impossible d’ouvrir le dossier du compte. Il a peut-être été déplacé ou supprimé.",
     "loginAgain": "Se reconnecter",
     "login": "Se connecter",
@@ -26827,5 +26850,37 @@
     "allow": "Autoriser le terminal à distance",
     "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
     "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Repères de navigation rapide",
+    "help": {
+      "title": "Raccourcis du mode Vim",
+      "footerHint": "Appuyez sur ? ou Échap pour fermer. Entrée envoie toujours le message en mode Normal.",
+      "groups": {
+        "navigation": "Navigation et défilement",
+        "motions": "Mode de saisie et déplacements",
+        "editing": "Édition dans la zone de saisie"
+      },
+      "items": {
+        "hints": "Afficher les repères cliquables (Échap pour annuler)",
+        "scrollMain": "Faire défiler la vue principale vers le bas / haut",
+        "scrollHalfPage": "Défiler d’une demi-page vers le bas / haut",
+        "scrollSidebar": "Faire défiler la barre latérale gauche vers le bas / haut",
+        "toggleHelp": "Afficher ou masquer cette aide",
+        "enterNormal": "Passer en mode Normal (appuyer à nouveau arrête la tâche)",
+        "enterInsert": "Passer en mode Insert",
+        "moveCharLine": "Déplacer gauche / bas / haut / droite",
+        "moveWord": "Mot suivant / précédent / fin de mot (W/B/E par espaces)",
+        "moveLineEdge": "Début de ligne / premier caractère / fin de ligne",
+        "moveDocEdge": "Début / fin du document",
+        "delete": "Supprimer plage / ligne / jusqu’en fin de ligne",
+        "yank": "Copier plage / ligne",
+        "change": "Modifier plage / ligne / jusqu’en fin de ligne",
+        "deleteChar": "Supprimer sous / avant le curseur / remplacer caractère",
+        "paste": "Coller après / avant le curseur",
+        "undoRedo": "Annuler / rétablir",
+        "countPrefix": "Répéter l’action N fois"
+      }
+    }
   }
 }
