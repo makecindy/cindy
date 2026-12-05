@@ -833,7 +833,7 @@ export class Session {
               ],
             }
           : text;
-        if (this.handle.isTurnRunning?.() && (!channelReply || this.currentTurnOrigin === origin)) {
+        if (this.handle.isTurnRunning?.()) {
           try { await this.steer(payload, options); return; } catch (error) {
             // Only a definite idle rejection can start a new turn. Unknown delivery is never replayed.
             if (!/has no active turn to steer/.test(String(error))) throw error;

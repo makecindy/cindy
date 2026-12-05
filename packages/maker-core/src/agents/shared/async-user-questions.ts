@@ -13,9 +13,10 @@ export interface AsyncQuestionChannelReply {
   origin: SendOrigin;
   onDispatching(): (() => void) | undefined;
 }
-const channelReplies = new WeakMap<InteractionDecision, AsyncQuestionChannelReply>();
-export function bindAsyncQuestionChannelReply(decision: InteractionDecision, reply: AsyncQuestionChannelReply): void {
-  channelReplies.set(decision, reply);
+const channelReplyKey = Symbol('async-question-channel-reply');
+type RoutedDecision = InteractionDecision & { [channelReplyKey]?: AsyncQuestionChannelReply };
+export function withAsyncQuestionChannelReply<T extends InteractionDecision>(decision: T, reply: AsyncQuestionChannelReply) {
+  return { ...decision, [channelReplyKey]: reply };
 }
 
 interface PendingQuestion {
@@ -93,7 +94,7 @@ export class AsyncUserQuestions {
   }
 
   /** Admit an explicit UI answer before consuming its card. Failed admission is retryable. */
-  async submit(requestId: string, decision: InteractionDecision): Promise<boolean> {
+  async submit(requestId: string, decision: InteractionDecision, channelReply?: AsyncQuestionChannelReply): Promise<boolean> {
     const entry = this.pending.get(requestId);
     if (!entry || entry.abort.signal.aborted || decision.kind !== 'ask_user_question') return false;
     if (decision.inProgress) return true;
@@ -131,7 +132,7 @@ export class AsyncUserQuestions {
           entry.origin,
           entry.deliveryMessage.autoReviewText,
           entry.deliveryMessage.attachments,
-          channelReplies.get(decision),
+          channelReply,
         );
         entry.delivered = true;
       });
@@ -188,7 +189,7 @@ export class AsyncUserQuestions {
       ]);
       if (!answer || answer.kind !== 'ask_user_question' || answer.dismissed || entry.abort.signal.aborted) return;
       entry.answered = true;
-      await this.submit(requestId, answer);
+      await this.submit(requestId, answer, (answer as RoutedDecision)[channelReplyKey]);
     } catch (error) {
       if (!entry.abort.signal.aborted) this.deps.reportError(error);
     } finally {

@@ -220,7 +220,6 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'packages/lizi-mcps/src/session-path-auth.ts#setSessionPathAuthorizer': { status: 'pending', reason: '甲, plugin batch (release table row 33): unbound, paths outside the workdir are refused (session-path-auth.ts), also those under granted directories, for cindy_computer on the Host' },
   'packages/maker-core/src/agents/claude-code/index.ts#setClaudeRateLimitInfoListener': { status: 'pending', reason: 'Feeds subscription usage snapshots (maker-ipc/usage.ts); subscription usage is M2 (release table row 22: subscriptionUsage M2)' },
   'packages/maker-core/src/agents/claude-code/index.ts#setClaudeSupportedModelsListener': { status: 'pending', reason: '乙 12 (model discovery and provider views, M2; release table section 二, subsection 订阅账号放置与供应商视图（rc10）): feeds Anthropic model discovery (model-discovery/anthropic.ts)' },
-  'packages/maker-core/src/agents/shared/async-user-questions.ts#bindAsyncQuestionChannelReply': { status: 'internal', reason: 'The shared hook session runner binds the Feishu reply route to the accepted question decision.' },
   'packages/maker-core/src/agents/shared/image-resizer.ts#configureDefaultImageResizer': { status: 'not-applicable', reason: 'The desktop only gives it a logger; resizing works on the defaults' },
   'packages/maker-core/src/session-send-terminal.ts#bindSessionSendOwner': { status: 'internal', reason: 'Called by maker-core session.ts' },
 };

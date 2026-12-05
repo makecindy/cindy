@@ -9,7 +9,7 @@ const log = createLogger('telegram-question');
 // The capability belongs to the live turn. A session binding or a client-supplied
 // question id alone must never make ordinary App input public.
 interface QuestionRoute {
-  activate(session: object): void | (() => void);
+  activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
@@ -44,8 +44,9 @@ export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is 
   return hasChannelQuestionRoute(origin) && !routes.get(origin)?.source;
 }
 
-export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object) {
-  if (origin) return routes.get(origin)?.activate(session);
+export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object, clientId?: string) {
+  const route = origin && routes.get(origin);
+  if (route) return route.source ? route.activate(session, clientId) : route.activate(session);
 }
 
 type QueuedAnswer = AgentInputQueuedMessage & {
