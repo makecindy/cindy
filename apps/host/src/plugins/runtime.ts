@@ -185,8 +185,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const profileLeaseHeld = () => options.isProfileHeld?.() === true;
   const profileLeaseHoldReason = 'HOST_PROFILE_IN_USE_BY_DESKTOP: profile is held';
   const canWritePluginProjection = () => current() && !pausedReason() && !profileLeaseHeld();
-  function pauseAfterObservedLeaseHold(): void {
-    if (current() && !desktopPause) pauseForDesktop(profileLeaseHoldReason);
+  function pauseForHeldLease(): void {
+    if (profileLeaseHeld() && current() && !desktopPause) pauseForDesktop(profileLeaseHoldReason);
   }
   const profileHoldMessage = () => {
     const held = pausedReason();
@@ -979,7 +979,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           },
           start: key => { suspended.delete(key); runtime.resetFuse(key); },
           didChange: async (_targetId, nextEnabled) => {
-            if (profileLeaseHeld()) pauseAfterObservedLeaseHold();
+            pauseForHeldLease();
             if (targetStoragePart && canWritePluginProjection()) {
               if (!nextEnabled) {
                 badge.forget(targetStoragePart);
@@ -1056,37 +1056,37 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     publish(channel, payload);
   };
   async function settleUninstallCleanup(id: string, entry: DeferredUninstallEntry, recoveryPause?: Pause): Promise<number> {
-    let leaseInterrupted = false;
-    const assertStepCurrent = () => {
-      if (!current() || getActiveAppSession().generation !== entry.generation) {
-        throw new PostUninstallSupersededError('PLUGIN_OWNER_CHANGED');
-      }
-      if (deferredUninstallCleanup.get(id) !== entry) {
-        throw new PostUninstallSupersededError('PLUGIN_UNINSTALL_SUPERSEDED');
-      }
-      if (isInstanceInstalled(id)) {
-        throw new PostUninstallSupersededError('PLUGIN_REINSTALLED');
-      }
-      leaseInterrupted ||= profileLeaseHeld();
-      if (leaseInterrupted) throw holdError(pausedReason() ?? profileLeaseHoldReason);
-      if (recoveryPause) {
-        if (desktopPause) throw holdError(desktopPause.reason);
-        if (recoveryPause !== restoring) {
-          throw holdError(restoring?.reason ?? profileLeaseHoldReason);
+    const canContinueInPhase = () => !desktopPause && restoring === (recoveryPause ?? null);
+    let steps = entry.steps;
+    for (;;) {
+      let leaseInterrupted = false;
+      const assertStepCurrent = () => {
+        if (!current() || getActiveAppSession().generation !== entry.generation) {
+          throw new PostUninstallSupersededError('PLUGIN_OWNER_CHANGED');
         }
-      } else {
-        assertPluginAvailable();
+        if (deferredUninstallCleanup.get(id) !== entry) {
+          throw new PostUninstallSupersededError('PLUGIN_UNINSTALL_SUPERSEDED');
+        }
+        if (isInstanceInstalled(id)) {
+          throw new PostUninstallSupersededError('PLUGIN_REINSTALLED');
+        }
+        leaseInterrupted ||= profileLeaseHeld();
+        if (leaseInterrupted || !canContinueInPhase()) throw holdError(pausedReason() ?? profileLeaseHoldReason);
+      };
+      const outcome = await runPostUninstallSteps(steps, { assertCurrent: assertStepCurrent, log });
+      if (deferredUninstallCleanup.get(id) !== entry) return 0;
+      if (outcome.superseded || !outcome.pending.length) {
+        deferredUninstallCleanup.delete(id);
+        return 0;
       }
-    };
-    const outcome = await runPostUninstallSteps(entry.steps, { assertCurrent: assertStepCurrent, log });
-    if (deferredUninstallCleanup.get(id) !== entry) return 0;
-    if (outcome.superseded || !outcome.pending.length) {
-      deferredUninstallCleanup.delete(id);
-      return 0;
+      if (leaseInterrupted && !profileLeaseHeld() && canContinueInPhase()) {
+        steps = outcome.pending;
+        continue;
+      }
+      deferredUninstallCleanup.set(id, { ...entry, steps: outcome.pending });
+      if (leaseInterrupted) pauseForHeldLease();
+      return outcome.pending.length;
     }
-    deferredUninstallCleanup.set(id, { ...entry, steps: outcome.pending });
-    if (leaseInterrupted) pauseAfterObservedLeaseHold();
-    return outcome.pending.length;
   }
   function uninstallCleanupSteps(
     id: string, name: string, finishMarketUninstall: (() => unknown) | null | undefined,

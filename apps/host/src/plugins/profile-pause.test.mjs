@@ -1102,7 +1102,12 @@ test('uninstall library-orphan skips empty vaults and defers existing vault mark
   assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
 });
 
-test('lease reacquired during orphan marking preserves pending cleanup and committed recovery pushes', async t => {
+for (const { recovering, leaseStaysHeld } of [
+  { recovering: false, leaseStaysHeld: false },
+  { recovering: false, leaseStaysHeld: true },
+  { recovering: true, leaseStaysHeld: false },
+  { recovering: true, leaseStaysHeld: true },
+]) test(`orphan marking during ${recovering ? 'recovery' : 'initial cleanup'} handles a ${leaseStaysHeld ? 'persistent' : 'released'} lease`, async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
   await f.runtime.reconcile();
@@ -1117,13 +1122,16 @@ test('lease reacquired during orphan marking preserves pending cleanup and commi
   await new LibraryVault({ rootDir: () => libRoot, ghostId: f.id }).open();
   markGhostRecentlyUsed(f.id);
   markGhostUnread(f.id, 'summary', 1);
-  const runMutation = f.manager.runExclusiveMutation.bind(f.manager);
-  t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
-    const result = await runMutation(...args);
-    f.hold();
-    return result;
-  });
-  await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  const uninstall = () => f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  if (recovering) {
+    const runMutation = f.manager.runExclusiveMutation.bind(f.manager);
+    t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
+      const result = await runMutation(...args);
+      f.hold();
+      return result;
+    });
+    await uninstall();
+  }
   f.pushes.length = 0;
   const open = fs.open;
   let leaseReacquired = false;
@@ -1141,21 +1149,28 @@ test('lease reacquired during orphan marking preserves pending cleanup and commi
     try { return await markOrphan.apply(this, args); }
     catch (error) {
       pauseDuringUnwind = f.runtime.pluginPauseFailure();
-      f.desktopExited();
+      if (!leaseStaysHeld) f.desktopExited();
       throw error;
     }
   });
-  assert.equal(await f.runtime.resumeAfterDesktop(), false);
+  if (recovering) assert.equal(await f.runtime.resumeAfterDesktop(), !leaseStaysHeld);
+  else await uninstall();
   assert.equal(leaseReacquired, true);
-  assert.deepEqual(pauseDuringUnwind, held);
-  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, false);
+  assert.deepEqual(pauseDuringUnwind, recovering ? held : null);
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, !leaseStaysHeld);
   assert.equal(loadGhostRecentIds().includes(f.id), false);
   assert.equal(readGhostUnread(f.id), null);
   const cleanupPushes = () => f.pushes.map(push => push.channel).filter(channel =>
     ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge'].includes(channel));
-  assert.deepEqual(cleanupPushes(), []);
-  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  if (leaseStaysHeld) {
+    assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
+    if (recovering) assert.deepEqual(cleanupPushes(), []);
+    assert.equal(await f.runtime.resumeAfterDesktop(), false);
+    f.desktopExited();
+    assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  }
   assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
+  assert.equal(f.runtime.pluginPauseFailure(), null);
   assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
 });
 
