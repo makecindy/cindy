@@ -319,12 +319,21 @@ const privacyScreen = new PrivacyScreen(
     privacyExcluded = ids;
     applyExcludedWindows();
   },
+  // Someone here chose 「断开连接」: the only remote-session end that really locks.
   () => {
     return remoteDesktop
       .stopPrivacyByUser()
       .catch((error) => console.error('[remote-desktop] privacy exit lock failed', error));
   },
   pauseInputForPrivacy,
+  undefined,
+  {
+    // The masks or their input guard could not be restored: end like a lost connection.
+    failed: () =>
+      remoteDesktop
+        .privacyFailed()
+        .catch((error) => console.error('[remote-desktop] privacy failure protection failed', error)),
+  },
 );
 let linuxAwayAwake: number | null = null;
 const setLinuxAwayAwake = (awake: boolean) => {
@@ -339,7 +348,10 @@ const linuxPrivacy = new LinuxPrivacyScreen(
   () => remoteDesktop.stopPrivacyByUser(),
   pauseInputForPrivacy,
   undefined,
-  setLinuxAwayAwake,
+  // A cover left by a remote exit keeps the display awake only while 「用隐私屏代替锁屏」
+  // is on; otherwise the system's own sleep and lock apply behind it.
+  (awake) => setLinuxAwayAwake(awake && privacyScreenEnabled()),
+  () => remoteDesktop.privacyFailed(),
 );
 export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
@@ -637,7 +649,53 @@ function setVideoBackground(lease: string, background: boolean): void {
     background,
   } satisfies DesktopHostCommand);
 }
+// Give Chromium's WebRTC network thread a bounded window after peer.close() to
+// flush TURN REFRESH lifetime=0 before win.destroy() tears down its sockets.
+const DESKTOP_CAPTURE_CLOSE_GRACE_MS = 250;
+const pendingCaptureDestroys = new Set<() => void>();
+let hostPeerActive = false;
+
+function flushPendingCaptureDestroys(): void {
+  for (const finish of Array.from(pendingCaptureDestroys)) finish();
+}
+
+function closeDesktopCapture(contents: WebContents, destroy: () => void): void {
+  if (contents.isDestroyed()) {
+    destroy();
+    return;
+  }
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    pendingCaptureDestroys.delete(finish);
+    if (timer !== undefined) clearTimeout(timer);
+    try {
+      if (!contents.isDestroyed()) contents.removeListener('destroyed', finish);
+    } catch {
+      // WebContents may already be torn down natively.
+    }
+    destroy();
+  };
+  pendingCaptureDestroys.add(finish);
+  try {
+    contents.once('destroyed', finish);
+    contents.send(DESKTOP_LOCAL.COMMAND, {
+      id: randomUUID(),
+      op: 'stop',
+    } satisfies DesktopHostCommand);
+  } catch {
+    finish();
+    return;
+  }
+  timer = setTimeout(finish, DESKTOP_CAPTURE_CLOSE_GRACE_MS);
+  timer.unref?.();
+}
+
 function stopVideo(): void {
+  const hadHostPeer = hostPeerActive;
+  hostPeerActive = false;
   videoPaused = false;
   offerGeneration++;
   portalReady = null;
@@ -660,7 +718,8 @@ function stopVideo(): void {
   host = null;
   preparingOffer = false;
   liveSession?.disconnect();
-  captureWindow.dispose();
+  if (hadHostPeer) captureWindow.dispose(closeDesktopCapture);
+  else captureWindow.dispose();
   if (pending) {
     clearTimeout(pending.timer);
     pending.reject(new Error('DESKTOP_VIDEO_STOPPED'));
@@ -683,15 +742,19 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     timeoutMs,
   );
 }
-function loadOfferIce(context?: DesktopOfferIceContext) {
+function loadOfferIce(context?: DesktopOfferIceContext): Promise<DesktopVideoIceConfig> {
+  if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
   // CIS browser sessions have their own authorized controller identity, not a Device Link device.
   const peer = context?.peerDeviceId;
   return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer);
 }
-function offerIceServers(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
-  const result = selectDesktopAnswerIce(config, context?.region);
+function offerIce(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
+  const result = selectDesktopAnswerIce(config, context?.region, context?.route);
   if (result.kind === 'region-unavailable') log.debug('offer ICE region unavailable');
-  return result.iceServers;
+  return {
+    iceServers: result.iceServers,
+    ...(result.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' as const } : {}),
+  };
 }
 
 async function offer(
@@ -734,7 +797,7 @@ async function offer(
           settings,
           background: remoteDesktop.isBackgroundViewing(lease.lease),
           attemptId,
-          iceServers: offerIceServers(iceConfig, ice),
+          ...offerIce(iceConfig, ice),
         },
         REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
       );
@@ -874,7 +937,7 @@ async function offer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -928,7 +991,7 @@ async function liveScreenOffer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -1040,6 +1103,7 @@ function requestHost(
     pending = { id, op: command.op, resolve, reject, timer };
     try {
       currentHost.send(DESKTOP_LOCAL.COMMAND, command);
+      if (command.op === 'offer') hostPeerActive = true;
     } catch {
       stopVideo();
     }
@@ -1306,6 +1370,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       videoSettings: true,
       trickleIce: true,
       iceRegion: true,
+      iceTransportPolicy: true,
       backgroundViewing: true,
       systemAudio: supportsSystemAudio(),
       viewerDisplay,
@@ -1585,8 +1650,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
             keepWhileWorking: privacyScreenEnabled() && displayNeededForWork(),
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
+        // Every protected end covers wherever a privacy screen exists, whatever this
+        // computer's own setting; that setting only decides whether the display stays awake.
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
+          privacyScreenAvailable() ? 'privacy-screen' : undefined,
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1595,8 +1662,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
           try {
-            // 「用隐私屏代替锁屏」 off on this computer: a protected exit is a real lock.
-            if (!privacyScreenEnabled()) return await lockDesktopScreen(isCurrent, signal);
+            // A remote session ending is not someone here leaving the privacy screen: cover,
+            // even with 「用隐私屏代替锁屏」 off (the system's own sleep and lock then apply).
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
             return 'covered';
@@ -1643,6 +1710,7 @@ export function registerRemoteDesktopIpc(
     clearInterval(timer);
     permissions.dismiss();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
+    flushPendingCaptureDestroys();
   });
   onQuit('linux-privacy-lock', () => linuxPrivacy.lockOnExit(), 'async');
   onQuit('remote-desktop-restore', () => remoteDesktop.stopAndRestore(), 'async');
@@ -1702,10 +1770,15 @@ export function registerRemoteDesktopIpc(
   screen.on('display-added', () => {
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
-    // A new screen invalidates mask coverage, not the selected capture geometry.
-    // Include masks still being prepared, before the controller reports enabled.
+    // A new screen invalidates mask coverage, not the selected capture geometry: cover it
+    // too (masks still being prepared finish first). Only a screen that cannot be covered
+    // ends the lease, protected like any other end.
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
-      remoteDesktop.stop(undefined, undefined, 'display-changed');
+      void privacyScreen.extend().catch((error) => {
+        console.warn('[remote-desktop] privacy masks could not cover a new display', error);
+        if (privacyScreen.active && !remoteDesktop.changingDisplay)
+          remoteDesktop.stop(undefined, undefined, 'display-changed');
+      });
   });
   screen.on('display-metrics-changed', (_event, display, metrics) => {
     if (

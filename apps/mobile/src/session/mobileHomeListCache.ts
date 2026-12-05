@@ -362,7 +362,9 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   // Project aliases distinguish a host's local directory from its SSH workspaces.
   // Keep that identity in the cold-start list too; otherwise an SSH row can borrow a local alias.
   if (typeof item.remoteHostId === 'string') session.remoteHostId = item.remoteHostId;
-  if (typeof item.source === 'string') session.source = item.source;
+  // source === null means a confirmed ordinary task; dropping null to undefined forces
+  // CindyMakeSessionGate to re-verify against the host on cold start.
+  if (typeof item.source === 'string' || item.source === null) session.source = item.source;
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);
@@ -371,6 +373,12 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   for (const field of ['snoozedUntil', 'snoozedAt', 'archivedAt'] as const) {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
+  }
+  // Missing stays missing: an older host has no handled time, and reading settles its tasks.
+  if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
+    session.inboxHandledAt = item.inboxHandledAt;
+  } else if (item.inboxHandledAt === null) {
+    session.inboxHandledAt = null;
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = truncateText(item.preview);

@@ -105,6 +105,7 @@ type ActiveRemoteCall = {
   sendPush: RemoteVoiceCallPushSender;
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
+  reply?: { segments: string[]; next: number; busy: boolean };
   speech?: ActiveSpeechState;
 };
 
@@ -119,6 +120,7 @@ export type RemoteVoiceCallGlobalSettingsPatch = {
 
 export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
+  supportsReplyPlayback?: boolean;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
   /** Validates an active local ordinary task session when `botId` is omitted. */
   assertSession?(sessionId: string): Promise<void>;
@@ -798,7 +800,8 @@ export class RemoteVoiceCallBridge {
           flush(false);
         }
       }
-    } catch {
+    } catch (error) {
+      if (call.reply) throw error;
       if (!pump.cancelled && this.active === call) {
         flush(true);
       }
@@ -835,6 +838,52 @@ export class RemoteVoiceCallBridge {
     const sender = this.remoteSender(controllerDeviceId);
 
     switch (req.op) {
+      case 'open-reply': {
+        if (!this.deps.supportsReplyPlayback || this.deps.isChangingAccount()) throw new Error('invalid_session');
+        if (this.active || this.deps.service.isBusy()) throw new Error('busy');
+        const selection = this.resolveCallConfig(req.botId).speechSelection;
+        if (!selection) throw new Error('model_unavailable');
+        const call: ActiveRemoteCall = {
+          sender, controllerDeviceId, callId: req.callId, mode: 'speech', sentencePlayback: false,
+          sendPush, pumps: new Set(), watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
+          reply: { segments: [], next: 0, busy: false },
+        };
+        this.active = call;
+        this.armWatchdog(call);
+        try {
+          const { replyText } = await this.deps.service.startPlayback(sender, {
+            ...selection, callId: req.callId, sessionId: req.sessionId, botId: req.botId,
+          }, req.messageId);
+          if (this.active !== call || this.deps.isChangingAccount()) throw new Error('call_ended');
+          const segments = speechChunks(streamingSpeechText(replyText ?? '', true), 160);
+          if (!segments.length) throw new Error('invalid_reply');
+          call.reply!.segments = segments;
+          return { count: segments.length };
+        } catch (error) {
+          if (this.active === call) await this.endActive(call);
+          throw error;
+        }
+      }
+      case 'read-segment': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        const reply = call.reply;
+        if (!reply || reply.busy || reply.next !== req.index || !reply.segments[req.index]) throw new Error('invalid_request');
+        reply.next++;
+        reply.busy = true;
+        this.armWatchdog(call);
+        try {
+          const itemId = String(req.index);
+          const started = await this.deps.service.speak(sender, req.callId, itemId, reply.segments[req.index]);
+          if (this.active !== call || !('sampleRate' in started)) throw new Error('call_ended');
+          await this.pumpAudioStream(call, req.callId, itemId, started.sampleRate);
+          return { ok: true };
+        } catch (error) {
+          if (this.active === call) await this.endActive(call);
+          throw error;
+        } finally {
+          reply.busy = false;
+        }
+      }
       case 'get-settings': {
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
         if (req.botId && this.deps.assertCompanionBot) {
@@ -942,12 +991,13 @@ export class RemoteVoiceCallBridge {
         if (targetError) {
           return { available: false, reason: targetError } satisfies RemoteVoiceCallProbeResult;
         }
-        if (this.deps.service.isBusy()) {
-          return { available: false, reason: 'busy' } satisfies RemoteVoiceCallProbeResult;
-        }
         const resolved = this.resolveCallConfig(req.botId);
+        const playback = this.deps.supportsReplyPlayback && resolved.speechSelection ? { readAloud: true } : {};
+        if (this.deps.service.isBusy()) {
+          return { available: false, reason: 'busy', ...playback } satisfies RemoteVoiceCallProbeResult;
+        }
         if (!resolved.selection) {
-          return { available: false, reason: 'model_unavailable' } satisfies RemoteVoiceCallProbeResult;
+          return { available: false, reason: 'model_unavailable', ...playback } satisfies RemoteVoiceCallProbeResult;
         }
         const protocol =
           resolved.selection.mode === 'realtime'
@@ -955,6 +1005,7 @@ export class RemoteVoiceCallBridge {
             : (resolved.selection.protocol ?? 'openai');
         return {
           available: true,
+          ...playback,
           mode: resolved.mode,
           modelName: resolved.modelName ?? resolved.selection.modelId,
           voice: resolved.selection.voice,

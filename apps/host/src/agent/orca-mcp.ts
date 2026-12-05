@@ -17,6 +17,7 @@ import {
 import { getWorkerOwnedWorktree } from '../../../desktop/src/main/maker-ipc/orcaWorkerWorktreeCore.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly, getOrcaWorkspaceInfoReadOnly, readOrcaWorkerOutputReadOnly, withRemoteWorkerDiagnostics,
+  type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -37,6 +38,7 @@ interface OrcaMcpPorts {
   approval?: OrcaWorkerApprovalContext;
   getMaker(): Maker;
   readProviderViews(): Promise<ProviderView[]>;
+  readSessionActivity: NonNullable<OrcaDiagnosticsDeps['readSessionActivity']>;
   selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'setOrcaWorkerRuntime' | 'pendingSwitches'>;
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
   wireSession: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['wireSession'];
@@ -58,6 +60,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     },
     listWorkersByLead: store.listWorkersByLead,
     getSessionStatus: id => ports.getMaker().getSession(id)?.getStatus() ?? 'not_running',
+    readSessionActivity: id => ports.readSessionActivity(id),
     async getWorkerFlowStatus(id) {
       const snapshot = await orca.getSessionQueueSnapshot(id);
       return { isWorking: snapshot.isWorking, willQueue: snapshot.willQueue, queuedCount: snapshot.pendingQueue.length, queuePaused: snapshot.queuePaused };

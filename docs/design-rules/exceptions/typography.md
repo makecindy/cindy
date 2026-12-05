@@ -46,7 +46,7 @@
 
     基线清零后删除 `FIXED_LEADING_DEBT`,本条只保留规则与门禁。
 - 语义类 `text-xs/sm/base/lg` → `text-<n>` 的机械统一:等值改写零收益,收编即可。
-- letter-spacing 与 font-family 治理。
+- letter-spacing 与 font-family 治理。**例外,不属于本 non-goal**(2026-12-05 用户要求统一):时间、用时、计数、百分比、大小、版本号、改动行数这类数字读数用界面字体,代码字体只给本身是代码的内容,规则见 §3「Numbers and time」;`typographyDiscipline.test.ts` 的 `mono-numeral` 规则拦截同一段 class 字符串里 `font-mono` 与 `tabular-nums` 并用,零容忍、无存量基线。
 - 原生层排版:macOS agent-island helper 等 Swift / 原生 UI 的字号字重不在本白名单域(Web 白名单与守卫均不覆盖,治理需另立 issue)。
 - **内联字号守卫(2026-11-11 登记,设计审核 B-06 方案 A;2026-11-12 维护者追加裁决加守卫;已知缺口,不是 non-goal)**:`style={{ fontSize: 13 }}`、`fontSize: '13px'`、`el.style.fontSize = '13px'` 这类静态内联写法即使数值在白名单内,也绕过了 `text-<n>` —— `applyFontSettings` 只改写 `--text-*` 变量,这些字面量**不随「外观 → UI 字号」缩放**:用户调大字号后,同一张卡片里一部分字变大、一部分不变。新代码一律用 `text-<n>` 或 `var(--text-<n>)`。`typographyDiscipline.test.ts` 的 `inline-literal-size` 规则拦截 `apps/desktop/src/renderer` 里新增的静态内联字号(`src/main` 生成的窗口与系统图像不受 UI 字号设置影响,不在范围内)。
   - **存量基线(只减不增,`INLINE_SIZE_DEBT`,2026-11-18 在 main 上核对)**:真实界面 11 处 —— `features/skillhub/` 6 处(`SkillhubMarketListView` 5、`SkillhubMarketDetailView` 1)、`MakerExperimentalView` 4、`ModelLightbox` 1;另有 CodeMirror 编辑器主题 `codemirrorGithubTheme.ts` 6 处 px 字面量(编辑区基础字号与图片 / Mermaid 错误提示,原审核未计入,同样不随 UI 字号缩放)。新增一处即红,迁移掉一处须同步下调基线,归零即删。

@@ -15,7 +15,7 @@ import { providerSharePickerState } from '@cindy/device-link';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { providerShareAgentDeviceId } from './providerShareFormat';
-import { providerShareDisplayNames } from './providerShareNames';
+import { useProviderShareDisplayNames } from './providerShareNames';
 import { useProviderShareReceived } from './providerShareStore';
 import { useControlledShareIds } from './useControlledShareIds';
 
@@ -50,8 +50,8 @@ export function useProviderShareAgentDevices(
   const keepKey = keepDeviceIds.filter(isProviderShareAgentDeviceId).join('\n');
   const controlledShareIds = useControlledShareIds(controlledDeviceId, received);
 
+  const byShare = useProviderShareDisplayNames(received, t);
   const names = useMemo(() => {
-    const byShare = providerShareDisplayNames(received, t);
     const map = new Map<string, string>();
     for (const share of received) {
       const name = byShare.get(share.shareId) ?? '';
@@ -59,7 +59,7 @@ export function useProviderShareAgentDevices(
         ? t('providerShare.picker.offline', { name }) : name);
     }
     return map;
-  }, [received, t]);
+  }, [byShare, received, t]);
 
   const { devices, pluginEngineDevices } = useMemo(() => {
     const keep = new Set(keepKey ? keepKey.split('\n') : []);

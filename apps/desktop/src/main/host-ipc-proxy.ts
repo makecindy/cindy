@@ -280,8 +280,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const fingerprint = hostIpcFingerprint(entry);
     const offered = await negotiated(instance);
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
+    // JSON.stringify turns trailing `undefined` array elements into `null`, which would fail
+    // non-nullable optional trailing positional params on the Host. Trim trailing `undefined`
+    // so calling `fn(a, undefined)` matches omitted optional args `fn(a)`.
+    let wireEnd = args.length;
+    while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
+    const wireArgs = wireEnd === args.length ? args : args.slice(0, wireEnd);
     const reply = await post(hostIpcPath(entry.channel), {
-      args, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+      args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
     }, { timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS, instance, contract: fingerprint });
     return interpret(entry, reply, instance);
   }

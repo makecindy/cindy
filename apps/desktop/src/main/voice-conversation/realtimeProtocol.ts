@@ -5,6 +5,8 @@ import {
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
+import type { RealtimeConnection } from './realtimeModels.js';
+
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
 
 /**
@@ -80,6 +82,19 @@ export function realtimeHeaders(
     headers.authorization = `Bearer ${key}`;
   }
   return headers;
+}
+
+/** Use a single call language tag, only on Cindy AI Gateway connections. */
+export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
+  const tag = locale?.trim().replaceAll('_', '-');
+  if (
+    binding.protocol !== 'openai-realtime' ||
+    binding.diagnostics?.credentialSource !== 'gateway' ||
+    !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
+  ) {
+    return binding;
+  }
+  return { ...binding, headers: { ...binding.headers, 'Accept-Language': tag } };
 }
 
 /**

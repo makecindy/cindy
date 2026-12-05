@@ -340,6 +340,13 @@ export interface CcMeta {
   botTaskCoordination?: boolean;
   /** Turn of a Bot's hidden group-chat lane; the group chat surfaces its result and failures. */
   botGroupLane?: boolean;
+  /** Host-stamped marker on a user input dispatched as a preset-silent turn. */
+  silentInput?: boolean;
+  /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
+  silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
+  quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   /** Market opening: starter choices rendered as buttons below the message until the user speaks. */
   botStarterOptions?: string[];
@@ -460,6 +467,11 @@ export interface Session {
   snoozedAt?: string | null;
   /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
   archivedAt?: string | null;
+  /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing (`undefined`) = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
   /**
    * 用户最近一次"按下发送"的时刻（ISO 8601，null = 从未发过）。
    * Sidebar 排序唯一时间轴：null ⟺ 草稿（归未分类），非 null 即按倒序上浮。

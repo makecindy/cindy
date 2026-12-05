@@ -55,10 +55,10 @@ export function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   guest = false,
-  options?: { expectedErrors?: readonly { status: number }[] },
+  options?: { expectedErrors?: readonly { status: number }[]; preSend?: () => void },
 ): Promise<T> {
   return requestAvailability<T>(shareId, action, body, guest && isCrossRegionShare(shareId)
-    ? () => crossRegionAvailabilityRequest(shareId, action, body) : undefined, options);
+    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend) : undefined, options);
 }
 
 /** Only the live owner publishes; failed reads publish no permission, not an unrestricted default. */
@@ -233,17 +233,31 @@ type AvailabilityCatalog = { providers: ProviderView[]; providerOrder: string[];
 const catalogReads = new Map<string, Promise<AvailabilityCatalog>>();
 
 /** Provider and capability reads in one refresh share only the in-flight download, never a cached grant. */
-export async function readShareAvailabilityCatalog(shareId: string): Promise<AvailabilityCatalog> {
+export async function readShareAvailabilityCatalog(
+  shareId: string,
+  options?: { preSend?: () => void },
+): Promise<AvailabilityCatalog> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const epoch = providerShareAccessEpoch(shareId);
   const verify = () => {
+    options?.preSend?.();
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint
       || providerShareAccessEpoch(shareId) !== epoch) throw new ProviderShareScopeChangedError();
   };
   verify();
+  if (options?.preSend) {
+    try {
+      const result = await readCatalog(shareId, verify);
+      verify();
+      return result;
+    } catch (error) {
+      verify();
+      throw error;
+    }
+  }
   const key = JSON.stringify([owner, endpoint, shareId, epoch]);
   let pending = catalogReads.get(key);
   if (!pending) {
@@ -262,8 +276,14 @@ export async function readShareAvailabilityCatalog(shareId: string): Promise<Ava
   }
 }
 
-async function readCatalog(shareId: string): Promise<AvailabilityCatalog> {
-  const value = await shareAvailabilityRequest<{ providerId: string; providerLabel: string; models: Model[] }>(shareId, 'catalog', {}, true);
+async function readCatalog(shareId: string, preSend?: () => void): Promise<AvailabilityCatalog> {
+  const value = await shareAvailabilityRequest<{ providerId: string; providerLabel: string; models: Model[] }>(
+    shareId,
+    'catalog',
+    {},
+    true,
+    preSend ? { preSend } : undefined,
+  );
   const models: ProviderView['models'] = {};
   for (const row of value.models) {
     if (!['claude-code', 'codex', 'pi'].includes(row.kind) || typeof row.id !== 'string' || typeof row.name !== 'string') throw new Error('Invalid shared catalog');

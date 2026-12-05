@@ -1,6 +1,4 @@
-import { makerChatStore } from '@/lib/makerChatStore';
-import { acknowledgeGroupReply } from '@/lib/sessionAttentionStore';
-import { getCompanionCloudSnapshot } from './companionCloudStore';
+import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
@@ -134,6 +132,9 @@ import {
   type BotGroupFollowUpAction,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
+import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
+import { useBotProfiles } from './botStore';
 import { BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import {
@@ -398,6 +399,22 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [dragOver, setDragOver] = useState(false);
   const dragCounterRef = useRef(0);
   const composerRef = useRef<BotGroupComposerHandle>(null);
+  const localBots = useBotProfiles();
+  const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
+  const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
+  const onMentionMember = useCallback((memberId: string) => {
+    composerRef.current?.mentionMember(memberId);
+  }, []);
+  const onMemberContextMenu = useCallback((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => {
+    setMemberContextMenu({ member, x, y, origin });
+  }, []);
+  const canOpenMemberDirectChat = useCallback((member: BotGroupMemberView | null | undefined) => {
+    if (!member || member.assistant || member.isOwned === false) return false;
+    return localBots.some(bot => bot.id === member.botId && bot.status !== 'archived');
+  }, [localBots]);
+  const openMemberDirectChat = useCallback((member: BotGroupMemberView) => {
+    navigate(`/bots/${encodeURIComponent(member.botId)}`);
+  }, [navigate]);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
   /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
@@ -1040,14 +1057,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<string | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
-  const groupTaskReplies = useMemo(() => new Map(realMessages.filter(message => {
-    const ref = message.process;
-    return ref && ref.groupId === groupId && !message.deleted && message.authorKind === 'bot'
-      && message.kind === 'message' && ['group-cindy:', 'group-task:'].some(prefix =>
-        ref.clientId.startsWith(prefix + ref.executionId + ':'));
-  }).map(message => [message.id, message])), [groupId, realMessages]);
-  const groupTaskMessages = useRef(groupTaskReplies);
-  groupTaskMessages.current = groupTaskReplies;
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1056,22 +1065,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const at = latestIncomingRef.current;
     if (at > 0) markBotRead(botGroupReadKey(groupId), at);
     const current = stateRef.current;
-    if (!direct && current.kind === 'ready' && groupTaskMessages.current.size) {
-      const selfDevice = getCompanionCloudSnapshot().selfDeviceId;
-      const viewport = element.getBoundingClientRect();
-      const rows = element.querySelectorAll<HTMLElement>('[data-bot-group-message-id]');
-      for (const row of rows) {
-        const message = groupTaskMessages.current.get(row.dataset.botGroupMessageId ?? '');
-        const ref = message?.process;
-        if (!message || !ref || !selfDevice || ref.deviceId !== selfDevice
-          || !current.group.members.some(member => member.botId === message.authorBotId && (member.isOwned || member.assistant))) continue;
-        const bounds = row.getBoundingClientRect();
-        if (!bounds.height || bounds.bottom <= viewport.top || bounds.bottom > viewport.bottom) continue;
-        const source = makerChatStore.getLastGroupTaskReply(ref.sessionId);
-        if (source?.clientId === ref.clientId && source.content === message.content) {
-          acknowledgeGroupReply(ref.sessionId, source);
-        }
-      }
+    if (!direct && current.kind === 'ready') {
+      acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
     const latest = readMessages.current.at(-1);
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
@@ -2129,11 +2124,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 ...runningStep, member: speaker.member, displayName: speaker.displayName,
               } : null;
               return <div key={item.key} data-render-item-key={item.key} className="flex flex-col">
-                {speaker.activity === 'planning' ? <BotGroupSpeakingLine speaker={speaker} /> : <>
+                {speaker.activity === 'planning' ? <BotGroupSpeakingLine speaker={speaker} assistantEnabled={group.assistantEnabled} readOnly={Boolean(group.archived || group.dissolvedAt)} onMentionMember={!direct && !sharing ? onMentionMember : undefined} onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined} /> : <>
                   <BotGroupProgressStrip step={step} speakers={[speaker]} onStop={scope => void stopRound(scope)}
                     autoExpand={speaker === autoOpenSpeaker}
                     canStop={group.round.canStop !== false && speakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }))} stopping={stopping}
                     showStop={speaker === stopSpeaker}
+                    assistantEnabled={group.assistantEnabled}
+                    readOnly={Boolean(group.archived || group.dissolvedAt)}
+                    onMentionMember={!direct && !sharing ? onMentionMember : undefined}
+                    onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined}
                     stopPending={stopping || speakers.filter(item => item.activity !== 'planning' && canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
                   <BotGroupSpeakerInteraction speaker={speaker} />
                 </>}
@@ -2207,6 +2206,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   onPlanAutoContinue={isOpenPlanCard && plan?.autoContinue !== undefined && !group.archived && !group.dissolvedAt
                     ? onPlanAutoContinue : undefined}
                   joinedNames={joinedNamesByMessageId.get(message.id)}
+                  assistantEnabled={group.assistantEnabled}
+                  onMentionMember={!direct && !sharing ? onMentionMember : undefined}
+                  onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined}
                 />
               </div>
             );
@@ -2293,10 +2295,26 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           }}
         />
       ) : null}
+      {!direct ? (
+        <BotGroupMemberContextMenu
+          state={memberContextMenu}
+          canMention={canMentionBotGroupMember(memberContextMenu?.member, {
+            assistantEnabled: group.assistantEnabled,
+            direct,
+            readOnly: Boolean(group.archived || group.dissolvedAt),
+          })}
+          canOpenDirectChat={canOpenMemberDirectChat(memberContextMenu?.member)}
+          onClose={closeMemberContextMenu}
+          onMention={member => onMentionMember(member.botId)}
+          onFocusComposer={() => composerRef.current?.focus()}
+          onOpenDirectChat={openMemberDirectChat}
+        />
+      ) : null}
     </BotGroupChatMain>
     {!useNativeSidebar && group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
+        onOpenBotChat={openMemberDirectChat} canOpenBotChat={canOpenMemberDirectChat}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : !useNativeSidebar && group.serverBacked && !direct && threadListOpen ? (
       <ChatThreadListPanel key={`${group.id}:list`} groupId={group.id} threads={group.threads ?? []} members={members}

@@ -66,6 +66,7 @@ enum IncomingShareSlotTest {
     let second = try JSONSerialization.jsonObject(with: IncomingShareSlot.makeSnapshot(payload)) as! [String: Any]
     precondition(first["id"] as? String != second["id"] as? String)
     precondition(first["version"] as? Int == 1)
+    precondition((first["createdAt"] as? Int64 ?? Int64(first["createdAt"] as? Int ?? 0)) > 0)
     precondition((first["payloads"] as? [[String: String]])?.first?["value"] == "same content")
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -211,6 +212,71 @@ enum IncomingShareSlotTest {
     unknownEmpty.failRemoval = false
     precondition(IncomingShareSlot.read(nil, rejections: unknownEmpty) { _ in fatalError("Empty slot") } == nil)
     precondition(unknownEmpty.durable == nil)
+
+    // Delayed async discard for A must preserve a newer unknown-slot account fence written
+    // while waiting on the App Group lock, both before clear starts and during clear execution.
+    let fenced = RejectionDefaults(nil)
+    fenced.failRemoval = false
+    do {
+      _ = try IncomingShareSlot.discard(a, rejections: fenced) { _ in throw POSIXError(.EWOULDBLOCK) }
+      preconditionFailure("Expected EWOULDBLOCK")
+    } catch {}
+    precondition(fenced.durable == a)
+    try IncomingShareSlot.rejectUnreadable(in: fenced)
+    precondition(fenced.durable == Data())
+    let skipped = try IncomingShareSlot.completeDiscard(a, rejections: fenced) { _ in
+      fatalError("Superseded async discard must not touch the slot")
+    }
+    precondition(!skipped && fenced.durable == Data())
+    let restartedFenced = RejectionDefaults(fenced.durable)
+    restartedFenced.failRemoval = false
+    var clearedB = false
+    precondition(IncomingShareSlot.read(b, rejections: restartedFenced) { expected in
+      precondition(expected == b)
+      clearedB = true
+      return true
+    } == nil)
+    precondition(clearedB && restartedFenced.durable == nil)
+
+    // Interleaving during clear: account switch writes Data() while completeDiscard(A) is in clear.
+    let interleaved = RejectionDefaults(a)
+    interleaved.failRemoval = false
+    let interleavedResult = try IncomingShareSlot.completeDiscard(a, rejections: interleaved) { _ in
+      try IncomingShareSlot.rejectUnreadable(in: interleaved)
+      return false
+    }
+    precondition(!interleavedResult && interleaved.durable == Data())
+
+    // Interleaving during read: account switch writes Data() while read(B) is retiring stale A.
+    let readInterleaved = RejectionDefaults(a)
+    readInterleaved.failRemoval = false
+    // Simulate concurrent discard(A) whose clear sees a newer unknown fence written in-flight.
+    let discardInterleaved = RejectionDefaults(nil)
+    discardInterleaved.failRemoval = false
+    let discardCleared = try IncomingShareSlot.discard(a, rejections: discardInterleaved) { _ in
+      try IncomingShareSlot.rejectUnreadable(in: discardInterleaved)
+      return false
+    }
+    precondition(!discardCleared && discardInterleaved.durable == Data())
+    precondition(IncomingShareSlot.read(b, rejections: readInterleaved) { _ in fatalError("B != A") } == b)
+
+    // Extension cancel marks an unclaimed v1 snapshot cancelled without removing it from the slot,
+    // and leaves newer or already-cleared slots untouched.
+    let v1 = try IncomingShareSlot.makeSnapshot(payload)
+    let v1Obj = try JSONSerialization.jsonObject(with: v1) as! [String: Any]
+    try storage.replace(with: v1)
+    let didCancel = try IncomingShareSlot.cancel(v1, in: storage)
+    precondition(didCancel)
+    let cancelledBytes = try storage.snapshot()!
+    let cancelledObj = try JSONSerialization.jsonObject(with: cancelledBytes) as! [String: Any]
+    precondition(cancelledObj["version"] as? Int == 1)
+    precondition(cancelledObj["cancelled"] as? Bool == true)
+    precondition(cancelledObj["id"] as? String == v1Obj["id"] as? String)
+    // Repeating cancel against the already-marked or replaced slot returns false.
+    let secondCancel = try IncomingShareSlot.cancel(v1, in: storage)
+    precondition(!secondCancel)
+
+    print("PASS: delayed async discard preserves newer account fence and extension cancel marks unclaimed snapshot")
     print("PASS: unreadable account-boundary fence survives process restart and recovery")
     print("PASS: failed rejection removal retains retry state until durable recovery")
     print("PASS: durable exact-snapshot rejection, retry and replacement")

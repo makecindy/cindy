@@ -9,6 +9,7 @@
  * - 现有覆盖缺口：ModelGroupsOverview.test.tsx 与 ModelGroupsAutoRoutes.test.tsx 均未覆盖路由类型单选卡片与双向类型转换。
  * - 最小失败输入：1 条空模型路由、1 条带候选与 effort 的模型路由、1 条带成员的用户供应商路由、1 条自动供应商路由，以及已满 32 条模型路由的边界配置。
  * - 回归：首个来源保存未返回时切换不得静默删除来源，其他路由的时段例外删除前必须提示。
+ * - 闪屏回归：一条空路由的新配置先发布、保存调用稍后才返回时，双向切换均不得露出总览。
  * - tier：unit（jsdom，内存模拟 modelGroupsClient 持久化与 useProviders 目录）。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -22,6 +23,7 @@ const h = vi.hoisted(() => ({
   confirm: vi.fn<() => Promise<boolean>>(),
   toastError: vi.fn(),
   saveCalls: 0,
+  afterConfigPublished: undefined as (() => Promise<void>) | undefined,
   useRealSaveQueue: false,
   nextMergedPick: null as string | null,
   nextUnifiedPick: null as { engine: 'cc' | 'codex' | 'pi'; providerId: string; modelId: string } | null,
@@ -113,6 +115,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', async () => {
       h.saveCalls += 1;
       h.config = next;
       for (const listener of h.listeners) listener();
+      await h.afterConfigPublished?.();
       return h.config;
     },
     useModelGroups: () => {
@@ -137,6 +140,7 @@ beforeEach(() => {
   h.confirm.mockReset().mockResolvedValue(true);
   h.toastError.mockReset();
   h.saveCalls = 0;
+  h.afterConfigPublished = undefined;
   h.useRealSaveQueue = false;
   h.nextMergedPick = null;
   h.nextUnifiedPick = null;
@@ -176,6 +180,33 @@ function openSourceRoute(id: string) {
 }
 
 describe('ModelGroupsSection route type selector', () => {
+  it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
+    const route = { id: 'r-1', name: 'New route', strategy: 'order' as const };
+    h.config = from === 'model'
+      ? { routes: [{ ...route, candidates: [] }] }
+      : { routes: [], sourceRoutes: [{ ...route, sources: [] }] };
+    const to = from === 'model' ? 'Provider' : 'Model';
+    const targetRadio = new RegExp(`modelGroups\\.settings\\.routeType${to}`);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    h.afterConfigPublished = () => promise;
+
+    render(<ModelGroupsSection />);
+    if (from === 'model') openUserRoute(route.id);
+    else openSourceRoute(route.id);
+
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('radio', { name: targetRadio }));
+      });
+      expect(h.saveCalls).toBe(1);
+      expect(screen.queryByRole('heading', { name: 'modelGroups.title' })).toBeNull();
+      expect(screen.getByRole('radiogroup', { name: 'modelGroups.settings.routeType' })).toBeTruthy();
+    } finally {
+      await act(async () => resolve());
+    }
+    expect(screen.getByRole('radio', { name: targetRadio }).getAttribute('aria-checked')).toBe('true');
+  });
+
   it('places the route type radio cards at the top of an empty model route, puts inline rename in header, and removes redundant copy', async () => {
     h.config = {
       routes: [{ id: 'r-empty', name: 'New route', strategy: 'expiring', candidates: [] }],
@@ -544,7 +575,7 @@ describe('ModelGroupsSection route type selector', () => {
     expect(within(sourceDetail).getByText('modelGroups.sources.note')).toBeTruthy();
   });
 
-  it('persists any fixed tier for a merged source, including its highest member tier, until follow is selected', async () => {
+  it('defaults a merged row to primary and saves each of its three priority choices independently of its members', async () => {
     h.useRealSaveQueue = true;
     h.config = {
       routes: [{
@@ -553,7 +584,7 @@ describe('ModelGroupsSection route type selector', () => {
       }],
       sourceRoutes: [{
         id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
-        sources: [{ providerId: 'openai', tier: 'primary' }, { providerId: 'byok-openai', tier: 'secondary' }],
+        sources: [{ providerId: 'openai', tier: 'fallback' }, { providerId: 'byok-openai', tier: 'secondary' }],
       }],
     };
     await refreshModelGroups();
@@ -562,22 +593,21 @@ describe('ModelGroupsSection route type selector', () => {
 
     const detail = await screen.findByTestId('model-group-route-detail');
     const select = within(detail).getByRole('combobox', { name: 'modelGroups.settings.tierAria' });
-    const follow = 'modelGroups.settings.tierFollowSource';
     const pick = async (label: string) => {
       fireEvent.click(select);
-      fireEvent.click(await screen.findByRole('option', { name: label }));
+      const options = await screen.findAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual(['primary', 'secondary', 'fallback'].map((tier) => 'modelGroups.settings.tierOptions.' + tier));
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: label })); });
     };
 
-    expect(select.textContent).toContain(follow);
+    expect(select.textContent).toContain('modelGroups.settings.tierOptions.primary');
     for (const tier of ['fallback', 'primary', 'secondary'] as const) {
       const label = 'modelGroups.settings.tierOptions.' + tier;
       await pick(label);
       await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.tier).toBe(tier));
       expect(select.textContent).toContain(label);
     }
-    await pick(follow);
-    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).not.toHaveProperty('tier'));
-    expect(select.textContent).toContain(follow);
+    expect(h.config.sourceRoutes![0].sources.map((source) => source.tier)).toEqual(['fallback', 'secondary']);
   });
 
   it('keeps the converted route when automatic routes fill the visible provider list', async () => {

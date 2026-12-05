@@ -4635,15 +4635,19 @@ it('keeps copy/share in the more menu and includes long human text in exported m
   } finally { focus.mockRestore(); resetBotReadStateForTests(); }
 });
 
-// Unit, #15551: opening only the group must consume its exact task result.
-it('reads the matching task completion in the group and preserves independent attention', async () => {
-  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+// Unit, #15551: real group/thread readers must consume only their exact task result.
+// Existing coverage exercised only the main timeline; a single thread reply left done lit.
+it.each(['main', 'thread'])('reads the matching task completion in %s and preserves independent attention', async (timeline) => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  Object.assign(window.electronAPI, { localDb: { messages: { aroundClientId: async () => [], onCreated: () => () => {} } } });
   resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
-  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 30));
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.dataset.botGroupMessageId === 'offscreen' ? 40 : 0, 300, 30);
+  });
   const clearBridge = vi.fn().mockResolvedValue(undefined);
   const originalBridge = window.electronAPI.notificationClearSessionAttention;
   window.electronAPI.notificationClearSessionAttention = clearBridge;
-  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting', 'early'];
+  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting', 'early', 'error', 'offscreen', 'changed-text', 'unscoped'];
   const sources = new Map<string, NonNullable<ReturnType<typeof makerChatStore.getLastGroupTaskReply>>>();
   const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockImplementation(id => sources.get(id));
   const messages = ids.map((sessionId, index) => {
@@ -4651,24 +4655,34 @@ it('reads the matching task completion in the group and preserves independent at
     const clientId = 'group-cindy:' + executionId + ':1';
     const content = 'Answer ' + sessionId;
     if (sessionId !== 'extra-output') sources.set(sessionId, { clientId: sessionId === 'different-turn' ? 'other' : clientId, content, answerId: 'result' });
-    if (sessionId !== 'early') addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : 'done', sources.get(sessionId));
+    if (sessionId !== 'early') addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : sessionId === 'error' ? 'error' : 'done', sessionId === 'unscoped' ? undefined : sources.get(sessionId));
     return msg({ id: sessionId, sequence: index + 1, content, authorKind: 'bot', authorBotId: 'mimi',
       process: { groupId: 'g1', sessionId, clientId, executionId, deviceId: 'here' } });
   });
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages }) });
+  messages.find(message => message.id === 'changed-text')!.content += ' edited';
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: timeline === 'thread', messages: timeline === 'thread' ? [msg({ id: 'u1' })] : messages }) });
+  if (timeline === 'thread') mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1' }), replies: messages, hasMore: false });
   try {
     renderView();
+    if (timeline === 'thread') {
+      await screen.findByTestId('bot-group-timeline');
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+    }
     await screen.findByText('Answer matched');
+    expect(getSessionAttentionKind('matched')).toBe('done');
+    expect(source).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
     act(() => window.dispatchEvent(new Event('focus')));
-    addSessionAttention('early', 'done', sources.get('early'));
+    act(() => addSessionAttention('early', 'done', sources.get('early')));
     expect(clearBridge).toHaveBeenCalledWith('early', 'passive');
-    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined]);
+    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined, 'error', 'done', 'done', 'done']);
     expect(mocks.navigate).not.toHaveBeenCalled();
   } finally {
+    cleanup();
     rect.mockRestore();
     focus.mockRestore();
     source.mockRestore();
-    ids.forEach(id => clearSessionAttention(id));
+    ids.forEach(id => clearSessionAttention(id, { intent: 'explicit' }));
     window.electronAPI.notificationClearSessionAttention = originalBridge;
   }
 });
