@@ -998,7 +998,7 @@ describe('AcpSession turns', () => {
     const title = 'File ../../fixtures/example.js';
     const locations = [{ path: '../../fixtures/example.js' }];
     agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
-    for (const update of [{ kind: 'read' }, { locations }, { locations }, { status: 'completed' }]) {
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { locations: [] }, { locations: [] }, { status: 'completed' }]) {
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
     }
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
@@ -1007,6 +1007,7 @@ describe('AcpSession turns', () => {
       { toolUseId: 'read', toolName: title },
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
     ]);
   });
 

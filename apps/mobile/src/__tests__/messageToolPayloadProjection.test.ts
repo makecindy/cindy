@@ -42,17 +42,18 @@ function toolPair(
 
 describe('projectLargeSettledToolInputs', () => {
   // #15870: settling a large ACP edit used to discard its only type and target.
-  it.each([true, false])('keeps the ACP edit descriptor after settlement (locations=%s)', withLocation => {
+  it.each(['path', 'absent', 'cleared'])('keeps the ACP edit descriptor after settlement (locations=%s)', state => {
     const path = '/repo/example.js';
     const content = { toolName: 'Change file', acpKind: 'edit',
-      ...(withLocation ? { acpLocations: [{ path }] } : {}),
-      input: { TargetFile: withLocation ? '/repo/ignored.js' : path, replacement: 'x'.repeat(40000) } };
+      ...(state === 'absent' ? {} : { acpLocations: state === 'path' ? [{ path }] : [] }),
+      input: { TargetFile: state === 'path' ? '/repo/ignored.js' : path, replacement: 'x'.repeat(40000) } };
     const use = message('use', 'tool_use', content, 'edit');
     const [settled] = projectLargeSettledToolInputs([use, message('result', 'tool_result', 'ok', 'edit')]);
     expect(settled.mobileToolInputProjection).toBeDefined();
     expect(JSON.stringify(settled.content)).not.toContain('replacement');
     for (const row of [use, settled]) {
       const tool = parseMessageToolUse(row);
+      if (state === 'cleared') expect(tool.acp?.path).toBeNull();
       expect(describeToolUse(tool.toolName, tool.input, tool)).toMatchObject({
         kind: 'file', action: 'edit', filePath: path, fileName: 'example.js',
       });

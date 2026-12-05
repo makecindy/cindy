@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -9113,9 +9114,9 @@ describe('makerChatStore text delta batching', () => {
   // #15873: an old controller fallback may omit ACP locations. Select the same
   // authoritative row for input and presentation on duplicate or out-of-order pages.
   it('keeps ACP locations with retained full input and accepts later full corrections', () => {
-    const map = (path: string | undefined, truncated: boolean) => makerChatStore.__mapServerMessagesForTest([{
+    const map = (path: string | null | undefined, truncated: boolean) => makerChatStore.__mapServerMessagesForTest([{
       id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
-      content: { toolName: 'File', acpKind: 'read', ...(path ? { acpLocations: [{ path }] } : {}),
+      content: { toolName: 'File', acpKind: 'read', ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
         input: { path: '/repo/wrong.js' } },
       agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
     }])[0];
@@ -9151,6 +9152,13 @@ describe('makerChatStore text delta batching', () => {
     expect(row.payloadCompacted).toBeUndefined();
     expect(merge(row, map('/repo/first.js', true)).acp?.path).toBe('/repo/new.js');
     expect(merge(row, map(undefined, false)).acp?.path).toBeUndefined();
+    row = merge(row, map(null, false));
+    for (const incoming of [late, late]) {
+      row = merge(row, incoming);
+      expect(describeToolUse('File', row.toolInput, { acp: row.acp })).toMatchObject({ filePath: '/repo/wrong.js' });
+      expect(describeToolUse('File', {}, { acp: row.acp })).toMatchObject({ filePath: '' });
+    }
+    expect(merge(row, map('/repo/replacement.js', false)).acp?.path).toBe('/repo/replacement.js');
   });
 
   it('allows richer truncated tool_use input to replace forced compact history', () => {

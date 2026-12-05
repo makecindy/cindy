@@ -6356,7 +6356,7 @@ function hydratePersistedMessage(
       const incoming = persisted.acp;
       hydrated.acp = cached ?? incoming;
       if (hydrated.mcpToolName) delete hydrated.acp;
-      else if (cached && !cached.path && incoming?.kind === cached.kind && incoming.path) {
+      else if (cached && cached.path === undefined && incoming?.kind === cached.kind && incoming.path) {
         hydrated.acp = { ...cached, path: incoming.path };
       }
       if (preservedExistingContent) {

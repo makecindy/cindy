@@ -517,7 +517,7 @@ export class AcpUpdateTranslator {
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
         ...(tool.kind ? { acpKind: tool.kind } : {}),
-        ...(tool.locations?.length ? { acpLocations: tool.locations } : {}),
+        ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
       },
     });

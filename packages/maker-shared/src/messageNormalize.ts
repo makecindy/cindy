@@ -12,7 +12,8 @@ export interface MessageNormalizeSourceMessageLike {
 /** ACP titles are display text. Keep protocol hints separate from the original name and input. */
 export interface AcpToolPresentation {
   kind: string;
-  path?: string;
+  /** Undefined until locations arrive; null means the agent explicitly cleared them. */
+  path?: string | null;
   legacyCommandPreview?: true;
 }
 
@@ -26,12 +27,19 @@ export function readAcpToolPresentation(content: unknown): AcpToolPresentation |
     && typeof input?.command === 'string' && input.acpCommandComplete !== true;
   const hints: AcpToolPresentation = legacyCommandPreview ? { kind, legacyCommandPreview: true } : { kind };
   if (Array.isArray(record?.acpLocations)) {
+    if (record.acpLocations.length === 0) return { ...hints, path: null };
     for (const location of record.acpLocations) {
       const path = readNonEmptyString(readRecord(location)?.path)?.trim();
       if (path) return { ...hints, path };
     }
   }
   return hints;
+}
+
+/** Use the wire locations field for an exact target or explicit clear within the caller's budget. */
+export function projectAcpLocations(path: AcpToolPresentation['path'], fits: (path: string) => boolean) {
+  if (path === null) return { acpLocations: [] };
+  return path && fits(path) ? { acpLocations: [{ path }] } : {};
 }
 
 export interface MessageNormalizeToolUse {

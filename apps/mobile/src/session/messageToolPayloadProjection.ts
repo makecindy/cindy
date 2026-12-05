@@ -3,7 +3,7 @@ import {
   isAgentPlanToolName,
 } from '@cindy/maker-shared/message-render';
 import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { parseMessageToolUse, projectAcpLocations } from '@cindy/maker-shared/message-normalize';
 import {
   buildPayloadToolDiff,
   formatPayloadToolUseSummary,
@@ -93,7 +93,7 @@ export function projectLargeSettledToolInputs(
       ...message,
       content: {
         ...(acp ? { acpKind: acp.kind } : {}),
-        ...(acp?.path && acp.path.length <= 4096 ? { acpLocations: [{ path: acp.path }] } : {}),
+        ...projectAcpLocations(acp?.path, path => path.length <= 4096),
         ...(machineName ? { mcpToolName: machineName } : {}),
         input: compactMobileToolInput(tool.toolName, tool.input, raw),
         mobilePayloadProjected: true,
