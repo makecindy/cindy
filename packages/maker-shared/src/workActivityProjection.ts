@@ -624,6 +624,7 @@ export function segmentTeammateWork<T extends { key: string }>(
  * Rhythm bar of a work fold: one tick per step, its height saying how much the step changes —
  * thinking (1), looking (2: read, search, list, fetch), acting (3: commands and other tools) or
  * editing files (4). Failed steps are marked so the bar can draw them in the error color.
+ * Clusters are the fold's phases: a phase is one activity group, introduced by its narration.
  */
 export type WorkBeatLevel = 1 | 2 | 3 | 4;
 
@@ -657,17 +658,152 @@ function beatLevelForDescriptor(descriptor: ToolUseDescriptor, intentOverride?: 
   }
 }
 
-/** Classifies one projected step (or a Host-projected running line) for the rhythm bar. */
-export function workBeatForStep(step: WorkStep): WorkBeat {
-  if (step.kind === 'thinking') return { level: 1, error: false };
-  if ('message' in step) {
-    const descriptor = describeToolUse(step.message.toolName ?? '', step.message.toolInput);
+interface ClassifiedWorkStep {
+  beat: WorkBeat;
+  /** The message a jump to this step lands on. */
+  stepId: string;
+  /** Present for tool steps; a split Codex action carries its own intent. */
+  descriptor?: ToolUseDescriptor;
+  completed?: boolean;
+  thought?: string;
+}
+
+function classifyWorkStep(step: WorkStep): ClassifiedWorkStep {
+  if (step.kind === 'thinking') {
     return {
-      level: step.exploration ? 2 : beatLevelForDescriptor(descriptor, step.intentOverride),
-      error: resolveWorkStepState(step, descriptor) === 'error',
+      beat: { level: 1, error: false },
+      stepId: step.key,
+      thought: 'content' in step ? step.content : step.text,
     };
   }
-  return { level: beatLevelForDescriptor(step.descriptor), error: resolveWorkStepState(step) === 'error' };
+  if ('message' in step) {
+    const source = describeToolUse(step.message.toolName ?? '', step.message.toolInput);
+    const descriptor = source.kind === 'command' && step.intentOverride
+      ? { ...source, intent: step.intentOverride }
+      : source;
+    const state = resolveWorkStepState(step, source);
+    return {
+      beat: {
+        level: step.exploration ? 2 : beatLevelForDescriptor(source, step.intentOverride),
+        error: state === 'error',
+      },
+      stepId: step.message.clientId,
+      descriptor,
+      completed: state === 'completed',
+    };
+  }
+  const state = resolveWorkStepState(step);
+  return {
+    beat: { level: beatLevelForDescriptor(step.descriptor), error: state === 'error' },
+    stepId: step.descriptor.kind === 'command' ? step.key.replace(/:action:\d+$/, '') : step.key,
+    descriptor: step.descriptor,
+    completed: state === 'completed',
+  };
+}
+
+/** Classifies one projected step (or a Host-projected running line) for the rhythm bar. */
+export function workBeatForStep(step: WorkStep): WorkBeat {
+  return classifyWorkStep(step).beat;
+}
+
+/**
+ * What one phase of a fold did: the facts behind a rhythm cluster's hover card and the fold's
+ * overview line. Derived from the same steps and the same failure rule as the ticks, so the
+ * numbers always match what the strip draws.
+ */
+export interface WorkPhaseSummary {
+  /** One beat per step, in order. */
+  beats: WorkBeat[];
+  /** Steps per tick level: thinking (1), looking (2), acting (3), editing (4). */
+  counts: Record<WorkBeatLevel, number>;
+  failedCount: number;
+  /** First failed step: the message to open and the tool to name. */
+  firstFailure?: { stepId: string; descriptor: ToolUseDescriptor };
+  /** First step, where a jump to the phase lands. */
+  firstStepId?: string;
+  /** Names of the files the phase edited, created or deleted, first touch first. */
+  editedFiles: Array<{ path: string; fileName: string }>;
+  /** The phase's first visible thought, for a phase that has no narration. */
+  firstThought?: string;
+}
+
+function editedFilesOf(descriptor: ToolUseDescriptor): Array<{ path: string; fileName: string }> {
+  if (descriptor.kind === 'file') {
+    return descriptor.action === 'read' ? [] : [{ path: descriptor.filePath, fileName: descriptor.fileName }];
+  }
+  if (descriptor.kind !== 'fileChange') return [];
+  return descriptor.changes.map((change) => ({
+    path: change.movePath ?? change.path,
+    fileName: change.moveFileName ?? change.fileName,
+  }));
+}
+
+export function summarizeWorkPhase(steps: readonly WorkStep[]): WorkPhaseSummary {
+  const summary: WorkPhaseSummary = {
+    beats: [],
+    counts: { 1: 0, 2: 0, 3: 0, 4: 0 },
+    failedCount: 0,
+    editedFiles: [],
+  };
+  const editedPaths = new Set<string>();
+  for (const step of steps) {
+    const { beat, stepId, descriptor, completed, thought } = classifyWorkStep(step);
+    summary.beats.push(beat);
+    summary.counts[beat.level] += 1;
+    summary.firstStepId ??= stepId;
+    if (thought) summary.firstThought ??= thought;
+    if (!descriptor) continue;
+    if (beat.error) {
+      summary.failedCount += 1;
+      summary.firstFailure ??= { stepId, descriptor };
+    }
+    if (!completed) continue;
+    for (const file of editedFilesOf(descriptor)) {
+      const identity = file.path || file.fileName;
+      if (!file.fileName || editedPaths.has(identity)) continue;
+      editedPaths.add(identity);
+      summary.editedFiles.push(file);
+    }
+  }
+  return summary;
+}
+
+/** The whole fold as one summary: what the overview line counts and what a merged strip shows. */
+export function mergeWorkPhaseSummaries(phases: readonly WorkPhaseSummary[]): WorkPhaseSummary {
+  const total: WorkPhaseSummary = {
+    beats: [],
+    counts: { 1: 0, 2: 0, 3: 0, 4: 0 },
+    failedCount: 0,
+    editedFiles: [],
+  };
+  const editedPaths = new Set<string>();
+  for (const phase of phases) {
+    total.beats.push(...phase.beats);
+    for (const level of [1, 2, 3, 4] as const) total.counts[level] += phase.counts[level];
+    total.failedCount += phase.failedCount;
+    total.firstFailure ??= phase.firstFailure;
+    total.firstStepId ??= phase.firstStepId;
+    total.firstThought ??= phase.firstThought;
+    for (const file of phase.editedFiles) {
+      const identity = file.path || file.fileName;
+      if (editedPaths.has(identity)) continue;
+      editedPaths.add(identity);
+      total.editedFiles.push(file);
+    }
+  }
+  return total;
+}
+
+/** Cuts text to a display width, counting a CJK character as two columns, and marks the cut. */
+export function clipToColumns(text: string, maxColumns: number): string {
+  let columns = 0;
+  let kept = '';
+  for (const char of text) {
+    columns += (char.codePointAt(0) ?? 0) >= 0x2e80 ? 2 : 1;
+    if (columns > maxColumns) return `${kept.trimEnd()}…`;
+    kept += char;
+  }
+  return text;
 }
 
 /** Merges neighbouring steps into `count` ticks: the strongest step sets the height, any failure marks it. */

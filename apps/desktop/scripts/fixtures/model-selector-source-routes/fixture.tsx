@@ -3,7 +3,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { ProviderView } from '@cindy/model-providers';
 import type { PluginEngineChoice } from '../../../src/renderer/lib/pluginEngineSelection';
-import type { ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
+import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
 
 const EFFORTS = ['low', 'medium', 'high'];
 const provider = (id: string, name: string, modelIds: string[], extra: Record<string, unknown> = {}) => ({
@@ -98,11 +98,14 @@ Object.assign(window, { sourceRoutesFixture: {
 } });
 
 // Stands in for the new-task draft: it keeps the chosen model, effort and Fast, and separately which route decides the member.
-function Draft({ hidden, sharedMembers, running, pluginRoute }: { hidden: boolean; sharedMembers: boolean; running: boolean; pluginRoute: boolean }) {
+function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
+  hidden: boolean; sharedMembers: boolean; running: boolean; pluginRoute: boolean; customRoute?: ModelGroupRoute;
+}) {
   // `pinned`：在某个供应商自己那一格里选的(「只用这一家」)，与真实草稿的 sourcePinned 同一件事。
   const [draft, setDraft] = useState({ providerId: 'xd', modelId: 'gpt-5.5', effort: 'medium', route: null as ModelGroupSelection | null,
     deferredEffort: undefined as string | undefined, agentDeviceId: null as string | null, pinned: false });
   const runningTask = running || pluginRoute;
+  const [taskEffort, setTaskEffort] = useState<string | null>(null);
   return (
     <div data-source-routes-trigger>
       <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
@@ -118,6 +121,7 @@ function Draft({ hidden, sharedMembers, running, pluginRoute }: { hidden: boolea
           return true;
         }}
         useMorphPopover
+        showEffortShortcut={!!customRoute}
         // As the composer does: the engines registered where the draft's Agent runs. A share only offers Claude Code.
         {...(draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}
         remoteAgent={sharedMembers ? { devices: SHARES.map((deviceId, index) => ({ deviceId, name: `Anthropic · ${index + 1}` })),
@@ -141,8 +145,13 @@ function Draft({ hidden, sharedMembers, running, pluginRoute }: { hidden: boolea
             deferredEffort: undefined, agentDeviceId: selection.agentDevice?.deviceId ?? null, pinned: true });
         }}
         modelGroups={{
-          config: pluginRoute ? pluginRouteConfig : sharedMembers ? sharedConfig : config(hidden), active: draft.route, memberPinned: draft.pinned,
-          onSelect: (route) => setDraft((current) => ({ ...current, route, pinned: false })),
+          config: customRoute ? { routes: [customRoute] } : pluginRoute ? pluginRouteConfig : sharedMembers ? sharedConfig : config(hidden),
+          active: draft.route, memberPinned: draft.pinned,
+          ...(customRoute ? { taskEffort: { value: taskEffort, onChange: setTaskEffort } } : {}),
+          onSelect: (route) => {
+            setTaskEffort(null);
+            setDraft((current) => ({ ...current, route, pinned: false }));
+          },
           // A running task: the route picks the member where the task runs; the picker does not switch to a member first.
           ...(runningTask ? {
             managedMeta: draft.route ? { selection: draft.route, routeName: pluginRoute ? 'Antigravity' : 'OpenAI', isSourceRoute: true,
@@ -171,5 +180,8 @@ void mountPage({
     getCapabilities: async () => ({ hasFastMode: true, availableModels: [],
       effortLevels: EFFORTS.map(id => ({ id, displayName: id })), permissionModes: [{ id: 'default', displayName: 'Default' }] }),
   } },
-  render: ctx => <main className="flex h-screen items-end justify-end p-6"><Draft hidden={ctx.data.hidden === true} sharedMembers={ctx.data.shared === true} running={ctx.data.running === true} pluginRoute={ctx.data.pluginRoute === true} /></main>,
+  render: ctx => <main className="flex h-screen items-end justify-end p-6">
+    <Draft hidden={ctx.data.hidden === true} sharedMembers={ctx.data.shared === true} running={ctx.data.running === true}
+      pluginRoute={ctx.data.pluginRoute === true} customRoute={ctx.data.customRoute as ModelGroupRoute | undefined} />
+  </main>,
 });

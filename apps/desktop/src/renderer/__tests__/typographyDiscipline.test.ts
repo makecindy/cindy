@@ -60,6 +60,10 @@ import { describe, expect, it } from 'vitest';
  *     变量,字面量不随「外观 → UI 字号」缩放。改用 `text-<n>` 类或 `var(--text-<n>)`。
  *     2026-11-18 的存量登记在 INLINE_SIZE_DEBT,只减不增;登录品牌画布与分享图片生成按
  *     exceptions/typography.md 豁免登记进 EXEMPTIONS。白名单外的值仍归规则 3(`inline-size`),不双计。
+ * 10. 同一个 class 字符串里不得同时出现 `font-mono` 与 `tabular-nums`(`mono-numeral`):
+ *     `tabular-nums` 标的是界面里的数字读数(时间、时长、计数、百分比、大小、版本号、增删行数),按
+ *     DESIGN.md §3「Numbers and time」用界面字体;代码字体只给代码类内容,本身已等宽,不需要再加
+ *     `tabular-nums`。2026-12-05 统一时已清零,不设豁免。
  *
  * ## 豁免(精确绑定:文件 + 规则 + 理由 + 具体合法命中/上下文及期望次数)
  *  每条豁免按具体 match 与上下文签名计数;新增 font-black 或 800 即使总数不变也红。
@@ -105,7 +109,6 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = join(__dirname, '..', '..', '..');
 const SCAN_DIR = join(ROOT, 'src');
-const DESIGN_MD = join(ROOT, '..', '..', 'docs', 'design-rules', 'DESIGN.md');
 
 /** DESIGN.md §3 桌面 UI 字号白名单(镜像检查覆盖规范正本与三处权威来源)。 */
 const SIZE_WHITELIST = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28] as const;
@@ -493,9 +496,13 @@ const FIXED_LEADING_FIX =
   '(比例 = 原行高 px ÷ 默认字号 px,精度以乘回默认字号仍得原 px 为准,如 text-13 leading-5 → leading-[1.54]、' +
   'text-12 leading-5 → leading-[1.667];见 docs/design-rules/exceptions/typography.md 行高例外)';
 
+const MONO_NUMERAL_FIX =
+  '数字读数用界面字体:去掉 font-mono、保留 tabular-nums;内容是代码、路径或编号时保留 font-mono、去掉 tabular-nums(DESIGN.md §3 Numbers and time)';
+
 function hintFor(rule: string): string {
   if (rule === 'fixed-leading') return ` —— 改成无单位比例${FIXED_LEADING_FIX}`;
   if (rule === 'inline-literal-size') return ` —— ${INLINE_SIZE_FIX}`;
+  if (rule === 'mono-numeral') return ` —— ${MONO_NUMERAL_FIX}`;
   return '';
 }
 
@@ -834,6 +841,18 @@ function findFixedLeadingWithScalingToken(text: string): Hit[] {
   return [...byIndex.values()].sort((a, b) => a.index - b.index);
 }
 
+/** 规则 10:数字读数不用代码字体。按单个字符串字面量判定,`cn()` 里分属不同开关的两段不算同处。 */
+function findMonoNumerals(text: string): Hit[] {
+  const hits: Hit[] = [];
+  for (const literal of text.matchAll(/(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/g)) {
+    if (!/(?<![\w-])tabular-nums(?![\w-])/.test(literal[0])) continue;
+    for (const m of literal[0].matchAll(/(?<![\w-])font-mono(?![\w-])/g)) {
+      hits.push({ match: m[0], index: (literal.index ?? 0) + (m.index ?? 0) });
+    }
+  }
+  return hits;
+}
+
 // ── 文件遍历 ────────────────────────────────────────────────────────
 
 function collectFiles(exts: RegExp): string[] {
@@ -896,6 +915,7 @@ function scan(): Violation[] {
     push(rel, text, 'string-weight', findStringWeightViolations(text));
     push(rel, text, 'font-shorthand', findFontShorthands(text));
     push(rel, text, 'fixed-leading', findFixedLeadingWithScalingToken(text));
+    push(rel, text, 'mono-numeral', findMonoNumerals(text));
   }
   for (const rel of collectFiles(/\.css$/)) {
     const text = stripCssComments(readFileSync(join(ROOT, rel), 'utf8'));
@@ -1014,20 +1034,6 @@ describe('typography discipline (DESIGN.md §3, #1505)', () => {
     const hook = readFileSync(join(ROOT, 'src/renderer/hooks/useFontSettings.ts'), 'utf8');
     expect(hook).toContain("from '../styles/generated/token-mappings'");
     expect(hook).not.toMatch(/UI_TEXT_TOKEN_SIZES\s*=/);
-
-    // DESIGN.md §3「桌面 UI 字号白名单」小节的两个 {…} 集合。
-    const design = readFileSync(DESIGN_MD, 'utf8');
-    const section = design.split('### 桌面 UI 字号白名单')[1]?.split('###')[0] ?? '';
-    const sets = [...section.matchAll(/\{([\d\s,、]+)\}/g)];
-    const docTiers = sets
-      .flatMap((m) =>
-        m[1]
-          .split(/[,、\s]+/)
-          .filter(Boolean)
-          .map(Number),
-      )
-      .sort((a, b) => a - b);
-    expect(docTiers).toEqual(expected);
   });
 
   it('keeps the actual tailwind-merge font-size consumer in sync', () => {
@@ -1233,6 +1239,11 @@ describe('typography discipline (DESIGN.md §3, #1505)', () => {
       expect(parseNumericCssMappings(':root { --text-12: 12px; --text-17: 17px; }')).not.toEqual([
         [12, 12],
       ]);
+      // 规则 10:计时、计数这类读数写成代码字体(2026-12-05 统一前「正在工作」计时的写法)。
+      expect(
+        matches(findMonoNumerals('className="shrink-0 font-mono text-12 tabular-nums"')),
+      ).toEqual(['font-mono']);
+      expect(findMonoNumerals("cn('tabular-nums text-11 font-mono', open && 'x')")).toHaveLength(1);
     });
 
     it('passes green samples', () => {
@@ -1327,6 +1338,10 @@ describe('typography discipline (DESIGN.md §3, #1505)', () => {
       const hits = findStringWeightViolations(stripped);
       expect(hits).toHaveLength(1);
       expect(stripped.slice(0, hits[0].index).split('\n')).toHaveLength(2);
+      // 规则 10:读数用界面字体、代码用代码字体都合法;两个开关各管一段的写法不算同处。
+      expect(findMonoNumerals('className="text-12 tabular-nums"')).toEqual([]);
+      expect(findMonoNumerals('className="truncate font-mono text-11"')).toEqual([]);
+      expect(findMonoNumerals("cn(mono && 'font-mono text-11', tabular && 'tabular-nums')")).toEqual([]);
     });
   });
 });

@@ -19,7 +19,7 @@ import {
   waitForSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
-import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -55,7 +55,9 @@ import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
-import { createGhostAgentTurnRunner } from '../ghostAgentTurnRunner.js';
+import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
@@ -244,6 +246,7 @@ function botTaskDispatchHarness(
   };
   const dbClient = { drizzle: { select: () => dbChain } };
   const stubs: Record<string, unknown> = {
+    INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
     getSessionActiveInputClientIds: () => [],
@@ -1220,6 +1223,103 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
 // Existing cold-start tests omitted the receipt. Execute the actual production dispatch closure
 // for both idle branches; guard tier because register.ts has no separately exported entry.
 describe('idle forwarded request authorization', () => {
+  // Guard, 0.1.157 incident: run the actual Desktop send closure up to the
+  // coordinator's terminal and group handoff boundary. The mock-receipt tests
+  // below could not see Orca roles being rejected by the real coordinator.
+  it.each((['send_to_session', 'plugin'] as const).flatMap(source => [
+    ...([undefined, 'lead', 'worker'] as const).flatMap(role =>
+      [false, true].map(forceQueue => ({ source, role, forceQueue, engine: 'claude-code' as const, grouped: true }))),
+    ...(['lead', 'worker'] as const).map(role => ({ source, role, forceQueue: false, engine: 'codex' as const, grouped: true })),
+    { source, role: 'lead' as const, forceQueue: false, engine: 'codex' as const, grouped: false },
+  ]))('routes $source quota to its group (role=$role, queued=$forceQueue, engine=$engine, grouped=$grouped)', async (
+    { source, role, forceQueue, engine, grouped },
+  ) => {
+    const id = 'recipient';
+    const text = 'Follow up on the open change';
+    const origin = { kind: 'session', senderSessionId: 'sender', displayText: text } as const;
+    const sourcePlugin = { pluginId: 'github', name: 'GitHub' };
+    const runtime = {
+      id, instanceId: 'recipient-runtime', agentKind: engine, getTurnGeneration: () => 1,
+      getStatus: () => 'active', isTurnRunning: () => false,
+      stablePermissionModeState: { mode: 'auto', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    };
+    const persist = vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(async () => ({}) as Awaited<ReturnType<AgentInputCoordinatorDeps['createUserMessage']>>);
+    const sent = Promise.withResolvers<void>();
+    const dispatch = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (sid, _message, _createOpts, opts) => {
+      opts.onVendorTurnReserved?.(1);
+      const write = opts.persistUserMessage!;
+      await persistQueued(sid, write);
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    });
+    async function persistQueued(sid: string, write: NonNullable<Parameters<typeof dispatch>[3]['persistUserMessage']>) {
+      write.onPersisting?.();
+      await persist(sid, { clientId: write.clientId, role: 'user', content: write.content });
+      await write.onPersisted?.();
+    }
+    const group = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: dispatch, steerToAgent: async () => {}, abortSession: async () => {},
+      createUserMessage: persist, touchUserSend: async () => {}, emitProjection: () => {},
+      onDispatchedUserTurn: () => sent.resolve(),
+      isTurnRunning: () => false, hasPendingInteraction: () => false,
+      getAgentKind: () => engine, getSdkSessionId: async () => 'native',
+      getTurnGeneration: runtime.getTurnGeneration, getTurnSessionIdentity: () => directRuntime,
+      providerGroupSwitchCandidate: (_sid, signals) => grouped ? providerGroupSwitchCause(signals, 'run') : null,
+      onUsageLimitedTurnError: group,
+    });
+    const buildItem = async (input: Pick<AgentInputQueuedMessage, 'clientId' | 'origin' | 'sourcePlugin' | 'autoReviewUserText'>
+      & { message: string }): Promise<AgentInputQueuedMessage> => ({
+      clientId: input.clientId, text: input.message, persistedContent: input.message,
+      model: 'claude-fixture', effort: '', workingDir: '/fixture', permissionMode: 'auto',
+      createOpts: { agentKind: 'claude-code', model: 'claude-fixture', workingDir: '/fixture', orcaRole: role },
+      chatMessage: { clientId: input.clientId, role: 'user', content: input.message, createdAt: '2026-12-04T00:00:00Z' },
+      origin: input.origin, sourcePlugin: input.sourcePlugin, autoReviewUserText: input.autoReviewUserText,
+    });
+    const row = { id, orcaRole: role, permissionMode: 'auto', planModeEnabled: false };
+    // A legacy Codex start can emit an error after resolving successfully.
+    // Model only that provider boundary; the send receipt comes from production dispatch.
+    const directRuntime = grouped ? runtime : {
+      ...runtime,
+      async send(_message: unknown, opts: SendOptions & { onAccepted?: () => Promise<void>; onDispatching?: () => void }) {
+        await opts.onAccepted?.();
+        opts.onDispatching?.();
+        if (opts.throwOnStartFailure) throw new Error('turn/start failed: HTTP 429: rate limit exceeded');
+        return { accepted: true };
+      },
+    };
+    const h = botTaskDispatchHarness({ [id]: row }, { [id]: directRuntime }, {
+      inputCoordinator: coordinator, assertDesktopSendDispatched, buildSessionControlInputItem: buildItem,
+      persistUserTurnMessage: persist,
+      sessionQueueOriginForDispatcher: () => source === 'plugin' ? undefined : origin,
+      enqueueSendToSessionMessage: async (input: Parameters<typeof buildItem>[0]) => coordinator.enqueue(id, await buildItem(input)),
+    });
+    const receipt = source === 'plugin' && !forceQueue
+      ? await createGhostAgentTurnRunner({
+          readSessionMeta: async () => ({ ...runtime, agentDeviceId: 'member-a' }), admitLocalSession: async () => {},
+          readPluginName: () => sourcePlugin.name, send: h.sendToSessionInternal, readLatestAssistant: async () => undefined,
+          forkSessionAtMessage: async () => { throw new Error('unexpected fork'); }, broadcastSessionCreated: () => {},
+        })({ ghostId: sourcePlugin.pluginId, ghostVersion: '1', sourceSessionId: id, mode: 'continue', prompt: text, persistedContent: text })
+      : await h.sendToSessionInternal({ targetSessionId: id, message: text, forceQueue,
+          ...(source === 'plugin' ? { sourcePlugin } : { dispatcherSessionId: 'sender', autoReviewUserText: { kind: 'agent-request' } }) });
+    expect(receipt).toMatchObject({ ok: true });
+    if (forceQueue) await sent.promise;
+    if (grouped) expect(h.sentTo.length + dispatch.mock.calls.length).toBe(1);
+    expect(persist).toHaveBeenCalledOnce();
+    coordinator.onTurnEvent(id, 'error', 'Weekly usage limit reached', { sdkError: 'rate_limit' },
+      { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+    if (engine === 'codex') {
+      expect(group).not.toHaveBeenCalled();
+      expect(coordinator.getProjection(id)).toMatchObject({ error: 'Weekly usage limit reached', recovery: null });
+      expect(coordinator.getProjection(id).autoResumePending).toBeFalsy();
+      expect(dispatch).not.toHaveBeenCalled();
+    } else {
+      expect(group).toHaveBeenCalledOnce();
+      expect(coordinator.getProjection(id).autoResumePending?.groupSwitchPending?.cause).toBe('usage-limit');
+    }
+    coordinator.onSessionClosed(id);
+  });
+
   // #13900, guard: exercise both real direct dispatch closures. A coordinator-only
   // test cannot detect a missing receipt at the new-task or idle send boundary.
   it.each([

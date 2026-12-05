@@ -1,10 +1,34 @@
 import { mountPage } from '../../ui-page/harness';
 import i18n from '../../../src/renderer/i18n';
 import { QuotaTray } from '../../../src/renderer/quota-tray-panel';
-import { buildMenubarView, type MenubarSourceInput } from '../../../src/main/menubar/snapshot';
+import { buildMenubarView, type MenubarSourceInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../../src/main/menubar/logos';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarView } from '../../../src/shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../../../src/shared/quotaPanelDesign';
+import { buildMenubarDevices } from '../../../src/main/menubar/devices';
+import type { DeviceCustomIcon } from '../../../src/shared/deviceIconPresets';
+import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
+
+function directoryDevice(deviceId: string, name: string, platform: string, extra: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView {
+  return {
+    deviceId, name, platform, appVersion: null, lastSeenAt: null, online: true, busy: false,
+    remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
+  };
+}
+
+/** A 48×48 picture as the icon editor stores an upload (a PNG data URL). */
+function fixturePicture(): DeviceCustomIcon {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 48;
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = '#5b8cc8';
+  context.fillRect(0, 0, 48, 48);
+  context.fillStyle = '#ffb347';
+  context.beginPath();
+  context.arc(24, 24, 16, 0, Math.PI * 2);
+  context.fill();
+  return canvas.toDataURL('image/png') as DeviceCustomIcon;
+}
 
 // UI regression: eight unread tasks used to force nested scrollbars and hide the headline.
 // Render the production panel and snapshot builder; only the host/data boundary is simulated.
@@ -31,7 +55,41 @@ mountPage({
       { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
       { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
     ];
-    const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    const scope: MenubarUsageScopeInput = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    // usage-lens: the chart's model and engine tabs as collect.ts sends them (owner request,
+    // 2026-12-05: models first, each plugin engine by name). Unnamed slices are named by the builder.
+    if (ctx.case === 'usage-lens') {
+      const modelSlices: MenubarUsageSliceInput[] = [
+        { id: 'model:opus', name: 'Opus 5.5', color: 'model1' }, { id: 'model:sol', name: 'GPT-6.2 Sol', color: 'model2' },
+        { id: 'model:neon', name: 'Gemini 4 Neon', color: 'model3' }, { id: 'model:fable', name: 'Fable 5.2', color: 'model4' },
+        { id: 'model:astra', name: 'GPT-6.2 Astra', color: 'model5' }, { id: 'other', color: 'ink2' },
+        { id: 'auxiliary', color: 'ink3' },
+      ];
+      const engineSlices: MenubarUsageSliceInput[] = [
+        { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
+        { id: 'engine:acp-plugin:agy', name: 'Antigravity', color: 'acp' }, { id: 'engine:acp-plugin:dsh', name: 'DSH', color: 'model5' },
+        { id: 'auxiliary', color: 'ink3' },
+      ];
+      const activity = [[0, 1, 4], [0, 3, 1], [1, 0, 4], [2, 3, 3], [3, 2, 2], [4, 0, 2], [5, 4, 1], [6, 5, 1]] as const;
+      const modelTokens = days.map(() => modelSlices.map(() => 0));
+      const engineTokens = days.map((_, index) => {
+        const totals = engineSlices.map(() => 0);
+        for (const [model, engine, weight] of activity) {
+          const amount = weight * (1 + index % 3) * 1_000_000;
+          modelTokens[index][model] += amount;
+          totals[engine] += amount;
+        }
+        return totals;
+      });
+      const windows = (slices: MenubarUsageSliceInput[], tokens: number[][]) => ({
+        '7': { slices, tokens: tokens.slice(-7) }, '30': { slices, tokens: tokens.slice(-30) }, '90': { slices, tokens },
+      });
+      scope.daily = daily.map((day, index) => {
+        const [codex, claude, pi, antigravity, dsh, auxiliary] = engineTokens[index];
+        return { ...day, tokens: [claude, codex, pi, auxiliary, antigravity + dsh] };
+      });
+      scope.breakdowns = { models: windows(modelSlices, modelTokens), engines: windows(engineSlices, engineTokens) };
+    }
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
@@ -152,15 +210,32 @@ mountPage({
         ];
       }
       // The header's device button and its page: this computer under remote control, two more
-      // online, two offline (folded away until opened).
-      view.devices = !devicesListed ? [] : [
-        { id: 'self', name: 'Studio MacBook Pro', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: true, controlling: false, lastSeenAtMs: null },
-        { id: 'air', name: 'MacBook Air', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: false, controlling: true, lastSeenAtMs: null },
-        { id: 'phone', name: 'iPhone', kind: 'phone', system: 'iOS', online: true, busy: false, isSelf: false, controlling: false, lastSeenAtMs: null },
-        { id: 'server', name: 'Build server', kind: 'computer', system: 'Linux', online: true, busy: true, isSelf: false, controlling: false, lastSeenAtMs: null },
-        { id: 'office', name: 'Office PC', kind: 'computer', system: 'Windows', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 3 * 3_600_000 },
-        { id: 'ipad', name: 'iPad', kind: 'tablet', system: 'iPadOS', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 2 * 86_400_000 },
+      // online, two offline (folded away until opened). Built from a device directory like main's,
+      // so each row carries the icon the app shows: detected models and distributions, system
+      // marks, a chosen preset and an uploaded picture (owner report, 2026-12-05).
+      const listed = !devicesListed ? null : [
+        directoryDevice('self', 'Studio MacBook Pro', 'darwin', { isSelf: true, deviceInfo: { modelLabel: 'MacBook Pro (16-inch, 2024)' } }),
+        directoryDevice('air', 'MacBook Air', 'darwin', { deviceInfo: { modelLabel: 'MacBook Air (M3, 2024)' } }),
+        directoryDevice('phone', 'iPhone', 'ios'),
+        directoryDevice('server', 'Build server', 'linux', { busy: true, deviceInfo: { osVersion: 'Ubuntu 24.04 LTS' } }),
+        directoryDevice('office', 'Office PC', 'win32', { online: false, lastSeenAt: new Date(now - 3 * 3_600_000).toISOString() }),
+        directoryDevice('ipad', 'iPad', 'ios', { online: false, lastSeenAt: new Date(now - 2 * 86_400_000).toISOString() }),
       ];
+      const deviceList = buildMenubarDevices({
+        directory: listed,
+        controllers: listed ? [{ deviceId: 'air', name: 'MacBook Air' }] : [],
+        selfName: 'Studio MacBook Pro',
+        selfDeviceId: null,
+        selfPlatform: 'darwin',
+        iconPrefs: {
+          dataOwnerId: 'fixture', ownerGeneration: 1, cloudIds: new Set(),
+          icons: new Map<string, DeviceCustomIcon>([['phone', 'sparkles'], ['office', fixturePicture()]]),
+        },
+        privacy: settings.privacy,
+        t: key => strings[key.replace(/^ui\./, '')] ?? key,
+      });
+      view.devices = deviceList.devices;
+      view.deviceIcons = deviceList.deviceIcons;
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',
@@ -196,7 +271,7 @@ mountPage({
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
-      openProviderSettings: () => {}, openRemoteControlSettings: () => { document.documentElement.dataset.openedRemoteSettings = 'true'; },
+      openProviderSettings: () => {}, openDeviceManagement: () => { document.documentElement.dataset.openedDeviceManagement = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
       updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
     };

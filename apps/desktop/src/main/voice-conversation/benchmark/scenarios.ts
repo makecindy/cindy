@@ -23,6 +23,8 @@ function hasDirectSendIntent(text: string): boolean {
   );
 }
 
+export const BENCHMARK_VOICE_LOCALE = 'zh-CN';
+
 export function createBenchmarkFixture(): VoiceConductorFixtureState {
   return {
     currentSessionId: 'sess-current',
@@ -136,7 +138,7 @@ export function buildBenchmarkReference(
         }
       : {}),
     userName: 'Dash',
-    locale: 'zh-CN',
+    locale: BENCHMARK_VOICE_LOCALE,
     currentTime: '2026-12-03 14:25 (周四, Pacific/Auckland)',
     liveSessionState: fixture.currentSession,
     mainChat: fixture.currentMessages.map((msg) => ({

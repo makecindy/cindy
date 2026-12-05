@@ -409,43 +409,24 @@ export function WeightInput({ value, label, onCommit }: { value: number; label: 
   );
 }
 
-/**
- * 「自动」选法下每个来源的优先级档位(主力 / 备用 / 兜底)：合并供应商与自定义路由共用同一个控件(DESIGN.md §4)。
- * 单一且与当前覆盖不同的默认档可以直接选回；不同引擎有不同默认档，或默认值追上已存覆盖时，单独提供「跟随来源」。
- */
-export function TierSelect({
-  value,
-  defaultTier,
-  label,
-  onChange,
-}: {
-  value: ModelGroupTier | undefined;
-  defaultTier: ModelGroupTier | undefined;
+/** 自定义路由和合并供应商共用的来源优先级。 */
+export function TierSelect({ value, label, onChange }: {
+  value: ModelGroupTier;
   label: string;
-  onChange(next: ModelGroupTier | undefined): void;
+  onChange(next: ModelGroupTier): void;
 }) {
   const { t } = useTranslation();
-  const effective = value ?? defaultTier ?? 'follow';
-  const showFollow = defaultTier === undefined || value === defaultTier;
-  const options = useMemo(() => {
-    const fixed = MODEL_GROUP_TIERS.map((tier) => ({
-      value: tier,
-      label: t(`modelGroups.settings.tierOptions.${tier}`),
-      ...(!showFollow && tier === defaultTier ? { description: t('modelGroups.settings.tierDefault') } : {}),
-    }));
-    return showFollow ? [{ value: 'follow', label: t('modelGroups.settings.tierFollowSource') }, ...fixed] : fixed;
-  }, [defaultTier, showFollow, t]);
+  const options = useMemo(() => MODEL_GROUP_TIERS.map((tier) => ({
+    value: tier, label: t(`modelGroups.settings.tierOptions.${tier}`),
+  })), [t]);
   return (
     <Select
       data-setting-id={modelGroupsSettings.routes.id}
       label={label}
-      value={effective}
+      value={value}
       options={options}
       width="xs"
-      onValueChange={(next) => {
-        if (next === effective) return;
-        onChange(next === 'follow' || (!showFollow && next === defaultTier) ? undefined : next as ModelGroupTier);
-      }}
+      onValueChange={(next) => onChange(next as ModelGroupTier)}
     />
   );
 }

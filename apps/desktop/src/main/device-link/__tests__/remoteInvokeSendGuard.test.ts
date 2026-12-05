@@ -36,6 +36,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
     invokeProviderMetadataContinuity: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
+    resolveRemoteAgentTarget: (id: string) => id,
     resolveRemoteAgentTargetWhenReady: async (id: string) => id,
     assertBackgroundLinkAccepted: () => {}, snapshotSubscriptions: () => [],
     getReceivedShares: () => [], isCrossRegionProviderShareTarget: () => false,
@@ -498,6 +499,29 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   expect(reopen).toHaveBeenCalledTimes(mode === 'first-listing' ? 0 : 1);
   // A subscription the user's close already superseded fails as closed and never tears the link down again.
   expect(teardown).not.toHaveBeenCalled();
+});
+
+
+// #15631: a guarded retry must fail rather than wait for or recreate a link.
+it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', async state => {
+  const wait = vi.fn();
+  const open = vi.fn();
+  const invoke = vi.fn(async () => ({ ok: true, result: 'sent' }));
+  const run = loadBackgroundInvoke({
+    ensureOnlineForRequest: wait, openRemoteLink: open,
+    client: { invoke, isLinkReady: () => state === 'ready', needsLinkRecovery: () => state === 'closed' },
+  });
+  const signal = new AbortController().signal;
+  const result = run('host', 'maker:remote-agent:v1', [{ op: 'call', method: 'setModel' }], { cancelBeforeWrite: signal });
+  if (state === 'ready') {
+    await expect(result).resolves.toMatchObject({ result: 'sent' });
+    expect(invoke).toHaveBeenCalledWith('host', expect.anything(), undefined, expect.objectContaining({ cancelBeforeWrite: signal }));
+  } else {
+    await expect(result).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(invoke).not.toHaveBeenCalled();
+  }
+  expect(wait).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
 });
 
 // 依据：PR #14634 第八轮复审 P2 回归（首次后台建链与断链恢复在 openRemoteLink 等待上线期间若调用授权失效，必须在发送 openLink 控制帧前拦住）。

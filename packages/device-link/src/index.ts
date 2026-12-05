@@ -89,6 +89,7 @@ export * from "./pluginConnectionSubmission.js";
 export * from "./pluginDeviceAuthorization.js";
 export * from "./pluginOauthAuthentication.js";
 export * from "./inputHandoff.js";
+export * from "./phoneDiagnostics.js";
 export * from "./inputDelivery.js";
 export * from "./taskMigration.js";
 export * from "./setupSnapshot.js";
