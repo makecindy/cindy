@@ -173,7 +173,16 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 对象不存在、本机加密／信任传输策略拦截、非 owner 或共享任务作用域拒绝、Host 模式不支持、权限拒绝、背压及超时均原样返回，下次读取仍发送。
 延迟在启动画面后注册的插件引擎列表与 `maker:model-context-limit:get` 不记缺 handler，以便同一连接在启动完成后读取。对端重连、版本或已协商能力变化后可再次探测，
 不增加定时器、不重开其它设备连接。旧端无需升级；手机版不走 Electron 后台刷新入口。
-回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx` 与 `remoteModelGroups.test.tsx`。
+侧栏 PR 徽标与任务顶栏的 git-context 只读族（`get-for-session`、`pr-refs:list`、`pr-status`、`mr-status`）及远程任务
+状态栏后台模式（`maker:session-background-activity`、`maker:session-background-tasks:list`）同样只记远端明确拒绝：
+Cindy Host 没有这些 handler，按建链前定好的注册表答 `not allowed remotely`；此前每个任务每 15–90 秒及每次聚焦都经
+中转被拒一次（2026-12-04 Mac Studio 单日 108 次 PR 引用读取）。PR 调用方遇到这类回执只降为 debug，失败标记照旧保留，
+归档判定仍 fail-closed；后台模式本就按空状态降级。`local-db:sessions:get-many` 不记：Host 按请求形态放行（projection 可读、
+数组拒绝），数组被拒是控制端改走逐条读取的兼容信号，按通道记忆会误挡其它形态。
+能力缺失只在 preload 这一处按链路代次记忆，调用方不再另设组件级退避或 TTL：任务数据失效（PR 操作、协作卡刷新）
+不改变对端能力，不应重探；两套记忆并存会让失效边界互相打架。
+回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx`、`remoteModelGroups.test.tsx`
+与 `PrRefsContext.localOwner.test.tsx`。
 
 ## 远程模型目录统一读取口径（2026-11-23）
 
@@ -287,6 +296,17 @@ Device Link 的网络提示在防抖期间收到有效帧，就已取得该提�
 
 ## 远程 Agent 控制请求与发送取消（2026-11-18）
 
+定时选模是独立的窄例外。仅调度上下文中的 `setModel` 在本地 Device Link 明确报告
+`BACKPRESSURE` 且 `inFlight === false` 时，等待 500 ms 后补试一次，并要求可取消信号。
+暂停或删除在准入队列中只撤掉本次等待，在可靠发送队列中且首次写出前按原序号退役为空占位；
+已经写出的调用继续结算，不因暂停误报未送达。不重试整轮、正文、交付未知或手动调用。
+只复用已就绪的 Device Link，不等待上线、不重建链路、不转移给 Agent-Net 或 daemon，不更改其它请求的准入和顺序。
+共享模型切换失败后的原模型授权恢复不继承已取消的调度上下文。
+回归见 [控制侧调用](../../apps/desktop/src/main/remote-agent/__tests__/runClientReply.test.ts)、
+[准入排队](../../packages/device-link/src/__tests__/invokeScheduler.test.ts)和
+[可靠传输](../../packages/device-link/src/__tests__/client.test.ts)。
+
+
 正文派发与连接准备分别判定：`proxyHandle.sendLike` 的普通 `send` 分支在 `link.ensure()`（能力握手、原生重开、
 设置恢复）遇到既有 `isRetryableLinkError` 判定的链路失败时，当前输入尚未进入 `callWithId`，
 即使该准备 RPC 带 `inFlight=true`，也返回
@@ -330,7 +350,7 @@ RPC 准入不计模型任务席位。调度中保留完整 peer 身份，取消�
 发送锁的等待者可由原输入取消信号结束；它的占位仍等待前驱结算，避免后继越过尚未结束的持有者。
 已取得锁的操作必须完成真实清理再释放，不用超时竞速放行仍在运行的写操作。原重启栅栏与 watchdog 保留。
 
-故障半径：① 只处理当前目标的准入和当前输入取消；② 不重建共享连接、不新增写入重试或重放、不恢复
+故障半径：① 只处理当前目标的准入和当前输入取消；② 除本节定时选模未写出时的一次补试外，不新增写入重试或重放；不重建共享连接、不恢复
 已结束任务；③ 同设备其它输入继续按原 FIFO／优先级与容量运行。未取得对方原始日志时，不能据截图
 把任何一次 300 秒锁告警认定为这些缺陷。这里只证明可控复现，不代替现场事故归因。
 
@@ -342,7 +362,9 @@ RPC 准入不计模型任务席位。调度中保留完整 peer 身份，取消�
 
 ## 远程慢请求的两端诊断（2026-11-18）
 
-`maker:create-session` 在被控端要等 Agent 真正起来才回结果。Codex 的 `thread/start` 会先等
+`maker:create-session` 通常在被控端等 Agent 真正起来才回结果。带 `deferRuntimeStart: true`
+的新普通对话例外：先持久创建，首条输入再懒启动；混合版本降级与限定条件见
+[发送路径](protocol-compatibility/agent-prewarm-and-remote-send-path.md)。Codex 的 `thread/start` 会先等
 一次上游预热请求，实测两次各约 40 秒，同机当天 Codex 建会话中位数 8 秒、14 次超过 30 秒、
 最长 71 秒；控制端等待预算已放宽到 2 分钟（见协议契约表 `INVOKE_TIMEOUT_OVERRIDES_MS`）。
 当时两端日志对不上：被控端结果被丢弃时不留记录，控制端也不记晚到的结果。

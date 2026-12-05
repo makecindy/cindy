@@ -287,6 +287,18 @@ export function useSchedulesSnapshot(): Schedule[] | null {
   );
 }
 
+/** Per-row primitive selector so sidebar rows only re-render when their bound schedule is added/removed. */
+export function useScheduleExists(scheduleId: string | null | undefined): boolean {
+  return useSyncExternalStore(
+    schedulesStore.subscribe,
+    () => {
+      if (!scheduleId) return false;
+      return cache === null || cache.some((s) => s.id === scheduleId);
+    },
+    () => false,
+  );
+}
+
 export function useSchedulesError(): string | null {
   return useSyncExternalStore(
     schedulesStore.subscribe,

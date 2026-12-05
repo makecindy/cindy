@@ -13,6 +13,8 @@ import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
+import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
+import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -100,6 +102,7 @@ import {
 } from '@/update/forcedUpdateStore';
 import { useForcedUpdateRecheck } from '@/update/useForcedUpdateRecheck';
 import { useResumeUpdateCheck } from '@/update/useResumeUpdateCheck';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import {
   markStartupOtaLaunchSuccess,
   useStartupOtaGate,
@@ -115,6 +118,8 @@ import {
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
@@ -122,6 +127,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -232,6 +238,7 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
       prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
@@ -244,6 +251,14 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.initialized) markStartupOtaLaunchSuccess();
   }, [auth.initialized]);
+
+  // 同步启动图退场态，并在已登录且无登录/深链意图阻塞时检查冷热更后的移动端专属更新公告。
+  useMobileReleaseNotice({
+    splashActive,
+    authenticated: auth.isAuthenticated,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+    blockedByIntent: Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin),
+  });
 
   useEffect(() => {
     if (!auth.initialized) return;
@@ -507,6 +522,9 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   // 自建变体:后台切回前台时静默补一次检查(OTA 静默 fetch 不 reload、整包仅强更提示)。
   // TestFlight 保留 OTA、跳过整包分支；非自建为 no-op。见 useResumeUpdateCheck。
   useResumeUpdateCheck(channel);
+  // 专用 0.999.0 TestFlight 外测包: 检查独立 tf-release.json 并在有新 build 时引导跳官方 TestFlight。
+  // 正式包(含苹果审核沙盒)、自建包与 Android 均为严格 no-op(0 请求、0 监听)。
+  useTestFlightUpdatePrompt({ auto: true, enabled: otaReady });
   // 热更门未就绪(自建变体冷启动正在 check/fetch/reload)时不挂载业务树,避免闪旧 UI;
   // 期间根部常驻 splash 覆盖层在上面顶着,这里返回 null 即可。
   if (!otaReady) {
@@ -654,6 +672,7 @@ function RootLayout() {
               >
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
+                <MobileUpdateNoticeSheet />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

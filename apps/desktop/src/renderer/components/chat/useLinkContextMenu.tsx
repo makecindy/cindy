@@ -4,10 +4,10 @@ import { useTranslation } from 'react-i18next';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
 import { linkMenuPosition } from './linkInteraction';
@@ -50,20 +50,7 @@ export function useLinkContextMenu(href: string, actions: LinkMenuAction[]) {
         if (!open) setState(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: state?.x ?? 0,
-            top: state?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={state?.x ?? 0} y={state?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

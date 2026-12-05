@@ -81,14 +81,16 @@ afterEach(() => {
 });
 
 describe('remote references that cannot be fetched', () => {
-  it('explains that an SSH image outside the workdir is not reachable here', async () => {
+  it('rewrites an SSH image outside the workdir via remote media and explains when fetch fails', async () => {
     renderMarkdown(
       '![截图](/remote/outside/design.png)',
       { kind: 'ssh', remoteHostId: 'host-1' },
       '/remote/project',
     );
-    expect(await screen.findByText(label('chat.remoteFile.outsideWorkdir'))).toBeTruthy();
-    // 不再留一个永远转圈的加载占位(用户既看不到图,也拿不到原因)。
+    const img = await screen.findByAltText('截图');
+    expect(img.getAttribute('src')).toMatch(/^cindy-remote-media:/);
+    fireEvent.error(img);
+    expect(await screen.findByText(label('chat.imageMissing.remote'))).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
   });
 
@@ -104,7 +106,7 @@ describe('remote references that cannot be fetched', () => {
     expect(await screen.findByText(label('chat.imageMissing.remote'))).toBeTruthy();
   });
 
-  it('names the workdir boundary when an SSH file link outside it is clicked', async () => {
+  it('reports fileUnavailable when an SSH file link outside workdir returns nonfile from statAbs', async () => {
     renderMarkdown(
       '[查看报告](/remote/outside/report.md)',
       { kind: 'ssh', remoteHostId: 'host-1' },
@@ -113,9 +115,8 @@ describe('remote references that cannot be fetched', () => {
     const link = await screen.findByText('查看报告');
     fireEvent.click(link);
     await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(label('chat.remoteFile.outsideWorkdir')),
+      expect(toast.error).toHaveBeenCalledWith(label('chat.markdownRenderer.fileUnavailable')),
     );
-    expect(toast.error).not.toHaveBeenCalledWith(label('chat.markdownRenderer.fileUnavailable'));
   });
 
   it('keeps the retrying state instead of declaring a remote image unavailable', async () => {

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Envelope, InvokeResultPayload } from '@cindy/device-link';
+import type { Envelope, InvokeResultPayload, ProviderShareReceived } from '@cindy/device-link';
 
 const TOKEN = 'a'.repeat(43);
 const CREDENTIAL = 'c'.repeat(43);
@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   }>,
   localReceivedError: false,
   localHasGroupShare: false,
+  extraLocalReceived: [] as ProviderShareReceived[],
   localReceivedReads: 0,
   localReceivedGate: null as Promise<void> | null,
   endpointsGate: null as Promise<void> | null,
@@ -86,6 +87,7 @@ vi.mock('../providerShareApi.js', () => ({
       return [
         { ...share, shareId: 'share-local', memberId: 'member-local', owner: { ...share.owner, region: state.realm } },
         ...(state.localHasGroupShare ? [{ ...share, owner: { ...share.owner, region: 'cn' } }] : []),
+        ...state.extraLocalReceived,
       ];
     },
   },
@@ -152,7 +154,7 @@ import {
 } from '../providerShareCrossRegion';
 import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
 
@@ -207,6 +209,7 @@ beforeEach(() => {
   state.clients = [];
   state.localReceivedError = false;
   state.localHasGroupShare = false;
+  state.extraLocalReceived = [];
   state.localReceivedReads = 0;
   state.localReceivedGate = null;
   state.endpointsGate = null;
@@ -1539,6 +1542,51 @@ describe('cross-region identity request owner boundary', () => {
       const repeated = getConfirmedCrossRegionRegionBudgets().global;
       expect(repeated?.id).toBe(first?.id);
       expect(getReceivedSharesSnapshot().regionBudget?.global?.id).toBe(first?.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Regression 2026-12-04: a peer-region Agent-Net share returned by local listReceived()
+  // carries owner.region === 'global' while its display budget lives in the active realm ('cn').
+  // Unit: real startProviderShareGuest + refreshReceivedShares + getReceivedSharesSnapshot +
+  // providerShareDirectoryRegion; prior tests only returned same-region shares from listReceived().
+  it('maps peer-region shares polled by the local runtime to the active realm budget without extending cross-region V1', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const agentNetPeerShare: ProviderShareReceived = {
+        ...share,
+        shareId: 'share-an-global',
+        memberId: 'member-an-global',
+        owner: { displayName: 'Peer', avatarUrl: null, region: 'global' },
+        status: 'active',
+      };
+      const crossRegionShare: ProviderShareReceived = {
+        ...share,
+        owner: { ...share.owner, region: 'global' },
+        status: 'active',
+      };
+      state.extraLocalReceived = [agentNetPeerShare];
+      state.responses.set('/session', {
+        credential: CREDENTIAL,
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        shares: [crossRegionShare],
+      });
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+
+      // Advance past the 30-minute trust window; local polling renews the 'cn' budget
+      // while the 12-hour cross-region V1 session remains expired.
+      await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS + 1_000);
+      await refreshReceivedShares('renewed-local');
+
+      const snapshot = getReceivedSharesSnapshot();
+      expect(snapshot.regionBudget?.cn?.remainingMs).toBeGreaterThan(0);
+      expect(snapshot.regionBudget?.global?.remainingMs).toBe(0);
+      expect(snapshot.shareBudgetRegions).toEqual({ 'share-an-global': 'cn' });
+      expect(providerShareDirectoryRegion(agentNetPeerShare)).toBe('cn');
+      expect(providerShareDirectoryRegion(crossRegionShare)).toBe('global');
     } finally {
       vi.useRealTimers();
     }

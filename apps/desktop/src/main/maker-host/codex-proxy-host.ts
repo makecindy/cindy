@@ -237,7 +237,7 @@ export interface CodexProxyHostPorts {
   restrictSubscriptionRequest: typeof import('./subscription-fast-request-policy.js').restrictSubscriptionRequest;
   withSubscriptionFastRequestPolicy: typeof import('./subscription-fast-request-policy.js').withSubscriptionFastRequestPolicy;
   /** Optional cross-Harness `will-model-request` payload transform for local Codex HTTP & WebSocket requests. */
-  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withRuntimeModelRequestPolicy'];
+  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withScopedRuntimeModelRequestPolicy'];
   transformWebSocketModelRequest?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['transformWebSocketModelRequest'];
   peekGrokAccessToken: typeof import('./grok-oauth-login.desktop.js').peekGrokAccessToken;
   isClaudeSubscriptionProviderId: typeof import('./subscription-account-auth.js').isClaudeSubscriptionProviderId;
@@ -4460,7 +4460,7 @@ async function createCodexProxyHandle(
       }
     }
     observeDownshiftRequest(body, ctx);
-    const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null => {
+    const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       const model = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
       const context = providerContextForRequest(ctx.headers, model);
       const customPath = parseCodexCustomProviderPath(ctx.url);
@@ -4470,56 +4470,63 @@ async function createCodexProxyHandle(
         providerId: customProviderId ?? gatewayProviderIdForRewrittenModel(model) ?? context.providerId ?? guestProviderId
           ?? (gatewayProviderIdForRewrittenModel(model) ? null : (frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : null),
       }, ctx);
+      const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
+        if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
+          && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
+          && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
+          && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
+          && !guestProviderRouteForSession(context.sessionId) && !headerValue(ctx.headers, 'x-openai-subagent')
+          && !context.subagentRoute
+          && getActiveCatalog().providers.some(provider =>
+            provider.id === (customProviderId ?? context.providerId) && provider.source === 'user')) {
+          const routing = customPath.kind === 'route'
+            ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.responseRoutingByModel[model]
+            : getSessionRoutingDescriptor(context.sessionId, 'codex', model);
+          if (routing && (routing.wireProtocol ?? 'openai-responses') === 'openai-responses'
+            && routing.upstream.replace(/\/+$/, '') === decision.upstreamOverride.replace(/\/+$/, '')) {
+            localCustomResponses.add(ctx.headers);
+          }
+        }
+        const rewrite = decision?.transformRequestBody;
+        if (decision && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
+          const openAiSubscription = ctx.method === 'POST' && decision.upstreamOverride === CODEX_OAUTH_UPSTREAM;
+          if (rewrite || openAiSubscription) replayProjection.set(ctx.headers, { deferred: !!rewrite, openAiSubscription });
+          if (rewrite) {
+            decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
+              const rewritten = await rewrite(raw, transformCtx);
+              let parsed: unknown;
+              try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
+              const normalized = projectResponsesReplay(parsed, transformCtx);
+              return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
+            } };
+          }
+        }
+        if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
+          return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+        // These handlers construct Responses items from Chat/Anthropic/Pi tool
+        // calls. Native Responses forwarding never establishes this proof.
+        if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
+        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
+        // Response observers receive raw wire bytes. Negotiate plaintext for every routed
+        // Responses request so capacity errors cannot be hidden by gzip or brotli framing.
+        return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+      };
       if (ports.withRuntimeModelRequestPolicy && context.sessionId && !guestProviderId
         && !hasHostedSessionModelAccess(context.sessionId)
         && !guestProviderRouteForSession(context.sessionId)
         && !headerValue(ctx.headers, 'x-openai-subagent') && !context.subagentRoute) {
-        decision = ports.withRuntimeModelRequestPolicy(decision, {
-          sessionId: context.sessionId,
+        const sessionId = context.sessionId;
+        const adjusted = ports.withRuntimeModelRequestPolicy(decision, {
+          sessionId,
           agentKind: 'codex',
           providerId: customProviderId ?? context.providerId,
+          companionEligible: () => sessionToThread.get(sessionId) === selectedThreadIdFromHeaders(ctx.headers)
+            && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
         }, ctx);
+        return adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
       }
-      if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
-        && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
-        && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
-        && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
-        && !guestProviderRouteForSession(context.sessionId) && !headerValue(ctx.headers, 'x-openai-subagent')
-        && !context.subagentRoute
-        && getActiveCatalog().providers.some(provider =>
-          provider.id === (customProviderId ?? context.providerId) && provider.source === 'user')) {
-        const routing = customPath.kind === 'route'
-          ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.responseRoutingByModel[model]
-          : getSessionRoutingDescriptor(context.sessionId, 'codex', model);
-        if (routing && (routing.wireProtocol ?? 'openai-responses') === 'openai-responses'
-          && routing.upstream.replace(/\/+$/, '') === decision.upstreamOverride.replace(/\/+$/, '')) {
-          localCustomResponses.add(ctx.headers);
-        }
-      }
-      const rewrite = decision?.transformRequestBody;
-      if (decision && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
-        const openAiSubscription = ctx.method === 'POST' && decision.upstreamOverride === CODEX_OAUTH_UPSTREAM;
-        if (rewrite || openAiSubscription) replayProjection.set(ctx.headers, { deferred: !!rewrite, openAiSubscription });
-        if (rewrite) {
-          decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
-            const rewritten = await rewrite(raw, transformCtx);
-            let parsed: unknown;
-            try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
-            const normalized = projectResponsesReplay(parsed, transformCtx);
-            return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
-          } };
-        }
-      }
-      if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
-        return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
-      // These handlers construct Responses items from Chat/Anthropic/Pi tool
-      // calls. Native Responses forwarding never establishes this proof.
-      if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
-      if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
-      if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
-      // Response observers receive raw wire bytes. Negotiate plaintext for every routed
-      // Responses request so capacity errors cannot be hidden by gzip or brotli framing.
-      return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+      return finishForward(decision);
     };
     const decision = route(body, ctx);
     return decision instanceof Promise ? decision.then(prepareForward) : prepareForward(decision);
@@ -4545,7 +4552,13 @@ async function createCodexProxyHandle(
           const next = await ports.transformWebSocketModelRequest(
             request,
             parsed,
-            { sessionId: wsSessionId, agentKind: 'codex', providerId: wsCtx.providerId },
+            {
+              sessionId: wsSessionId,
+              agentKind: 'codex',
+              providerId: wsCtx.providerId,
+              companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
+                && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),
+            },
             signal,
           );
           if (next !== request) {

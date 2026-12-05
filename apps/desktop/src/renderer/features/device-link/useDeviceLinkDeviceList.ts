@@ -15,7 +15,7 @@
  * 故意不复用 useDeviceLinkSettings:那是设置页数据层,带 30s 轮询 + 一堆写操作回调,常驻侧边栏太重。
  */
 
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -726,6 +726,52 @@ function getSnapshot(): DeviceLinkDeviceView[] | null {
 /** 订阅全量设备列表(共享单例);null = 尚未加载。 */
 export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 设备图标需要的目录字段；只读一台设备，供侧栏每行按需订阅。 */
+export interface DeviceLinkDeviceIconInputs {
+  deviceId: string;
+  platform: string | null;
+  modelLabel: string | null;
+  osVersion: string | null;
+  app: string | null;
+  name: string | null;
+}
+
+/**
+ * 按设备读取图标输入（`'self'` = 本机）。返回值是字段拼成的字符串键：目录重拉但这台设备的
+ * 图标字段没变时快照相同，任务行不会因此重渲染。
+ */
+export function useDeviceLinkDeviceIconInputs(
+  target: string | 'self' | null | undefined,
+): DeviceLinkDeviceIconInputs | null {
+  const key = useSyncExternalStore(subscribe, () => {
+    if (!target) return null;
+    const device = getSnapshot()?.find((entry) =>
+      target === 'self' ? entry.isSelf : entry.deviceId === target,
+    );
+    if (!device) return null;
+    return JSON.stringify([
+      device.deviceId,
+      device.platform ?? null,
+      device.deviceInfo?.modelLabel ?? null,
+      device.deviceInfo?.osVersion ?? null,
+      device.app ?? null,
+      (device.isSelf ? device.selfName || device.name : device.name) ?? null,
+    ]);
+  });
+  return useMemo(() => {
+    if (key === null) return null;
+    const [deviceId, platform, modelLabel, osVersion, app, name] = JSON.parse(key) as [
+      string,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
+    ];
+    return { deviceId, platform, modelLabel, osVersion, app, name };
+  }, [key]);
 }
 
 /** 同步读取当前已缓存的全量设备快照（仅在同一 deviceLink bridge 与当前账号代次上有效），供弹窗首帧零闪烁预热。 */

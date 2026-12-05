@@ -59,13 +59,16 @@ export async function bindPluginSessionPage(sessionId: string, options: {
   const { entry, view } = requirePluginSessionView(row.instance, binding.viewId, binding.sourceKey);
   let title = row.title;
   let status = row.status;
-  const assertCurrent = () => {
+  const assertBindingCurrent = () => {
     assertOwner();
     if (status === 'deleted') return sessionPageError('MCP_APP_SESSION_UNAVAILABLE');
     if (readPluginHostUi(row.instance) !== entry) {
       requirePluginSessionView(row.instance, binding.viewId, binding.sourceKey);
       return sessionPageError('MCP_APP_SERVER_CHANGED');
     }
+  };
+  const assertCurrent = () => {
+    assertBindingCurrent();
     entry.config.plugin!.assertCurrent();
   };
   return {
@@ -78,6 +81,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
     serverRevision: options.revision(entry.config),
     resourceUri: view.resourceUri,
     assertCurrent,
+    assertBindingCurrent,
     async assertOperation() {
       assertCurrent();
       const latest = await read();
