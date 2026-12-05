@@ -83,8 +83,10 @@ function savedRuntimeRoute(state: BotRouteState): RuntimeRoute | null {
 }
 
 function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
+  // ACP stores an absent reasoning level as '', while a pending choice omits it.
+  // Both mean no task-level effort; concrete reasoning levels still differ.
   return a.agentKind === b.agentKind && a.model === b.model && a.providerId === b.providerId
-    && a.effort === b.effort && a.fastMode === b.fastMode && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
+    && (a.effort || null) === (b.effort || null) && a.fastMode === b.fastMode && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
 }
 
 /** Apply through both runtime switch paths before retiring recovery state. */
