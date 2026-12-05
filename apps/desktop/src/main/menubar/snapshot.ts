@@ -1375,6 +1375,9 @@ class Builder {
     if (!recommended && !onCredits) {
       const state = this.unusable();
       if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
+      // Only display-only accounts (Bailian's console quota): name them as the headline does, rather
+      // than "nothing with a quota yet" above rows that show one.
+      if (state === 'empty' && displayOnly.size > 0) return { text: this.headline().primary, level: 'normal', detail: null, count };
       if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
       // Name only a reset that brings quota back to this computer.
       return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };

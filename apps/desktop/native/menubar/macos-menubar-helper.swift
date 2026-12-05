@@ -1065,6 +1065,8 @@ final class MenubarStore: ObservableObject {
   @Published var showingExpiring = false
   /// Optional model-pool id to preselect when opening a grouped `DetailPage` (e.g. from an expiring item).
   @Published var detailGroupId: String? = nil
+  /// `routeScope` was set to keep the open panel where it was, not by the user; the next opening drops it.
+  var routeScopeHeld = false
   /// Pooled providers listed open on the All models tab; every opening of the panel folds them again.
   @Published var openPools: Set<String> = []
 
@@ -1126,6 +1128,7 @@ final class MenubarStore: ObservableObject {
     Fmt.symbol = next.moneySymbol
     Fmt.taskSymbol = next.taskMoneySymbol ?? next.moneySymbol
     PanelDesign.current = next.presentation
+    let previousRouting = view?.routing
     view = next
     if refreshing { refreshing = false }
     if let draft = draftOrder, draft == next.settings.order || draftMatches(next) {
@@ -1135,7 +1138,7 @@ final class MenubarStore: ObservableObject {
     if next.gate != nil, page == .usage { page = .main }
     // Signed out, or the account's devices gone with device link: nothing left to list.
     if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
-    reconcileRoute(next.routing)
+    reconcileRoute(next.routing, previous: previousRouting)
     let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routing in
       allModelsShown(routing) ? next.expiringItems ?? [] : routeLayer(routing)?.expiringItems
     } ?? next.expiringItems ?? []
@@ -1156,7 +1159,7 @@ final class MenubarStore: ObservableObject {
   // MARK: Routing tree
 
   /// Keeps the scope and path pointing at things that still exist after an update.
-  private func reconcileRoute(_ routing: MBRouting?) {
+  private func reconcileRoute(_ routing: MBRouting?, previous: MBRouting?) {
     guard let routing else {
       if routeScope != nil { routeScope = nil }
       if !routePath.isEmpty { routePath = [] }
@@ -1164,6 +1167,13 @@ final class MenubarStore: ObservableObject {
     }
     if let scope = routeScope, !routing.scopes.contains(where: { $0.id == scope }),
        !(scope == Self.allModelsScope && routing.allModels != nil) { routeScope = nil }
+    // All models can go and come back with live readings. While the panel stays open it does not
+    // jump to that tab when it reappears; the next opening follows the saved choice again.
+    if panelVisible, routeScope == nil, let previous, !allModelsShown(previous), allModelsShown(routing) {
+      let onScreen = routeLayer(previous)?.scope.id
+      routeScope = routing.scopes.first(where: { $0.id == onScreen })?.id ?? routing.scopes.first?.id
+      routeScopeHeld = true
+    }
     let resolved = allModelsShown(routing) ? [] : routeLayer(routing)?.crumbs.map(\.id) ?? []
     if resolved != routePath { routePath = resolved }
   }
@@ -1206,6 +1216,7 @@ final class MenubarStore: ObservableObject {
           id != Self.allModelsScope || routing.allModels != nil else { return }
     let order = scopeTabs(routing).map(\.id)
     let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: current) ?? 0)
+    routeScopeHeld = false
     animateRoute(.scope(forward: forward)) {
       showingExpiring = false
       routeScope = id
@@ -1614,6 +1625,10 @@ final class StatusController: NSObject, NSWindowDelegate {
     store.page = .main
     store.resetMainPage()
     // A menu reopens at the top of the tree; the scope the user chose stays.
+    if store.routeScopeHeld {
+      store.routeScope = nil
+      store.routeScopeHeld = false
+    }
     store.routePath = []
     store.routeCollapsing = false
     store.showingExpiring = false
@@ -4183,14 +4198,26 @@ struct RouteScopeSwitch: View {
   @Namespace private var underlineSpace
 
   var body: some View {
-    HStack(spacing: 14) {
+    // Three tabs in the longest languages ("Todos los modelos") overrun the panel at full size:
+    // they tighten first, and only scroll when even that does not fit.
+    ViewThatFits(in: .horizontal) {
+      row(spacing: 14, size: 12.5, variant: 0)
+      row(spacing: 10, size: 11.5, variant: 1)
+      ScrollView(.horizontal, showsIndicators: false) { row(spacing: 10, size: 11.5, variant: 2) }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(store.s("routingScope"))
+  }
+
+  private func row(spacing: CGFloat, size: CGFloat, variant: Int) -> some View {
+    HStack(spacing: spacing) {
       ForEach(tabs) { scope in
         let active = scope.id == selectedId
         Button {
           store.selectRouteScope(scope.id)
         } label: {
           Text(scope.label)
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: size, weight: .semibold))
             .foregroundStyle(active ? Palette.ink : Palette.ink3)
             .lineLimit(1)
             .fixedSize()
@@ -4200,7 +4227,7 @@ struct RouteScopeSwitch: View {
                 Capsule()
                   .fill(Palette.ink)
                   .frame(height: 1.5)
-                  .matchedGeometryEffect(id: "route-scope-underline", in: underlineSpace)
+                  .matchedGeometryEffect(id: "route-scope-underline-\(variant)", in: underlineSpace)
               }
             }
             .contentShape(Rectangle())
@@ -4209,8 +4236,6 @@ struct RouteScopeSwitch: View {
         .accessibilityAddTraits(active ? .isSelected : [])
       }
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(store.s("routingScope"))
   }
 }
 
