@@ -4135,12 +4135,25 @@ export class Scheduler extends EventEmitter {
       : existing.intervalMs !== undefined
         ? now + existing.intervalMs
         : nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
+    // 生命周期代次必须在**发起**写入时取（与过期写入同一把尺子）：等待期间宿主
+    // 可能 stop() 换代（切账号 / 重启）。stop() 不等待 CRUD 串行队列，也不等待
+    // 这条在途写入，所以它既不在 stop 的释放目标快照里（行仍是 paused，缺席
+    // activeSchedules/持有登记/在飞拉起），也不是 stop 能中止的 in-flight ——
+    // 写入返回后若照常回表并拉起，就会在清理完成之后启动一个无人再扫的执行体
+    // （codex r17 P1）。换代即认作上一段生命周期的恢复：不再回表、不再拉起。
+    const generation = this.lifecycleGeneration;
     const updated = await this.storage.update(id, {
       status: hasExpired(existing, now) ? 'expired' : 'active',
       updatedAt: now,
       nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
     });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
+    if (generation !== this.lifecycleGeneration) {
+      this.logger?.info?.('scheduler: discarding resume that outlived its scheduler generation', {
+        scheduleId: id,
+      });
+      return updated;
+    }
     // resume 同样是**排期语义**的改动(这一版的排期由用户重新起算),作废该任务名下
     // 的补排收据 —— 与 pause 同一把尺子:pause → resume 之后行回到 active 且
     // nextFireAt 可能与暂停前逐项相同,不动作废的话收据会把用户恢复出来的那一版

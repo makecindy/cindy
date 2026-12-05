@@ -12276,4 +12276,59 @@ describe('resident lifecycle (持续运行)', () => {
     expect(holders.size).toBe(0);
     await h.scheduler.stop();
   });
+
+  it('r17 守卫：stop 期间在途的写库返回后不再回表与拉起执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let resumeWriteEntered!: () => void;
+    let finishResumeWrite!: () => void;
+    const resumeWriteEnteredPromise = new Promise<void>((resolve) => {
+      resumeWriteEntered = resolve;
+    });
+    const resumeWriteGate = new Promise<void>((resolve) => {
+      finishResumeWrite = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r17' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.pause(s.id);
+    const ensureBeforeResume = ensureCalls;
+    const realUpdate = h.storage.update.bind(h.storage);
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      const status = (patch as { status?: string } | undefined)?.status;
+      if (status === 'active') {
+        resumeWriteEntered();
+        await resumeWriteGate;
+      }
+      return realUpdate(id, patch, expected);
+    });
+    const resuming = h.scheduler.resume(s.id);
+    // 写入在飞：此时行仍是 paused，既不在 activeSchedules、也不在持有登记，
+    // stop 的目标快照看不到它，也等不到这条写入（codex r17 P1 的前提）。
+    await resumeWriteEnteredPromise;
+    await h.scheduler.stop();
+    finishResumeWrite();
+    await resuming;
+    // 换代之后的恢复不得回表、不得拉起：清理完成后启动的执行体无人再扫。
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeResume);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
+    expect(releaseCalls).toBeGreaterThanOrEqual(0);
+    updateSpy.mockRestore();
+  });
 });
