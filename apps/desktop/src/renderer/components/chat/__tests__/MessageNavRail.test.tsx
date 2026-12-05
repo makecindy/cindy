@@ -264,6 +264,40 @@ describe('MessageNavRail', () => {
     expect(toggle.isConnected).toBe(true);
   });
 
+  it('没有导航条监听期间会从存储补读变化；存储不可用时仍保留内存选择', async () => {
+    const root = buildScrollContainer(1000, []);
+    const renderRail = () => <MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>;
+    const first = render(renderRail());
+    const firstToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    fireEvent.click(firstToggle);
+    expect(firstToggle.getAttribute('aria-pressed')).toBe('true');
+    first.unmount();
+
+    // 模拟另一窗口在本窗口没有消费者时关闭筛选；本窗口没有收到 storage 事件。
+    localStorage.removeItem('chat.messageNavRail.onlyOwn');
+    const second = render(renderRail());
+    const secondToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    expect(secondToggle.getAttribute('aria-pressed')).toBe('false');
+    second.unmount();
+
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    const unavailable = render(renderRail());
+    const unavailableToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    fireEvent.click(unavailableToggle);
+    expect(unavailableToggle.getAttribute('aria-pressed')).toBe('true');
+    unavailable.unmount();
+    const remounted = render(renderRail());
+    const remountedToggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+    expect(remountedToggle.getAttribute('aria-pressed')).toBe('true');
+    remounted.unmount();
+    getItem.mockRestore();
+    setItem.mockRestore();
+    removeItem.mockRestore();
+  });
+
   // Unit / PR #15435 review：共享视觉预览不再由各个刻度的 Tooltip.Trigger 关联。
   // 最小混合输入含两条不同回答的本人提问；原过滤测试未检查聚焦按钮的读屏描述。
   it('过滤后本人刻度保留各自回答摘要的无障碍描述', async () => {

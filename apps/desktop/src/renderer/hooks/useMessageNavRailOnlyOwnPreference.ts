@@ -12,13 +12,14 @@ const DEFAULT_ONLY_OWN = false;
 let memoryValue: boolean | null = null;
 const listeners = new Set<() => void>();
 
-function readPreference(): boolean {
-  if (memoryValue !== null) return memoryValue;
+function readPreference(refreshStorage = false): boolean {
+  if (memoryValue !== null && !refreshStorage) return memoryValue;
   try {
     memoryValue = localStorage.getItem(STORAGE_KEY) === 'true';
     return memoryValue;
   } catch {
-    return DEFAULT_ONLY_OWN;
+    // 监听空档可能让缓存过期；存储不可用时保留最后的内存选择，避免开关回跳。
+    return memoryValue ?? DEFAULT_ONLY_OWN;
   }
 }
 
@@ -44,8 +45,12 @@ export function useMessageNavRailOnlyOwnPreference(): [boolean, (next: boolean) 
       memoryValue = event.newValue === 'true';
       sync();
     };
-    listeners.add(sync);
     window.addEventListener('storage', onStorage);
+    // 首个监听者可能错过其他窗口在监听空档里发出的 storage 事件，因此补读存储；
+    // 若存储不可用，readPreference 会保留最后的内存值。
+    if (listeners.size === 0) readPreference(true);
+    sync();
+    listeners.add(sync);
     return () => {
       listeners.delete(sync);
       window.removeEventListener('storage', onStorage);
