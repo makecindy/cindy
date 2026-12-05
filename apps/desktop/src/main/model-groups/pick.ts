@@ -412,7 +412,9 @@ export function pickModelGroupCandidate(
     const outerUsesHeadroom = route.strategy === 'headroom';
     const innerUsesHeadroom = candidate.via?.strategy === 'headroom';
     // 引用合并的供应商的那一行展开出来的成员(via)：同一行里按合并的供应商自己的选法挑，「余量最多」时要它自己的余量。
-    const headroom = outerUsesHeadroom || innerUsesHeadroom ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const usesHeadroom = outerUsesHeadroom || innerUsesHeadroom;
+    // A percentage is still displayable when the provider supplies no reset date for pace scoring.
+    const headroom = usesHeadroom || !state?.quota ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
     const remaining = fact?.inner ? fact.inner.headroom : headroom?.left ?? null;
     const quota = headroom?.window ?? state?.quota ?? null;
     const running = typeof fact?.running === 'number' && Number.isFinite(fact.running) && fact.running > 0
