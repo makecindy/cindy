@@ -1,4 +1,5 @@
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -23,6 +24,7 @@ import { registerTaskMigrationIpc } from './task-migration/service';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
+import { initMenubarDeviceIconPrefs } from './menubar/deviceIconsIpc.js';
 import { initMenubarService, stopMenubarService } from './menubar/service.js';
 import { WindowsQuotaPanel } from './quota-overview/windowsPanel.js';
 import { startDesktopWidgets } from './quota-overview/desktopWidgets.js';
@@ -364,6 +366,7 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
+import { AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, registerOrgSplashSyncIpc } from './orgSplashCache';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -690,7 +693,7 @@ import {
   clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
-import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification } from './notificationService';
+import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
@@ -768,14 +771,21 @@ import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
+  autoUpdateComputerDriver,
   hasActiveComputerDriverOperations,
   isDesktopScreenLocked,
   seedDesktopScreenLocked,
   msSinceForeignDesktopInput,
   setPhysicalInputShielded,
 } from './mcp-integrations/computer.desktop.js';
+import { startComputerDriverAutoUpdate } from './mcp-integrations/computerDriverAutoUpdate.js';
 import { isComputerPermissionGuideActive } from './computer-permission-guide/window.js';
-import { hasActiveComputerDriverMaintenance } from './host-platform/computer-maintenance-lease.js';
+import {
+  beginComputerDriverMaintenance,
+  countActiveComputerDriverMaintenance,
+  hasActiveComputerDriverMaintenance,
+  isComputerDriverMaintenancePaused,
+} from './host-platform/computer-maintenance-lease.js';
 import * as usageReporting from './product-token-usage/reporting.js';
 import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
@@ -5348,10 +5358,8 @@ const createWindow = () => {
       // Feishu OAuth 走 will-navigate 自定义 scheme + 主窗自身 webContents,
       // 跟嵌套 webview 是两条独立路径,不受影响。
       webviewTag: true,
-      // File drops are handled by renderer attachment/global-drop handlers.
-      // Do not let Chromium navigate the main window to a local dropped path
-      // when a platform-specific drag event misses a target.
-      navigateOnDragDrop: false,
+      // Explicit Electron security baseline (includes navigateOnDragDrop: false).
+      ...LOCKED_SECURE_WEB_PREFERENCES,
     },
   });
   markAppContentWindow(mainWindow);
@@ -6083,6 +6091,11 @@ const registerIpcHandlers = () => {
     }, sessionId);
   });
 
+  // 菜单栏 / 托盘设备页的设备图标跟随 App 里的设置:主窗口把用户自选图标同步过来。
+  initMenubarDeviceIconPrefs({
+    getWindow: () => getWindow() ?? null,
+    onChange: refreshQuotaPanelsControlState,
+  });
   // macOS 菜单栏余量:原生 helper 在 Agent Island 之后启动,复用它的任务活动订阅。
   initMenubarService({
     openNewTask: () => {
@@ -6133,6 +6146,47 @@ const registerIpcHandlers = () => {
   if (!authManager.isPassiveSharedUserDataInstance()) {
     const stopDesktopWidgets = startDesktopWidgets(getQuotaOverviewService());
     if (stopDesktopWidgets) onQuit('desktop-widgets', stopDesktopWidgets);
+  }
+  // 电脑操控驱动后台更新:只装镜像放行的版本,空闲时才替换;被动实例不动共享驱动。
+  if (!authManager.isPassiveSharedUserDataInstance()) {
+    const driverMaintenanceBusy = () => isComputerPermissionGuideActive() || isComputerDriverMaintenancePaused();
+    const driverAutoUpdate = startComputerDriverAutoUpdate({
+      attempt: async ({ shouldSkip }) => {
+        if (driverMaintenanceBusy() || hasActiveComputerDriverMaintenance()) return { kind: 'busy' };
+        let releaseMaintenance: () => void;
+        try {
+          releaseMaintenance = beginComputerDriverMaintenance();
+        } catch {
+          return { kind: 'busy' };
+        }
+        try {
+          return await autoUpdateComputerDriver({
+            shouldSkip,
+            // A permission grant admitted after our lease probes before it counts as a driver operation.
+            isBusy: () => driverMaintenanceBusy() || countActiveComputerDriverMaintenance() > 1,
+            // The settings page joins this install from the same progress broadcast as a manual update.
+            onProgress: (progress) => {
+              for (const win of BrowserWindow.getAllWindows()) {
+                if (!win.isDestroyed()) win.webContents.send('computer-driver-update-progress', progress);
+              }
+            },
+          });
+        } finally {
+          releaseMaintenance();
+        }
+      },
+      onUpdated: (record) => {
+        if (!record.permissionsNeedAttention) return;
+        showSettingsNotification(
+          t('settings.computerUse.directControl.update.permissionNotice.title'),
+          t('settings.computerUse.directControl.update.permissionNotice.body').replace('{{version}}', record.version),
+          () => openMainWindowSettingsNavigation({
+            deviceId: authManager.getDeviceId(), tab: 'computer-use', section: 'settings.computerUse.directControl.title',
+          }),
+        );
+      },
+    });
+    onQuit('computer-driver-auto-update', () => driverAutoUpdate.stop());
   }
 
   // 全局框选截图快捷键 (键盘快捷键设置里可改)，支持复制、保存、贴图与新任务。
@@ -6342,6 +6396,16 @@ const registerIpcHandlers = () => {
   // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
   ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
     event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+  });
+
+  // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
+  // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
+  // 仅回答 Cindy 自有应用窗口顶层页面；非可信或销毁期来源同步回 null，避免同步抛错。
+  registerOrgSplashSyncIpc({
+    ipcMain,
+    getUserDataPath: () => app.getPath('userData'),
+    isTrustedEvent: (event) =>
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_GET_ORG_SPLASH_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {

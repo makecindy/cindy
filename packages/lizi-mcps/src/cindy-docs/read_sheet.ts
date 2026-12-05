@@ -189,7 +189,8 @@ function normalizeCell(value) {
       const workbook = new ExcelJS.Workbook();
       // 主线程通过受限文件句柄只读取一次；worker 解析同一份已经过大小与 ZIP
       // 边界校验的字节，不能再按路径重开一个可能已被替换的文件。
-      await workbook.xlsx.load(Buffer.from(task.archive));
+      // read_sheet 仅读单元格值。跳过输入校验规则，避免 ExcelJS 按范围逐格展开。
+      await workbook.xlsx.load(Buffer.from(task.archive), { ignoreNodes: ['dataValidations'] });
       const sheetNames = workbook.worksheets.map((ws) => ws.name);
       if (sheetNames.length === 0) {
         return parentPort.postMessage({

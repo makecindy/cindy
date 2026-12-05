@@ -120,7 +120,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-host/claude-rate-limit-headers-observer.ts#setClaudeRateLimitHeadersListener': { status: 'internal', reason: 'No production caller (only its own module and tests)' },
   'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setClaudeBackgroundActivityBroadcaster': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setClaudeBackgroundCommandWorkBroadcaster': { status: 'bound', where: 'apps/host/src/main.ts' },
-  'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setPluginEngineBackgroundWorkListener': { status: 'not-applicable', reason: 'Feeds the desktop Agent Island window for plugin engine (ACP) tasks; the headless Node Host has no Agent Island window' },
+  'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setPluginEngineBackgroundWorkListener': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-host/claude-transcript-relocation.ts#setLiveCcSessionBridge': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-host/codex-api-model-capabilities.ts#setCodexApiModelProbe': { status: 'pending', reason: '乙 12 (model discovery and provider views, M2; release table section 二, subsection 订阅账号放置与供应商视图（rc10）): backfills Codex API model capabilities after a custom provider catalog refresh (createDesktopProviderService.ts)' },
   'apps/desktop/src/main/maker-host/codex-custom-provider-route.ts#registerCodexScopedCustomProviderRoutes': { status: 'internal', reason: 'Called by maker-host/codexSpawnConfigCore.ts when a Codex process starts' },
