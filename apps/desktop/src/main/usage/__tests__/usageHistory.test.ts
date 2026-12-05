@@ -441,11 +441,23 @@ describe('readUsageHistoryWith', () => {
     const usd = nativeUsd(2);
     const cny = { ...usd, currency: 'CNY' as const, amount: 3 };
     const before = { day: '2026-06-10', monies: [usd] };
-    const deps = makeDeps({ getAllSpendDays: async () => [before] });
+    const deps = makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [cny] }],
+      getModelUsageSince: async () => [modelRow(TODAY, 'acp', 'gemini-4-hydrogen', {
+        ...usd, amount: 0, kind: 'value-estimate', approximate: true,
+      }, { inputTokens: 10 })],
+    });
+    const cnyOnly = await readUsageHistoryWith(deps);
+    expect(cnyOnly.currencies).toEqual(['CNY']);
+    expect(cnyOnly.totals.today).toEqual(cny);
+    expect(cnyOnly.models[0]?.estimatedMoney?.amount).toBe(0);
+    deps.getAllSpendDays = async () => [before];
     expect((await readUsageHistoryWith(deps)).totals.last30Days).toEqual(usd);
     deps.getAllSpendDays = async () => [before, { day: TODAY, monies: [cny] }];
     const mixed = await readUsageHistoryWith(deps);
     expect(mixed.currencies).toEqual(['CNY', 'USD']);
+    expect(mixed.totals.today).toMatchObject({ currency: 'USD', approximate: true });
+    expect(mixed.totals.today.amount).toBeCloseTo(3 / 7.25);
     expect(mixed.totals.last30Days).toMatchObject({
       currency: 'USD',
       approximate: true,

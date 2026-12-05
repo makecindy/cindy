@@ -696,7 +696,7 @@ export async function readUsageHistoryWith(
       const quote = getSubscriptionValuePriceFor(usageAgentKind(row.agentKind), displayModelName(row.model), pricing, row.day, priceOverrides);
       money = computePriceQuoteTurnMoney(row, quote) ?? money;
     }
-    if (money.amount > 0 || (row.agentKind === 'acp' && money.kind === 'value-estimate')) available.add(money.currency);
+    if (money.amount > 0) available.add(money.currency);
     return { ...row, money };
   });
   const currencies = [...available].sort();
