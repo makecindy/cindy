@@ -4,13 +4,27 @@
  * are outside the scroll DOM, so the editor marks only viewer-local unsaved
  * state; the MessageStream scope marks only previews whose host can be trimmed.
  */
-export const BLOCKING_ANNOTATION_PREVIEW_SELECTOR =
-  '[data-preview-annotation-unsaved="true"][data-preview-annotation-trim-host]';
+export const UNSAVED_ANNOTATION_PREVIEW_SELECTOR = '[data-preview-annotation-unsaved="true"]';
+export const BLOCKING_ANNOTATION_PREVIEW_SELECTOR = `${UNSAVED_ANNOTATION_PREVIEW_SELECTOR}[data-preview-annotation-trim-host]`;
 
 /** Keep the historical window and focus its editor when a trim would unmount it. */
 export function focusBlockingAnnotationPreview(hasHistoricalWindow: boolean): boolean {
   if (!hasHistoricalWindow) return false;
   const preview = document.querySelector<HTMLElement>(BLOCKING_ANNOTATION_PREVIEW_SELECTOR);
+  if (!preview) return false;
+  preview.focus({ preventScroll: true });
+  return true;
+}
+
+/** Focus a portaled unsaved preview that belongs to a collapsible/replaceable host. */
+export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
+  if (!hostId) return false;
+  const preview = Array.from(
+    document.querySelectorAll<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR),
+  ).find(
+    (candidate) =>
+      candidate.dataset.previewHost === hostId || candidate.dataset.workGroupPreview === hostId,
+  );
   if (!preview) return false;
   preview.focus({ preventScroll: true });
   return true;

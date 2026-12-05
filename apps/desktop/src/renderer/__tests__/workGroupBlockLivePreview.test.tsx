@@ -420,6 +420,60 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     }
   });
 
+
+  // 测试价值
+  // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；收起记录标题或过程段时，
+  //   portal 到 document.body 的同宿主未保存预览会阻止折叠、保持展开并获得焦点。
+  // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW1。
+  // - 现有覆盖缺口：上一轮只覆盖 ActivityWorkGroupBlock；journal 分支直接切换 memory.expanded。
+  // - 最小失败输入：同宿主 data-work-group-preview + 未保存标记 -> 点击 journal 标题／过程段按钮。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('protects portaled unsaved previews before journal header and segment collapse', async () => {
+    const makePortalPreview = (workGroupPreview: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = workGroupPreview;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const portalPreview = makePortalPreview('work:journal');
+    const childItems: WorkGroupChild[] = [
+      rendered('progress', 'Checking the market'),
+      tools('tools', [mkTool('search')], new Map([['search', 'ok']]), new Set(['search'])),
+    ];
+    try {
+      const { container } = render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        journal: true,
+        blockId: 'work:journal',
+        isStreaming: false,
+        autoExpand: false,
+        expandable: true,
+        childItems,
+      }));
+      const header = container.querySelector('[data-teammate-process] > button') as HTMLElement;
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      const segment = container.querySelector('[data-teammate-segment] button') as HTMLElement;
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(portalPreview);
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(portalPreview);
+
+      portalPreview.remove();
+      makePortalPreview('work:other');
+      fireEvent.click(header);
+      await waitFor(() => expect(header.getAttribute('aria-expanded')).toBe('false'));
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
   it('keeps lazy teammate history load and retry controls reachable without a live preview', () => {
     const setVisible = vi.fn();
     const retry = vi.fn();

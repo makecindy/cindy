@@ -159,6 +159,7 @@ import {
 import {
   AttachmentCollectionContext,
   MessageStreamPreviewScope,
+  PreviewHostScope,
   WorkGroupPreviewScope,
   normalizedLiveCollectionItem,
   type AttachmentCollectionItem,
@@ -1238,6 +1239,7 @@ function ImageLightboxContent({
   const activeCollection = useContext(ActivePreviewCollection);
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   const workGroupPreviewId = useContext(WorkGroupPreviewScope);
+  const previewHostId = useContext(PreviewHostScope);
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
     if (confirmPendingRef.current || annotationEditorLocked()) return 'busy';
@@ -2300,6 +2302,7 @@ function ImageLightboxContent({
         viewerLocalAnnotationPending && messageStreamTrimHost ? '' : undefined
       }
       data-work-group-preview={workGroupPreviewId ?? undefined}
+      data-preview-host={previewHostId ?? workGroupPreviewId ?? undefined}
       role="dialog"
       aria-modal={false}
       tabIndex={-1}

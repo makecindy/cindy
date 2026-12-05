@@ -82,6 +82,7 @@ import {
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
 import { WorkGroupPreviewScope } from './AttachmentCollectionContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
 import { ThinkingSheenText, ThinkingText } from './ThinkingText';
@@ -524,7 +525,9 @@ function ExpandedWorkGroupChild({
 
 export function WorkGroupBlock(props: WorkGroupBlockProps) {
   return props.journal ? (
-    <TeammateProcessBlock {...props} />
+    <WorkGroupPreviewScope.Provider value={props.blockId}>
+      <TeammateProcessBlock {...props} />
+    </WorkGroupPreviewScope.Provider>
   ) : (
     <ActivityWorkGroupBlock {...props} />
   );
@@ -613,6 +616,7 @@ function TeammateProcessBlock({
         data-scroll-disclosure-header=""
         aria-expanded={expanded}
         onClick={() => {
+          if (expanded && focusAnnotationPreviewForHost(blockId)) return;
           memory.setExpanded(!expanded);
           manual.setExpanded(true);
         }}
@@ -724,6 +728,7 @@ export function TeammateWorkSegment({
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const inspectParent = useContext(InspectTeammateProcess);
+  const previewHostId = useContext(WorkGroupPreviewScope);
   const projection = useMemo(
     () => projectWorkActivities(childItems, active, true),
     [childItems, active],
@@ -768,6 +773,7 @@ export function TeammateWorkSegment({
           aria-expanded={memory.expanded}
           data-scroll-disclosure-header=""
           onClick={() => {
+            if (memory.expanded && focusAnnotationPreviewForHost(previewHostId)) return;
             memory.setExpanded((value) => !value);
             (onInspect ?? inspectParent)?.();
           }}
@@ -1326,17 +1332,7 @@ function ActivityWorkGroupBlock({
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
   const onToggle = useCallback(() => {
-    // ImageLightbox portals to document.body, so match the unsaved preview by
-    // the work-group identity carried through React context instead of DOM ancestry.
-    if (effectiveExpanded) {
-      const blockingPreview = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-preview-annotation-unsaved="true"]'),
-      ).find((preview) => preview.dataset.workGroupPreview === blockId);
-      if (blockingPreview) {
-        blockingPreview.focus({ preventScroll: true });
-        return;
-      }
-    }
+    if (effectiveExpanded && focusAnnotationPreviewForHost(blockId)) return;
     if (deferred && !deferred.setVisible) {
       deferred.toggle();
       return;

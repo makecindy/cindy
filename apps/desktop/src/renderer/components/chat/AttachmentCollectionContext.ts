@@ -52,6 +52,8 @@ export const AttachmentCollectionContext = createContext<
 export const MessageStreamPreviewScope = createContext(false);
 /** Marks portaled previews opened from a collapsible work group by stable group id. */
 export const WorkGroupPreviewScope = createContext<string | null>(null);
+/** Marks portaled previews whose host can be replaced by a local view-state transition. */
+export const PreviewHostScope = createContext<string | null>(null);
 export const ActivePreviewCollection = createContext<{
   items: readonly AttachmentCollectionItem[];
   index: number;

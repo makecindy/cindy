@@ -229,6 +229,20 @@ describe('TextLightbox — scroll lock parity', () => {
   });
 });
 
+
+// Static guard for the third rendered-to-source entry point. The global find-in-page
+// shortcut owner cannot be isolated in jsdom; if this path bypasses leaveMarkdownView,
+// the real shortcut can unmount MarkdownRenderer and discard unsaved annotation strokes.
+describe('TextLightbox — source view host guard', () => {
+  it('routes every rendered-to-source transition through the annotation host guard', () => {
+    expect(source).toContain('const leaveMarkdownView = useCallback(');
+    expect(source).toContain('focusAnnotationPreviewForHost(filePath)');
+    expect(source.match(/setShowSource\(true\)/g)?.length).toBe(2);
+    expect(source.match(/leaveMarkdownView\(/g)?.length).toBe(3);
+    expect(source).toContain('<PreviewHostScope.Provider value={filePath}>');
+  });
+});
+
 // ── formatBytes — pure function ─────────────────────────────────────────────
 
 describe('TextLightbox — formatBytes', () => {
