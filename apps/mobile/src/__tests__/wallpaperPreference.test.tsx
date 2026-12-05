@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useWallpaperAdjustment } from '@/settings/useWallpaperAdjustment';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import {
   companionWallpaperKey,
@@ -102,6 +103,30 @@ it('restores adjusted visibility and blur without losing the media or motion pre
   await act(() => restored.result.current.setAppearance({ visibility: null, blur: 0 }));
   await act(() => restored.result.current.removeCustom());
   expect([...storage.values()]).toEqual(['dynamic:cindy-neon']);
+});
+
+// The settings preview and slider both consume this value after responder release.
+it.each([true, false])('retains the released slider value while storage is pending (success=%s)', async success => {
+  const failed = vi.fn();
+  const { result } = renderHook(() => {
+    const app = useAppWallpaper();
+    return { app, ...useWallpaperAdjustment(app, failed) };
+  }, { wrapper: WallpaperProvider });
+  await act(() => result.current.app.select('cindy-neon'));
+  let finish!: () => void;
+  vi.mocked(AsyncStorage.setItem).mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    finish = () => success ? resolve() : reject(new Error('disk full'));
+  }));
+  act(() => result.current.setDraft({ visibility: 87 }));
+  await act(async () => {
+    result.current.adjust({ visibility: 87 });
+    result.current.setDraft(null);
+  });
+  expect(result.current.appearance.visibility).toBe(87);
+  expect(result.current.app.appearance?.visibility ?? null).toBeNull();
+  await act(async () => finish());
+  expect(result.current.appearance.visibility).toBe(success ? 87 : null);
+  expect(failed).toHaveBeenCalledTimes(success ? 0 : 1);
 });
 
 const photo: ImagePickerAsset = { uri: 'file:///picker/photo.jpg', type: 'image', width: 1200, height: 800 };

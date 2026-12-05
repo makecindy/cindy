@@ -1,6 +1,5 @@
 import { useRef, useState, type ComponentRef } from 'react';
 import { Image, StyleSheet, View, type ImageSourcePropType } from 'react-native';
-import { BlurTargetView, BlurView } from 'expo-blur';
 import { useTheme } from './ThemeProvider';
 import { defaultWallpaperAppearance, useAppWallpaper, useWallpaper, wallpaperSources, wallpaperVisibility, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
 
@@ -8,6 +7,9 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   image: ImageSourcePropType; video?: number | string; aspect: number; focus: number; appearance?: WallpaperAppearance;
 }) {
   const { mode, colors } = useTheme();
+  // Native blur is needed only for a selected scene. Plain task screens should
+  // not initialize Expo's blur runtime just by importing their backdrop.
+  const { BlurTargetView, BlurView } = require('expo-blur') as typeof import('expo-blur');
   const blurTarget = useRef<ComponentRef<typeof View>>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const width = Math.max(size.width, size.height * aspect);

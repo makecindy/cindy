@@ -17,15 +17,16 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import {
   defaultWallpaperAppearance,
   wallpaperVisibility,
+  wallpaperReadingFill,
   useAppWallpaper,
   useCompanionWallpaper,
   wallpaperRaisedFill,
   wallpaperSources,
   type SceneId,
   type WallpaperChoice,
-  type WallpaperAppearance,
   type WallpaperId,
 } from '@/theme/wallpaper';
+import { useWallpaperAdjustment } from './useWallpaperAdjustment';
 import { goBackGuarded } from '@/utils/backGuard';
 
 const FOLLOW_APP_TILE = 'follow-app' as const;
@@ -57,8 +58,8 @@ export function WallpaperSettings({
   const selected: WallpaperId | null = isBuddyMode ? buddyController.selected : appController.selected;
   const dynamic = isBuddyMode ? buddyController.dynamic : appController.dynamic;
   const custom = isBuddyMode ? buddyController.custom : appController.custom;
-  const [draft, setDraft] = useState<Partial<WallpaperAppearance> | null>(null);
-  const appearance = { ...(appController.appearance ?? defaultWallpaperAppearance), ...draft };
+  const { appearance, setDraft, adjust } = useWallpaperAdjustment(appController, () =>
+    Alert.alert(t('settings.appearance.wallpaper.title'), t('settings.appearance.wallpaper.saveFailed')));
   const previewChoice: WallpaperChoice = isBuddyMode
     ? buddyController.effectiveChoice
     : { ...appController, appearance };
@@ -103,9 +104,6 @@ export function WallpaperSettings({
   const apply = (id: WallpaperId, motion?: boolean) => {
     void select(id, motion).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
   };
-  const adjust = (change: Partial<WallpaperAppearance>) => {
-    void appController.setAppearance(change).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
-  };
   const applyFollowApp = () => {
     void buddyController.followApp().catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
   };
@@ -135,7 +133,7 @@ export function WallpaperSettings({
     <WallpaperBackdrop choice={previewChoice} />
     <SimpleStackHeader scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
-      <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
         <SettingsGroup footer={buddyFooter}>
           {custom ? (
             <View style={styles.customRow}>
@@ -189,7 +187,7 @@ export function WallpaperSettings({
                   <Check size={iconSize.sm} color={colors.ctaText} />
                 </View>}
               </View>
-              <Text style={[row.rowLabel, styles.caption]}>{tileLabel}</Text>
+              <Text style={[row.rowLabel, styles.caption, backdropActive && { backgroundColor: wallpaperReadingFill(colors.surface, mode, previewChoice.appearance) }]}>{tileLabel}</Text>
             </Pressable>;
           })}
         </View>
