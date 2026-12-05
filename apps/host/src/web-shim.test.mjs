@@ -550,3 +550,55 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
 });
+
+test('automation completion notification setting persists through Host RPC and receives SSE updates', async t => {
+  let persisted = true;
+  let sseController;
+  const b = browser(
+    (url, body) => {
+      if (url === '/api/settings/automation-notifications/get') return { enabled: persisted };
+      if (url === '/api/settings/automation-notifications/set') {
+        persisted = Boolean(body.enabled);
+        return { ok: true, enabled: persisted };
+      }
+      return {};
+    },
+    source,
+    () => new Response(new ReadableStream({ start(controller) {
+      for (const phase of ['start', 'ready']) {
+        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({
+          type: 'host_stream', phase, runtime: 'restarted', seq: 0, reason: 'initial',
+        }) + '\n\n'));
+      }
+      sseController = controller;
+    } }), {
+      headers: { 'x-cindy-event-protocol': '2' },
+    }),
+  );
+  t.after(b.close);
+
+  const updates = [];
+  const off = b.api.onNotificationAutomationCompletionEnabledChanged(payload => updates.push({ enabled: payload.enabled }));
+  assert.equal((await b.api.notificationGetAutomationCompletionEnabled()).enabled, true);
+
+  const setResult = await b.api.notificationSetAutomationCompletionEnabled(false);
+  assert.equal(setResult.ok, true);
+  assert.equal(setResult.enabled, false);
+  assert.equal(persisted, false);
+  assert.deepEqual(updates, [{ enabled: false }]);
+  assert.equal((await b.api.notificationGetAutomationCompletionEnabled()).enabled, false);
+
+  // External change pushed from Host SSE updates subscribed listeners.
+  for (let n = 0; n < 40 && !sseController; n++) await Promise.resolve();
+  sseController.enqueue(new TextEncoder().encode(
+    'data: ' + JSON.stringify({
+      seq: 1,
+      type: 'settings_changed',
+      domain: 'automationNotifications',
+      value: { enabled: true },
+    }) + '\n\n',
+  ));
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  assert.deepEqual(updates, [{ enabled: false }, { enabled: true }]);
+  off();
+});

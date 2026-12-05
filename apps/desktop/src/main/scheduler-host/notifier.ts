@@ -1,7 +1,11 @@
-import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import {
+  shouldNotifyCindyOnSuccess,
+  type Logger,
+  type Notifier,
+  type Schedule,
+  type ScheduleRun,
+} from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
-
-import type { Logger } from '@cindy/maker-scheduler';
 
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
@@ -14,6 +18,17 @@ export interface ScheduleNotifierDeps {
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   /** Global desktop preference, evaluated at send time. */
   shouldNotifyDesktop: () => boolean;
+  /**
+   * Global automation completion notification preference, evaluated at send time.
+   * Defaults to true when omitted (e.g. unit tests that don't configure the store).
+   */
+  shouldNotifyCindyOnCompletion?: () => boolean;
+  /**
+   * Whether the agent explicitly called `schedule_notify_current_run` during this run
+   * (Rule 1B: explicit escalation alerts in Cindy even when global completion alerts are off,
+   * unless the schedule explicitly opted out with `notify.cindy === 'off'`).
+   */
+  isRunExplicitlyReported?: (runId: string) => boolean;
   /**
    * The task surface (Agent Notch, or the Live Activity while it can show) already alerts
    * for this run, so the routine desktop notification would repeat it.
@@ -59,8 +74,33 @@ export class ScheduleNotifier implements Notifier {
     // 手机通道在 sendMobileSessionNotify 内另有同一道门,覆盖不走这里的调用方。
     const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
     const muted = mutedBySession || mutedByProject;
+    const isSuccess = run.status === 'success';
+    // 仅对旧版无 notify.cindy 且显式 desktop=false 的任务（如纯企微群/无桌面通知配置）保留原有静默口径；
+    // 其中未改动的旧版 desktop=false 且 feishu=true 任务在成功态保留原有手机推送（仍受全局开关与 AI 主动上报约束），
+    // 避免升级后老用户漏收手机成功提醒，直到其显式配置 notify.cindy。
+    const legacyExplicitDesktopOptOut = schedule.notify.desktop === false && !schedule.notify.cindy;
+    const globalCindyEnabled = this.deps.shouldNotifyCindyOnCompletion?.() ?? true;
+    const explicitlyReported = this.deps.isRunExplicitlyReported?.(run.id) === true;
+    const allowCindyOnSuccess = shouldNotifyCindyOnSuccess(
+      schedule.notify,
+      globalCindyEnabled,
+      {
+        explicitlyReported,
+        legacyDesktopFalseAsOff: true,
+      },
+    );
+    // 失败类运行遵循 fail-safe：即便关闭全局或单任务 Cindy 完成提醒，异常仍须触达用户。
+    const allowDesktop = isSuccess ? allowCindyOnSuccess : !legacyExplicitDesktopOptOut;
+    const allowMobile = isSuccess
+      ? allowCindyOnSuccess ||
+        (legacyExplicitDesktopOptOut &&
+          schedule.notify.feishu &&
+          (globalCindyEnabled || explicitlyReported))
+      : legacyExplicitDesktopOptOut
+        ? schedule.notify.feishu
+        : true;
     if (
-      schedule.notify.desktop &&
+      allowDesktop &&
       !muted &&
       this.deps.shouldNotifyDesktop() &&
       (!this.deps.isRunAlertShownElsewhere(run) || (run.status === 'failed' && !run.sessionId))
@@ -85,9 +125,11 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('WeCom group notify failed', err);
       }
     }
-    // 手机推送只跟随个人通知通道:desktop / feishu 全关表示用户不想被这个调度
-    // 单独打扰。wecomGroup 是共享群通知,不能隐式开启个人移动推送。
-    if (run.sessionId && !mutedByProject && (schedule.notify.desktop || schedule.notify.feishu)) {
+    // 手机推送在成功态跟随 Cindy 完成提醒策略（显式设置 notify.cindy 后与飞书外部通道彻底解耦），
+    // 且尊重项目级免打扰（mutedByProject）；对未改动的旧版 desktop=false 且 feishu=true 任务
+    // 在成功态保留原有手机推送（受全局开关与 AI 主动上报约束），失败态遵循 fail-safe，
+    // 同时保留旧版纯企微群等 desktop=false 且无 feishu 的静默口径。
+    if (run.sessionId && !mutedByProject && allowMobile) {
       try {
         // 正文带运行结果摘要(与飞书卡片同源素材):成功给 resultText,失败给
         // errorMsg;缺省回退终态短文案。截断由 mobileNotify 按协议上限统一处理。

@@ -3,9 +3,18 @@ import type { Schedule } from '@cindy/maker-scheduler';
 
 /** Live scheduler policy, registered by the scheduler host; IM relays read it without loading the host. */
 let silencedRunProbe: ((runId: string) => boolean) | null = null;
+/**
+ * Superset of `silencedRunProbe`: also true when Cindy in-app completion alerts are turned off
+ * globally or for this schedule (without silencing external IM relays or triggering auto-archive).
+ */
+let appCompletionSilencedRunProbe: ((runId: string) => boolean) | null = null;
 
 export function setSilencedRunProbe(probe: ((runId: string) => boolean) | null): void {
   silencedRunProbe = probe;
+}
+
+export function setAppCompletionSilencedRunProbe(probe: ((runId: string) => boolean) | null): void {
+  appCompletionSilencedRunProbe = probe;
 }
 
 /**
@@ -18,6 +27,20 @@ export function isSilencedSchedulerTurn(origin: SendOrigin | undefined): boolean
     origin?.kind === 'scheduler' &&
     typeof origin.runId === 'string' &&
     silencedRunProbe?.(origin.runId) === true
+  );
+}
+
+/**
+ * Whether this scheduler turn should suppress Cindy in-app completion UI/activity effects
+ * (Agent Notch completion notice, live activity unread badge, sidebar list bump / snooze wake).
+ * External IM relays (Telegram / Feishu bot) must continue using `isSilencedSchedulerTurn` instead.
+ */
+export function isAppCompletionSilencedSchedulerTurn(origin: SendOrigin | undefined): boolean {
+  if (isSilencedSchedulerTurn(origin)) return true;
+  return (
+    origin?.kind === 'scheduler' &&
+    typeof origin.runId === 'string' &&
+    appCompletionSilencedRunProbe?.(origin.runId) === true
   );
 }
 

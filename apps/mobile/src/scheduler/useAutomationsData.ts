@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { normalizeMobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   DELETE_PREVIEW_RUN_LIMIT,
@@ -27,6 +28,10 @@ import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscri
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import {
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+} from '@/session/agentCapabilitiesCache';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   applyTimingPatchToSchedule,
@@ -148,6 +153,16 @@ function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   return full;
 }
 
+function readCachedDesktopNotifySupport(deviceId: string): boolean | undefined {
+  for (const agentKind of ['claude-code', 'codex', 'pi'] as const) {
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
+    if (typeof cached?.supportsScheduleDesktopNotification === 'boolean') {
+      return cached.supportsScheduleDesktopNotification;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Multi-computer automations data & mutations controller.
  *
@@ -176,6 +191,11 @@ export function useAutomationsData(focused: boolean) {
     connectionEpoch,
   } = useDeviceLink();
   const devicesState = useDeviceManagement(auth.apiFetch, focused);
+  const [desktopNotifySupportByDevice, setDesktopNotifySupportByDevice] = useState<
+    Record<string, boolean>
+  >({});
+  const desktopNotifySupportRef = useRef<Record<string, boolean>>({});
+  desktopNotifySupportRef.current = desktopNotifySupportByDevice;
 
   const targets = useMemo<AutomationHostTarget[]>(() => {
     return devicesState.devices
@@ -183,13 +203,17 @@ export function useAutomationsData(focused: boolean) {
       .map((device) => {
         const presence = getPresenceAvailability(device.deviceId);
         const online = presence === null ? Boolean(device.online) : presence;
+        const supportsDesktopNotification =
+          desktopNotifySupportByDevice[device.deviceId] ??
+          readCachedDesktopNotifySupport(device.deviceId);
         return {
           deviceId: device.deviceId,
           deviceName: device.name,
           online,
+          ...(supportsDesktopNotification !== undefined ? { supportsDesktopNotification } : {}),
         };
       });
-  }, [devicesState.devices, getPresenceAvailability, presenceVersion]);
+  }, [desktopNotifySupportByDevice, devicesState.devices, getPresenceAvailability, presenceVersion]);
 
   const targetSignature = useMemo(
     () => targets.map((t) => `${t.deviceId}:${t.online ? '1' : '0'}`).join('|'),
@@ -245,6 +269,7 @@ export function useAutomationsData(focused: boolean) {
   useEffect(() => {
     ownerRef.current = getMobileAuthOwner();
     mountedRef.current = true;
+    setDesktopNotifySupportByDevice((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     const debounceTimers = eventDebounceTimersRef.current;
     const inFlightDeviceLoads = inFlightDeviceLoadsRef.current;
     const pendingSilentReloads = pendingSilentReloadRef.current;
@@ -278,6 +303,42 @@ export function useAutomationsData(focused: boolean) {
         isCurrent,
       }),
     [invoke, isCurrent],
+  );
+
+  const loadDesktopNotifySupport = useCallback(
+    async (
+      deviceId: string,
+      preferredAgentKind?: 'claude-code' | 'codex' | 'pi',
+    ): Promise<boolean | undefined> => {
+      const existing = desktopNotifySupportRef.current[deviceId];
+      if (existing !== undefined) return existing;
+      const cached = readCachedDesktopNotifySupport(deviceId);
+      if (cached !== undefined) {
+        if (isCurrent()) {
+          setDesktopNotifySupportByDevice((prev) =>
+            prev[deviceId] === cached ? prev : { ...prev, [deviceId]: cached },
+          );
+        }
+        return cached;
+      }
+      const agentKind = preferredAgentKind ?? 'claude-code';
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return undefined;
+        const raw = await makeTransport(deviceId).getCapabilities(agentKind);
+        if (!isCurrent()) return undefined;
+        const caps = normalizeMobileAgentCapabilities(raw);
+        if (!caps) return undefined;
+        const supported = caps.supportsScheduleDesktopNotification !== false;
+        setDesktopNotifySupportByDevice((prev) =>
+          prev[deviceId] === supported ? prev : { ...prev, [deviceId]: supported },
+        );
+        return supported;
+      } catch {
+        return undefined;
+      }
+    },
+    [isCurrent, makeTransport, openLink],
   );
 
   const setKeyBusy = useCallback((key: string, busy: boolean) => {
@@ -1053,6 +1114,7 @@ export function useAutomationsData(focused: boolean) {
     deviceErrors,
     refresh,
     retryFailedDevices,
+    loadDesktopNotifySupport,
     loadScheduleDetail,
     loadRuns,
     loadMoreRuns,

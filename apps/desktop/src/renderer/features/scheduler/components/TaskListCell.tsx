@@ -29,7 +29,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import type { Schedule } from '@cindy/maker-scheduler';
+import { effectiveScheduleCindyNotifyMode, type Schedule } from '@cindy/maker-scheduler';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,6 +82,8 @@ interface Props {
   queuedForSession?: boolean;
   /** 本任务连续顺延重试时的瞬时诊断状态。 */
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
+  /** 全局「自动化完成提醒」状态；传入后，仅在单任务显式覆盖且与全局相反时显示轻角标。 */
+  globalAutomationNotifyEnabled?: boolean;
 }
 
 export function TaskListCell({
@@ -101,6 +103,7 @@ export function TaskListCell({
   waitingForResources,
   queuedForSession = false,
   deferredForSession,
+  globalAutomationNotifyEnabled,
 }: Props) {
   const { t } = useTranslation();
   // 右键菜单：复用 ProjectNode 的"controlled DropdownMenu + 不可见 trigger 跟 click 坐标"模式。
@@ -116,6 +119,18 @@ export function TaskListCell({
   const canCloneToUser = !!onCloneToUser && isProjectSchedule;
   const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
   const hasUnreadRuns = unreadCount > 0;
+  const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
+  const cindyNotifyMode = effectiveScheduleCindyNotifyMode(s.notify, {
+    legacyDesktopFalseAsOff,
+  });
+  const notifyDeviationPill: 'on' | 'off' | null =
+    globalAutomationNotifyEnabled === undefined
+      ? null
+      : cindyNotifyMode === 'on' && !globalAutomationNotifyEnabled
+        ? 'on'
+        : cindyNotifyMode === 'off' && globalAutomationNotifyEnabled
+          ? 'off'
+          : null;
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
       // 任一动作回调都没传就不弹菜单（外层未启用右键功能时直接走默认浏览器菜单）
@@ -382,6 +397,16 @@ export function TaskListCell({
             title={t('scheduler.projectAutomation.cell.tooltip')}
           >
             {t('scheduler.projectAutomation.cell.tag')}
+          </Badge>
+        )}
+        {!isEditing && notifyDeviationPill && (
+          <Badge
+            tone={notifyDeviationPill === 'on' ? 'neutral' : 'outline'}
+            size="xs"
+          >
+            {notifyDeviationPill === 'on'
+              ? t('scheduler.cell.tagNotifyOn')
+              : t('scheduler.cell.tagNotifyOff')}
           </Badge>
         )}
         {!isEditing && (prRule || s.webhookTrigger || s.manual || !s.recurring) && (

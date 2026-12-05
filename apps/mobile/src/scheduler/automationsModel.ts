@@ -23,6 +23,8 @@ export interface AutomationHostTarget {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  /** False on Headless Host where `notify.desktop: false` is the default rather than an opt-out. */
+  supportsDesktopNotification?: boolean;
 }
 
 export interface HostedAutomationItem {
