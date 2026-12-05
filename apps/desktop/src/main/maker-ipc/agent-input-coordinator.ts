@@ -5,7 +5,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequ
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { Session } from '@cindy/maker-core';
-import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
@@ -27,7 +27,7 @@ import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
-import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
+import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -551,6 +551,8 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
     /** 绑定本次错误 recovery 的令牌；`armUsageLimitWait` 只认这个令牌。 */
     candidateToken: number,
+    /** Direct Orca input can hand off to the group immediately without quota-reset fallback. */
+    providerGroupOnly?: true,
   ) => void;
   /**
    * 未被短退避或限额等待接管的断网/远端不可达失败（含 pre-accept 队首失败、模型组全候选耗尽等）。
@@ -1672,6 +1674,31 @@ function isManualUiOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
   return !origin || ['desktop', 'scheduler'].includes((origin as { kind?: unknown }).kind as string);
 }
 
+function isDirectGroupAccountFailure(signals: InterruptedTurnErrorSignals): boolean {
+  const reason = signals.reason;
+  // A bridge can fail before reading the input. Its reason takes precedence
+  // over account-looking exception text.
+  if (reason && reason !== UPSTREAM_OVERLOAD_REASON) return false;
+  const decision = decideProviderGroupFailure(signals, 'run');
+  return decision.action === 'switch' && decision.cool && !decision.connection;
+}
+
+function isDirectOrcaGroupRecoveryInput(item: AgentInputQueuedMessage, allowTrustedHostDirect?: boolean): boolean {
+  return Boolean(item.createOpts.orcaRole && (item.sourcePlugin ||
+    (!allowTrustedHostDirect && canRecoverDirectSessionOrigin(item.origin) &&
+      typeof item.autoReviewUserText === 'object' && item.autoReviewUserText.kind === 'agent-request')));
+}
+
+type DirectInputReceipt = {
+  generation: number;
+  item: AgentInputQueuedMessage;
+  signal: AbortSignal;
+  confirmed: boolean;
+};
+
+/** These callbacks belong to one runtime/generation. Confirming a consumed receipt does nothing. */
+export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
+
 export class AgentInputCoordinator {
   private readonly projectionHost = crypto.randomUUID();
   private projectionSequence = 0;
@@ -1680,31 +1707,48 @@ export class AgentInputCoordinator {
   }>();
   // Direct handoffs bypass the queue. Bind recovery to the actual runtime and turn
   // without making the original send a coordinator-owned input.
-  private readonly directInputReceipts = new WeakMap<object, {
-    generation: number; item: AgentInputQueuedMessage; signal: AbortSignal;
-  }>();
+  private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
+  private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
     if (item.createOpts.orcaRole !== 'worker') return () => {};
     return this.rememberDirectInput(runtime, generation, item, signal);
   }
 
+  rememberDirectLeadReport(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): DirectInputRecoveryReceipt {
+    if (item.createOpts.orcaRole !== 'lead') return () => {};
+    return this.rememberDirectInput(runtime, generation, item, signal, true);
+  }
+
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
     modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>,
-    options?: { allowTrustedHostDirect?: boolean }): () => void {
+    options?: { allowTrustedHostDirect?: boolean }): DirectInputRecoveryReceipt {
     const trustedOrigin = canRecoverDirectSessionOrigin(item.origin)
       || Boolean(item.sourcePlugin)
       || options?.allowTrustedHostDirect === true;
-    if (item.createOpts.orcaRole || !trustedOrigin) return () => {};
-    return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
+    if (!trustedOrigin) return () => {};
+    const groupOnly = isDirectOrcaGroupRecoveryInput(item, options?.allowTrustedHostDirect);
+    if (item.createOpts.orcaRole && !groupOnly) return () => {};
+    return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal, groupOnly);
   }
 
-  private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
-    const receipt = { generation, item, signal };
+  private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
+    groupOnly = false): DirectInputRecoveryReceipt {
+    if (groupOnly) {
+      // Other engines can acknowledge send before rejecting the native prompt.
+      // Use the live runtime, including remote proxies, rather than DB metadata.
+      if (!('agentKind' in runtime) || (runtime.agentKind !== 'claude-code' && runtime.agentKind !== 'pi')) return () => {};
+      this.providerGroupOnlyDirectInputs.add(item);
+    }
+    const receipt: DirectInputReceipt = { generation, item, signal, confirmed: !groupOnly };
     if (!signal.aborted) this.directInputReceipts.set(runtime, receipt);
-    return () => {
+    const revoke: DirectInputRecoveryReceipt = () => {
       if (this.directInputReceipts.get(runtime) === receipt) this.directInputReceipts.delete(runtime);
     };
+    if (groupOnly) revoke.confirm = () => {
+      if (this.directInputReceipts.get(runtime) === receipt) receipt.confirmed = true;
+    };
+    return revoke;
   }
 
   private readonly states = new Map<string, SessionInputState>();
@@ -4617,8 +4661,11 @@ export class AgentInputCoordinator {
     const reconnectNote = this.reconnectRecoveryNotes.get(recovery) ??
       ((state.errorReason ?? state.autoResumePending?.reason) === 'codex_reconnect_stalled'
         ? codexReconnectRecoveryNote({}) : undefined);
+    // The original automatic input was already accepted. Tool effects can
+    // precede their durable result, so the group may only continue this turn.
+    const directGroupOnly = recovery.kind === 'active-turn' && this.providerGroupOnlyDirectInputs.has(recovery.item);
     const recoveryReason = previousAutoResumeInfo?.reason ?? (networkWait ? state.errorReason : undefined);
-    const continuationOnly = opts?.forceContinuationOnly || providerRestart || reconnectNote !== undefined ||
+    const continuationOnly = opts?.forceContinuationOnly || directGroupOnly || providerRestart || reconnectNote !== undefined ||
       isContinuationOnlyAutoResumeReason(recoveryReason);
     // Group inputs are hidden in the transcript and omitted by engine handoff.
     // Carry the actual interrupted request as context, even on CONTINUE-only
@@ -5930,6 +5977,7 @@ export class AgentInputCoordinator {
     }
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
+    let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
     // A direct Lead assignment or direct send_to_session turn can promote
     // recoverable / switchable failures into active-turn recovery; other
     // terminal errors keep manual Continue enabled instead of stranding the UI.
@@ -5942,7 +5990,11 @@ export class AgentInputCoordinator {
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
           const directSignals = { ...signals, message };
-          if (receipt.item.directSessionRecovery) {
+          if (this.providerGroupOnlyDirectInputs.has(receipt.item)) {
+            if (receipt.confirmed && isDirectGroupAccountFailure(directSignals)) {
+              directGroupOnlyItem = receipt.item;
+            }
+          } else if (receipt.item.directSessionRecovery) {
             if (isAccountUsageLimitError(directSignals)
               || this.isResumableTurnErrorCandidate(sessionId, message, signals, receipt.item)
               || this.getProviderGroupSwitchCandidate(sessionId, receipt.item, message, signals, false) !== null) {
@@ -5982,6 +6034,19 @@ export class AgentInputCoordinator {
     state.abortBoundaryToken = null;
     if (type === 'error') {
       state.providerContinuationCandidate = undefined;
+      if (directGroupOnlyItem) {
+        state.error = message ?? state.error;
+        setErrorProjectionSignals(state, signals);
+        this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
+        if (state.providerGroupSwitchHold) {
+          this.markPendingExternalTerminalDone(sessionId, state);
+          this.emit(sessionId);
+          this.notifyUsageLimitedTurnError(sessionId, directGroupOnlyItem, message, signals);
+          return;
+        }
+        state.recovery = null;
+      }
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
@@ -6761,7 +6826,18 @@ export class AgentInputCoordinator {
     if (!item.sessionRefs || item.sessionRefs.length === 0) return [];
     if (item.trustedSessionReferenceContexts) return item.trustedSessionReferenceContexts;
     if (item.sessionReferencesRequireTrustedSnapshot) {
-      throw new Error('Remote session reference snapshot is missing; edit and resend the message.');
+      // The controller's snapshot lives only in memory, so a row restored after
+      // a restart keeps just this marker. Resolving the refs here could read the
+      // wrong task in this device's database, and failing would leave the row
+      // stuck at the head of the queue (retry, send-now and a desktop edit that
+      // keeps the link all land here again). Send the raw link text without the
+      // quoted history, the same fallback the controller uses when it cannot
+      // resolve the refs itself.
+      log.warn('session reference snapshot unavailable; sending link text only', {
+        clientId: item.clientId,
+        referenceCount: item.sessionRefs.length,
+      });
+      return [];
     }
     try {
       return await (this.deps.resolveSessionReferences?.(item.sessionRefs, {
@@ -7566,9 +7642,17 @@ export class AgentInputCoordinator {
       }
       const combinedMessage = combineQueuedTurnMessages([...makerMessages.values()],
         screenedSource);
+      // A mixed-sender batch has no single sender for the Queue note to refer to.
+      // Use a note-only copy so pending reports name their actual sender instead
+      // of saying "same sender"; never change the stored or replayed origins.
+      const headOrigin = head.origin;
+      const noteHead = screenedSource === 'orca-worker-report' && headOrigin?.kind === 'orca'
+        && items.some(item => item.origin?.kind !== 'orca' || item.origin.senderSessionId !== headOrigin.senderSessionId)
+        ? { ...head, origin: { ...headOrigin, senderSessionId: undefined } }
+        : head;
       const wireUserMessage = appendNoteToMakerUserMessage(
         appendNoteToMakerUserMessage(combinedMessage, this.reconnectRecoveryNotes.get(head)),
-        this.describeQueueBehindDispatch(sessionId, head),
+        this.describeQueueBehindDispatch(sessionId, noteHead),
       );
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
@@ -10098,6 +10182,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
+    if (this.providerGroupOnlyDirectInputs.has(item)) return null;
     if (signals?.reason === 'codex_reconnect_stalled') {
       const recovery = this.states.get(sessionId)?.recovery;
       if (recovery?.kind === 'active-turn' && recovery.item === item) {
@@ -10482,7 +10567,8 @@ export class AgentInputCoordinator {
     };
     if (isAccountUsageLimitError({ ...signals, message })) this.accountLimitRecoveries.add(state.recovery!);
     try {
-      this.deps.onUsageLimitedTurnError!(sessionId, { ...(signals ?? {}), message }, item, token);
+      this.deps.onUsageLimitedTurnError!(sessionId, { ...(signals ?? {}), message }, item, token,
+        ...(this.providerGroupOnlyDirectInputs.has(item) ? [true] as const : []));
     } catch (err) {
       log.warn('onUsageLimitedTurnError failed', { sessionId, error: errorMessage(err) });
       // 没人接手这次错误了：先不呈现的要立刻放出来。
@@ -10639,6 +10725,12 @@ export class AgentInputCoordinator {
     if (!state || !hold || (id !== undefined && hold.id !== id)) return false;
     const live = isProviderGroupSwitchHoldLive(state);
     state.providerGroupSwitchHold = null;
+    if (live && hold.recovery.kind === 'active-turn' && this.providerGroupOnlyDirectInputs.has(hold.recovery.item)) {
+      // Restore the original direct-send error and unblock later input.
+      state.usageLimitWait = null;
+      state.recovery = null;
+      this.scheduleDrainAfterExternalTurnSettles(sessionId, 'direct-input-group-declined');
+    }
     if (live) this.emit(sessionId);
     return live;
   }
@@ -10657,7 +10749,7 @@ export class AgentInputCoordinator {
     // replay after sharing has ended (even if the host no longer marks it shared).
     const item = state.recovery?.kind === 'active-turn' ? state.recovery.item
       : state.pendingQueue.find(item => item.clientId === (state.recovery?.kind === 'queue-head' ? state.recovery.clientId : undefined));
-    if (item?.sharedTaskAuthor) return false;
+    if (item && (item.sharedTaskAuthor || this.providerGroupOnlyDirectInputs.has(item))) return false;
     state.usageLimitWait = { ...state.usageLimitWait!, resumeAt };
     this.emit(sessionId);
     return true;
@@ -11028,6 +11120,9 @@ export class AgentInputCoordinator {
     }> = [];
     for (const [sessionId, state] of this.states) {
       if (state.activeTurn !== null || !state.recovery) continue;
+      // These confirmed inputs may only continue in memory. A restart would
+      // lose that constraint and could replay the original input.
+      if (state.recovery.kind === 'active-turn' && this.providerGroupOnlyDirectInputs.has(state.recovery.item)) continue;
       const inShortBackoff = state.autoResumePending !== null;
       const inGroupHold = isProviderGroupSwitchHoldLive(state);
       if (!inShortBackoff && !inGroupHold) continue;
