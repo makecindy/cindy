@@ -32,6 +32,7 @@ import {
 import {
   hasDeepSeekOfficialRouteView,
   isBailianPersonalProviderView,
+  isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
 
@@ -130,12 +131,13 @@ export function useProviderAccountUsage(
   const bailian = !deviceId && !reader && isBailianPersonalProviderView(provider, agent);
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
-  const watchProviderChanges = structuredQuota || stepFun || bailian || (commandCode && !deviceId);
+  const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
+  const watchProviderChanges = structuredQuota || stepFun || mimo || bailian || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,

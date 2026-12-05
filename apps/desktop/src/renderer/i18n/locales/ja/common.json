@@ -107,6 +107,24 @@
       "invalid-response": "プロバイダーが認識できない残高データを返しました。後でもう一度お試しください。",
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan の使用量を表示",
+      "period": "現在の周期",
+      "creditsLine": "残り {{remaining}} / {{total}} credits",
+      "resetsAt": "リセット時刻 {{at}}",
+      "expiresAt": "有効期限 {{at}}",
+      "error": {
+        "no-credentials": "このプロバイダーには MiMo Token Plan の API キーがありません。プロバイダーを編集してキーを追加してください。",
+        "auth": "MiMo Token Plan がこの API キーを拒否しました。個人版 Token Plan の専用キー（tp-）とリージョンのエンドポイントを確認して再試行してください。",
+        "rate-limited": "MiMo Token Plan がクォータの照会を制限しています。後でもう一度お試しください。",
+        "network": "MiMo Token Plan に接続できません。ネットワークを確認して再試行してください。",
+        "server": "MiMo Token Plan のクォータを取得できません。後でもう一度お試しください。",
+        "invalid-response": "MiMo Token Plan のクォータデータを読み取れません。後でもう一度お試しください。",
+        "throttled": "クォータは更新されたばかりです。少し待って再試行してください。",
+        "unknown": "MiMo Token Plan のクォータを読み込めません。後でもう一度お試しください。",
+        "updating": "接続が変更されました。更新してクォータを取得してください。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "月間コーディング",
       "session": "{{hours}} 時間",
       "week": "今週",
-      "scoped": "{{model}} 今週"
+      "scoped": "{{model}} 今週",
+      "planCycle": "現在の周期"
     },
     "headline": {
       "recommend": "{{name}} がいちばん余裕があります。",

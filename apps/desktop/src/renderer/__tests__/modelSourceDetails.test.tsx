@@ -171,6 +171,67 @@ describe('model source second line', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider + ModelSourceDetails 渲染 MiMo Token Plan 本机
+  //   档位与剩余百分比，周期过期后自动清空，远端作用域不发起本机读取。
+  // - 需求依据：小米 MiMo Token Plan 模型选择器与来源详情接入。
+  // - 现有覆盖缺口：此前模型选择器与来源详情无 mimo-token-plan 覆盖。
+  // - 最小失败输入与 tier：本机有效快照（2000ms 后过期）与远端作用域；unit/jsdom。
+  it('renders MiMo Token Plan remaining quota locally and clears it once the cycle ends', async () => {
+    const mimoPlan: ProviderView = {
+      ...provider('xiaomi-mimo-token-plan-cn'),
+      auth: { method: 'apiKey' },
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'mimo-token-plan-quota',
+        planCode: 'pro',
+        periodStartAt: now - 86_400_000,
+        resetsAt: now + 2_000,
+        totalCredits: 10_000_000,
+        usedCredits: 1_500_000,
+        remainingCredits: 8_500_000,
+        usedPercent: 15,
+        autoRenew: true,
+        fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={local}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('85%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(view.container.textContent).not.toContain('85%');
+      view.unmount();
+
+      render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={{ deviceId: 'remote-peer' }}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.

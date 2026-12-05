@@ -107,6 +107,24 @@
       "invalid-response": "Penyedia mengembalikan data saldo yang tidak dikenali. Coba lagi nanti.",
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
+    },
+    "mimo": {
+      "usage": "Lihat penggunaan MiMo Token Plan",
+      "period": "Siklus saat ini",
+      "creditsLine": "Tersisa {{remaining}} / {{total}} kredit",
+      "resetsAt": "Reset pada {{at}}",
+      "expiresAt": "Berakhir pada {{at}}",
+      "error": {
+        "no-credentials": "Tidak ada kunci API MiMo Token Plan untuk penyedia ini. Edit penyedia lalu tambahkan kuncinya.",
+        "auth": "MiMo Token Plan menolak kunci API ini. Periksa kunci Token Plan pribadi (tp-) dan endpoint wilayah, lalu coba lagi.",
+        "rate-limited": "MiMo Token Plan membatasi frekuensi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat terhubung ke MiMo Token Plan. Periksa jaringan lalu coba lagi.",
+        "server": "MiMo Token Plan belum dapat mengembalikan kuota. Coba lagi nanti.",
+        "invalid-response": "MiMo Token Plan mengembalikan data kuota yang tidak dikenali. Coba lagi nanti.",
+        "throttled": "Kuota baru saja disegarkan. Coba lagi beberapa saat lagi.",
+        "unknown": "Cindy tidak dapat memuat kuota MiMo Token Plan. Coba lagi nanti.",
+        "updating": "Koneksi berubah. Segarkan untuk mengambil kuota."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Coding bulanan",
       "session": "{{hours}} jam",
       "week": "Minggu ini",
-      "scoped": "{{model}} minggu ini"
+      "scoped": "{{model}} minggu ini",
+      "planCycle": "Siklus saat ini"
     },
     "headline": {
       "recommend": "{{name}} paling banyak tersisa.",

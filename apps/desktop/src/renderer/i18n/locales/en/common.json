@@ -107,6 +107,24 @@
       "invalid-response": "The provider returned unreadable balance data. Retry later.",
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
+    },
+    "mimo": {
+      "usage": "View MiMo Token Plan usage",
+      "period": "Current cycle",
+      "creditsLine": "{{remaining}} / {{total}} credits remaining",
+      "resetsAt": "Resets {{at}}",
+      "expiresAt": "Expires {{at}}",
+      "error": {
+        "no-credentials": "No MiMo Token Plan API key is available for this provider. Edit the provider and add the key.",
+        "auth": "MiMo Token Plan rejected this API key. Check your personal Token Plan key (tp-) and region endpoint, then retry.",
+        "rate-limited": "MiMo Token Plan is limiting quota queries. Retry later.",
+        "network": "Cindy cannot reach MiMo Token Plan. Check the network and retry.",
+        "server": "MiMo Token Plan cannot return quota right now. Retry later.",
+        "invalid-response": "MiMo Token Plan returned unreadable quota data. Retry later.",
+        "throttled": "Quota was just refreshed. Retry a bit later.",
+        "unknown": "Cindy cannot load MiMo Token Plan quota. Retry later.",
+        "updating": "The connection changed. Refresh to retrieve its quota."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Monthly Coding",
       "session": "{{hours}}-hour",
       "week": "Weekly",
-      "scoped": "{{model}} weekly"
+      "scoped": "{{model}} weekly",
+      "planCycle": "Current cycle"
     },
     "headline": {
       "recommend": "{{name}} has the most left.",

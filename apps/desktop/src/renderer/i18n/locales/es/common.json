@@ -107,6 +107,24 @@
       "invalid-response": "El proveedor devolvió datos de saldo ilegibles. Vuelve a intentarlo más tarde.",
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
+    },
+    "mimo": {
+      "usage": "Ver el uso de MiMo Token Plan",
+      "period": "Ciclo actual",
+      "creditsLine": "Quedan {{remaining}} / {{total}} créditos",
+      "resetsAt": "Se restablece {{at}}",
+      "expiresAt": "Caduca {{at}}",
+      "error": {
+        "no-credentials": "No hay ninguna clave API de MiMo Token Plan disponible para este proveedor. Edita el proveedor y añade la clave.",
+        "auth": "MiMo Token Plan rechazó esta clave API. Verifica tu clave personal de Token Plan (tp-) y el endpoint regional, luego vuelve a intentarlo.",
+        "rate-limited": "MiMo Token Plan está limitando las consultas de cuota. Vuelve a intentarlo más tarde.",
+        "network": "Cindy no puede conectar con MiMo Token Plan. Verifica la red y vuelve a intentarlo.",
+        "server": "MiMo Token Plan no puede devolver la cuota en este momento. Vuelve a intentarlo más tarde.",
+        "invalid-response": "MiMo Token Plan devolvió datos de cuota ilegibles. Vuelve a intentarlo más tarde.",
+        "throttled": "Se acaba de actualizar la cuota. Vuelve a intentarlo un poco más tarde.",
+        "unknown": "Cindy no puede cargar la cuota de MiMo Token Plan. Vuelve a intentarlo más tarde.",
+        "updating": "La conexión cambió. Actualiza para obtener su cuota."
+      }
     }
   },
   "localAgent": {
@@ -1661,7 +1679,8 @@
       "kimiMonthCode": "Programación mensual",
       "session": "{{hours}} horas",
       "week": "Semanal",
-      "scoped": "{{model}} semanal"
+      "scoped": "{{model}} semanal",
+      "planCycle": "Ciclo actual"
     },
     "headline": {
       "recommend": "A {{name}} le queda más.",

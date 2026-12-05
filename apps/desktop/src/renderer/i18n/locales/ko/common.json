@@ -107,6 +107,24 @@
       "invalid-response": "제공자가 인식할 수 없는 잔액 데이터를 반환했습니다. 나중에 다시 시도하세요.",
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan 사용량 보기",
+      "period": "현재 주기",
+      "creditsLine": "남은 credits {{remaining}} / {{total}}",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "error": {
+        "no-credentials": "이 제공자에 사용 가능한 MiMo Token Plan API 키가 없습니다. 제공자를 편집해 키를 추가하세요.",
+        "auth": "MiMo Token Plan이 이 API 키를 거부했습니다. 개인용 Token Plan 전용 키(tp-)와 지역 엔드포인트를 확인한 후 다시 시도하세요.",
+        "rate-limited": "MiMo Token Plan이 할당량 조회를 제한하고 있습니다. 나중에 다시 시도하세요.",
+        "network": "MiMo Token Plan에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+        "server": "MiMo Token Plan 할당량을 가져올 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "MiMo Token Plan 할당량 데이터를 읽을 수 없습니다. 나중에 다시 시도하세요.",
+        "throttled": "할당량을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
+        "unknown": "MiMo Token Plan 할당량을 불러올 수 없습니다. 나중에 다시 시도하세요.",
+        "updating": "연결이 변경되었습니다. 새로고침하여 할당량을 가져오세요."
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "월간 코딩",
       "session": "{{hours}}시간",
       "week": "이번 주",
-      "scoped": "{{model}} 이번 주"
+      "scoped": "{{model}} 이번 주",
+      "planCycle": "현재 주기"
     },
     "headline": {
       "recommend": "{{name}}에 가장 많이 남았어요.",

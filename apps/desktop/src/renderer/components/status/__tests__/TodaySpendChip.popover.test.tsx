@@ -408,6 +408,74 @@ it('explains that Bailian must be connected before showing account quota', async
   expect(within(card).getByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
 });
 
+// 测试价值
+// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard 渲染 MiMo Token Plan 任务底栏余量、悬浮卡
+//   credits 与到期时间（autoRenew=false）、官网入口，并在过期后隐藏旧余量、展示无窗口态。
+// - 需求依据：小米 MiMo Token Plan 个人版任务用量芯片与悬浮卡接入。
+// - 现有覆盖缺口：此前 TodaySpendChip 无 MiMo Token Plan 正常态与非自动续费过期态覆盖。
+// - 最小失败输入与 tier：有效快照（autoRenew=false）与已过期快照；unit/jsdom。
+it('renders MiMo Token Plan chip and popover with expiry and hides expired non-renewing cycles', async () => {
+  mocks.providers = [{
+    id: 'xiaomi-mimo-token-plan-cn',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    agent: 'codex',
+    snapshot: {
+      kind: 'mimo-token-plan-quota',
+      planCode: 'max',
+      periodStartAt: now - 10 * 86_400_000,
+      resetsAt: now + 5 * 86_400_000,
+      totalCredits: 50_000_000,
+      usedCredits: 10_000_000,
+      remainingCredits: 40_000_000,
+      usedPercent: 20,
+      autoRenew: false,
+      fetchedAt: now,
+    },
+  });
+
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="xiaomi-mimo-token-plan-cn" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('80%');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('MAX')).toBeTruthy();
+  expect(within(card).getByText('providerAccountUsage.mimo.creditsLine')).toBeTruthy();
+  expect(within(card).getByText('providerAccountUsage.mimo.expiresAt')).toBeTruthy();
+  fireEvent.click(within(card).getByRole('button', { name: 'providerAccountUsage.mimo.usage' }));
+  expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith('https://platform.xiaomimimo.com/#/console/plan-manage');
+
+  view.unmount();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    agent: 'codex',
+    snapshot: {
+      kind: 'mimo-token-plan-quota',
+      planCode: 'max',
+      periodStartAt: now - 40 * 86_400_000,
+      resetsAt: now - 1_000,
+      totalCredits: 50_000_000,
+      usedCredits: 10_000_000,
+      remainingCredits: 40_000_000,
+      usedPercent: 20,
+      autoRenew: false,
+      fetchedAt: now,
+    },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="xiaomi-mimo-token-plan-cn" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('80%');
+  const expiredCard = openCardFromHover().card;
+  expect(within(expiredCard).getByText('quotaCard.noWindows')).toBeTruthy();
+});
+
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied
 // the personal balance observation time. Unit/jsdom: stale balance 60 is sufficient.
 describe('TodaySpendChip credit snapshot time', () => {

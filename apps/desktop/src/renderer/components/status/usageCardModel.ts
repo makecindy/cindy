@@ -3,6 +3,7 @@ import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPerson
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
+import type { MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
@@ -526,5 +527,104 @@ export function buildStepFunPlanUsageCard(
       `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`,
     ),
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+function formatMimoCompactCredits(credits: number, locale?: string): string {
+  try {
+    return new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(credits);
+  } catch {
+    return Math.round(credits).toLocaleString(locale);
+  }
+}
+
+function formatMimoPeriodEndAt(
+  resetsAtMs: number | null,
+  nowMs: number,
+  locale?: string,
+): string | null {
+  if (typeof resetsAtMs !== 'number' || !Number.isFinite(resetsAtMs) || resetsAtMs <= 0) return null;
+  const date = new Date(resetsAtMs);
+  if (!Number.isFinite(date.getTime())) return null;
+  const now = new Date(nowMs);
+  const sameYear = date.getFullYear() === now.getFullYear();
+  if (sameYear) return formatQuotaResetAt(resetsAtMs / 1000, nowMs, locale);
+  const time = new Intl.DateTimeFormat(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+  const dateText = new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+  return `${dateText} ${time}`;
+}
+
+/** 小米 MiMo Token Plan 套餐配额卡：展示整周期余量、剩余 credits 与恢复/到期时间。 */
+export function buildMimoTokenPlanUsageCard(
+  snapshot: MimoTokenPlanUsageSnapshot | null,
+  t: TFunction,
+  nowMs: number,
+  locale?: string,
+): UsageCardAccount {
+  if (!snapshot) {
+    return {
+      title: 'MiMo Token Plan',
+      windows: [],
+      emptyText: t('quotaCard.waiting'),
+    };
+  }
+  const expiredWithoutAutoRenew =
+    snapshot.autoRenew === false && snapshot.resetsAt !== null && snapshot.resetsAt <= nowMs;
+  if (expiredWithoutAutoRenew) {
+    return {
+      title: 'MiMo Token Plan',
+      planLabel: snapshot.planCode ? snapshot.planCode.toUpperCase() : undefined,
+      windows: [],
+      updatedAt: snapshot.fetchedAt,
+      emptyText: t('quotaCard.noWindows'),
+    };
+  }
+  const details: string[] = [];
+  if (snapshot.totalCredits > 0) {
+    details.push(
+      t('providerAccountUsage.mimo.creditsLine', {
+        remaining: formatMimoCompactCredits(snapshot.remainingCredits, locale),
+        total: formatMimoCompactCredits(snapshot.totalCredits, locale),
+      }),
+    );
+  }
+  const periodEndText = formatMimoPeriodEndAt(snapshot.resetsAt, nowMs, locale);
+  if (periodEndText) {
+    details.push(
+      t(
+        snapshot.autoRenew === false
+          ? 'providerAccountUsage.mimo.expiresAt'
+          : 'providerAccountUsage.mimo.resetsAt',
+        { at: periodEndText },
+      ),
+    );
+  }
+  return {
+    title: 'MiMo Token Plan',
+    planLabel: snapshot.planCode ? snapshot.planCode.toUpperCase() : undefined,
+    windows: [
+      {
+        key: 'mimo-period',
+        title: t('providerAccountUsage.mimo.period'),
+        showRemaining: true,
+        window: {
+          utilization: snapshot.usedPercent,
+          resetsAt: snapshot.resetsAt === null ? null : snapshot.resetsAt / 1000,
+        },
+      },
+    ],
+    details,
+    updatedAt: snapshot.fetchedAt,
   };
 }
