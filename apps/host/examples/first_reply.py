@@ -22,7 +22,7 @@ def read_reply(stream, session_id, client_id):
     name = ""
     event = None
     confirmed = done = False
-    answer = None
+    answer = final_answer = None
     for raw in stream:
         line = raw.decode().rstrip("\r\n")
         if line.startswith("event:"):
@@ -36,9 +36,11 @@ def read_reply(stream, session_id, client_id):
                 raise Unverified("no verified OK and foreground completion")
             e = event or {}
             name, event = "", None
-            if e.get("reason") == "chat_failed":
+            if e.get("type") == "error" and e.get("reason") == "chat_failed":
                 raise TaskFailed("Host refused the input")
-            if e.get("sessionId") != session_id:
+            # Before admission Host may send HTTP 500 with just a chat_failed frame.
+            # No other frame on an unsuccessful HTTP response proves a task outcome.
+            if stream.status != 200 or e.get("sessionId") != session_id:
                 continue
             kind = e.get("type")
             if kind == "session" and e.get("clientId") == client_id:
@@ -52,15 +54,28 @@ def read_reply(stream, session_id, client_id):
                 continue
             data = e.get("data") or {}
             if kind == "text" and data.get("isFinal") is True and not e.get("standaloneText"):
-                answer = data.get("text", "").strip()
+                if data.get("phase") == "final_answer":
+                    final_answer = data.get("text", "").strip()
+                elif data.get("phase") is None:
+                    answer = data.get("text", "").strip()
             continuation = e.get("turnContinuationId")
             if type(continuation) is int and continuation >= 0:
                 continue
             if kind == "error" and data.get("isTerminal", not data.get("willRetry", False)):
-                answer = None
+                answer = final_answer = None
                 if not e.get("autoResumePending"):
                     raise TaskFailed("task ended in error")
             if kind == "done" and not e.get("silentStopPending"):
+                statuses = (data.get("status"), (data.get("raw") or {}).get("status"))
+                if data.get("cancelled") is True or any(s in ("cancelled", "interrupted", "failed") for s in statuses):
+                    raise TaskFailed("task cancelled or failed")
+                if any(s not in (None, "completed") for s in statuses):
+                    raise Unverified("unrecognized task completion status")
+                # Codex's completed turn carries the selected answer, even when
+                # a later unphased item or commentary also emitted final text.
+                answer = data.get("result", final_answer if final_answer is not None else answer)
+                if isinstance(answer, str):
+                    answer = answer.strip()
                 done = True
     raise Unverified("connection closed before the end frame")
 
@@ -94,7 +109,7 @@ def first_reply(profile, model):
                        prompt="只回复 OK，不调用工具")
         conn.request("POST", "/chat", json.dumps(request), headers)
         response = conn.getresponse()
-        if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
+        if response.status not in (200, 500) or response.headers.get_content_type() != "text/event-stream":
             raise Unverified(f"expected an event stream (HTTP {response.status})")
         answer = read_reply(response, session_id, client_id)
         return dict(sessionId=session_id, clientId=client_id, answer=answer, terminal="done")

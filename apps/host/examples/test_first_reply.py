@@ -34,7 +34,13 @@ class FirstReplyTest(unittest.TestCase):
                              request["agentKind"]))
                 mode = request["model"]
                 session_id, client_id = request["sessionId"], request["clientId"]
-                self.send_response(200)
+                http_status = {"refused": 500, "unknown-500": 500, "json-500": 500, "unauthorized": 401}
+                self.send_response(http_status.get(mode, 200))
+                if mode == "json-500":
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"chat_failed"}')
+                    return
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
 
@@ -42,11 +48,41 @@ class FirstReplyTest(unittest.TestCase):
                     event = {"type": kind, "sessionId": session_id, **fields}
                     self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
 
+                if mode in ("refused", "unauthorized"):
+                    self.wfile.write(b'data: {"type":"error","reason":"chat_failed"}\n\nevent: end\ndata: {}\n\n')
+                    return
                 emit("session", clientId=client_id)
                 own = {"inputClientId": client_id}
                 emit("text", inputClientId="other" if mode == "wrong-input" else client_id,
                      data={"text": "OK", "isFinal": mode != "partial"})
-                if mode == "error":
+                terminals = {
+                    "cancel-flag": {"cancelled": True, "raw": {"status": "completed"}},
+                    "cancel-status": {"status": "cancelled"},
+                    "interrupted-raw": {"raw": {"status": "interrupted"}},
+                    "failed-raw": {"raw": {"status": "failed"}},
+                    "unknown-status": {"raw": {"status": "inProgress"}},
+                    "empty-result": {"result": ""},
+                    "result-wins": {"raw": {"status": "completed"}, "result": "different"},
+                }
+                if mode in ("final-ok", "tail-ok", "no-result-final", "commentary-only"):
+                    final = "OK" if mode in ("final-ok", "no-result-final") else "different"
+                    if mode == "commentary-only":
+                        # A new attempt discards text accumulated before the retry.
+                        emit("error", **own, autoResumePending=True, data={"isTerminal": True})
+                        emit("text", **own, data={"isFinal": True, "phase": "commentary", "text": "OK"})
+                        emit("done", **own)
+                    else:
+                        emit("text", **own, data={"isFinal": True, "phase": "final_answer", "text": final})
+                        emit("text", **own, data={"isFinal": True, "text": "different" if final == "OK" else "OK"})
+                        emit("done", **own, data={} if mode == "no-result-final" else {"result": final})
+                elif mode == "resume-ok":
+                    emit("text", **own, data={"isFinal": True, "phase": "final_answer", "text": "old"})
+                    emit("error", **own, autoResumePending=True, data={"isTerminal": True})
+                    emit("text", autoResumeOf=client_id, data={"isFinal": True, "text": "OK"})
+                    emit("done", autoResumeOf=client_id)
+                elif mode in terminals:
+                    emit("done", **own, data=terminals[mode])
+                elif mode == "error":
                     emit("error", **own, data={"isTerminal": True, "message": token})
                 elif mode in ("interrupted", "recorded"):
                     emit("input_receipt", clientId=client_id, status=mode)
@@ -71,7 +107,11 @@ class FirstReplyTest(unittest.TestCase):
             try:
                 for mode, status in (("--list-models", 0), ("success", 0), ("error", 1), ("interrupted", 1), ("recorded", 2),
                                      ("wrong-input", 2), ("partial", 2), ("background", 2),
-                                     ("continuation", 2), ("silent-stop", 2), ("disconnect", 2)):
+                                     ("continuation", 2), ("silent-stop", 2), ("disconnect", 2),
+                                     ("refused", 1), ("unknown-500", 2), ("json-500", 2), ("unauthorized", 2),
+                                     ("cancel-flag", 1), ("cancel-status", 1), ("interrupted-raw", 1),
+                                     ("failed-raw", 1), ("unknown-status", 2), ("result-wins", 2), ("empty-result", 2), ("resume-ok", 0),
+                                     ("final-ok", 0), ("tail-ok", 2), ("no-result-final", 0), ("commentary-only", 2)):
                     with self.subTest(mode=mode):
                         result = subprocess.run([sys.executable, str(SCRIPT), mode],
                             capture_output=True, text=True, timeout=5, env={**os.environ, "CINDY_HOST_DATA_DIR": tmp})
