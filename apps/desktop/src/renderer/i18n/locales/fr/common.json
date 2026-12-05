@@ -16514,7 +16514,7 @@
         "free": "Gratuit temporairement",
         "discount": "Économisez {{percent}} %",
         "perMillion": "Tarif standard du modèle",
-        "fixedFx": "Estimation au taux fixe de 1 USD = 6,7 CNY",
+        "fixedFx": "Estimation au taux de change de référence",
         "subscriptionEstimate": "Estimation de valeur, pas une facture réelle",
         "discountedVsStandard": "Remisé · {{percent}} % de moins que le tarif standard"
       },

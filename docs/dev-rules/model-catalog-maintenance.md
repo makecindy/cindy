@@ -161,6 +161,10 @@ Flash 上限按官方 512K 保守记为 512,000，2.5 Pro / Pro Beta 为 1,000,0
 服务端对其余请求剥离此字段，旧客户端拿到的目录不变。客户端升级后离线启动可回退到升级前
 URL 缓存的 V6 快照。
 
+### 参考汇率
+
+Model Access V5 通过 `X-Cindy-Model-Capabilities: exchange_rate` 协商顶层 `exchangeRate`（美元兑人民币，AI Gateway 每日同步）。只用于展示换算，客户端统一经 `shared/usdCnyRate.ts` 读取，缺字段时沿用上次保存的值或 6.7 兜底。协议细节见 [model-access-exchange-rate](protocol-compatibility/model-access-exchange-rate.md)。
+
 ### Gateway 复杂价目展示
 
 Model Access V5 通过 `X-Cindy-Model-Capabilities: display_pricing` 协商可选 `displayPricing`。

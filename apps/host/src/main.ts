@@ -215,6 +215,7 @@ import {
   setClaudeBackgroundCommandWorkBroadcaster,
 } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
+import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
 import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
@@ -1104,6 +1105,8 @@ const listProviders = createProviderCatalog({
     const payload = await withModelsSyncOverallDeadline(serverApi(request.path, { ...request.options, redactErrorDetails: true }));
     const parsed = parseModelsSyncPayload(payload);
     if (!parsed.ok) throw new Error('HOST_MODEL_ACCESS_INVALID_RESPONSE');
+    // Same reference rate as the desktop (shared/usdCnyRate.ts); the long-lived Host keeps it in memory.
+    applyUsdCnyRate(parsed.exchangeRate);
     return parsed.models;
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),

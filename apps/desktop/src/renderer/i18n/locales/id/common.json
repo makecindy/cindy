@@ -16347,7 +16347,7 @@
         "free": "Gratis untuk waktu terbatas",
         "discount": "Hemat {{percent}}%",
         "perMillion": "Harga standar model",
-        "fixedFx": "Perkiraan dengan kurs tetap 1 USD = 6,7 CNY",
+        "fixedFx": "Perkiraan dengan kurs referensi",
         "subscriptionEstimate": "Perkiraan nilai, bukan tagihan sebenarnya",
         "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar"
       },

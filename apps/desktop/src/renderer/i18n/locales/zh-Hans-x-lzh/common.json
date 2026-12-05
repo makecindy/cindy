@@ -16284,7 +16284,7 @@
         "free": "限时无偿",
         "discount": "省 {{percent}}%",
         "perMillion": "模型标准之价",
-        "fixedFx": "按定汇 1 USD = 6.7 CNY 约计",
+        "fixedFx": "按参考汇率约计",
         "subscriptionEstimate": "价值估算，非实际帐单",
         "discountedVsStandard": "折扣之中，较标准价省 {{percent}}%"
       },

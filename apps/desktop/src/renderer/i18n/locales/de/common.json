@@ -16364,7 +16364,7 @@
         "free": "Für kurze Zeit kostenlos",
         "discount": "{{percent}} % sparen",
         "perMillion": "Standardpreise des Modells",
-        "fixedFx": "Geschätzt zum festen Kurs von 1 USD = 6,7 CNY",
+        "fixedFx": "Geschätzt zum Referenzwechselkurs",
         "subscriptionEstimate": "Geschätzter Wert, keine tatsächliche Rechnung",
         "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis"
       },

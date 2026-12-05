@@ -70,14 +70,15 @@ export {
 import { currentLedgerCurrency } from './ledgerCurrency.js';
 import {
   addCompatibleRegionalMoney,
+  aggregateDisplayCurrency,
   convertMoneyForDisplay,
   normalizeRegionalMoney,
-  USD_TO_CNY_FIXED_RATE,
   type MoneyCurrency,
   type MoneyEstimateReason,
   type RegionalMoney,
   zeroUsageMoney,
 } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 
 const log = createLogger('usageHistory');
 setAuxiliaryUsageChangedListener(() => { void rebroadcastTodaySpend(); });
@@ -97,7 +98,8 @@ const MODEL_WINDOW_DAYS = 30;
 // v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存。
 // v10：重算曾将独立目录模型按推理档位、日期或版本后缀合并的展示聚合。
 // v11：聚合展示把异币种金额按固定汇率换算到当前展示币种，并合并同模型跨币种拆分行，作废旧截断缓存。
-const DISK_CACHE_VERSION = 11;
+// v12：混合币种的聚合改为统一换成美元（按服务端下发的参考汇率），不再换成账号结算币种。
+const DISK_CACHE_VERSION = 12;
 const DISK_CACHE_FILE = 'usage-history.json';
 /** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
@@ -698,7 +700,8 @@ export async function readUsageHistoryWith(
     return { ...row, money };
   });
   const currencies = [...available].sort();
-  const ledgerCurrency = opts?.currency ?? (currencies.length === 1 ? currencies[0] : currentLedgerCurrency());
+  // 只有一种币种时保留原币；海外与国内金额混在一起时统一换成美元。
+  const ledgerCurrency = opts?.currency ?? aggregateDisplayCurrency(currencies, currentLedgerCurrency());
   const zeroActual = (): RegionalMoney => ({
     amount: 0,
     currency: ledgerCurrency,
@@ -725,7 +728,7 @@ export async function readUsageHistoryWith(
   // 日账按币种拆开取回，折叠推迟到这里 —— 与上面等 pricing 是同一个理由：折叠依赖账本
   // 币种，而它要等报价快照恢复才确定。若在 getAllSpendDays 内部折叠，冷启动时会先按
   // 兜底币种把本账号那一行丢掉，等到这里再怎么等也拿不回来。
-  // 异币种金额在读侧按固定汇率换算到目标展示币种，不改写原始账本，也不再静默归零。
+  // 异币种金额在读侧按参考汇率换算到目标展示币种，不改写原始账本，也不再静默归零。
   const allDays = spendDayRows.map((row) => ({
     day: row.day,
     money: addOrZero(row.monies),
@@ -952,10 +955,10 @@ export async function readUsageHistoryWith(
     return tokens(b) - tokens(a);
   });
 
-  // 活跃日/异常阈值常量是 USD 口径;历史 CNY 行(或来源真声明 CNY 的账本)按
-  // 固定汇率把阈值折到该行币种再比较。仅阈值启发式用,不产生任何展示金额。
+  // 活跃日/异常阈值常量是 USD 口径;展示币种为 CNY 时按参考汇率把阈值折成人民币再比较。
+  // 仅阈值启发式用,不产生任何展示金额。
   const heuristicThreshold = (base: number, currency: MoneyCurrency): number =>
-    currency === 'CNY' ? base * USD_TO_CNY_FIXED_RATE : base;
+    currency === 'CNY' ? base * usdToCnyRate() : base;
   const activeDayMin = heuristicThreshold(ACTIVE_DAY_MIN_USD, ledgerCurrency);
   const anomalyMinToday = heuristicThreshold(
     ANOMALY_MIN_TODAY_USD,
