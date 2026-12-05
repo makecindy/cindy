@@ -157,6 +157,12 @@ function getPropName(ts, nameNode) {
   if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
     return nameNode.text;
   }
+  if (
+    ts.isComputedPropertyName(nameNode) &&
+    (ts.isStringLiteral(nameNode.expression) || ts.isNoSubstitutionTemplateLiteral(nameNode.expression))
+  ) {
+    return nameNode.expression.text;
+  }
   return null;
 }
 
@@ -185,9 +191,12 @@ function hasBigintTrueOption(ts, callExpr) {
 function inspectBrowserWindowExpr(ts, sf, node, add) {
   const arg = node.arguments?.[0];
   if (!arg || !ts.isObjectLiteralExpression(arg)) return;
-  const wpProp = arg.properties.find(
-    (p) => ts.isPropertyAssignment(p) && getPropName(ts, p.name) === 'webPreferences',
-  );
+  let wpProp = null;
+  for (const prop of arg.properties) {
+    if (ts.isPropertyAssignment(prop) && getPropName(ts, prop.name) === 'webPreferences') {
+      wpProp = prop;
+    }
+  }
   if (!wpProp || !ts.isPropertyAssignment(wpProp)) {
     add('browserWindowSecurity', lineOf(sf, node), 'new BrowserWindow() missing explicit webPreferences');
     return;
@@ -204,35 +213,88 @@ function inspectBrowserWindowExpr(ts, sf, node, add) {
     return;
   }
 
-  let spreadLockedIndex = -1;
-  const seen = new Map();
-  init.properties.forEach((prop, idx) => {
+  const state = new Map();
+  for (const key of Object.keys(LOCKED_BW_BOOLEANS)) {
+    state.set(key, { status: 'missing', node: init });
+  }
+
+  for (const prop of init.properties) {
     if (ts.isSpreadAssignment(prop)) {
       const exprText = prop.expression.getText(sf);
       if (exprText === 'LOCKED_SECURE_WEB_PREFERENCES' || exprText.endsWith('.LOCKED_SECURE_WEB_PREFERENCES')) {
-        spreadLockedIndex = idx;
+        for (const key of Object.keys(LOCKED_BW_BOOLEANS)) {
+          state.set(key, { status: 'locked', node: prop });
+        }
+      } else {
+        for (const [key, entry] of state.entries()) {
+          if (entry.status === 'locked') {
+            state.set(key, { status: 'overridden_by_spread', node: prop });
+          }
+        }
       }
-      return;
+      continue;
     }
-    if (!ts.isPropertyAssignment(prop)) return;
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      const key = prop.name.text;
+      if (key === 'enableBlinkFeatures') {
+        add('browserWindowSecurity', lineOf(sf, prop), 'BrowserWindow webPreferences must never set enableBlinkFeatures');
+        continue;
+      }
+      if (key in LOCKED_BW_BOOLEANS) {
+        state.set(key, { status: 'invalid', node: prop });
+      }
+      continue;
+    }
+    if (!ts.isPropertyAssignment(prop)) continue;
     const key = getPropName(ts, prop.name);
-    if (!key) return;
+    if (!key) {
+      if (ts.isComputedPropertyName(prop.name)) {
+        for (const [lockedKey, entry] of state.entries()) {
+          if (entry.status === 'locked') {
+            state.set(lockedKey, { status: 'overridden_by_computed', node: prop });
+          }
+        }
+      }
+      continue;
+    }
     if (key === 'enableBlinkFeatures') {
       add('browserWindowSecurity', lineOf(sf, prop), 'BrowserWindow webPreferences must never set enableBlinkFeatures');
-      return;
+      continue;
     }
     if (key in LOCKED_BW_BOOLEANS) {
-      seen.set(key, { value: getBooleanLiteral(ts, prop.initializer), idx, node: prop });
+      const val = getBooleanLiteral(ts, prop.initializer);
+      state.set(key, {
+        status: val === LOCKED_BW_BOOLEANS[key] ? 'locked' : 'invalid',
+        node: prop,
+      });
     }
-  });
+  }
 
+  const reportedOverrideNodes = new Set();
   for (const [key, expected] of Object.entries(LOCKED_BW_BOOLEANS)) {
-    const entry = seen.get(key);
-    if (entry) {
-      if (entry.value !== expected && entry.idx > spreadLockedIndex) {
-        add('browserWindowSecurity', lineOf(sf, entry.node), `BrowserWindow webPreferences.${key} must be ${expected}`);
+    const entry = state.get(key);
+    if (entry.status === 'locked') continue;
+    if (entry.status === 'invalid') {
+      add('browserWindowSecurity', lineOf(sf, entry.node), `BrowserWindow webPreferences.${key} must be ${expected}`);
+    } else if (entry.status === 'overridden_by_spread') {
+      if (!reportedOverrideNodes.has(entry.node)) {
+        reportedOverrideNodes.add(entry.node);
+        add(
+          'browserWindowSecurity',
+          lineOf(sf, entry.node),
+          'BrowserWindow webPreferences must not spread arbitrary objects after locked security preferences (place ...LOCKED_SECURE_WEB_PREFERENCES last)',
+        );
       }
-    } else if (spreadLockedIndex === -1) {
+    } else if (entry.status === 'overridden_by_computed') {
+      if (!reportedOverrideNodes.has(entry.node)) {
+        reportedOverrideNodes.add(entry.node);
+        add(
+          'browserWindowSecurity',
+          lineOf(sf, entry.node),
+          'BrowserWindow webPreferences must not set dynamic computed keys after locked security preferences (place ...LOCKED_SECURE_WEB_PREFERENCES last)',
+        );
+      }
+    } else {
       add('browserWindowSecurity', lineOf(sf, init), `BrowserWindow webPreferences missing explicit ${key}: ${expected}`);
     }
   }
@@ -485,7 +547,7 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
-    // 1. Static imports / exports
+    // 1. Static imports, re-exports, and `import x = require(...)`
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       const isTypeOnly = Boolean(clause?.isTypeOnly) || (
@@ -496,6 +558,25 @@ export function scanFileSource(relPath, code) {
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
     }
 
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      const clause = node.exportClause;
+      const isTypeOnly = Boolean(node.isTypeOnly) || (
+        clause && ts.isNamedExports(clause) &&
+        clause.elements.length > 0 &&
+        clause.elements.every((el) => el.isTypeOnly)
+      );
+      checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+    }
+
+    if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression &&
+      ts.isStringLiteral(node.moduleReference.expression)
+    ) {
+      checkImportSpecifier(node.moduleReference.expression.text, Boolean(node.isTypeOnly), node);
+    }
+
     // 2. Dynamic import() and require()
     if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
@@ -503,14 +584,14 @@ export function scanFileSource(relPath, code) {
           add('noMainDynamicImport', lineOf(sf, node), 'runtime dynamic import() in Desktop main');
         }
         const first = node.arguments[0];
-        if (first && ts.isStringLiteral(first)) {
+        if (first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
           checkImportSpecifier(first.text, false, node);
         }
       }
 
       if (ts.isIdentifier(node.expression) && node.expression.text === 'require') {
         const first = node.arguments[0];
-        if (first && ts.isStringLiteral(first)) {
+        if (first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
           checkImportSpecifier(first.text, false, node);
         }
       }

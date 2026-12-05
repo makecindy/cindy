@@ -14,43 +14,63 @@ import {
 // - 最小失败输入：逐条构造最小违规源码片段，断言命中对应规则且合规范例放行。
 // - tier：runner（纯 AST 单元测试，无外部 I/O）。
 
-test('pkgNoAppImports blocks runtime package imports of apps/desktop or apps/mobile', () => {
+test('pkgNoAppImports blocks runtime package imports and re-exports of apps/desktop or apps/mobile', () => {
   const bad = scanFileSource(
     'packages/maker-core/src/foo.ts',
-    `import { x } from '../../../apps/desktop/src/main/logger.js';\nconsole.log(x);`,
+    `import { x } from '../../../apps/desktop/src/main/logger.js';
+export * from '../../../apps/desktop/src/main/logger.js';
+export { y } from '../../../apps/mobile/src/App.js';
+console.log(x);`,
   );
-  assert.ok(bad.some((h) => h.rule === 'pkgNoAppImports'));
+  assert.equal(bad.filter((h) => h.rule === 'pkgNoAppImports').length, 3);
 
   const okTypeOnly = scanFileSource(
     'packages/maker-core/src/foo.ts',
-    `import type { X } from '../../../apps/desktop/src/shared/types.js';\nexport type Y = X;`,
+    `import type { X } from '../../../apps/desktop/src/shared/types.js';
+export type { X as ReX } from '../../../apps/desktop/src/shared/types.js';
+export { type Z } from '../../../apps/desktop/src/shared/types.js';
+export type * from '../../../apps/mobile/src/types.js';
+export type Y = X;`,
   );
   assert.equal(okTypeOnly.filter((h) => h.rule === 'pkgNoAppImports').length, 0);
 });
 
-test('rendererNoPrivilegedImports blocks runtime electron and node:* imports in renderer', () => {
+test('rendererNoPrivilegedImports blocks runtime electron and node:* imports, re-exports, and import-equals in renderer', () => {
   const bad = scanFileSource(
     'apps/desktop/src/renderer/Bad.tsx',
-    `import fs from 'node:fs';\nimport { ipcRenderer } from 'electron';\nexport const x = [fs, ipcRenderer];`,
+    `import fs from 'node:fs';
+import { ipcRenderer } from 'electron';
+export { ipcRenderer as rawIpc } from 'electron';
+export * from 'node:path';
+export {} from 'electron';
+import elec = require('electron');
+export const x = [fs, ipcRenderer, elec];`,
   );
-  assert.equal(bad.filter((h) => h.rule === 'rendererNoPrivilegedImports').length, 2);
+  assert.equal(bad.filter((h) => h.rule === 'rendererNoPrivilegedImports').length, 6);
 
   const ok = scanFileSource(
     'apps/desktop/src/renderer/Good.tsx',
-    `import type { WebviewTag } from 'electron';\nexport type T = WebviewTag;`,
+    `import type { WebviewTag } from 'electron';
+export type { WebviewTag } from 'electron';
+export { type IpcRendererEvent } from 'electron';
+export type T = WebviewTag;`,
   );
   assert.equal(ok.filter((h) => h.rule === 'rendererNoPrivilegedImports').length, 0);
 });
 
-test('sharedCoreNoElectron blocks electron and *.desktop imports inside *Core.ts', () => {
+test('sharedCoreNoElectron blocks electron and *.desktop imports and re-exports inside *Core.ts', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/foo/barCore.ts',
-    `import { app } from 'electron';\nimport { wire } from './bar.desktop.js';\nexport { app, wire };`,
+    `import { app } from 'electron';
+import { wire } from './bar.desktop.js';
+export * from './baz.desktop.js';
+export { shell } from 'electron';
+export { app, wire };`,
   );
-  assert.equal(bad.filter((h) => h.rule === 'sharedCoreNoElectron').length, 2);
+  assert.equal(bad.filter((h) => h.rule === 'sharedCoreNoElectron').length, 4);
 });
 
-test('browserWindowSecurity accepts createSecureWebPreferences and rejects missing or weakened flags', () => {
+test('browserWindowSecurity accepts createSecureWebPreferences and rejects missing, weakened, or trailing-spread overrides', () => {
   const goodFactory = scanFileSource(
     'apps/desktop/src/main/w.ts',
     `const w = new BrowserWindow({ webPreferences: createSecureWebPreferences({ preload: 'p.js' }) });`,
@@ -59,7 +79,7 @@ test('browserWindowSecurity accepts createSecureWebPreferences and rejects missi
 
   const goodSpread = scanFileSource(
     'apps/desktop/src/main/w.ts',
-    `const w = new BrowserWindow({ webPreferences: { preload: 'p.js', ...LOCKED_SECURE_WEB_PREFERENCES } });`,
+    `const w = new BrowserWindow({ webPreferences: { ...overrides, preload: 'p.js', ...LOCKED_SECURE_WEB_PREFERENCES } });`,
   );
   assert.equal(goodSpread.filter((h) => h.rule === 'browserWindowSecurity').length, 0);
 
@@ -74,6 +94,25 @@ test('browserWindowSecurity accepts createSecureWebPreferences and rejects missi
     `const w = new BrowserWindow({ webPreferences: { ...LOCKED_SECURE_WEB_PREFERENCES, nodeIntegration: true, enableBlinkFeatures: 'Foo' } });`,
   );
   assert.ok(badWeakened.filter((h) => h.rule === 'browserWindowSecurity').length >= 2);
+
+  const badTrailingSpread = scanFileSource(
+    'apps/desktop/src/main/w.ts',
+    `const w = new BrowserWindow({ webPreferences: { ...LOCKED_SECURE_WEB_PREFERENCES, ...overrides } });`,
+  );
+  assert.equal(badTrailingSpread.filter((h) => h.rule === 'browserWindowSecurity').length, 1);
+  assert.match(badTrailingSpread[0].detail, /LOCKED_SECURE_WEB_PREFERENCES/);
+
+  const badShorthandAndComputed = scanFileSource(
+    'apps/desktop/src/main/w.ts',
+    `const w = new BrowserWindow({ webPreferences: { ...LOCKED_SECURE_WEB_PREFERENCES, sandbox, ['contextIsolation']: false } });`,
+  );
+  assert.equal(badShorthandAndComputed.filter((h) => h.rule === 'browserWindowSecurity').length, 2);
+
+  const badDynamicKey = scanFileSource(
+    'apps/desktop/src/main/w.ts',
+    `const w = new BrowserWindow({ webPreferences: { ...LOCKED_SECURE_WEB_PREFERENCES, [dynamicKey]: false } });`,
+  );
+  assert.equal(badDynamicKey.filter((h) => h.rule === 'browserWindowSecurity').length, 1);
 });
 
 test('preloadNoRawIpcRenderer blocks exposing raw ipcRenderer and forwarding callbacks directly', () => {
