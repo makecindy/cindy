@@ -446,6 +446,10 @@ export default {
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
             'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
             'src/main/maker-host/__tests__/hostPiPackagesParity.integration.test.ts',
+            // Real child processes, 5MB output caps and heartbeat-cycle waits are integration-tier
+            // per docs/dev-rules/engineering-conventions.md §3.2; memory-verifiable admission and
+            // reconciliation paths stay in backgroundCommands.test.ts (unit tier).
+            'src/main/maker-host/__tests__/backgroundCommands.integration.test.ts',
             desktopCredentialCompatibilityTest,
           ],
         },
