@@ -67,6 +67,11 @@ export default {
       assert.ok(await defaultValue.getByText(high, { exact: true }).evaluate(node => node.scrollWidth <= node.clientWidth + 1),
         'the configured effort is fully visible beside the route default label');
       await ui.capture('route-default-effort');
+      const reset = page.locator('[data-effort-quick-reset]');
+      await page.locator('[data-effort-thumb]').click();
+      await reset.waitFor();
+      await reset.click();
+      await reset.waitFor({ state: 'hidden' });
       await page.getByRole('slider').press('ArrowLeft');
       await page.locator('[data-effort-quick-value="medium"]').waitFor();
       await page.keyboard.press('Escape');
@@ -74,7 +79,7 @@ export default {
       const rowEffort = row.locator('[data-model-group-row-effort]');
       assert.equal((await rowEffort.innerText()).trim(), await ui.t('effortLevels.medium'));
       await rowEffort.click();
-      await page.locator('[data-effort-quick-reset]').click();
+      await reset.click();
       await defaultValue.waitFor();
       assert.equal((await rowEffort.innerText()).trim(), high);
       return;

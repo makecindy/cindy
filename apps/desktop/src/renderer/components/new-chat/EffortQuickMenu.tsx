@@ -39,6 +39,7 @@ export function EffortQuickMenu({
   recommended = null,
   recommendedLabel,
   unselectedLabel = null,
+  canCommitCurrent,
   labelOf,
   onEffortChange,
   speed,
@@ -57,6 +58,7 @@ export function EffortQuickMenu({
   recommendedLabel?: string;
   /** effort 为 null 时的混合自定义展示文案（例如自定义路由各来源强度不同时展示「自定义」）。 */
   unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
   /** null = 不支持调速,整行不画。 */
@@ -152,6 +154,7 @@ export function EffortQuickMenu({
             value={shownEffort}
             recommended={recommended}
             unselectedLabel={unselectedLabel}
+            canCommitCurrent={canCommitCurrent}
             labelOf={labelOf}
             showBubble={false}
             endLabels="always"
@@ -159,7 +162,7 @@ export function EffortQuickMenu({
             onPreviewChange={setPreview}
             onChange={(next) => {
               const pending = { base: effort, next };
-              setPendingEffort(pending);
+              if (next !== shownEffort) setPendingEffort(pending);
               settle(onEffortChange(next), pending, setPendingEffort);
             }}
             disabled={disabled}

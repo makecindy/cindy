@@ -221,10 +221,10 @@ export function buildDraftModelGroupQuickEffort(
   const hasSourceOverrides = group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault);
   return {
     efforts: MODEL_GROUP_EFFORTS,
-    effort,
+    effort: hasSourceOverrides ? override ?? '' : effort,
     effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
     recommendedEffort: routeDefault,
-    ...(hasSourceOverrides && override ? {
+    ...(hasSourceOverrides ? {
       customOption: { label: t('models.modelGroups.picker.followRoute'), onSelect: () => setTaskEffort(undefined) },
     } : {}),
     hint: t('models.modelGroups.picker.draftEffortHint'),

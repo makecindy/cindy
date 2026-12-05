@@ -392,12 +392,16 @@ describe('host model group strategies', () => {
     for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
       const group = groups![index]!;
       const draft = buildDraftModelGroupQuickEffort(group, null, t, setEffort);
-      expect(draft.effort).toBe(expected);
+      expect(draft.effort).toBe('');
       expect(draft.recommendedEffort).toBe(expected);
       expect(draft.effortLabel).toBe(`models.options.effortLevels.${expected}`);
       expect(hostModelGroupHint(group, t)).toContain(draft.effortLabel);
     }
     expect(setEffort).not.toHaveBeenCalled();
+    const draft = buildDraftModelGroupQuickEffort(groups![0]!, null, t, setEffort);
+    expect(draft.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    draft.onChange('high');
+    expect(setEffort).toHaveBeenLastCalledWith('high');
     const override = buildDraftModelGroupQuickEffort(groups![0]!, 'max', t, setEffort);
     expect(override.effortLabel).toBe('models.options.effortLevels.max');
     override.onChange('low');

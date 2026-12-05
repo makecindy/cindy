@@ -1668,6 +1668,9 @@ describe('saved user routes', () => {
     });
     expect(document.querySelector('[data-effort-quick-value="xhigh"]')?.textContent).toContain('modelGroups.picker.routeDefault');
     expect(onChange).not.toHaveBeenCalled();
+    // 即使默认档已经显示为 xhigh，按 Enter 仍可显式选作本次任务的统一档位。
+    await act(async () => fireEvent.keyDown(slider, { key: 'Enter' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
     await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
     expect(onChange).toHaveBeenLastCalledWith('high');
     draftView.unmount();

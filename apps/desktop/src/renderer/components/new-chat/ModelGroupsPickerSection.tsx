@@ -33,6 +33,7 @@ export interface ModelGroupQuickEffortConfig {
   recommended: Effort | null;
   recommendedLabel?: string;
   unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   hint?: string | null;
@@ -435,6 +436,7 @@ export function ModelGroupsPickerSection({
             speed={null}
             hint={activeEffort.hint}
             resetAction={activeEffort.resetAction ?? null}
+            canCommitCurrent={activeEffort.canCommitCurrent}
             action={activeEffort.action ? {
               label: activeEffort.action.label,
               onClick: () => {

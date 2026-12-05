@@ -5895,6 +5895,7 @@ export function ModelSelector({
         effort: activeEffortValue,
         recommended: routeDefault,
         recommendedLabel: routeDefaultLabel,
+        canCommitCurrent: hasSourceOverrides && routeTaskEffort === null,
         ...(hasSourceOverrides && routeTaskEffort !== null
           ? {
               resetAction: {
@@ -6106,6 +6107,7 @@ export function ModelSelector({
         recommended: activeRouteEffort.recommended,
         ...(activeRouteEffort.recommendedLabel ? { recommendedLabel: activeRouteEffort.recommendedLabel } : {}),
         ...(activeRouteEffort.unselectedLabel ? { unselectedLabel: activeRouteEffort.unselectedLabel } : {}),
+        canCommitCurrent: activeRouteEffort.canCommitCurrent,
         labelOf: activeRouteEffort.labelOf,
         compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: activeRouteEffort.onEffortChange,
