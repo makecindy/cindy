@@ -340,6 +340,13 @@ export interface CcMeta {
   botTaskCoordination?: boolean;
   /** Turn of a Bot's hidden group-chat lane; the group chat surfaces its result and failures. */
   botGroupLane?: boolean;
+  /** Host-stamped marker on a user input dispatched as a preset-silent turn. */
+  silentInput?: boolean;
+  /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
+  silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
+  quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   /** Market opening: starter choices rendered as buttons below the message until the user speaks. */
   botStarterOptions?: string[];
@@ -472,6 +479,8 @@ export interface Session {
   agentKind: AgentKind;
   /** 会话来源。scheduler 表示由自动化任务创建；缺失时按 desktop 兼容旧 payload。 */
   source?: SessionSource;
+  /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
+  imChannel?: string | null;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */

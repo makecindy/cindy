@@ -76,7 +76,7 @@ import {
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { RouteNameRow, RouteTypeSection, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -276,7 +276,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
 
   const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
   const [view, setView] = useState<View>({ kind: 'list' });
-  const route = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
+  const switchingKindRef = useRef(false);
+  const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
+  const switchingKind = switchingRouteId !== null;
+  const modelInView = view.kind === 'route' ? userRoutes.find((item) => item.id === view.id) : undefined;
+  const providerInView = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
+  // Saving publishes the converted route before the editor's view kind catches up.
+  // Follow this same user route across the handoff so the overview stays hidden.
+  const route = modelInView ?? (view.kind === 'source' && view.id === switchingRouteId && !providerInView
+    ? userRoutes.find((item) => item.id === view.id) : undefined);
+  const sourceRoute = providerInView ?? (view.kind === 'route' && view.id === switchingRouteId && !modelInView
+    ? sourceRoutes.find((item) => item.id === view.id && !item.auto) : undefined);
   // 引用合并的供应商的那一行写它的混合余额，与关系图、模型选择器里那一格同一个数。只在打开着的那条路由引用了合并的供应商时读，
   // 只读被引用的那几条(连同它们展开的路由)，只取手头已有的额度读数；关掉详情就不读了。
   const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [candidate.merged.id] : [])))].sort().join('\n');
@@ -290,7 +300,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     };
   }, [config, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
-  const sourceRoute = view.kind === 'source' ? sourceRoutes.find((item) => item.id === view.id) : undefined;
   const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
   // 打开着的路由在别处被删掉、或自动合成的那条因为断开不见了：回到列表，免得它之后重新出现时又突然跳进去。
   // 只认已经显示过的那一条——刚新建、刚转换的路由要等配置推过来才有，不能当成不见了(2026-11-26 排查)。
@@ -410,6 +419,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
         ? t(`effortLevels.${uniform}`, { defaultValue: uniform })
         : t('modelGroups.picker.customEffort');
     })(),
+    route.note ? route.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -426,12 +436,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     };
     if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) openRoute(route.id);
   };
-  const switchingKindRef = useRef(false);
-  const [switchingKind, setSwitchingKind] = useState(false);
   const switchRouteKind = useCallback(async (id: string, fromKind: RouteKind, toKind: RouteKind, fromKeyboard: boolean) => {
     if (fromKind === toKind || switchingKindRef.current) return;
     switchingKindRef.current = true;
-    setSwitchingKind(true);
+    setSwitchingRouteId(id);
     try {
       let approved: string | undefined;
       const fromView = fromKind === 'model' ? 'route' : 'source';
@@ -527,7 +535,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
       }
     } finally {
       switchingKindRef.current = false;
-      setSwitchingKind(false);
+      setSwitchingRouteId(null);
     }
   }, [confirm, save, t]);
   const back = () => setView({ kind: 'list' });
@@ -690,26 +698,54 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
       if (await save((latest) => ({ ...latest, routes: latest.routes.filter((item) => item.id !== route.id) }))) back();
     };
     const full = route.candidates.length >= MODEL_GROUP_LIMITS.candidates;
+    const hasSources = route.candidates.length > 0;
     detail = (
       <SettingsPageScope>
         <section className="flex min-w-0 flex-col" data-testid="model-group-route-detail">
           <SettingsPageHeader
-            title={route.name}
+            title={
+              <EditableRouteTitle
+                key={route.id}
+                value={route.name}
+                label={t('modelGroups.settings.name')}
+                hint={t('modelGroups.settings.nameHint')}
+                onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))}
+              />
+            }
+            action={hasSources ? (
+              <RouteTypeSelect
+                value="model"
+                disabled={switchingKind}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            ) : undefined}
             onBack={back}
             backLabel={t('modelGroups.settings.back')}
             backProps={{ 'data-settings-search-action': 'Return from a route to the model groups list' }}
           />
           <div className="mt-6 flex min-w-0 flex-col gap-9">
-            <RouteTypeSection
-              value="model"
-              disabled={switchingKind}
-              focusSelected={view.kind === 'route' && view.focusType}
-              onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
-            />
+            {!hasSources && (
+              <RouteTypeSection
+                value="model"
+                disabled={switchingKind}
+                focusSelected={view.kind === 'route' && view.focusType}
+                onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
+              />
+            )}
             <SettingsSection>
               <SettingsCard>
-                <RouteNameRow key={route.id} value={route.name} label={t('modelGroups.settings.name')} hint={t('modelGroups.settings.nameHint')}
-                  onCommit={(name) => updateRoute(route.id, (current) => ({ ...current, name }))} />
+                <RouteNoteRow
+                  key={`note:${route.id}`}
+                  value={route.note ?? ''}
+                  label={t('modelGroups.settings.note')}
+                  hint={t('modelGroups.settings.noteHint')}
+                  placeholder={t('modelGroups.settings.notePlaceholder')}
+                  onCommit={(note) => updateRoute(route.id, (current) => {
+                    const { note: _previous, ...rest } = current;
+                    void _previous;
+                    return note ? { ...rest, note } : rest;
+                  })}
+                />
                 <SettingsRow
                   title={t('modelGroups.settings.pick')}
                   hint={t(`modelGroups.strategy.${route.strategy}.hint`)}

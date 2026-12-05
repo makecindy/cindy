@@ -83,6 +83,43 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     client.abandon('fixture-complete');
   });
 
+  // Unit, #15631: transport can prove zero writes but cannot tell whether this run's
+  // model choice was superseded meanwhile. Exercise the production client and invoker.
+  it.each(['new-model', 'stop', 'abandon', 'fire-aborted'] as const)('invalidates scheduled setModel recovery after %s', async change => {
+    const captured = Promise.withResolvers<() => void>();
+    const release = Promise.withResolvers<void>();
+    const fire = new AbortController();
+    const invoke = remoteAgentInvoker('host', async (_device, _channel, args, options) => {
+      const req = parseRemoteAgentRequest(args[0]);
+      if (req.op !== 'call') throw new Error('unexpected fixture operation');
+      if (options?.assertScheduledModelCurrent) {
+        captured.resolve(options.assertScheduledModelCurrent);
+        await release.promise;
+        options.assertScheduledModelCurrent();
+      }
+      client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: req.callId, ok: true, value: null }) + '\n'), false);
+      return { ok: true, result: {} };
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {}, onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID);
+    const original = client.call('setModel', ['original'], () => fire.signal.throwIfAborted());
+    try {
+      const check = await captured.promise;
+      expect(check).not.toThrow();
+      if (change === 'new-model') await client.call('setModel', ['replacement']);
+      if (change === 'stop') await client.call('abort', []);
+      if (change === 'abandon') client.abandon('superseded');
+      if (change === 'fire-aborted') fire.abort();
+      expect(check).toThrow();
+      release.resolve();
+      await expect(original).rejects.toThrow();
+    } finally {
+      release.resolve();
+      client.abandon('fixture-complete');
+    }
+  });
+
   it.each(['small', 'inline', 'utf8', 'upload', 'large-compatible'] as const)(
     'starts exactly once with an intact %s payload over the bounded link', async kind => {
       const text = kind === 'small' ? 'hello'

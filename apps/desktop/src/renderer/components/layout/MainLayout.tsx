@@ -163,6 +163,8 @@ import {
 } from '@/hooks/useAgentIslandSettings';
 import { requestNewWorkerFromShortcut } from '@/features/cc-agent/lib/newWorkerShortcut';
 import { useSessionBrowseHistory } from '@/features/cc-agent/useSessionBrowseHistory';
+import { useHorizontalSwipeNavigation } from '@/hooks/useHorizontalSwipeNavigation';
+import { SwipeNavigationIndicator } from './SwipeNavigationIndicator';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTaskArchiveProtection } from '@/hooks/useTaskArchiveProtection';
 // chat-data-localization F1 V0.4 / M-FE6
@@ -666,6 +668,7 @@ export function MainLayout() {
   const browseHistory = useSessionBrowseHistory({
     ownerKey: `${dataOwnerId ?? 'signed-out'}:${dataOwnerRecoveryEpoch}`,
   });
+  const swipeIndicator = useHorizontalSwipeNavigation(browseHistory);
 
   // 完全隐藏态 hover 临时浮出(peek)状态机 —— hover 折叠按钮抽屉滑出预览,
   // 点击/⌘B 固定展开(pin)。rail 态(isCollapsed=false)不触发。见 useSidebarPeek。
@@ -959,7 +962,7 @@ export function MainLayout() {
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -2381,6 +2384,7 @@ export function MainLayout() {
             peekTriggerProps={sidebarPeek.triggerProps}
           />
         )}
+        <SwipeNavigationIndicator state={swipeIndicator} scope="window" />
         {/* 布局树引擎:聊天主区与工具面板的**顺序与在场**改由
             布局树(userData/layout.v1.json)驱动,渲染链 LayoutRoot → 面板注册表
             (renderer/panels)。两大块 JSX 原样保留在 bridge 里 —— 构造与状态

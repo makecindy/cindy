@@ -33,11 +33,14 @@ import {
   Layers,
   ListChecks,
   ListOrdered,
+  MessageCircle,
   MessageSquare,
   Monitor,
+  MonitorSmartphone,
   Puzzle,
   RotateCcw,
   SquareTerminal,
+  Type,
   Bot,
   Check,
   ChevronRight,
@@ -188,13 +191,16 @@ const PROJECT_ORDER_OPTIONS: ReadonlyArray<Option<FilterProjectOrder>> = [
 ];
 
 /**
- * 任务标识：行上表明「这是谁的、在哪、用什么跑」的三样，只有显示或不显示。
- * 图标对应各自的数据类型。
+ * 任务标识：行上表明「这是谁的、在哪、用什么跑」的各项标识，均独立开关。
+ * 默认仅开启「项目图标」（平铺/置顶/收件箱左锚点），其余默认关闭保持清爽。
  */
 const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
-  { value: 'harness', labelKey: 'ccAgent.sidebar.taskInfo.harness', Icon: SquareTerminal },
   { value: 'project', labelKey: 'ccAgent.sidebar.taskInfo.project', Icon: Folder },
+  { value: 'projectName', labelKey: 'ccAgent.sidebar.taskInfo.projectName', Icon: Type },
+  { value: 'harness', labelKey: 'ccAgent.sidebar.taskInfo.harness', Icon: SquareTerminal },
+  { value: 'automation', labelKey: 'ccAgent.sidebar.taskInfo.automation', Icon: Timer },
   { value: 'teammate', labelKey: 'ccAgent.sidebar.taskInfo.teammate', Icon: Bot },
+  { value: 'remote', labelKey: 'ccAgent.sidebar.taskInfo.remote', Icon: MonitorSmartphone },
 ];
 
 /**
@@ -626,12 +632,14 @@ export function SidebarFilterPopover({
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupIm = false,
     groupPlugin,
     groupDevice,
     sortBy,
     projectOrder,
     manualProjectOrder,
     hideAutomations,
+    hideIm = false,
     hideTaskCreated,
     setStatus,
     toggleProject,
@@ -643,10 +651,12 @@ export function SidebarFilterPopover({
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupIm,
     setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setHideAutomations,
+    setHideIm,
     setHideTaskCreated,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
@@ -680,6 +690,12 @@ export function SidebarFilterPopover({
       key: 'automation', Icon: Timer, checked: groupAutomation, onToggle: () => setGroupAutomation(!groupAutomation),
       hintKey: 'ccAgent.sidebar.filterGroupByHint.automation',
     },
+    ...(setGroupIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: groupIm, onToggle: () => setGroupIm(!groupIm),
+          hintKey: 'ccAgent.sidebar.filterGroupByHint.im',
+        }]
+      : []),
     {
       key: 'plugin', Icon: Puzzle, checked: groupPlugin, onToggle: () => setGroupPlugin(!groupPlugin),
       hintKey: undefined,
@@ -801,6 +817,12 @@ export function SidebarFilterPopover({
       key: 'automations', Icon: Timer, checked: hideAutomations,
       onToggle: () => setHideAutomations(!hideAutomations),
     },
+    ...(setHideIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: hideIm,
+          onToggle: () => setHideIm(!hideIm),
+        }]
+      : []),
     {
       key: 'taskCreated', Icon: CornerDownRight, checked: hideTaskCreated,
       onToggle: () => setHideTaskCreated(!hideTaskCreated),
@@ -838,7 +860,7 @@ export function SidebarFilterPopover({
       : t('ccAgent.sidebar.taskInfoSummaryNone');
   const taskInfoIsDefault =
     taskInfoFields.length === DEFAULT_TASK_INFO_FIELDS.length &&
-    DEFAULT_TASK_INFO_FIELDS.every((field, index) => taskInfoFields[index] === field);
+    DEFAULT_TASK_INFO_FIELDS.every((field) => taskInfoFields.includes(field));
   // 右侧信息按勾选先后显示：勾了两项以上才标序号，只有一项时序号没有信息量。
   const orderedMetaFields = taskInfoFields.filter((field) =>
     TASK_META_OPTIONS.some((option) => option.value === field),

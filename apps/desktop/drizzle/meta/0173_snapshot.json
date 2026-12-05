@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "af6c60fb-764b-42fd-acfa-c04669de046f",
+  "id": "4345059d-3158-434e-a2f7-2319b1ac1b61",
   "prevId": "64a89a09-ace4-4716-8a7c-3f340070b245",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -6373,6 +6366,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'desktop'"
+        },
+        "im_channel": {
+          "name": "im_channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "side_chat_promoted": {
           "name": "side_chat_promoted",

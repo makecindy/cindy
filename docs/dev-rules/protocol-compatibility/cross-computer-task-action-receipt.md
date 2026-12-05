@@ -213,3 +213,11 @@ Host 的模型回读复用与桌面相同的运行时投影：已有控制覆盖
 发起电脑关闭了远程控制，并指引用户直接在目标任务操作。旧发送端照常读取该错误正文，旧被控端仍可能
 显示笼统的授权过期。撤权、验票结果为否、入队后的复核和结果不明处理均沿用现有约定。没有新增
 能力位、通道、报文字段或中转改动。回归见 `apps/host/src/device-link.test.mjs` 的来源入站关闭用例。
+
+## 跨电脑新建任务与运行控制支持模型组（2026-12-02）
+
+同一 `maker:session:handoff` 通道在 `task-action-capability` 中增量声明两个可选能力位（Desktop 与 Node Host 共用同一套创建/控制服务）：
+
+- **`ordinaryCreateModelGroup: 1`**：`action: 'create'` 的 `create` 接受可选 `modelGroup`（与 `agentKind` / `model` / `providerId` / `agentDeviceId` 互斥，长度上限 64）。`modelGroup` 纳入既有创建 `operation` 回执绑定，在目标电脑解析并绑定持续托管，回包追加可选 `modelGroup?: string`。新发送端仅在调用方显式传 `model_group` 时先核对 `ordinaryCreateModelGroup === 1`，旧接收端缺少该能力位时直接返回 `REMOTE_UNSUPPORTED`，不发送请求也不静默回退到默认模型。未传 `model_group` 时请求与旧版逐字相同。
+- **`sessionControlModelGroup: 1`**：`action: 'set-runtime'` 的 `patch` 接受可选 `modelGroup`（与 `harness` / `model` / `providerId` / `agentDeviceId` 互斥，可与 `effort` / `fast` / `permissionMode` 组合），由目标电脑解析、切换并绑定持续托管，回包增量带可选 `modelGroup?: string | null`；`action: 'get-runtime'` 的 `routeSource` 增量带可选 `modelGroup?: { id: string; name: string } | null`。新发送端仅在 `patch.modelGroup` 存在且目标缺少 `sessionControlModelGroup === 1` 时返回 `REMOTE_UNSUPPORTED`；旧发送端忽略追加回包字段。
+- 无新增 Device Link channel、relay 载荷类型、allowlist 变更、服务端或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。回归见 `sessionHandoffIpc.test.ts`、`sessionHandoffRemote.test.ts`、`sessionControlRemote.test.ts` 及 Node Host `device-link.test.mjs`。

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
-import { canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +69,31 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   const [historical] = normalizeRemoteMessages([row(message)]);
   expect(historical.body).toBe(i18n.t('session.tail.replyFailed'));
   expect(historical.rawError).toBe(message);
+});
+
+// #14989 · unit: real live/tail components and history projection must expose the Host update cause
+// before opening details. Previous core tests only observed the hidden raw English diagnostic.
+it.each([
+  { surface: 'live', startup: false }, { surface: 'tail', startup: false },
+  { surface: 'live', startup: true }, { surface: 'tail', startup: true },
+] as const)('shows confirmed update cause in the mobile $surface summary (startup=$startup)', async ({ surface, startup }) => {
+  await i18n.changeLanguage('zh-CN');
+  const message = (startup ? 'LAZY_CREATE_FAILED: ' : '') + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  const reason = startup ? undefined : 'acp-agent-exited';
+  const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error: message, errorReason: reason } as InputProjection}
+        onRetryError={vi.fn()} onContinueAfterError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+  const copy = '引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。';
+  expect(host.textContent).toContain(copy);
+  expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(host.textContent).not.toContain(message);
+  expect(normalizeRemoteMessages([errorRow])[0]!.body).toBe(copy);
 });
 
 // #10854, unit: live and persisted mobile errors share the known-reason copy;

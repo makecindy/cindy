@@ -396,13 +396,14 @@ export async function resolveDeviceModelGroup(
   selection: ModelGroupSelection,
   context?: ModelGroupResolveRequest['context'],
   location?: ModelGroupResolveRequest['location'],
-  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true },
+  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true; dryRun?: boolean },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     const request: ModelGroupResolveRequest = {
       selection: modelGroupSelectionForOwner(selection),
       ...(context ? { context } : {}),
       ...(options?.existingSession ? { existingSession: true as const } : {}),
+      ...(options?.dryRun ? { dryRun: true } : {}),
       ...(location ? { location } : {}),
       ...(options?.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),

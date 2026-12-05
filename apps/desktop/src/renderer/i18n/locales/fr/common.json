@@ -5,6 +5,8 @@
     "refresh": "Actualiser le code QR"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Quota du forfait"
+    },
     "bailian": {
       "dashboard": "Ouvrir le tableau de bord Bailian",
       "title": "Quota du compte Bailian",
@@ -1287,6 +1292,7 @@
     "packetLoss": "Perte {{value}}",
     "shortcut": {
       "open": "Ouvrir le bureau à distance",
+      "label": "Bureau",
       "checking": "Vérification du bureau à distance…",
       "opening": "Ouverture du bureau à distance…",
       "unavailable": "Bureau à distance indisponible : {{reason}}",
@@ -1666,24 +1672,35 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Tout est épuisé",
-      "unread": "Quota pas encore lu",
-      "empty": "Aucune source avec quota pour l'instant",
-      "low": "{{n}} comptes sont presque épuisés",
-      "usedOne": "{{name}} est épuisé",
-      "usedMany": "{{n}} comptes sont épuisés",
-      "fineOne": "{{name}} a de la marge",
-      "fineBoth": "Les deux comptes ont de la marge",
-      "fineAll": "Les {{n}} comptes ont de la marge",
-      "count": "{{n}} comptes"
+    "routing": {
+      "scopeMerged": "Fournisseurs",
+      "scopeRoutes": "Routage intelligent",
+      "left": "Il reste {{n}} % sur {{name}}.",
+      "unread": "{{name}} n'a pas encore été lu.",
+      "expiring_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiring_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiring_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringShort": "Expire bientôt",
+      "expiringBadge_one": "{{count}} expire",
+      "expiringBadge_many": "{{count}} expirent",
+      "expiringBadge_other": "{{count}} expirent",
+      "accounts_one": "{{count}} compte",
+      "accounts_many": "{{count}} comptes",
+      "accounts_other": "{{count}} comptes",
+      "sources_one": "{{count}} source",
+      "sources_many": "{{count}} sources",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} modèle",
+      "models_many": "{{count}} modèles",
+      "models_other": "{{count}} modèles",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Illisible",
+      "a11y": "{{name}}, {{n}} % restants, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Tous presque épuisés",
-      "low": "{{n}} presque épuisés",
-      "usedAll": "Tous épuisés",
+    "alert": {
+      "none": "Tout est épuisé",
       "used": "{{n}} épuisés",
-      "nextReset": "première réinitialisation"
+      "usedOne": "{{name}} est épuisé"
     },
     "cell": {
       "payg": "API",
@@ -1851,14 +1868,11 @@
     },
     "usage": {
       "recordedSpend": "Dépenses enregistrées {{amount}}",
-      "subscriptionEstimate": "Valeur estimée de l’abonnement {{amount}}",
-      "estimateNote": "Valeur de l'abonnement = ce que coûterait la consommation aux tarifs API de référence. Ce n'est pas une facture.",
       "deviceSelf": "ce {{name}} (en direct)",
       "deviceSynced": "{{name}} (synchronisé le {{date}})",
       "deviceNotSynced": "{{name}} (pas encore synchronisé)",
       "deviceJoiner": " + ",
-      "allDevices": "Tous les appareils = {{list}}.",
-      "spendLine": "{{spent}} dépensés · valeur de l'abonnement {{value}}"
+      "allDevices": "Tous les appareils = {{list}}."
     },
     "manage": {
       "balance": "Solde · ne se recharge pas tout seul",
@@ -1963,7 +1977,13 @@
       "updatedDays_many": "Mis à jour il y a {{n}} jours",
       "moreTasks_many": "{{n}} autres tâches",
       "wideCaptionMoney_many": "{{n}} derniers jours · Valeur de l'abonnement",
+      "wideCaptionTokens_one": "{{n}} dernier jour · Consommation de tokens",
+      "wideCaptionTokens_other": "{{n}} derniers jours · Consommation de tokens",
+      "wideCaptionTokens_many": "{{n}} derniers jours · Consommation de tokens",
       "listModels_many": "Modèles · {{n}} jours",
+      "routingScope": "Vue des quotas",
+      "routingManage": "Gérer le routage intelligent",
+      "routingOpenLayer": "Voir la composition de {{name}}",
       "needsInput_one": "{{n}} tâche attend votre réponse",
       "needsInput_other": "{{n}} tâches attendent votre réponse",
       "needsInput_many": "{{n}} tâches attendent votre réponse",
@@ -2534,6 +2554,7 @@
         "visibilityHint": "0 % masque le fond d'écran ; 100 % l'affiche sans superposition.",
         "desktopVisibilityLabel": "Transparence du bureau",
         "desktopVisibilityHint": "Laisse voir le bureau et les fenêtres derrière Cindy. Le texte et les commandes restent nets.",
+        "desktopVisibilityHintWindows": "Laisse voir le bureau et les fenêtres derrière Cindy. Le texte et les commandes restent nets. Si le bureau n’apparaît pas après l’activation, redémarrez l’application pour appliquer la modification.",
         "desktopBlurLabel": "Flou du bureau",
         "desktopBlurHint": "Floute le bureau derrière la fenêtre. 0 désactive le flou ; une valeur plus élevée le renforce. Les systèmes sans réglage utilisent leur effet par défaut.",
         "desktopBlurSwitchHint": "Floute le bureau derrière la fenêtre avec l’effet système de Windows. Nécessite Windows 11 version 22H2 ou ultérieure. Après l’avoir désactivé, redémarrez l’application pour appliquer la modification.",
@@ -3969,6 +3990,62 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_many": "{{count}} en cours",
+          "running_one": "{{count}} en cours",
+          "running_other": "{{count}} en cours",
+          "awaiting_many": "{{count}} en attente de votre réponse",
+          "awaiting_one": "{{count}} en attente de votre réponse",
+          "awaiting_other": "{{count}} en attente de votre réponse",
+          "error_many": "{{count}} en erreur",
+          "error_one": "{{count}} en erreur",
+          "error_other": "{{count}} en erreur",
+          "idle_many": "{{count}} tâches utilisatrices",
+          "idle_one": "{{count}} tâche utilisatrice",
+          "idle_other": "{{count}} tâches utilisatrices",
+          "awaitingAtLeast": "{{amount}}+ en attente de votre réponse",
+          "errorAtLeast": "{{amount}}+ en erreur",
+          "idleAtLeast": "{{amount}}+ tâches utilisatrices"
+        },
+        "status": {
+          "running": "En cours",
+          "awaiting": "En attente de votre réponse",
+          "error": "Erreur",
+          "idle": "Inactive"
+        },
+        "close": "Fermer",
+        "title": "Tâches utilisant {{provider}}",
+        "total_many": "{{count}} au total",
+        "total_one": "{{count}} au total",
+        "total_other": "{{count}} au total",
+        "menu": "Tâches en cours d’utilisation",
+        "activeGroup_many": "Actives (<qty>{{count}}</qty>)",
+        "activeGroup_one": "Active (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Actives (<qty>{{count}}</qty>)",
+        "idleGroup_many": "Inactives (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inactive (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inactives (<qty>{{count}}</qty>)",
+        "tip_many": "{{count}} tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tip_one": "{{count}} tâche utilise ce fournisseur. Cliquez pour l’afficher",
+        "tip_other": "{{count}} tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tipRunning_many": "{{count}} tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "tipRunning_one": "{{count}} tâche utilise ce fournisseur, dont {{running}} en cours. Cliquez pour l’afficher",
+        "tipRunning_other": "{{count}} tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "allShown_many": "Les {{count}} tâches sont affichées",
+        "allShown_one": "{{count}} tâche est affichée",
+        "allShown_other": "Les {{count}} tâches sont affichées",
+        "smartRouting": "Routage intelligent",
+        "hint": "Pour moins utiliser ce fournisseur, ouvrez une tâche et changez de modèle. Pour les tâches « Routage intelligent », il est plus efficace de modifier le routage.",
+        "totalAtLeast": "{{amount}}+ au total",
+        "activeGroupAtLeast": "Actives (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inactives (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tipRunningAtLeast": "{{amount}}+ tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "recentShown_many": "{{count}} tâches récemment actives affichées",
+        "recentShown_one": "{{count}} tâche récemment active affichée",
+        "recentShown_other": "{{count}} tâches récemment actives affichées"
+      },
       "llamacpp": {
         "ownedElsewhere": "Le service de modèles s'exécute dans une autre instance de Cindy. Téléchargez les modèles ou modifiez le contexte depuis celle-ci, ou arrêtez d'abord son service.",
         "primaryPick": "Choix principal · à essayer en premier",
@@ -7976,7 +8053,8 @@
         "deleteFailed": "Échec de la suppression",
         "disconnected": "Toutes les connexions à distance ont été coupées",
         "disconnectFailed": "Échec de la déconnexion à distance",
-        "remoteSessionEnded": "L'appareil distant a mis fin à cette session"
+        "remoteSessionEnded": "L'appareil distant a mis fin à cette session",
+        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage de mise en veille et redémarrage à distance"
       },
       "control": "Contrôler",
       "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
@@ -8057,6 +8135,31 @@
         "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
         "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
         "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
+      },
+      "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
+      "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
+      "wol": {
+        "wakeButton": "Réveiller",
+        "wakeAria": "Réveiller {{name}} sur le réseau local",
+        "waking": "Réveil…",
+        "waitingOnline": "En attente…",
+        "sent": "Paquet Wake-on-LAN envoyé à « {{name}} ». En attente de sa mise en ligne…",
+        "alreadyOnline": "« {{name}} » est déjà en ligne.",
+        "proxyUpdateRequired": "Mettez à jour Cindy sur un ordinateur en ligne du même réseau local pour utiliser Wake-on-LAN.",
+        "rateLimited": "Trop de demandes de réveil. Veuillez patienter avant de réessayer.",
+        "noLanProxy": "Aucun ordinateur Cindy en ligne sur le même réseau local ne peut réveiller cet appareil.",
+        "failed": "Impossible de réveiller « {{name}} ».",
+        "sleepButton": "Veille",
+        "sleepAria": "Mettre {{name}} en veille",
+        "sleepConfirmTitle": "Mettre « {{name}} » en veille ?",
+        "sleepConfirmDescription": "« {{name}} » va se mettre en veille et suspendre les connexions à distance actives. Les tâches en cours peuvent être interrompues.",
+        "sleepConfirmAction": "Mettre en veille",
+        "sleepSent": "Commande de mise en veille envoyée à « {{name}} ».",
+        "sleepDisabled": "La mise en veille à distance est désactivée sur « {{name}} ».",
+        "sleepFailed": "Impossible de mettre « {{name}} » en veille.",
+        "trustedProxy": "Relais de réveil",
+        "trustedProxyAria": "Autoriser {{name}} à conserver le profil réseau Wake-on-LAN de cet ordinateur",
+        "trustedProxyFailed": "Impossible de mettre à jour l’autorisation du relais de réveil."
       }
     },
     "imBot": {
@@ -11269,6 +11372,60 @@
         "openAria": "Ouvrir les paramètres détaillés de cet appareil (Bureau à distance, SSH et relais)",
         "controlOff": "Contrôle désactivé"
       }
+    },
+    "iconEditor": {
+      "title": "Modifier l’icône de l’appareil",
+      "edit": "Modifier l’icône",
+      "sectionLabel": "Icône",
+      "default": "Réinitialiser par défaut",
+      "defaultPlatformHint": "Par défaut (système)",
+      "defaultCloudHint": "Par défaut (Cindy Cloud)",
+      "ownImage": "Image personnalisée",
+      "imageError": "Impossible de lire cette image. Essayez un fichier PNG, JPG ou WebP.",
+      "cancel": "Annuler",
+      "save": "Enregistrer",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Ordinateur portable",
+        "desktop": "Bureau",
+        "pc-case": "Station de travail",
+        "server": "Serveur",
+        "cloud": "Cloud",
+        "smartphone": "Téléphone",
+        "tablet": "Tablette",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Domicile",
+        "building": "Bureau",
+        "briefcase": "Travail",
+        "globe": "Région distante",
+        "sparkles": "Principal",
+        "rocket": "Build et publication",
+        "wrench": "Développement",
+        "shield": "Sécurisé",
+        "bot": "Hôte IA",
+        "gamepad": "Appareil de test",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Console portable"
+      },
+      "defaultDetectedHint": "Par défaut · {{label}} détecté"
     }
   },
   "accountDeletion": {
@@ -11733,6 +11890,7 @@
     "modelWeeklyLabel": "{{model}} hebdomadaire",
     "usedPercent": "Utilisé : {{percent}} %",
     "remainingPercent": "Restant : {{percent}} %",
+    "exhausted": "Épuisé",
     "resetIn": "Réinitialisation dans {{duration}}",
     "resetPending": "Réinitialisation : en attente de mise à jour",
     "resetAt": "Réinitialisation {{at}}",
@@ -14240,6 +14398,8 @@
       "title": "Créer un ami",
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
+      "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
       "duplicateName": "Ce nom est déjà pris. Choisissez un nom facile à distinguer.",
@@ -14809,6 +14969,7 @@
         "busy": "La voix est utilisée par un autre appel, une lecture, un aperçu ou une dictée. Terminez-le et réessayez.",
         "connection": "Connexion vocale interrompue. Votre texte non envoyé est conservé ci-dessous.",
         "microphone": "Le micro s'est arrêté. Vérifiez son autorisation et sa connexion, puis reprenez.",
+        "quota": "Quota ou solde épuisé. Vérifiez votre compte fournisseur ou passez à un autre modèle.",
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "speechTimeout": "Délai de réponse vocale dépassé"
@@ -16246,6 +16407,7 @@
       "addRemoteProject": "Ajouter un projet distant"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias du pool de comptes",
       "displayPricing": {
         "components": {
           "text": "Texte",
@@ -17639,6 +17801,7 @@
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
+      "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -18436,6 +18599,7 @@
       "editStopTimeout": "Délai dépassé en attendant l'arrêt de la tâche : veuillez réessayer",
       "editQueueNotEmpty": "Cette session contient des messages en file d'attente : envoyez-les ou supprimez-les avant de modifier",
       "editNotLast": "Un message plus récent existe dans cette session : celui-ci n'est plus le dernier et ne peut pas être modifié",
+      "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
       "editPendingPersist": "Ce message n’a pas encore été envoyé et ne peut pas être modifié",
       "editFailed": "Échec de la modification et du renvoi, veuillez réessayer",
       "editCancel": "Annuler",
@@ -18491,9 +18655,11 @@
         "summaryEmpty": "Aucune modification des fichiers du projet n'a été détectée après ce message. Continuer supprimera la conversation qui suit.",
         "summaryEmptyWithNote": "Les messages suivants seront supprimés.",
         "runningNotice": "La tâche est toujours en cours d'exécution. Confirmer l'arrêtera avant de recalculer et d'appliquer le retour en arrière.",
+        "batchRunningNotice": "La tâche est en cours. Arrêtez-la avant de revenir en arrière sur ce groupe de messages.",
         "runningQueueNotice": "Les messages en file d'attente resteront en pause et ne seront pas envoyés automatiquement.",
         "summaryPrefix": "{{count}} fichiers, ",
         "linesSuffix": "lignes",
+        "queuedBatchMessages": "Ces messages du même tour seront retirés ensemble :",
         "errorHint": "Astuce : vous pouvez dupliquer dans une nouvelle session et continuer à modifier.",
         "cancel": "Annuler",
         "confirm": "Confirmer le retour en arrière",
@@ -19255,7 +19421,7 @@
         "tasksLoadFailed": "Impossible d'accéder aux sessions de {{device}} pour le moment : nouvelle tentative automatique…",
         "tasksPartiallyFailed": "Impossible d'accéder aux sessions de {{device}} pour le moment : nouvelle tentative automatique ; affichage des éléments déjà chargés",
         "devicesLoading": "Chargement des appareils distants…",
-        "remoteSettings": "Paramètres de connexion à distance",
+        "manageDevices": "Gérer les appareils",
         "multiSelect": "Sélection multiple",
         "deselect": "Désélectionner",
         "menuTrigger": "Portée des sessions",
@@ -19325,12 +19491,14 @@
         "flat": "Liste simple",
         "device": "Appareil",
         "dialogue": "Conversation",
-        "automation": "Automatisation"
+        "automation": "Automatisation",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Niveau extérieur",
         "dialogue": "Sessions sans projet",
-        "automation": "Exécutions d’automatisations"
+        "automation": "Exécutions d’automatisations",
+        "im": "Tâches des canaux IM"
       },
       "filterGroupByDeviceManualTip": "Le regroupement par appareil n'est pas disponible en tri manuel",
       "deviceGroup": {
@@ -19390,7 +19558,8 @@
       "hideOptions": {
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
-        "teammates": "Tâches des amis"
+        "teammates": "Tâches des amis",
+        "im": "Tâches IM"
       },
       "filterCreatorsNone": "Tout masquer",
       "filterSelectedCreators": "{{count}} sélectionnés",
@@ -19406,8 +19575,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Icône du harness",
-        "project": "Icône et nom du projet",
+        "project": "Icône du projet",
+        "projectName": "Nom du projet",
+        "automation": "Icône d'automatisation",
         "teammate": "Avatar de l'ami",
+        "remote": "Icône d'appareil distant",
         "time": "Date",
         "pr": "Statut de la PR",
         "worktree": "worktree",
@@ -19686,7 +19858,8 @@
         "compactResumeFirst": "Envoyez un message pour reprendre cette session avant de compacter son contexte.",
         "compactNothing": "Rien à compacter pour l'instant",
         "sessionBranches": "Branches de la session",
-        "copySessionLink": "Copier le lien de la session"
+        "copySessionLink": "Copier le lien de la session",
+        "mutedByProject": "Du projet"
       },
       "sessionBranches": {
         "title": "Branches de la session",
@@ -19759,7 +19932,8 @@
         "project": "Projet",
         "dialogue": "Conversation",
         "automation": "Automatisation",
-        "device": "Appareil"
+        "device": "Appareil",
+        "im": "IM"
       },
       "taskStatusHeading": "Statut des sessions",
       "taskStatus": {
@@ -23333,6 +23507,64 @@
           "contact": "Personne à contacter",
           "phone": "Numéro de téléphone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Saisissez les informations de facturation pour envoyer la demande automatiquement.",
+          "orderSummaryLabel": "Résumé de la commande",
+          "titleTypeLabel": "Type de titulaire",
+          "personalTab": "Particulier",
+          "companyTab": "Entreprise",
+          "titlePlaceholder": "Votre nom ou « Particulier »",
+          "deliveryEmail": "E-mail de réception",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contact (facultatif)",
+          "contactPlaceholder": "Nom du contact",
+          "phoneOptional": "Téléphone (facultatif)",
+          "phonePlaceholder": "Numéro de téléphone",
+          "holdHint": "La demande est transmise au service financier 7 jours après le paiement et la facture vous est envoyée par e-mail.",
+          "companyMailHint": "Envoyez l’attestation de remboursement tamponnée et les détails de la commande à",
+          "submitAction": "Envoyer la demande",
+          "submitting": "Envoi…",
+          "detailTitle": "Statut de la facture",
+          "statusLabel": "Statut",
+          "invoiceNumber": "Numéro de facture",
+          "copyNumber": "Copier le numéro de facture",
+          "issuedAt": "Date d’émission",
+          "cancelAction": "Retirer la demande",
+          "canceling": "Retrait…",
+          "statuses": {
+            "REQUESTED": "En attente",
+            "SENT": "En cours",
+            "ISSUED": "Émise",
+            "VOID_REQUESTED": "Annulation en cours",
+            "VOIDED": "Annulée",
+            "REJECTED": "Refusée",
+            "CANCELED": "Retirée"
+          },
+          "statusHints": {
+            "REQUESTED": "Sera transmise au service financier 7 jours après le paiement. Vous pouvez la retirer avant.",
+            "SENT": "Transmise au service financier. Vous recevrez la facture par e-mail dès son émission.",
+            "ISSUED": "Votre facture a été émise et envoyée par e-mail.",
+            "VOID_REQUESTED": "En attente d’annulation par le service financier.",
+            "VOIDED": "Cette facture a été annulée.",
+            "REJECTED": "Cette demande a été refusée. Vous pouvez en soumettre une nouvelle.",
+            "CANCELED": "Cette demande a été retirée. Vous pouvez en soumettre une nouvelle."
+          },
+          "toasts": {
+            "submitted": "Demande de facture envoyée",
+            "canceled": "Demande de facture retirée",
+            "numberCopied": "Numéro de facture copié",
+            "numberCopyFailed": "Impossible de copier le numéro de facture"
+          },
+          "errors": {
+            "titleRequired": "Veuillez saisir l’intitulé de la facture.",
+            "emailInvalid": "Veuillez saisir une adresse e-mail valide.",
+            "invalidParams": "Vérifiez l’intitulé et l’adresse e-mail puis réessayez.",
+            "notAvailable": "Impossible de demander une facture pour cette commande actuellement.",
+            "submitFailed": "Échec de l’envoi de la demande. Réessayez plus tard.",
+            "cancelNotAllowed": "Cette demande est déjà prise en charge et ne peut plus être retirée.",
+            "cancelFailed": "Échec du retrait de la demande. Actualisez puis réessayez."
+          }
         }
       },
       "states": {
@@ -25826,6 +26058,9 @@
       "back": "Retour au routage intelligent",
       "name": "Nom",
       "nameHint": "Affiché dans le sélecteur de modèles.",
+      "note": "Note d’usage",
+      "noteHint": "Précisez quand utiliser cette route afin que l’IA puisse la choisir à bon escient.",
+      "notePlaceholder": "ex. architecture complexe, débogage avancé ou tâches courantes rapides",
       "routeType": "Type d'itinéraire",
       "routeTypeModel": "Route personnalisée",
       "routeTypeProvider": "Fournisseur regroupé",
@@ -26112,7 +26347,13 @@
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",
     "chooseExistingFolder": "Choisir un dossier existant",
-    "changeMainDirectory": "Modifier"
+    "changeMainDirectory": "Modifier",
+    "muteNotifications": "Couper les notifications",
+    "muteNotificationsHint": "Les tâches de ce projet restent silencieuses par défaut : les fins normales n’envoient aucune notification, n’affichent pas de point non lu et n’entrent pas dans À traiter. Les erreurs et demandes de confirmation continuent d’alerter normalement.",
+    "mutedToast": "Notifications coupées pour ce projet",
+    "unmutedToast": "Notifications autorisées pour ce projet",
+    "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
+    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet."
   },
   "taskManagement": {
     "scope": "Uniquement pour ce compte sur cet ordinateur.",
@@ -26327,5 +26568,10 @@
         "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Autoriser le terminal à distance",
+    "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
+    "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
   }
 }

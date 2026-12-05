@@ -523,12 +523,15 @@ import {
   claimProxiedChannels,
   createHostClient,
   installUnsupportedMakerFallbacks,
+  createHostRelaunchActivityClientDelegate,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
+  type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
@@ -743,12 +746,13 @@ import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
 import { runDeviceLinkInvokeContext } from './device-link/invoke-context.js';
-import { loadDesktopIceServers } from './remote-desktop/iceConfig.js';
+import { loadDesktopIceServers, loadDesktopVideoIceConfig } from './remote-desktop/iceConfig.js';
 
 let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
@@ -757,11 +761,14 @@ import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
+  hasActiveComputerDriverOperations,
   isDesktopScreenLocked,
   seedDesktopScreenLocked,
   msSinceForeignDesktopInput,
   setPhysicalInputShielded,
 } from './mcp-integrations/computer.desktop.js';
+import { isComputerPermissionGuideActive } from './computer-permission-guide/window.js';
+import { hasActiveComputerDriverMaintenance } from './host-platform/computer-maintenance-lease.js';
 import * as usageReporting from './product-token-usage/reporting.js';
 import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
@@ -788,6 +795,13 @@ import {
   initDeviceLinkService,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
+  setDeviceLinkDelegatedToDaemon,
+  updateRemoteDaemonEdgeState,
+  handleDaemonInboundLinkAccepted,
+  handleDaemonInboundLinkClosed,
+  handleDaemonPeerPresence,
+  handleDaemonRemotePush,
+  handleDaemonRemoteLinkClose,
   rejoinThisDevice,
   restartDeviceLinkForRelayChange,
   isSharedTaskAvailable,
@@ -804,6 +818,15 @@ import {
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import {
+  ensureAndAttachIndependentRemoteDaemon,
+  isIndependentRemoteDaemonOptIn,
+  isRemoteDesktopDelegatedToDaemon,
+  registerActiveViewerTargetProvider,
+  restoreViewerResumeAfterUpgrade,
+} from './remote-daemon-bridge/index.desktop.js';
+import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -819,9 +842,12 @@ import { resolveSubscriptionPoolProvider } from './subscription-accounts/placeme
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
 import {
+  dispatchDaemonBusinessInvoke,
+  sameAccountCapabilities,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   setHistoryToolNameReader,
+  setRemoteDesktopDelegatedCheck,
   setUsageWidgetSnapshotReader,
   publishHostTaskActivity,
   pushSessionActivityToController,
@@ -1010,6 +1036,8 @@ import {
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
+  resumeStartupQueuedSessionsForCurrentOwner,
+  cancelStartupQueuedSessionResumes,
   restoreNetworkRecoveryWaits,
   suspendNetworkRecoveryWaits,
   flushNetworkRecoveryWaits,
@@ -1226,6 +1254,7 @@ import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
   destroySecondaryWindowSpare,
@@ -1233,7 +1262,6 @@ import {
   isSecondaryAppWindow,
   openSessionInNewWindow,
   openSessionInNewWindowIfDroppedOutside,
-  prewarmSecondaryWindow,
   registerSecondaryWindowIpc,
 } from './secondary-windows.js';
 import {
@@ -1427,7 +1455,11 @@ import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
 import { listActiveClaudeBackgroundActivitySessions } from './maker-host/claude-session-background-activity.js';
-import { registerRelaunchBusyActivityIpc } from './relaunchBusyActivityIpc.js';
+import {
+  readRelaunchBlockingActivity,
+  registerRelaunchBusyActivityIpc,
+  setRelaunchActivityClientDelegate,
+} from './relaunchBusyActivityIpc.js';
 import { describeRelaunchTurns } from './relaunchTurnFacts.js';
 import { getGhostSetupChangeBus } from './cindy-brain/ghostSetupChangeBus.js';
 import { getGhostSetupInteractionBridge } from './cindy-brain/ghostSetupInteractionBridge.js';
@@ -1497,6 +1529,7 @@ import {
 } from './goal-host/index.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
 import { admitPluginEngineSwitchTarget } from './maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
 import { listPluginEngineViews } from './maker-ipc/pluginEnginesIpc.js';
 import { fetchHubSkillReference } from './learn-host/hubReference.js';
 import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.js';
@@ -1540,9 +1573,31 @@ function installHostClientMode(): boolean {
   setMakerClientMode(true);
   // The host owns the profile's database too; a local open would be a second writer.
   setHostClientMode(true);
+  // Client mode: Host is the sole durable owner writer; the window never commits
+  // a durable Ghost skill projection owner (docs/host/client-mode-account-switch.md §3.2).
+  configureProjectionBoundaryOwnerCommit(() => false);
   const hostClient = createHostClient(delegation);
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
+  const dismissAllPluginConfirmations = () => {
+    for (const [requestId, pending] of pluginConfirmations) {
+      if (!pending.window.isDestroyed()) {
+        pending.window.webContents.send(
+          pending.channel === 'ghosts:confirm-request'
+            ? 'ghosts:confirm-dismissed'
+            : 'ghosts:install-consent:dismissed',
+          { requestId },
+        );
+      }
+    }
+    pluginConfirmations.clear();
+  };
+  let ghostsSync: HostDelegatedSyncHandle | null = null;
+  let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
+  let lastHostAuthOwner: string | null = null;
+  let applyHostAuthStateImpl: (auth: authManager.AuthState) => Promise<void> = async (auth) => {
+    authManager.receiveHostAuthState(auth);
+  };
   const cancelWindowConfirmations = (window: BrowserWindow) => {
     for (const [requestId, pending] of pluginConfirmations) {
       if (pending.window !== window) continue;
@@ -1553,9 +1608,26 @@ function installHostClientMode(): boolean {
         { requestId, confirmed: false }).catch(() => {});
     }
   };
+  const relaunchActivityPolicy = {
+    isLocalBusy: () =>
+      hasActiveComputerDriverMaintenance()
+      || hasActiveComputerDriverOperations()
+      || isComputerPermissionGuideActive(),
+  };
+  setRelaunchActivityClientDelegate(
+    createHostRelaunchActivityClientDelegate(hostClient, relaunchActivityPolicy),
+  );
+  setUpdateAutoRelaunchBusyProbe(async () => hasUpdateRelaunchBusyActivity({
+    readSynchronousBusy: () =>
+      getUpdateRelaunchControllers().length > 0
+      || hasInFlightRemoteInvokes()
+      || relaunchActivityPolicy.isLocalBusy(),
+    readScheduleBusy: async () => (await readRelaunchBlockingActivity()).busy,
+  }));
   const installed = registerHostDelegatedIpc({ client: hostClient, ipcMain,
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     assertTrusted: assertTrustedAppRendererEvent,
+    relaunchActivity: relaunchActivityPolicy,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;
@@ -1577,7 +1649,10 @@ function installHostClientMode(): boolean {
       const state = authManager.getAuthState();
       return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration, canEnterApp: state.canEnterApp };
     },
-    applyAuthState: (state) => authManager.receiveHostAuthState(state as authManager.AuthState),
+    applyAuthState: (state) => {
+      void applyHostAuthStateImpl(state as authManager.AuthState)
+        .catch(() => console.warn('[host-platform] owner transition unavailable'));
+    },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
   const routed = registerHostIpcProxies({
@@ -1608,14 +1683,15 @@ function installHostClientMode(): boolean {
   console.log(`[bootstrap-electron] client mode: delegating to ${delegation.baseUrl}`);
   console.log(`[bootstrap-electron] client mode proxies: ${installed.join(', ')}`);
   console.log(`[bootstrap-electron] client mode routed channels: ${routed.join(', ')}`);
-  void registerHostDelegatedSync({
+  ghostsSync = registerHostDelegatedSync({
     channel: 'ghosts:list',
     path: '/api/ghosts',
     client: hostClient,
     map: (response) => ({ ghosts: Array.isArray(response) ? response : [] }),
+    fallback: { ghosts: [] },
     ipcMain,
   });
-  void registerHostDelegatedSync({
+  modelVisibilitySync = registerHostDelegatedSync({
     channel: 'maker:model-visibility:legacy-owner-claim-sync',
     path: '/api/model-visibility/claim',
     client: hostClient,
@@ -1647,6 +1723,23 @@ function installHostClientMode(): boolean {
     });
     return platformTransition;
   };
+  applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
+    const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const ownerChanged = nextOwner !== lastHostAuthOwner;
+    if (ownerChanged) {
+      lastHostAuthOwner = nextOwner;
+      dismissAllPluginConfirmations();
+      ghostsSync?.clear();
+      modelVisibilitySync?.clear();
+      ipcProxy.invalidate();
+    }
+    authManager.receiveHostAuthState(auth);
+    if (ownerChanged && nextOwner !== null) {
+      void ghostsSync?.refresh().catch(() => undefined);
+      void modelVisibilitySync?.refresh().catch(() => undefined);
+    }
+    return reconcilePlatformClient();
+  };
   const eventBridge = startHostEventBridge({
     baseUrl: delegation.baseUrl,
     token: delegation.token,
@@ -1656,19 +1749,14 @@ function installHostClientMode(): boolean {
       ipcProxy.invalidate();
       const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
-        authManager.receiveHostAuthState(auth);
-        await reconcilePlatformClient();
+        await applyHostAuthStateImpl(auth);
       }
     },
     onConnectionState: (state) => {
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
       if (state.status !== 'connected') {
-        for (const [requestId, pending] of pluginConfirmations) {
-          if (!pending.window.isDestroyed()) pending.window.webContents.send(
-            pending.channel === 'ghosts:confirm-request' ? 'ghosts:confirm-dismissed' : 'ghosts:install-consent:dismissed', { requestId });
-        }
-        pluginConfirmations.clear();
+        dismissAllPluginConfirmations();
       }
     },
     onPluginPush: (channel, payload) => {
@@ -1676,7 +1764,9 @@ function installHostClientMode(): boolean {
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
-        'local-db:recent-workdirs:changed', AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL].includes(channel)) {
+        'local-db:recent-workdirs:changed', 'database-size-warning:changed',
+        MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
+        MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL].includes(channel)) {
         for (const win of BrowserWindow.getAllWindows())
           if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
         return;
@@ -1709,8 +1799,8 @@ function installHostClientMode(): boolean {
     onInteractionRequest: (payload) => sendToAllWindows('maker:interaction-request', payload),
     onInteractionDismissed: (payload) => sendToAllWindows('maker:interaction-dismissed', payload),
     onAuthChanged: (payload) => {
-      authManager.receiveHostAuthState(payload as authManager.AuthState);
-      void reconcilePlatformClient().catch(() => console.warn('[host-platform] owner transition unavailable'));
+      void applyHostAuthStateImpl(payload as authManager.AuthState)
+        .catch(() => console.warn('[host-platform] owner transition unavailable'));
     },
     broadcast: (payload) => {
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
@@ -2007,8 +2097,11 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     startLearnHost({
       maker,
       broadcast: broadcastLearnEvent,
-      admitPluginEngine: (target) => admitPluginEngineSwitchTarget(target as Parameters<typeof admitPluginEngineSwitchTarget>[0],
-        listPluginEngineViews()),
+      admitPluginEngine: (target) => admitPluginEngineSwitchTarget(
+        target as Parameters<typeof admitPluginEngineSwitchTarget>[0],
+        listPluginEngineViews(),
+        readModelDisableOverrides(),
+      ),
       fetchHubSkill: (slug, catalogScope) =>
         fetchHubSkillReference(learnMarketService, slug, catalogScope),
       ...automationGitBaselineHooks,
@@ -2022,6 +2115,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
     console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
   });
+  void resumeStartupQueuedSessionsForCurrentOwner();
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -2679,6 +2773,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 等 relogin 后的 setSchedulerReady 喂入**新实例**(与 worker bug #1 的 relogin
     // 路径同构,这里关掉 teardown 路径的对偶窗口)。
     // 不 reject _pending — 让在途请求继续等下次 setSchedulerReady,30s 超时兜底。
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     suspendNetworkRecoveryWaits();
@@ -3080,6 +3175,7 @@ registerRsbWindowIpc({
 // sidebar-tab-window/controller.ts。deps 同样全 lazy(isQuitting 声明在后)。
 const sidebarTabWindowsController = new SidebarTabWindowsController({
   createWindow: (cascadeIndex) => createSidebarTabWindow(cascadeIndex),
+  enableSpareReplenish: false,
   // 拖出窗口松手弹窗:窗口的标题栏落在松手点附近,整窗保持在所在显示器可见范围内。
   positionWindow: (win, point) => {
     const bounds = win.getBounds();
@@ -3168,8 +3264,53 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
       isSecondaryAppWindow,
     }),
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
+  undefined,
+  false,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+function readViewerResumeOwnerKey(): string | null {
+  const account = authManager.getCurrentUserId();
+  if (!account || !authManager.getAuthState().isAuthenticated || !getAppCapabilities().canUseDeviceLink) {
+    return null;
+  }
+  const dataOwner = getActiveAppSession().dataOwnerId;
+  return dataOwner ? JSON.stringify([authManager.getActiveAuthRealm(), account, dataOwner]) : null;
+}
+
+const viewerResumeReadyWindows = new WeakSet<BrowserWindow>();
+const attemptViewerUpgradeResume = createViewerUpgradeResumeAttempt(() => {
+  if (isQuitting || getDeviceLinkStatus() !== 'online' || remoteDesktopViewerWindows.getPrimaryActiveTarget()) {
+    return null;
+  }
+  const window = mainWindowRef;
+  const ownerKey = readViewerResumeOwnerKey();
+  if (!ownerKey || !window || !viewerResumeReadyWindows.has(window) || window.isDestroyed() || window.webContents.isDestroyed()) {
+    return null;
+  }
+  return {
+    ownerKey,
+    scopeKey: activeOwnerScopeKey(),
+    open: (hint) => remoteDesktopViewerWindows.open(window.webContents, {
+      deviceId: hint.deviceId,
+      name: hint.deviceName ?? '',
+    }),
+  };
+}, restoreViewerResumeAfterUpgrade);
+
+function maybeResumeRemoteDesktopViewer(): void {
+  if (!isIndependentRemoteDaemonOptIn()) return;
+  void attemptViewerUpgradeResume().catch(() => {
+    createLogger('viewer-upgrade-resume').warn('could not reopen remote desktop viewer after upgrade');
+  });
+}
+
+registerActiveViewerTargetProvider(() => {
+  const active = remoteDesktopViewerWindows.getPrimaryActiveTarget();
+  const ownerKey = readViewerResumeOwnerKey();
+  if (!active || !ownerKey) return null;
+  return { ownerKey, deviceId: active.deviceId, deviceName: active.deviceName };
+});
+
 // 设备「终端」：与远程桌面同一套开窗权限（主窗口或副窗），每台设备一扇 ssh 窗口。
 const deviceTerminalWindows = new DeviceTerminalWindows((sender) =>
   isResourceUsageOpenSender({
@@ -3384,18 +3525,6 @@ function clearSecondaryWindowPrewarmTimer(): void {
   if (!secondaryWindowPrewarmTimer) return;
   clearTimeout(secondaryWindowPrewarmTimer);
   secondaryWindowPrewarmTimer = null;
-}
-
-function scheduleSecondaryWindowPrewarm(delayMs: number): void {
-  clearSecondaryWindowPrewarmTimer();
-  if (isQuitting) return;
-  secondaryWindowPrewarmTimer = setTimeout(() => {
-    secondaryWindowPrewarmTimer = null;
-    if (isQuitting || !mainWindowRef || mainWindowRef.isDestroyed()) return;
-    if (getActiveAppSession().mode === 'signed-out') return;
-    prewarmSecondaryWindow();
-  }, delayMs);
-  secondaryWindowPrewarmTimer.unref?.();
 }
 
 setAppSessionCommitBoundaryHook(() => {
@@ -5073,7 +5202,8 @@ const createWindow = () => {
     isDark,
     process.platform,
   );
-  // Windows: a transparent window flickers under a system backdrop.
+  // Windows: a transparent window flickers under a system backdrop and drops the caption styles
+  // tiling window managers look for.
   // macOS: a transparent window triggers high WindowServer GPU usage (#11670) while
   // `transparent: false` + `vibrancy: 'hud'` preserves behind-window vibrancy (see vibrancyConfig).
   // GPU fallback (software rendering): also disable transparent window + vibrancy.
@@ -5425,6 +5555,8 @@ const createWindow = () => {
         : {}),
     });
     makeTestWindow.ready();
+    viewerResumeReadyWindows.add(mainWindow);
+    maybeResumeRemoteDesktopViewer();
     refreshWindowsAppBadge();
     if (!app.isPackaged || isCindyVersionLaunchPending())
       markDesktopDevWindowReady(mainWindow.webContents.getOSProcessId());
@@ -5445,21 +5577,15 @@ const createWindow = () => {
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
-      remoteDesktopViewerWindows.prewarm();
       // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
       deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
       void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
-      // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
-      // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)
-      // 不再有用户入口,不再预热,避免启动期多养一个隐藏 renderer。
-      sidebarTabWindowsController.prewarm();
-      // 插件面板保持按需创建：分离状态不跨重启恢复，多实例也不在启动期全量预热。
+      // 远程桌面查看器、侧栏弹出页签窗口与会话多开副窗均属低频重型窗口（各自独立占用
+      // 150–480 MB 渲染进程），按需在首次打开时冷建（均具备 Loading 壳 + presentation-ready
+      // 握手），不在启动期无条件常驻隐藏 Renderer。
     }, 1_500);
     resourceUsagePrewarmTimer.unref?.();
-    // 会话多开副窗(secondary-windows):错开轻辅助窗 2s 后在后台预热 1 扇隐藏待命窗,
-    // 点击「在新窗口打开」时跳过冷启动与 Auth/DB 门直接指派渲染。
-    scheduleSecondaryWindowPrewarm(3_500);
     // 日志上报的启动补传:采集 + 脱敏是同步的重活,必须让主窗口先出来(内部再延迟 15s,
     // 避开首帧的 IO 争用)。没有待补传标记时是零成本 no-op。
     scheduleStartupBackfill();
@@ -5502,6 +5628,7 @@ const createWindow = () => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installWindowNavigationGestures(mainWindow, { role: 'main' });
   // Keyboard hello when the window comes back from hide / minimize / Dock.
   attachWorkLouderCodexWindowReveal(mainWindow);
 
@@ -6119,7 +6246,7 @@ const registerIpcHandlers = () => {
     const requested = resolveWindowVibrancyConfig(win, familyId, isDark, process.platform);
     const config =
       process.platform === 'win32'
-        ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win))
+        ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win), isDark)
         : process.platform === 'darwin'
           ? fitMacBackdropToWindow(requested, isMacTransparentWindow(win))
           : requested;
@@ -11804,8 +11931,6 @@ app.on('ready', async () => {
     await waitForCurrentAccountProviderModelsReady();
     startHookControlAccount();
     startImConnection();
-    // 登录后或切号完成后若尚无待命副窗，延迟补预热 1 扇（已有存活 spare 时幂等 no-op）。
-    scheduleSecondaryWindowPrewarm(2_500);
     return { ok: true };
   });
   // 强制引用避免 tree-shaking 干掉 feishuIm（imHost 已通过 im 间接持有，但 main/im 也直接用它）
@@ -11857,6 +11982,7 @@ app.on('ready', async () => {
   registerRemoteResourcesIpc();
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
+    onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
     onControlledStateChanged: refreshQuotaPanelsControlState,
     onUpdateRelaunchBusyChanged: (busy) => {
       const transition = decideUpdateRelaunchBusyTransition(updateRelaunchRemoteBusy, busy);
@@ -11867,6 +11993,26 @@ app.on('ready', async () => {
       }
     },
   });
+  if (isIndependentRemoteDaemonOptIn()) {
+    setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
+    void ensureAndAttachIndependentRemoteDaemon({
+      capabilities: sameAccountCapabilities(),
+      onInvoke: dispatchDaemonBusinessInvoke,
+      loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
+      getSettings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+      onInboundLinkAccepted: handleDaemonInboundLinkAccepted,
+      onInboundLinkClosed: handleDaemonInboundLinkClosed,
+      onPeerPresence: handleDaemonPeerPresence,
+      onRemotePush: handleDaemonRemotePush,
+      onRemoteLinkClose: handleDaemonRemoteLinkClose,
+      onRemoteDesktopChanged: syncControlledOverlay,
+      onEdgeStateChanged: updateRemoteDaemonEdgeState,
+      onDelegationChanged: setDeviceLinkDelegatedToDaemon,
+    });
+  }
   const instance = getInstanceConfig();
   if (instance) {
     const readInstanceReadiness = () => ({
@@ -12107,6 +12253,7 @@ let schedulerQuit: Promise<void> | undefined;
 onQuit(
   'session-active-turn-freeze',
   () => {
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     snapshotPendingAutoResumesForQuit();
