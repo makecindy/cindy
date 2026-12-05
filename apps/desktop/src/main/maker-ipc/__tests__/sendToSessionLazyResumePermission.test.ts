@@ -212,6 +212,7 @@ function botTaskDispatchHarness(
   const asyncNoop = async () => undefined;
   const activity = new Map<string, number>();
   const touchSessionActivityInDb = vi.fn(async (id: string) => { activity.set(id, Date.now()); });
+  const ackSessionTurnEndedDurable = vi.fn(async (_id: string, endedAt: number) => endedAt);
   const installSend = <Fixture extends { id: string }>(fixture: Fixture) => {
     const session = Object.assign(fixture, { getCurrentTurnOrigin: () => undefined }) as unknown as Session;
     const observer = createChannelTurnObserver(session);
@@ -264,6 +265,7 @@ function botTaskDispatchHarness(
     isDataOwnerBroadcastScopeCurrent: () => true,
     classifySessionMessagePurpose: async () => ({}),
     touchSessionActivityInDb,
+    ackSessionTurnEndedDurable,
     assertCindyMakeSessionAvailable: noop,
     readSessionSource: asyncNoop,
     prepareUpstreamMergeTurn: noop,
@@ -394,7 +396,7 @@ function botTaskDispatchHarness(
       throw new ReferenceError(`unstubbed dependency of the production slice: ${String(key)}`);
     },
   });
-  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb };
+  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb, ackSessionTurnEndedDurable };
 }
 
 // Guard tier: run the installed sendToSessionInternal closure with the real
@@ -1372,6 +1374,7 @@ describe('idle forwarded request authorization', () => {
         message: expect.stringMatching(/\[PI_RETRY_HISTORY_UNAVAILABLE\].*status 503/) });
       expect(events).toEqual(['persist', 'dispatch', 'revoke']);
       expect(h.touchSessionActivityInDb).not.toHaveBeenCalled();
+      expect(h.ackSessionTurnEndedDurable).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ ok: true, wakeKind });
       expect(events).toEqual(['persist', 'dispatch']);
@@ -1873,6 +1876,33 @@ describe('group dispatch cancellation during preparation', () => {
   });
 });
 
+/** A Lead message to a Worker without a live runtime: the real dispatcher's cold fallback. */
+function dispatchColdLeadInput(h: ReturnType<typeof botTaskDispatchHarness>) {
+  const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
+  const dispatcher = createOrcaInterAgentDispatcher({
+    createId: () => 'orca-cold-input',
+    getSessionMeta: async () => ({ agentKind: 'claude-code', workDir: '/fixture', model: 'fixture-model' }),
+    getSessionRowSnapshot: async () => ({ title: 'child', status: 'active', userSendAt: null }),
+    getLiveSession: () => undefined,
+    shouldQueueNewTurn: () => false,
+    hasSendToSessionLock: () => false,
+    buildCreateOptsForQueuedSession: async () => unexpectedQueue(),
+    enqueueQueuedMessage: unexpectedQueue,
+    reserveNextQueuedMessage: async () => unexpectedQueue(),
+    sendToSessionInternal: params => h.sendToSessionInternal({ ...params }),
+    createDbMessage: async () => undefined,
+    beginDirectTurnChangeSet: async () => undefined,
+    abortDirectTurnChangeSet: () => undefined,
+    resolveWorkerSenderLabel: async (_id, fallback) => fallback,
+    isSessionRunningError: () => false,
+    log: { info() {}, warn() {} },
+  });
+  return dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'child', rawContent: 'Continue', source: 'lead', senderLabel: 'Lead',
+    meta: { source: 'permission-regression', context: 'cold lead dispatch' },
+  });
+}
+
 describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuation'] as const)(
   '%s cold resume respects the recipient permission', entry => {
     it.each(['ask', 'auto', 'bypassPermissions'])(
@@ -1887,29 +1917,7 @@ describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuatio
         } else if (entry === 'input handoff continuation') {
           await h.inputHandoffContinuation('child', 'request', 'Input completed', chatTurnRoute('child'));
         } else {
-          const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
-          const dispatcher = createOrcaInterAgentDispatcher({
-            createId: () => 'orca-cold-input',
-            getSessionMeta: async () => ({ agentKind: 'claude-code', workDir: '/fixture', model: 'fixture-model' }),
-            getSessionRowSnapshot: async () => ({ title: 'child', status: 'active', userSendAt: null }),
-            getLiveSession: () => undefined,
-            shouldQueueNewTurn: () => false,
-            hasSendToSessionLock: () => false,
-            buildCreateOptsForQueuedSession: async () => unexpectedQueue(),
-            enqueueQueuedMessage: unexpectedQueue,
-            reserveNextQueuedMessage: async () => unexpectedQueue(),
-            sendToSessionInternal: params => h.sendToSessionInternal({ ...params }),
-            createDbMessage: async () => undefined,
-            beginDirectTurnChangeSet: async () => undefined,
-            abortDirectTurnChangeSet: () => undefined,
-            resolveWorkerSenderLabel: async (_id, fallback) => fallback,
-            isSessionRunningError: () => false,
-            log: { info() {}, warn() {} },
-          });
-          expect(await dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
-            targetSessionId: 'child', rawContent: 'Continue', source: 'lead', senderLabel: 'Lead',
-            meta: { source: 'permission-regression', context: 'cold lead dispatch' },
-          })).toMatchObject({ ok: true, mode: 'dispatched' });
+          expect(await dispatchColdLeadInput(h)).toMatchObject({ ok: true, mode: 'dispatched' });
         }
         expect(h.bootstrapped).toEqual([expect.objectContaining({ id: 'child', permissionMode })]);
         expect(h.bootstrapped[0]).not.toHaveProperty('planMode');
@@ -1924,6 +1932,36 @@ describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuatio
     );
   },
 );
+
+// Regression (2026-12-05, 0.1.161-beta): after a restart the Lead dispatched new work to its
+// interrupted Worker. The Worker ran, yet it and the Lead's aggregate kept the interruption alert:
+// only makerSendTransaction acknowledged a replaced interruption (#8787), and Orca delivery
+// bypasses it. Production entry: the real dispatcher's cold fallback through sendToSessionInternal's
+// lazy resume and the shared direct-send closure. Observable: one durable ack, strictly earlier than
+// the provider dispatch, so the new turn's own interruption (startedAt > endedAt) still surfaces.
+// Not covered before: the cancelled-dispatch case above only proves no ack without a dispatch.
+// Minimal input: one Worker without a live runtime; tier: guard (register.ts closure slice).
+it('acknowledges the replaced interruption once an Orca dispatch resumes the Worker', async () => {
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } });
+  const bootstrap = h.scope.bootstrapSession as (opts: Record<string, unknown>) => Promise<{ session: Session }>;
+  let dispatchedAt = 0;
+  h.scope.bootstrapSession = async (opts: Record<string, unknown>) => {
+    const created = await bootstrap(opts);
+    const send = created.session.send.bind(created.session);
+    created.session.send = (message, sendOpts) => send(message, { ...sendOpts, onDispatching: () => {
+      dispatchedAt = Date.now();
+      sendOpts?.onDispatching?.();
+    } });
+    return created;
+  };
+
+  expect(await dispatchColdLeadInput(h)).toMatchObject({ ok: true, mode: 'dispatched' });
+
+  expect(h.ackSessionTurnEndedDurable).toHaveBeenCalledExactlyOnceWith('child', expect.any(Number));
+  const [[, ackedAt]] = h.ackSessionTurnEndedDurable.mock.calls;
+  expect(dispatchedAt).toBeGreaterThan(0);
+  expect(ackedAt).toBeLessThan(dispatchedAt);
+});
 
 /** The route the input-handoff service captures when an IM turn of `sessionId` asks (real observer). */
 function chatTurnRoute(sessionId: string) {

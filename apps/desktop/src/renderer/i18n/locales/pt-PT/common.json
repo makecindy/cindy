@@ -107,6 +107,24 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "mimo": {
+      "usage": "Ver utilização do MiMo Token Plan",
+      "period": "Ciclo atual",
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes",
+      "resetsAt": "Repõe em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "error": {
+        "no-credentials": "Não existe nenhuma chave API do MiMo Token Plan disponível para este fornecedor. Edite o fornecedor e adicione a chave.",
+        "auth": "O MiMo Token Plan rejeitou esta chave API. Verifique a sua chave pessoal do Token Plan (tp-) e o endpoint regional e tente novamente.",
+        "rate-limited": "O MiMo Token Plan está a limitar as consultas de quota. Tente mais tarde.",
+        "network": "O Cindy não consegue contactar o MiMo Token Plan. Verifique a rede e tente novamente.",
+        "server": "O MiMo Token Plan não consegue devolver a quota neste momento. Tente mais tarde.",
+        "invalid-response": "O MiMo Token Plan devolveu dados de quota ilegíveis. Tente mais tarde.",
+        "throttled": "A quota acabou de ser atualizada. Tente daqui a pouco.",
+        "unknown": "O Cindy não consegue carregar a quota do MiMo Token Plan. Tente mais tarde.",
+        "updating": "A ligação mudou. Atualize para obter a respetiva quota."
+      }
     }
   },
   "localAgent": {
@@ -1661,7 +1679,8 @@
       "kimiMonthCode": "Programação mensal",
       "session": "{{hours}} horas",
       "week": "Semanal",
-      "scoped": "{{model}} semanal"
+      "scoped": "{{model}} semanal",
+      "planCycle": "Ciclo atual"
     },
     "headline": {
       "recommend": "{{name}} tem mais disponível.",
@@ -1683,13 +1702,13 @@
       "scopeRoutes": "Roteamento inteligente",
       "left": "{{name}} ainda tem {{n}}%.",
       "unread": "{{name}} ainda sem dados.",
-      "expiring_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
-      "expiring_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiring_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiringShort": "A expirar",
-      "expiringBadge_one": "{{count}} a expirar",
-      "expiringBadge_many": "{{count}} a expirar",
-      "expiringBadge_other": "{{count}} a expirar",
+      "expiring_one": "{{count}} quota será reposta em breve: utilize à vontade",
+      "expiring_many": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiring_other": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiringShort": "Uso livre",
+      "expiringBadge_one": "{{count}} de uso livre",
+      "expiringBadge_many": "{{count}} de uso livre",
+      "expiringBadge_other": "{{count}} de uso livre",
       "accounts_one": "{{count}} conta",
       "accounts_many": "{{count}} contas",
       "accounts_other": "{{count}} contas",
@@ -1761,6 +1780,7 @@
       "full": "Completa.",
       "relaxed": "Há bastante margem a este ritmo.",
       "onPace": "Dentro do ritmo previsto.",
+      "useFreely": "A quota de {{window}} ainda tem {{n}}% e será reposta dentro de {{duration}}. Utilize à vontade.",
       "windowRefresh": "A janela de {{window}} é renovada {{at}}",
       "usedUpWithResets_one": "Está disponível {{n}} reposição; utilizá-la repõe a quota de imediato.",
       "usedUpWithResets_other": "Estão disponíveis {{n}} reposições; utilizar uma repõe a quota de imediato.",
@@ -1847,7 +1867,12 @@
       "capacityDetailCache": "Estimado localmente com {{samples}} variações de quota ({{delta}}% no total, {{cache}}% leitura em cache) a preços públicos de API. A utilização noutros dispositivos é excluída da calibração.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% medidos",
       "capacityWarmingEmpty": "A calibrar com utilização local",
-      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela."
+      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela.",
+      "nextRecovery": "Próxima recuperação",
+      "nextRecoveryUnlock": "+{{percent}}% desbloqueia",
+      "nextRecoveryRefill": "+{{percent}}% repõe",
+      "nextRecoverySub": "em {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "em {{duration}}"
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -6036,6 +6061,7 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são experimentados pela ordem escolhida e também servem de alternativa à revisão automática quando os modelos integrados estão indisponíveis. Os fornecedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes das tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de ficheiros e sistema operativo.",
+      "claudeSubscriptionHint": "As subscrições Claude funcionam com o motor Claude Code integrado. Para usar um modelo Claude aqui, escolha um fornecedor compatível configurado com uma chave de API. A utilização da API é faturada separadamente da subscrição.",
       "signInHint": "Inicie sessão na Cindy para utilizar as recomendações automáticas. Sem sessão iniciada, escolha um modelo configurado de outro fornecedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
       "backToAgents": "Voltar à seleção de Agent",
@@ -9766,7 +9792,9 @@
         "exported": "Ficheiro .cindy de «{{name}}» exportado",
         "exportFailed": "Não foi possível exportar «{{name}}» — tente novamente",
         "projectDisabled": "«{{name}}» desativado neste projeto",
-        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto"
+        "projectEnabled": "«{{name}}» segue agora a definição global neste projeto",
+        "updateScheduled": "Atualização de «{{name}}» agendada para quando as tarefas ativas terminarem",
+        "scheduledUpdateFailed": "Não foi possível atualizar «{{name}}» como previsto. Tenta atualizar novamente."
       },
       "panelError": {
         "crashed": "Este plugin falhou",
@@ -9885,7 +9913,11 @@
         "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; ligue novamente as suas contas após a atualização.",
         "marketSourceChanged": "Esta atualização muda para a versão do mercado de plugins. As contas e os dados existentes são arquivados separadamente. Ligue novamente as suas contas após a atualização.",
         "runningEngineTasksWarning": "Tarefas ativas a usar o motor deste plugin: {{count}}. A atualização reinicia o motor e interrompe essas tarefas.",
-        "confirmUpdateRunningEngine": "Interromper e atualizar"
+        "confirmUpdateRunningEngine": "Interromper e atualizar",
+        "runningEngineTasksWarningDeferrable": "Tarefas ativas a usar o motor deste plugin: {{count}}. Atualizar agora interrompe essas tarefas, ou pode atualizar automaticamente quando terminarem.",
+        "deferUpdateAfterTasks": "Atualizar após tarefas",
+        "updateScheduled": "Agendada",
+        "updateScheduledAria": "«{{name}}» será atualizado para v{{version}} quando as tarefas ativas terminarem"
       },
       "trust": {
         "official": "Plugin oficial de Cindy",
@@ -14326,6 +14358,86 @@
             "noneHint": "Desative todos os alertas do sistema deste grupo. As mensagens não lidas são mantidas.",
             "saving": "A guardar…",
             "saveFailed": "Não foi possível guardar as notificações. Tente novamente."
+          },
+          "botControls": {
+            "runtimeSectionTitle": "Group runtime settings",
+            "guestSectionTitle": "Group member access for {{name}}",
+            "scopeCaption": "Changes take effect on the next reply in this group and apply on this computer.",
+            "statusPaused": "Members paused",
+            "statusReadOnly": "Read-only project",
+            "statusAuto": "Auto approval",
+            "statusSameAsOwner": "Full partner access",
+            "statusCustom": "Customized",
+            "project": {
+              "label": "Project",
+              "followWith": "Follow group & buddy ({{name}})",
+              "followNone": "Follow group & buddy (no project)",
+              "none": "Chat only (no project)"
+            },
+            "model": {
+              "label": "Model",
+              "followBot": "Follow buddy",
+              "resetToBot": "Reset model to follow buddy"
+            },
+            "systemPrompt": {
+              "label": "Group system prompt",
+              "empty": "Not set (follows buddy SOUL & rules)",
+              "edit": "Set",
+              "collapse": "Done",
+              "clear": "Clear",
+              "placeholder": "e.g. Keep replies brief (under 3 sentences). Only answer Cindy-related questions and politely decline unrelated requests."
+            },
+            "memory": {
+              "label": "Allow group members to read buddy memory",
+              "hint": "When on, replies to members reference {{name}}'s own core memory (read-only; never exposes your private USER.md). Buddy persona and rules always apply."
+            },
+            "guestEnabled": {
+              "label": "Allow group members to ask",
+              "hint": "When on, other members who @mention or reply to {{name}} will get answers using this group's project, model, and rules."
+            },
+            "whoCanAsk": {
+              "label": "Who can ask",
+              "allTitle": "All group members",
+              "allHint": "Anyone in this group who @mentions or quotes it gets a reply.",
+              "trustedTitle": "Only people I trust",
+              "trustedHint": "Only the selected members below can ask; others are ignored silently.",
+              "selectedCount": "{{count}} selected",
+              "searchPlaceholder": "Search group members",
+              "empty": "No matching group members"
+            },
+            "guestPerm": {
+              "label": "Permissions for group members",
+              "recommendedTag": "Recommended",
+              "chatTitle": "Chat only",
+              "chatHint": "Replies using buddy persona, rules, and group prompt without calling tools or reading files.",
+              "readOnlyTitle": "Read-only bound project",
+              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked.",
+              "readOnlyNoProjectHint": "No bound project is available yet. Choose a project above or link a project to this buddy; otherwise replies fall back to chat only.",
+              "autoTitle": "Up to Auto approval",
+              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden.",
+              "sameAsOwnerTitle": "Same access as me",
+              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier, just like your own requests.",
+              "sameAsOwnerWarning": "Warning: allowed group members can make {{name}} run commands or edit files on this computer according to its own permission tier."
+            },
+            "permissionConfirm": {
+              "confirm": "Confirm",
+              "auto": {
+                "title": "Allow group members to use {{name}}'s tools?",
+                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group."
+              },
+              "same-as-owner": {
+                "title": "Give group members your own permission tier?",
+                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access)."
+              }
+            },
+            "idleLimit": {
+              "label": "Limit replies to members when I haven't spoken",
+              "hint": "Automatically pause replying to other members after {{limit}} consecutive replies without a message from you.",
+              "maxLabel": "Max consecutive replies",
+              "countOption": "{{count}} replies",
+              "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
+              "resume": "Resume"
+            }
           }
         },
         "replyCount_many": "{{count}} respostas",
@@ -21595,6 +21707,7 @@
       "runDeleted": "Execução eliminada",
       "restarted": "Reiniciado",
       "runFailed": "Falha ao executar: {{error}}",
+      "runOutcomeUnknown": "O resultado da execução é desconhecido — consulte o histórico.",
       "actionFailed": "A ação falhou: {{error}}",
       "renameFailed": "Falha ao mudar o nome: {{error}}",
       "deleteFailed": "Falha ao eliminar: {{error}}",
@@ -26181,8 +26294,8 @@
     "quotaAverage": "Quota média restante: {{percent}}%",
     "quotaUpdating": "Quota a aguardar atualização",
     "quotaResetSoon": "Reposição em breve",
-    "quotaAverageHint": "Quota semanal · Peso igual por conta",
-    "quotaResetHint": "Ao ritmo atual, pode restar quota na reposição: amarelo até 24 horas, vermelho até 6 horas.",
+    "quotaAverageHint": "Quota semanal · Ponderada pelo tamanho do plano",
+    "quotaResetHint": "Ao ritmo atual, vai sobrar quota na reposição: utilize à vontade.",
     "capacity": {
       "weeklyLabel": "Capacidade semanal est.",
       "monthlyLabel": "Capacidade mensal est.",
@@ -26547,14 +26660,23 @@
     "balance": {
       "current": "Em utilização",
       "sources": "Todas as fontes",
-      "expiringShort": "A expirar",
-      "expiringTitle_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
-      "expiringTitle_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
-      "expiringTitle_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringShort": "Uso livre",
+      "expiringTitle_one": "{{count}} quota será reposta em breve: utilize à vontade",
+      "expiringTitle_many": "{{count}} quotas serão repostas em breve: utilize à vontade",
+      "expiringTitle_other": "{{count}} quotas serão repostas em breve: utilize à vontade",
       "expiringMore_one": "mais {{count}}",
       "expiringMore_many": "mais {{count}}",
       "expiringMore_other": "mais {{count}}",
-      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperação",
+      "recoveryKindUnlock": "desbloqueia",
+      "recoveryKindRefill": "repõe",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% do total",
+      "expiringTotal": "{{percent}}% do total",
+      "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {

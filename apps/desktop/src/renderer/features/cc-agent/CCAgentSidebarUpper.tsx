@@ -1,4 +1,5 @@
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
+import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
@@ -1324,9 +1325,15 @@ function ExpandedView({
           cleanup();
         } catch (e) {
           cleanup();
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          // The Host may have accepted the run before the call was cut off; the
+          // run record is the source of truth, so this is not a failure.
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         }
         return;
       }

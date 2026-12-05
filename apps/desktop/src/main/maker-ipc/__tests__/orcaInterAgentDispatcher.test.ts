@@ -831,6 +831,7 @@ describe('Orca lead/worker dispatcher', () => {
   it('runs direct accepted side effects after DB persistence and before vendor turn release', async () => {
     const h = createHarness();
     const commit = vi.fn();
+    let acceptedAt = 0;
 
     const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
@@ -840,6 +841,7 @@ describe('Orca lead/worker dispatcher', () => {
       workerId: 'worker-1',
       meta: { source: 'orca', context: 'direct-test' },
       onAccepted: async () => {
+        acceptedAt = Date.now();
         h.order.push('accepted');
       },
       onAcceptedCommit: commit,
@@ -854,7 +856,12 @@ describe('Orca lead/worker dispatcher', () => {
       targetLastUserSendAt: '2026-06-12T01:02:03.000Z',
     });
     expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released']);
-    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session');
+    // Idle live dispatch bypasses the ordinary send transaction, so the host acknowledges the
+    // replaced interruption here (2026-12-05: a restarted Worker kept its alert while running).
+    // The timestamp precedes the new turn, whose own interruption must still surface.
+    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session', expect.any(Number));
+    const [[, interruptedAckAt]] = vi.mocked(h.deps.onDirectInputDispatched!).mock.calls;
+    expect(interruptedAckAt).toBeLessThan(acceptedAt);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(h.deps.beginDirectTurnChangeSet).toHaveBeenCalledWith('target-session', 'client-1');
     expect(h.deps.abortDirectTurnChangeSet).not.toHaveBeenCalled();

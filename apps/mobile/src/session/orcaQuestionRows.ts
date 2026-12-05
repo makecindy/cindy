@@ -7,14 +7,19 @@ import type { RemoteSession } from './types';
 type SessionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>;
 
-/** Derive list badges and tap destinations from the same device-scoped snapshot. */
-export function projectOrcaQuestionRows(sessions: readonly RemoteSession[], signals: SessionSignals) {
+/** Use the full roster for ownership, even when a surface can only use some rows' question signals. */
+export function projectOrcaQuestionRows(
+  sessions: readonly RemoteSession[],
+  signals: SessionSignals,
+  canReadSignals?: (session: RemoteSession) => boolean,
+) {
   const pendingCounts = new Map<string, number>();
   const workerTargets = new Map<string, RemoteSession>();
   const visibleWorkers = new Set<string>();
   const leads = new Map(sessions.filter(s => s.orcaRole === 'lead' && s.status === 'active').map(s => [s.id, s]));
   const ownQuestions = new Set<string>();
   for (const session of sessions) {
+    if (canReadSignals && !canReadSignals(session)) continue;
     const device = session.deviceLinkDeviceId;
     const pending = signals.getPendingInteractions(session.id, device);
     if (pending.length) pendingCounts.set(session.id, (pendingCounts.get(session.id) ?? 0) + pending.length);

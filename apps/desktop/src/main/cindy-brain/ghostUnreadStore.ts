@@ -12,12 +12,13 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
-import Store from 'electron-store';
 import { assertGhostPrefsWritable, relocateGhostPreferenceMaps } from './ghostPreferenceRelocation.js';
 
 import { GHOST_BADGE_SUMMARY_MAX_CHARS } from '../../shared/ghost.js';
 import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
 /** 一条未读记录(ghostId → 最近一次点亮的摘要与时刻)。 */
 export interface GhostUnreadEntry {
@@ -34,30 +35,39 @@ interface GhostUnreadShape {
 
 /** 账本条目上限:未读是"当前还亮着的",不是历史流水,不该无限长。 */
 const MAX_UNREAD_ENTRIES = 200;
+const DEFAULTS: GhostUnreadShape = { entries: {} };
+const log = desktopMakerLogger.child('ghost-unread');
 
-let storeInstance: Store<GhostUnreadShape> | null = null;
-let storePath: string | null = null;
+function toShape(entries: GhostUnreadEntry[]): GhostUnreadShape['entries'] {
+  const shape: GhostUnreadShape['entries'] = {};
+  for (const entry of entries) {
+    shape[entry.ghostId] = { ...(entry.summary ? { summary: entry.summary } : {}), at: entry.at };
+  }
+  return shape;
+}
 
-export async function relocateGhostUnread(from: string, to: string): Promise<void> {
-  await relocateGhostPreferenceMaps('ghost-unread.json', ['entries'], from, to, () => {
-    storeInstance = null;
-    storePath = null;
+function createStore() {
+  return createOverrideSettingsFile<GhostUnreadShape>({
+    filePath: () => ownerScopedUserDataPath('ghost-unread.json'),
+    defaults: DEFAULTS,
+    normalize: (raw) => ({
+      entries: toShape(normalizeGhostUnreadEntries((raw as { entries?: unknown } | null)?.entries)),
+    }),
+    log,
+    label: 'ghost-unread',
+    preserveUnreadableFile: true,
+    // Unread summaries quote plugin content; keep only load metadata.
+    logLoadedValue: false,
+    logReadErrorDetails: false,
   });
 }
 
-function getStore(): Store<GhostUnreadShape> {
-  const currentPath = ownerScopedUserDataPath();
-  if (!storeInstance || storePath !== currentPath) {
-    storeInstance = new Store<GhostUnreadShape>({
-      name: 'ghost-unread',
-      cwd: currentPath,
-      defaults: { entries: {} },
-      schema: { entries: { type: 'object' } },
-      clearInvalidConfig: true,
-    });
-    storePath = currentPath;
-  }
-  return storeInstance;
+let store = createStore();
+
+export async function relocateGhostUnread(from: string, to: string): Promise<void> {
+  await relocateGhostPreferenceMaps('ghost-unread.json', ['entries'], from, to, () => {
+    store = createStore();
+  });
 }
 
 /**
@@ -85,16 +95,12 @@ export function normalizeGhostUnreadEntries(value: unknown): GhostUnreadEntry[] 
 }
 
 function persist(entries: GhostUnreadEntry[]): void {
-  const shape: GhostUnreadShape['entries'] = {};
-  for (const entry of entries) {
-    shape[entry.ghostId] = { ...(entry.summary ? { summary: entry.summary } : {}), at: entry.at };
-  }
-  getStore().set('entries', shape);
+  store.writePatch({ entries: toShape(entries) }, { preserveDefaults: true });
 }
 
 /**
  * 这次清除是否**陈旧**(账本里的记录比请求方看到的那条新)。抽成导出的纯函数
- * 是为了能直测:clearGhostUnread 本身要 electron-store,单测碰不到。
+ * 是为了能直测。
  */
 export function isStaleGhostUnreadClear(entryAt: number, seenAt?: number): boolean {
   return seenAt !== undefined && entryAt > seenAt;
@@ -102,7 +108,8 @@ export function isStaleGhostUnreadClear(entryAt: number, seenAt?: number): boole
 
 /** 当前还亮着的全部未读(最新在前)。 */
 export function loadGhostUnread(): GhostUnreadEntry[] {
-  return normalizeGhostUnreadEntries(getStore().get('entries', {}));
+  store.invalidateIfChanged();
+  return normalizeGhostUnreadEntries(store.read().entries);
 }
 
 /** 某意识当前的未读记录(没有则 null)。停用后重新启用时靠它把点找回来。 */
