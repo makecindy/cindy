@@ -18,7 +18,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createInputEnqueueHarness, createInputRetryHarness, createRemoteCompactHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
@@ -919,6 +919,44 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     await enqueue({}, sid, item);
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
       expect.objectContaining({ clientId: item.clientId, createOpts: task, sharedTaskAuthor: author }),
+    ]);
+  });
+
+  // Review G, unit: the real remote compact handler must reach the coordinator
+  // for the host's stored enterprise ACP route; other clear/review fences stay intact.
+  it('admits a phone compact request on a locally executing enterprise plugin task', async () => {
+    const h = createHarness();
+    const providerId = 'acp-plugin:host:droid@byok-claude-code';
+    const compact = vi.spyOn(h.coordinator, 'compact').mockResolvedValue(h.coordinator.getProjection('local-droid'));
+    const createOpts = makeItem('compact', 'compact').createOpts;
+    await createRemoteCompactHarness(h.coordinator, providerId)('local-droid', createOpts);
+    expect(compact).toHaveBeenCalledExactlyOnceWith('local-droid', createOpts, { ownerConfirmed: true });
+  });
+
+  // Same real enqueue handler as mobile: phone uses the built-in wire
+  // placeholder, while a shared guest must use the host-stamped route.
+  it.each(['phone', 'guest'] as const)('queues %s input against the existing local enterprise task', async caller => {
+    const sid = 'local-droid';
+    const h = createHarness();
+    h.setRunning(true);
+    const item = makeItem('enterprise-input', 'Keep this input');
+    const task = {
+      ...item.createOpts, model: 'byok-claude-code/sonnet', providerId: 'acp-plugin:host:droid@byok-claude-code',
+    };
+    const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+    const options = {
+      mobile: caller === 'phone',
+      ...(caller === 'guest' ? { sharedTask: { capture: { author, isCurrent: () => true, authorize: () => true }, task } } : {}),
+      getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp', providerId: task.providerId }),
+    };
+    await createInputEnqueueHarness(h.coordinator, options).enqueue({}, sid, {
+      ...item, createOpts: caller === 'guest' ? { ...item.createOpts, providerId: 'acp-plugin:other:engine' } : task,
+    });
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({
+        clientId: item.clientId, createOpts: expect.objectContaining(task),
+        ...(caller === 'guest' ? { sharedTaskAuthor: author } : {}),
+      }),
     ]);
   });
 

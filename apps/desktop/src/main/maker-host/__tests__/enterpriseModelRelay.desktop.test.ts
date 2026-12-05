@@ -36,7 +36,6 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
     onChange: vi.fn(),
   }),
 }));
-vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => undefined }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn() }));
 vi.mock('../../usageBroadcaster.js', () => ({ recordModelTurnUsage: state.record, rebroadcastTodaySpend: vi.fn() }));
 vi.mock('../../usage/turnUsageAdmission.js', () => ({
@@ -63,6 +62,8 @@ vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.fetch }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), warn: vi.fn() }) }));
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { openDesktopEnterpriseModelRelay } from '../enterpriseModelRelay.desktop.js';
 
@@ -116,6 +117,30 @@ describe('Desktop enterprise relay authority and accounting', () => {
     expect(relay.current()).toBe(true);
     await sync(next, 'invalid-rotated-fixture-key');
     expect(relay.current()).toBe(false);
+  });
+
+  // Review G: the existing host authorization remains authoritative when the action
+  // arrives from a phone or a shared-task guest. These real async contexts previously
+  // prevented the relay from opening, despite the same task and local credentials.
+  it.each([
+    { caller: 'same-account phone', channel: MAKER_INVOKE.INPUT_ENQUEUE, guest: false },
+    { caller: 'shared-task guest', channel: MAKER_INVOKE.INPUT_ENQUEUE, guest: true },
+    { caller: 'same-account steer', channel: MAKER_INVOKE.INPUT_STEER, guest: false },
+    { caller: 'same-account compact', channel: MAKER_INVOKE.INPUT_COMPACT, guest: false },
+  ])('allows a local relay to open for $caller input', async ({ channel, guest }) => {
+    await setup();
+    state.opened.mockClear();
+    const sharedTask = guest ? {
+      author: { accountId: 'guest', displayName: 'Guest', memberId: 'm', sharedTaskId: 'share', sessionId: 'fixture-task' },
+      isCurrent: () => true, authorize: () => true,
+    } : undefined;
+    await runDeviceLinkInvokeContext({
+      channel, controllerDeviceId: 'phone', controllerPlatform: 'ios', ...(sharedTask ? { sharedTask } : {}),
+    }, () => openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'));
+    expect(state.opened).toHaveBeenCalledOnce();
+    const relay = state.opened.mock.lastCall![0];
+    expect(relay.metadata.modelId).toBe(modelId);
+    expect(relay.current()).toBe(true);
   });
 
   it('labels the accounting row with the executing engine and bills the BYOK supplier', async () => {

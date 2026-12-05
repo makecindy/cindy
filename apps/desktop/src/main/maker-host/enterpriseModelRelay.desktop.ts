@@ -5,7 +5,6 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidat
 import { onAuthStateChange } from '../authManager.js';
 import { findGhostForInstanceId, readEnterpriseModelRelayOrganization } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
-import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
 import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster.js';
@@ -23,8 +22,8 @@ const MESSAGES = 'anthropic-messages';
 export async function openDesktopEnterpriseModelRelay(
   harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string,
 ) {
-  if (!sessionId || getDeviceLinkInvokeContext() || isAppSessionBoundaryPending()) {
-    throw new Error('Enterprise models for plugin engines are only available for local desktop tasks.');
+  if (!sessionId || isAppSessionBoundaryPending()) {
+    throw new Error('Enterprise models for plugin engines require a ready local desktop task.');
   }
   const registry = getPluginHarnessRegistry();
   const harness = registry.list().find(item => item.key === harnessKey);
