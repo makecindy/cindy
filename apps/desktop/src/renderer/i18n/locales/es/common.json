@@ -9460,6 +9460,10 @@
           "label": "Priorizar atajos Ctrl en el terminal integrado",
           "description": "Conserva teclas de Shell, Vim y Tmux (Ctrl+B, C, E, K, N, F, R) dentro del terminal y reserva Ctrl+` para salir."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Pulsa f fuera de campos de texto (o en modo Normal) para mostrar etiquetas de navegación rápida; pulsa Esc en el cuadro de chat para entrar en modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atajo de entrada de voz",
           "description": "Configura los atajos de dictado por voz en los ajustes de Entrada de voz"
@@ -17519,6 +17523,9 @@
       "directDoneToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
       "directNothingRemoved": "Los worktrees seleccionados no se pueden limpiar con seguridad",
       "directFailed": "No se pudieron limpiar los worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26805,5 +26812,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permite que tus dispositivos con la misma cuenta abran un shell interactivo en esta computadora con tus permisos de usuario locales. Nunca está disponible para invitados de tareas compartidas. Al desactivarlo se cierran de inmediato los terminales remotos activos.",
     "saveError": "No se pudo actualizar la configuración del terminal remoto. Inténtalo de nuevo."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Etiquetas de navegación rápida",
+    "help": {
+      "title": "Atajos del modo Vim",
+      "footerHint": "Pulsa ? o Esc para cerrar. Enter sigue enviando mensajes en modo Normal.",
+      "groups": {
+        "navigation": "Navegación y desplazamiento",
+        "motions": "Modo de entrada y movimientos",
+        "editing": "Edición en el cuadro de texto"
+      },
+      "items": {
+        "hints": "Mostrar etiquetas clicables de navegación (Esc para cancelar)",
+        "scrollMain": "Desplazar vista principal abajo / arriba",
+        "scrollHalfPage": "Desplazar media página abajo / arriba",
+        "scrollSidebar": "Desplazar barra lateral izquierda abajo / arriba",
+        "toggleHelp": "Mostrar u ocultar esta guía de atajos",
+        "enterNormal": "Entrar en modo Normal (pulsa de nuevo para detener la tarea)",
+        "enterInsert": "Entrar en modo Insert",
+        "moveCharLine": "Mover izquierda / abajo / arriba / derecha",
+        "moveWord": "Palabra siguiente / anterior / fin de palabra (W/B/E por espacios)",
+        "moveLineEdge": "Inicio de línea / primer carácter / fin de línea",
+        "moveDocEdge": "Inicio / fin del documento",
+        "delete": "Eliminar rango / línea / hasta el fin de línea",
+        "yank": "Copiar rango / línea",
+        "change": "Cambiar rango / línea / hasta el fin de línea",
+        "deleteChar": "Eliminar bajo / antes del cursor / sustituir carácter",
+        "paste": "Pegar después / antes del cursor",
+        "undoRedo": "Deshacer / rehacer",
+        "countPrefix": "Repetir acción N veces"
+      }
+    }
   }
 }

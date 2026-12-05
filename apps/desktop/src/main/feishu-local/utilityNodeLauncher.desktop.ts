@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
-import { adaptPluginNodeProcess, mergeMissingEnv } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
+import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import type { FeishuLocalNodeLauncher } from '@cindy/mcps/feishu-local';
 
@@ -18,14 +18,15 @@ export const launchFeishuLocalNodeWithUtilityProcess: FeishuLocalNodeLauncher = 
   env,
   cwd,
 ) => {
+  // 只以调用方给的 env 为底(nodePort.baseEnv 已剔掉 LARKSUITE_CLI_* 等宿主终端覆盖);
+  // 绝不能从 process.env 继承,否则被上方过滤掉的键会被原样带回来。
   const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(pluginNodeEnvironment(SERVICE_NAME, env, false))) {
+    if (typeof value === 'string') childEnv[key] = value;
+  }
   for (const [key, value] of Object.entries(env)) {
     if (typeof value === 'string') childEnv[key] = value;
   }
-  // The shared port has already stripped account-scoped `LARKSUITE_CLI_*`
-  // overrides. Inheriting `process.env` here would restore them; only add the
-  // launcher-owned service identity to the caller's filtered environment.
-  mergeMissingEnv(childEnv, { CINDY_GHOST_ID: SERVICE_NAME });
   const child = utilityProcess.fork(
     path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
     [entrypoint, GHOST_NODE_CHILD_MODE_FLAG, ...argv],
