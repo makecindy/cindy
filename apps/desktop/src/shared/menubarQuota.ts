@@ -121,11 +121,11 @@ export interface MenubarSourceCell {
  * states that ask for action exist; when every tube has room there is no alert.
  */
 export interface MenubarQuotaAlert {
-  /** `error` when something is used up or nothing is left, `warn` when tubes are only running low. */
+  /** `error` when everything on screen or every subscription is used up. */
   level: Exclude<MenubarLevel, 'normal'>;
-  /** Compact pill text ("2 个快见底", "余量都用完了", "订阅都用完了"). */
+  /** Compact pill text ("余量都用完了", "订阅都用完了"). */
   badge: string;
-  /** Full sentence for the tooltip and VoiceOver: which tubes, or when quota is back. */
+  /** Full sentence for the tooltip and VoiceOver: when quota is back, or that balance still works. */
   detail: string;
 }
 

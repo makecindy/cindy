@@ -1188,12 +1188,10 @@ class Builder {
   // ── Quota alert (macOS panel) ─────────────────────────────────────────────
 
   /**
-   * What needs the user among the tubes on screen: nothing left, only the Cindy balance left, or
-   * tubes used up. The 2026-12-02 verdict line folded into the pill beside the expiring one
-   * (owner decision 2026-12-04): its all-clear is gone, and in the routing tree it reads one layer
-   * at a time, so a merged provider or a route warns as a whole rather than for one account that
-   * smart routing already steps around. Unreachable computers' readings say nothing about now.
-   * Running low is not called out (owner decision 2026-12-05): the tube's own color says it.
+   * What needs the user among the tubes on screen: nothing left, or only the Cindy balance left.
+   * Individual or partial depleted/low tubes are not called out in a pill (owner decisions
+   * 2026-12-05): the tube's own `0%`, color, and reset countdown already show it. Unreachable
+   * computers' readings say nothing about now.
    */
   private quotaAlert(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined {
     // A display-only account (Bailian's console quota) is shown but Cindy never runs on it.
@@ -1228,16 +1226,7 @@ class Builder {
         detail: this.t(wallet?.kind === 'balance' && wallet.quota ? 'headline.quota' : 'headline.balance'),
       };
     }
-    const used = live.filter(empty);
-    if (used.length === 0) return undefined;
-    return {
-      level: used.some(({ cell }) => cell.level === 'error') ? 'error' : 'warn',
-      badge: this.t('alert.used', { n: used.length }),
-      detail: sentence(used.map((tube) => {
-        const atMs = resetsAt(tube);
-        return atMs !== null ? restore(tube, atMs) : this.t('alert.usedOne', { name: tube.title });
-      })),
-    };
+    return undefined;
   }
 
   /** Used up yet still running, read from a reachable computer: credits or the account's own balance pay for it. */

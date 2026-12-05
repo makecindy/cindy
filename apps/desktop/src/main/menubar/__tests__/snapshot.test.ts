@@ -515,23 +515,16 @@ describe('buildMenubarView', () => {
     expect(view.headlinePrimary).toBe('beta 余量最足。');
   });
 
-  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Quota alert" (the 2026-12-02 verdict line
-  // folded into a pill beside the expiring one; owner decision 2026-12-04: no all-clear). Real
-  // entry: buildMenubarView, whose `quotaAlert` the Swift pill only draws. Gap: the headline tests
-  // above cover the recommendation sentence, which the macOS panel does not show. Minimal failing
-  // inputs carried over from the verdict: one empty account (says when it is back, or "used up"
-  // with no reset time, not "running low"), an unreachable computer's reading (says nothing about
-  // now), an empty window whose account still has a balance (PR #97 review) or that credits keep
-  // working (not low), used-up subscriptions beside a Cindy balance (PR #14974 review), and nothing
-  // left while an unreachable computer's account resets first (the reset named can be used from
-  // here; PR #14974 review). Running low is not called out (owner decision 2026-12-05, the tube's
-  // color says it): two tubes in yellow and red raise nothing, and beside a used-up account they
-  // are neither counted nor named (both used to read "2 running low"). Tier: unit.
+  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Quota alert" (owner decisions 2026-12-04 &
+  // 2026-12-05: no all-clear, no "running low", and no partial "{n} used up" pill because each
+  // tube's own 0% and red glow already show it; only total exhaustion — "Everything is used up" or
+  // "Subscriptions are used up" — raises the alert pill). Real entry: buildMenubarView → `quotaAlert`.
+  // Tier: unit.
   it.each([
     { name: 'running low, none used up', sources: () => [codex('alpha', 80), codex('beta', 95), codex('gamma', 20)], alert: undefined },
-    { name: 'one used up beside one running low', sources: () => [codex('alpha', 100), codex('beta', 95), codex('gamma', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
-    { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
-    { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha is used up.' } },
+    { name: 'one used up beside one running low', sources: () => [codex('alpha', 100), codex('beta', 95), codex('gamma', 20)], alert: undefined },
+    { name: 'one used up beside healthy', sources: () => [codex('alpha', 100), codex('beta', 20)], alert: undefined },
+    { name: 'one used up, reset unknown beside healthy', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], alert: undefined },
     { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], alert: undefined },
     { name: 'credits in reserve', sources: () => [codex('alpha', 100, { credits: 500 }), codex('beta', 20)], alert: undefined },
     { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], alert: undefined },
@@ -540,13 +533,13 @@ describe('buildMenubarView', () => {
     { name: 'nothing left', sources: () => [codex('alpha', 100)], alert: { level: 'error', badge: 'Everything is used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'nothing left, soonest reset on an unreachable computer', sources: () => [codex('alpha', 100), codex('beta', 100, { lastSeenAtMs: NOW - HOUR, windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 }] })], alert: { level: 'error', badge: 'Everything is used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'not read yet', sources: () => [codex('alpha', 0, { windows: [] })], alert: undefined },
-  ])('raises the quota alert for the flat row only when something needs the user: $name', ({ sources, alert }) => {
+  ])('raises the quota alert for the flat row only when all quota or subscriptions are exhausted: $name', ({ sources, alert }) => {
     expect(buildMenubarView(input(sources())).quotaAlert).toEqual(alert);
   });
 
   it('localizes the quota alert', () => {
-    expect(buildMenubarView(input([codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], { locale: 'zh-CN' })).quotaAlert)
-      .toEqual({ level: 'error', badge: '2 个已用完', detail: 'Codex · alpha 3 天后重置，Codex · beta 3 天后重置。' });
+    expect(buildMenubarView(input([codex('alpha', 100), codex('beta', 100)], { locale: 'zh-CN' })).quotaAlert)
+      .toEqual({ level: 'error', badge: '余量都用完了', detail: 'Codex · alpha 3 天后重置。' });
   });
 });
 
@@ -1060,33 +1053,28 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
   });
 
-  // Rule: same document, "Quota alert" (in the tree the alert reads the layer on screen, so a
-  // merged provider or a route warns as a whole: smart routing already steps around one empty
-  // account). Real entry: buildMenubarView → routing scopes and nodes. Gap: the flat table judges
-  // accounts only. Minimal failing inputs: one empty account behind a merged provider that still
-  // averages 46% (no alert at the top, "1 used up" inside it), and a merged provider averaging
-  // under 30% with no account used up (running low is not called out on either layer; owner
-  // decision 2026-12-05). Tier: unit.
+  // Rule: same document, "Quota alert" (owner decision 2026-12-05: partial depleted/low tubes are
+  // never called out in a pill because the tube's own 0% and color already show it; only total
+  // exhaustion of a layer raises "Everything is used up"). Tier: unit.
   it('judges the quota alert on the tubes of each layer', () => {
     const routing = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]).routing!;
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
-    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: '1 used up', detail: 'anthropic resets in 3 days.' });
+    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
     expect(routing.nodes['a:solo'].quotaAlert).toBeUndefined();
 
     const low = routed([pooled('anthropic', 'anthropic', 80), pooled('anthropic:account:sub2', 'anthropic', 75), codex('solo', 40)], [anthropicRoute]).routing!;
     expect(low.nodes['m:auto:anthropic'].cell).toMatchObject({ level: 'warn', low: true });
     expect(low.scopes[0]!.quotaAlert).toBeUndefined();
     expect(low.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
+
+    const emptyPool = routed([pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 100), codex('solo', 40)], [anthropicRoute]).routing!;
+    expect(emptyPool.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(emptyPool.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: 'Everything is used up', detail: 'anthropic resets in 3 days.' });
   });
 
   // PR #15360 review (Codex, the group cell in routing.ts). Rule: same document, "Quota alert" (low
   // means not kept working by credits or the account's own balance), which a merged tube has to keep
-  // one layer up. Real entry: buildMenubarView → the scope's and the node's `quotaAlert`. Gap: the
-  // case above only has accounts with nothing behind them, so judging a merged tube by its average
-  // alone passed. Minimal failing inputs: a merged provider with both accounts used up, one of them
-  // on Codex credits (the top said "Everything is used up") or with its own balance beside the Cindy
-  // balance ("Subscriptions are used up"), while its own layer names only the other account.
-  // Tier: unit.
+  // one layer up. Real entry: buildMenubarView → the scope's and the node's `quotaAlert`. Tier: unit.
   it.each([
     { name: 'Codex credits', backing: { credits: 500 }, beside: () => [] },
     { name: 'its own balance', backing: { balances: [{ currency: 'USD', amount: 5 }] }, beside: () => [cindyBalance()] },
@@ -1095,7 +1083,7 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes['m:auto:anthropic'].cell).toMatchObject({ value: '0', level: 'error', reserve: false });
     expect(routing.nodes['m:auto:anthropic'].cell.low).toBeUndefined();
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
-    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: '1 used up', detail: 'sub2 resets in 3 days.' });
+    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
   });
 
   // PR #15360 review (Codex, pool node ids). Contract: the native panel keeps the open layer by node
