@@ -17955,6 +17955,8 @@
       "fetchFailed": "Gagal mengambil berkas dari jarak jauh",
       "notFound": "Berkas tidak ditemukan di sisi jarak jauh",
       "outsideWorkdir": "Berkas ini berada di luar direktori kerja sesi dan belum dapat diakses di sesi jarak jauh",
+      "forbidden": "Akses ke jalur jarak jauh ini diblokir demi keamanan",
+      "dirOutsideWorkdir": "Direktori ini berada di luar direktori kerja sesi dan tidak dapat dibuka di peramban berkas bilah samping; klik kanan untuk mengunduhnya",
       "staleCopy": "Koneksi jarak jauh tidak tersedia, menampilkan salinan cache lokal (mungkin bukan versi terbaru)",
       "staleBadge": "Salinan cache",
       "downloadToLocal": "Unduh ke komputer ini",

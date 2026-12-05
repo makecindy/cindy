@@ -36,6 +36,7 @@ import {
 } from '@cindy/file-browser-core';
 
 import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { FILE_BROWSER_REMOTE_OP_CHANNEL } from '@cindy/device-link';
@@ -59,19 +60,22 @@ import {
 } from './remote-file-cache.js';
 import {
   fetchChatFile,
+  resolveChatHomePath,
   statChatFile,
   type ChatFileDeps,
   type ChatFileFetchArgs,
+  type ChatHomeResolveArgs,
   buildDevicePathUrl,
 } from './chat-file.js';
 import { createFileTransferProgressReporter, fileTransferRequestId } from './transfer-progress.js';
 import { downloadChatEntry, type ChatDownloadDeps } from './chat-download.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
-import { makeSshChunkExecutor } from './ssh-media.js';
+import { makeSshAbsChunkExecutor, makeSshChunkExecutor } from './ssh-media.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
 import { getRemoteWatchRegistry } from './remote-watch.js';
 import { throwRemoteFsIpcError } from './remote.js';
 import { watcherManager, type FileTreeEvent } from './watcher.js';
+import type { HtmlPreviewArgs } from './html-preview.js';
 import { registerHtmlPreviewIpc } from './html-preview-ipc.js';
 import { statSshPreviewMetadata } from './html-preview-read.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
@@ -110,6 +114,8 @@ export const FILE_BROWSER_INVOKE = {
   CHAT_FILE_FETCH: 'maker:chat-file:fetch',
   /** 聊天流文件 chip 点亮预检(远端精确 stat,见 chat-file.ts statChatFile)。 */
   CHAT_FILE_STAT: 'maker:chat-file:stat',
+  /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+  CHAT_FILE_RESOLVE_HOME: 'maker:chat-file:resolve-home',
   /** 远程文件 / 文件夹下载到系统「下载」文件夹(见 chat-download.ts)。 */
   CHAT_FILE_DOWNLOAD: 'maker:chat-file:download',
   /** 取消进行中的聊天文件取回 / 下载(按发起时的 requestId)。 */
@@ -211,6 +217,7 @@ async function fetchRemoteBigFile(
     mtimeMs: number;
     remoteHostId?: string | null;
     deviceId?: string | null;
+    ssh?: { sessionId: string; remoteHostId: string; workdir: string };
     /** HTML background reads must validate beyond the outer size/mtime cache key. */
     revalidate?: boolean;
   },
@@ -233,22 +240,33 @@ async function fetchRemoteBigFile(
       },
       async (destPath, progress, transferSignal) => {
         const source = args.workdir.replace(/[\\/]$/, '') + '/' + args.relPath;
+        const url =
+          buildDevicePathUrl(source, args.ssh) +
+          '&baseDir=' +
+          encodeURIComponent(args.workdir) +
+          '&maxBytes=' +
+          Math.max(1, args.size);
         const fetched = await readRemoteDeviceFile(
           deviceId,
-          buildDevicePathUrl(source) +
-            '&baseDir=' +
-            encodeURIComponent(args.workdir) +
-            '&maxBytes=' +
-            Math.max(1, args.size),
+          url,
           remoteInvoke,
-          {
-            // Cache fills are shared: closing one preview must not cancel another consumer.
-            // This fill is keyed by the caller's stat; never relabel stale bytes as that version.
-            cacheFirst: false,
-            workdir: args.workdir,
-            relPath: args.relPath,
-            maxBytes: Math.max(1, args.size),
-            fallback: async () => {
+          args.ssh
+            ? {
+                // Two-hop (Desktop → Host Desktop → SSH): route straight through
+                // Host Desktop's media:fetch SSH handler instead of fileUrl/exportFileStart.
+                cacheFirst: false,
+                maxBytes: Math.max(1, args.size),
+                signal: transferSignal,
+                onProgress: progress,
+              }
+            : {
+                // Cache fills are shared: closing one preview must not cancel another consumer.
+                // This fill is keyed by the caller's stat; never relabel stale bytes as that version.
+                cacheFirst: false,
+                workdir: args.workdir,
+                relPath: args.relPath,
+                maxBytes: Math.max(1, args.size),
+                fallback: async () => {
               // 两段式:Start 立即回 transferId(上传在被控端后台跑,2GB 分钟级,
               // 单次 invoke 的 30s 超时罩不住),轮询 Status 到终态再下载。
               progress(0, args.size);
@@ -381,6 +399,106 @@ async function fetchRemoteBigFile(
   throw new Error('fetch-remote requires remoteHostId or deviceId');
 }
 
+/** SSH workdir 外只读绝对路径大文件取回(经 readFileChunkAbs 分片落缓存)。 */
+async function fetchRemoteSshAbsFile(
+  args: {
+    remoteHostId: string;
+    absPath: string;
+    size: number;
+    mtimeMs: number;
+    baseDir?: string;
+    revalidate?: boolean;
+  },
+  onProgress: (received: number, total: number, phase?: 'upload' | 'download') => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!args.remoteHostId || !args.absPath || !Number.isFinite(args.size)) {
+    throw new Error('bad fetch-remote-ssh-abs args');
+  }
+  const mgr = getRemoteFileBrowser();
+  return fetchRemoteFileToCache(
+    {
+      transport: 'ssh',
+      endpointId: args.remoteHostId,
+      workdir: '',
+      relPath: args.absPath,
+      size: args.size,
+      mtimeMs: args.mtimeMs,
+    },
+    makeSshAbsChunkExecutor(
+      (h, method, params) => mgr.request(h, method, params as never) as never,
+      args.remoteHostId,
+      args.absPath,
+      args.baseDir ? { baseDir: args.baseDir } : undefined,
+    ),
+    onProgress,
+    signal,
+    { revalidate: args.revalidate },
+  );
+}
+
+/** 二跳(Desktop → Host Desktop → SSH)HTML 预览资源取回:直走 media:fetch + baseDir。 */
+async function fetchDeviceSshPreviewToCache(
+  deviceId: string,
+  ssh: { sessionId: string; remoteHostId: string; workdir: string },
+  absPath: string,
+  baseDir: string,
+  signal?: AbortSignal,
+): Promise<{ cachePath: string; size: number }> {
+  const url = buildDevicePathUrl(absPath, ssh) + '&baseDir=' + encodeURIComponent(baseDir);
+  const fetched = await readRemoteDeviceFile(deviceId, url, remoteInvoke, {
+    cacheFirst: false,
+    signal,
+  });
+  const identity = {
+    transport: 'device' as const,
+    endpointId: deviceId,
+    workdir: '',
+    relPath: absPath,
+    size: fetched.size,
+    mtimeMs: 0,
+  };
+  if ('path' in fetched || fetched.inlineBase64 !== undefined) {
+    try {
+      const cachePath = await fetchRemoteFileToCache(
+        identity,
+        async (dest) => {
+          if ('path' in fetched) await fsPromises.copyFile(fetched.path, dest);
+          else await fsPromises.writeFile(dest, Buffer.from(fetched.inlineBase64!, 'base64'));
+        },
+        () => {},
+        signal,
+        { revalidate: true },
+      );
+      return { cachePath, size: fetched.size };
+    } finally {
+      if ('path' in fetched) await fetched.dispose();
+    }
+  }
+  let consumed = false;
+  try {
+    const cachePath = await fetchRemoteFileToCache(
+      identity,
+      async (dest, _progress, transferSignal) => {
+        consumed = true;
+        try {
+          await downloadToFile(fetched.ossKey, dest, undefined, undefined, transferSignal);
+        } finally {
+          void removeRemote(fetched.ossKey);
+        }
+      },
+      () => {},
+      signal,
+      { revalidate: true },
+    );
+    if (!consumed) void removeRemote(fetched.ossKey);
+    return { cachePath, size: fetched.size };
+  } catch (err) {
+    if (!consumed) void removeRemote(fetched.ossKey);
+    throw err;
+  }
+}
+
 /**
  * Register all file-browser IPC handlers. Idempotent — safe to call once
  * during bootstrap. The handlers themselves are stateless beyond the
@@ -417,9 +535,30 @@ export function registerFileBrowserIpc(): void {
   // file-browser-core 是宿主无关的共享包(也跑在远端 file-service daemon 里),
   // 日志设施由宿主注入——desktop 侧接统一 logger(规则 12),scope 与抽包前一致。
   setFileBrowserCoreLoggerFactory(createLogger);
+  const prefetchedDeviceSsh = new WeakMap<
+    HtmlPreviewArgs,
+    Map<string, { cachePath: string; size: number; reuseOnNextStat: boolean }>
+  >();
   registerHtmlPreviewIpc({
     cached: (args, root, relPath) => {
       if (args.origin.kind === 'local') return Promise.resolve(null);
+      if (args.origin.kind === 'device' && args.origin.ssh) {
+        if (prefetchedDeviceSsh.get(args)?.has(relPath)) return Promise.resolve(null);
+        return findStaleCached({
+          transport: 'device',
+          endpointId: args.origin.deviceId,
+          workdir: '',
+          relPath: path.posix.join(root, relPath),
+        });
+      }
+      if (args.origin.kind === 'ssh' && !toWorkdirRel(args.workdir, path.posix.resolve(args.absPath))) {
+        return findStaleCached({
+          transport: 'ssh',
+          endpointId: args.origin.remoteHostId,
+          workdir: '',
+          relPath: path.posix.join(root, relPath),
+        });
+      }
       return findStaleCached({
         transport: args.origin.kind,
         endpointId: args.origin.kind === 'device' ? args.origin.deviceId : args.origin.remoteHostId,
@@ -430,6 +569,27 @@ export function registerFileBrowserIpc(): void {
     stat: async (args, root, relPath, signal) => {
       signal?.throwIfAborted();
       if (args.origin.kind === 'device') {
+        if (args.origin.ssh) {
+          let map = prefetchedDeviceSsh.get(args);
+          const existing = map?.get(relPath);
+          if (existing?.reuseOnNextStat) {
+            existing.reuseOnNextStat = false;
+            return { relPath, type: 'file' as const, size: existing.size, mtimeMs: 0 };
+          }
+          const fetched = await fetchDeviceSshPreviewToCache(
+            args.origin.deviceId,
+            { ...args.origin.ssh, workdir: args.workdir },
+            path.posix.join(root, relPath),
+            root,
+            signal,
+          );
+          if (!map) {
+            map = new Map();
+            prefetchedDeviceSsh.set(args, map);
+          }
+          map.set(relPath, { ...fetched, reuseOnNextStat: true });
+          return { relPath, type: 'file' as const, size: fetched.size, mtimeMs: 0 };
+        }
         return deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
           op: 'stat', workdir: root, relPath,
         }, signal);
@@ -438,6 +598,39 @@ export function registerFileBrowserIpc(): void {
     },
     read: async (args, root, entry, signal) => {
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
+      if (args.origin.kind === 'device' && args.origin.ssh) {
+        const map = prefetchedDeviceSsh.get(args);
+        const prefetched = map?.get(entry.relPath);
+        if (prefetched) {
+          map!.delete(entry.relPath);
+          return prefetched.cachePath;
+        }
+        const fetched = await fetchDeviceSshPreviewToCache(
+          args.origin.deviceId,
+          { ...args.origin.ssh, workdir: args.workdir },
+          path.posix.join(root, entry.relPath),
+          root,
+          signal,
+        );
+        if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
+        return fetched.cachePath;
+      }
+      if (args.origin.kind === 'ssh' && !toWorkdirRel(args.workdir, path.posix.resolve(args.absPath))) {
+        const result = await fetchRemoteSshAbsFile(
+          {
+            remoteHostId: args.origin.remoteHostId,
+            absPath: path.posix.join(root, entry.relPath),
+            size: entry.size,
+            mtimeMs: entry.mtimeMs,
+            baseDir: root,
+            revalidate: true,
+          },
+          () => {},
+          signal,
+        );
+        if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
+        return result;
+      }
       const result = await fetchRemoteBigFile(
         {
           workdir: root,
@@ -518,6 +711,8 @@ export function registerFileBrowserIpc(): void {
         size: number;
         mtimeMs: number;
       }>,
+    sshStatAbs: (hostId, absPath) =>
+      getRemoteFileBrowser().request(hostId, 'statAbs', { absPath }),
     deviceStat: (deviceId, workdir, relPath) =>
       deviceOpInvoke<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>(deviceId, {
         op: 'stat',
@@ -525,6 +720,7 @@ export function registerFileBrowserIpc(): void {
         relPath,
       }),
     fetchBigFile: fetchRemoteBigFile,
+    fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
       return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress });
     },
@@ -557,6 +753,7 @@ export function registerFileBrowserIpc(): void {
 
   const chatDownloadDeps: ChatDownloadDeps = {
     sshStat: chatFileDeps.sshStat,
+    sshStatAbs: chatFileDeps.sshStatAbs,
     deviceStat: chatFileDeps.deviceStat,
     downloadsDir: () => app.getPath('downloads'),
     fetchFile: (args, onProgress, signal) => fetchChatFile(args, onProgress, chatFileDeps, signal),
@@ -702,6 +899,12 @@ export function registerFileBrowserIpc(): void {
       return { verdict: 'unknown' as const };
     }
   });
+
+  // SSH 会话 `~` / `~/...` 展开(经远端 statAbs,受敏感路径黑名单约束)。
+  ipcMain.handle(
+    FILE_BROWSER_INVOKE.CHAT_FILE_RESOLVE_HOME,
+    async (_event, args: ChatHomeResolveArgs) => resolveChatHomePath(args, chatFileDeps),
+  );
 
   // 远程小文件写穿:fire-and-forget,内容上限 2.5MB(inline 路径本身 ≤2MiB)。
   ipcMain.handle(

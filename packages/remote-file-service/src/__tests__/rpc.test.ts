@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSensitiveMediaBlocklist } from '@cindy/file-browser-core';
 
 import { runFileService } from '../server.js';
 import { FileServiceClient, type FileServiceStream } from '../client.js';
@@ -293,5 +294,157 @@ describe('remote-file-service RPC end-to-end', () => {
     await expect(client.request('stat', { workdir, relPath: 'README.md' })).rejects.toMatchObject({
       code: 'CHANNEL_CLOSED',
     });
+  });
+});
+
+// Unit RPC contract for read-only outside-workdir access (statAbs / readFileChunkAbs):
+// exercises real PassThrough framing + absFile policy on mkdtemp fixtures, covering
+// ~ expansion, sensitive blocklist (literal + symlink escape), baseDir containment,
+// maxBytes enforcement, and regular-file-only reads.
+describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-only)', () => {
+  let rootDir: string;
+  let fakeHome: string;
+  let outsideDir: string;
+  let secretDir: string;
+  let toServer: PassThrough;
+  let fromServer: PassThrough;
+  let serverDone: Promise<void>;
+  let client: FileServiceClient;
+
+  beforeEach(async () => {
+    rootDir = await mkdtemp(path.join(os.tmpdir(), 'rfs-abs-test-'));
+    fakeHome = path.join(rootDir, 'home');
+    outsideDir = path.join(rootDir, 'outside');
+    secretDir = path.join(fakeHome, '.ssh');
+    await mkdir(path.join(fakeHome, 'docs'), { recursive: true });
+    await mkdir(path.join(outsideDir, 'sub'), { recursive: true });
+    await mkdir(secretDir, { recursive: true });
+    await fsWriteFile(path.join(fakeHome, 'docs', 'note.md'), 'home note\n', 'utf8');
+    await fsWriteFile(path.join(outsideDir, 'report.txt'), 'outside content!', 'utf8');
+    await fsWriteFile(path.join(outsideDir, 'sub', 'style.css'), 'body{}', 'utf8');
+    await fsWriteFile(path.join(secretDir, 'id_ed25519'), 'PRIVATE KEY', 'utf8');
+    // Directory junctions work without elevated privileges on Windows as well as POSIX.
+    await symlink(secretDir, path.join(outsideDir, 'sneaky-dir'), 'junction');
+    await symlink(path.join(fakeHome, 'docs'), path.join(outsideDir, 'escape-dir'), 'junction');
+
+    toServer = new PassThrough();
+    fromServer = new PassThrough();
+    const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+    serverDone = runFileService(toServer, fromServer, {
+      logger: silent,
+      homeDir: fakeHome,
+      sensitiveBlocklist: buildSensitiveMediaBlocklist({ homeDir: fakeHome }),
+    });
+    client = new FileServiceClient({ stream: memoryStream(toServer, fromServer), requestTimeoutMs: 2000 });
+    await client.connect();
+  });
+
+  afterEach(async () => {
+    client.dispose();
+    await serverDone;
+    await rm(rootDir, { recursive: true, force: true });
+  });
+
+  it('stats and reads an outside-workdir file byte-exactly in chunks', async () => {
+    const target = path.join(outsideDir, 'report.txt');
+    const st = await client.request('statAbs', { absPath: target });
+    expect(st.type).toBe('file');
+    expect(st.size).toBe(16);
+    expect(st.absPath).toBe(path.resolve(target));
+
+    const first = await client.request('readFileChunkAbs', { absPath: target, offset: 0, length: 8 });
+    expect(first.eof).toBe(false);
+    expect(Buffer.from(first.dataBase64, 'base64').toString('utf8')).toBe('outside ');
+    const second = await client.request('readFileChunkAbs', { absPath: target, offset: 8, length: 64 });
+    expect(second.eof).toBe(true);
+    expect(Buffer.from(second.dataBase64, 'base64').toString('utf8')).toBe('content!');
+  });
+
+  it('expands ~/ paths against the remote home directory', async () => {
+    const st = await client.request('statAbs', { absPath: '~/docs/note.md' });
+    expect(st.type).toBe('file');
+    expect(st.absPath).toBe(path.join(fakeHome, 'docs', 'note.md'));
+    const chunk = await client.request('readFileChunkAbs', {
+      absPath: '~/docs/note.md',
+      offset: 0,
+      length: 64,
+    });
+    expect(Buffer.from(chunk.dataBase64, 'base64').toString('utf8')).toBe('home note\n');
+  });
+
+  it('rejects sensitive blocklist paths directly and through symlinks with FORBIDDEN', async () => {
+    await expect(
+      client.request('statAbs', { absPath: '~/.ssh/id_ed25519' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      client.request('readFileChunkAbs', {
+        absPath: path.join(secretDir, 'id_ed25519'),
+        offset: 0,
+        length: 64,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      client.request('statAbs', { absPath: path.join(outsideDir, 'sneaky-dir', 'id_ed25519') }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      client.request('readFileChunkAbs', {
+        absPath: path.join(outsideDir, 'sneaky-dir', 'id_ed25519'),
+        offset: 0,
+        length: 64,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('enforces baseDir containment lexically and across realpath symlinks', async () => {
+    const inside = path.join(outsideDir, 'sub', 'style.css');
+    const st = await client.request('statAbs', { absPath: inside, baseDir: outsideDir });
+    expect(st.type).toBe('file');
+    const chunk = await client.request('readFileChunkAbs', {
+      absPath: inside,
+      baseDir: outsideDir,
+      offset: 0,
+      length: 64,
+    });
+    expect(Buffer.from(chunk.dataBase64, 'base64').toString('utf8')).toBe('body{}');
+
+    // Sibling path outside baseDir
+    await expect(
+      client.request('statAbs', {
+        absPath: path.join(fakeHome, 'docs', 'note.md'),
+        baseDir: outsideDir,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Symlink inside baseDir pointing outside baseDir
+    await expect(
+      client.request('statAbs', {
+        absPath: path.join(outsideDir, 'escape-dir', 'note.md'),
+        baseDir: outsideDir,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      client.request('readFileChunkAbs', {
+        absPath: path.join(outsideDir, 'escape-dir', 'note.md'),
+        baseDir: outsideDir,
+        offset: 0,
+        length: 64,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rejects files exceeding maxBytes and rejects reading directories', async () => {
+    await expect(
+      client.request('readFileChunkAbs', {
+        absPath: path.join(outsideDir, 'report.txt'),
+        offset: 0,
+        length: 64,
+        maxBytes: 4,
+      }),
+    ).rejects.toThrow('FILE_TOO_LARGE');
+
+    const dirStat = await client.request('statAbs', { absPath: outsideDir });
+    expect(dirStat.type).toBe('directory');
+    await expect(
+      client.request('readFileChunkAbs', { absPath: outsideDir, offset: 0, length: 64 }),
+    ).rejects.toMatchObject({ code: 'OPERATION_FAILED' });
   });
 });

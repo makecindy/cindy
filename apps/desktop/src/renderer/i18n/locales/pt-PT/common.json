@@ -18116,6 +18116,8 @@
       "fetchFailed": "Falha ao obter o ficheiro remoto",
       "notFound": "Ficheiro não encontrado no dispositivo remoto",
       "outsideWorkdir": "Este ficheiro está fora do diretório de trabalho da sessão e ainda não pode ser acedido em sessões remotas; coloque uma cópia no diretório de trabalho da sessão para o abrir",
+      "forbidden": "O acesso a este caminho remoto está bloqueado por motivos de segurança",
+      "dirOutsideWorkdir": "Este diretório está fora do diretório de trabalho da sessão e não pode ser aberto no explorador de ficheiros da barra lateral; clique com o botão direito para o transferir",
       "staleCopy": "Ligação remota indisponível — a mostrar uma cópia em cache local (pode estar desatualizada)",
       "staleBadge": "Cópia em cache",
       "downloadToLocal": "Transferir para este computador",

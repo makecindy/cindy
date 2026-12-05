@@ -218,6 +218,68 @@ describe('downloadChatEntry', () => {
     expect(deps.fetchFile).not.toHaveBeenCalled();
   });
 
+  // Outside-workdir folder downloads: SSH verifies via statAbs (enforcing the
+  // sensitive blocklist before running remote tar); device stats parent+base
+  // and passes absDir with relPath='' to exportDirStart.
+  it('workdir 外目录下载:SSH 先经 statAbs(命中黑名单返回 FORBIDDEN),合法目录走 sshTar', async () => {
+    const archive = await buildTar();
+    const sshTar = vi.fn(async () => {
+      const stream = new PassThrough();
+      stream.end(archive);
+      return { stream, done: Promise.resolve(0), stderr: () => '', kill: vi.fn() };
+    });
+    const deps = makeDeps({
+      sshStatAbs: vi.fn().mockResolvedValue({ absPath: '/tmp/deliverables', type: 'directory', size: 0, mtimeMs: 1 }),
+      sshTar,
+    });
+    const ok = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/tmp/deliverables' },
+      () => undefined,
+      deps,
+    );
+    expect(ok).toMatchObject({ ok: true, path: path.join(downloads, 'deliverables') });
+    expect(sshTar).toHaveBeenCalledWith('host-1', '/tmp/deliverables');
+
+    const blockedTar = vi.fn();
+    const blocked = makeDeps({
+      sshStatAbs: vi.fn().mockRejectedValue(Object.assign(new Error('FORBIDDEN: blocked'), { code: 'FORBIDDEN' })),
+      sshTar: blockedTar,
+    });
+    const denied = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/etc' },
+      () => undefined,
+      blocked,
+    );
+    expect(denied).toMatchObject({ ok: false, code: 'FORBIDDEN' });
+    expect(blockedTar).not.toHaveBeenCalled();
+    expect(blocked.fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('workdir 外目录下载(device):经父目录 stat 确认目录后按 absPath + relPath="" 发起 exportDirStart', async () => {
+    const deviceOp = vi.fn(async (_id: string, args: Record<string, unknown>) => {
+      if (args.op === 'caps') return { ok: true, dirExport: true };
+      return { ok: false, message: 'FORBIDDEN: path is not allowed' };
+    });
+    const deviceStat = vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 });
+    const deps = makeDeps({
+      deviceStat,
+      deviceOp: deviceOp as ChatDownloadDeps['deviceOp'],
+    });
+    const res = await downloadChatEntry(
+      { origin: device, workdir: '/home/u/proj', absPath: '/tmp/output-dir' },
+      () => undefined,
+      deps,
+    );
+    expect(deviceStat).toHaveBeenCalledWith('dev-1', '/tmp', 'output-dir');
+    expect(deviceOp).toHaveBeenCalledWith('dev-1', {
+      op: 'exportDirStart',
+      workdir: '/tmp/output-dir',
+      relPath: '',
+    });
+    expect(res).toMatchObject({ ok: false, code: 'FORBIDDEN' });
+    expect(deps.fetchFile).not.toHaveBeenCalled();
+  });
+
   it('文件夹(device):中途失败时放弃已推来但没取走的分段', async () => {
     const part = (n: number) => ({ ref: `peer-${n}`, size: 10, sha256: String(n).repeat(64) });
     const deviceOp = vi.fn(async (_id: string, args: Record<string, unknown>) => {
