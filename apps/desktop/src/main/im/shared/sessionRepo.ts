@@ -508,7 +508,7 @@ export function createImSessionRepo(
               agentDeviceId: row.agentDeviceId ?? null,
               imDefaultRoute: defaultRouteRecordFor(row),
               source: ns.source,
-              ...ns.extraInsertColumns(botContextId, userId),
+              ...ns.extraInsertColumns(botContextId, userId, scopeKey),
               createdAt: now,
               updatedAt: now,
               // IM 会话由用户消息触发创建,插入时即设 userSendAt,
@@ -523,7 +523,7 @@ export function createImSessionRepo(
                 // 冲突分支撞的是残留行 —— 同 findActiveSession, 用户 `/project`
                 // 切出去的归属不能被渠道默认值刷掉。
                 ...correctedWorkspaceKind(botContextId),
-                ...ns.extraInsertColumns(botContextId, userId),
+                ...ns.extraInsertColumns(botContextId, userId, scopeKey),
                 updatedAt: now,
                 userSendAt: now,
               },
@@ -640,7 +640,7 @@ export function createImSessionRepo(
           assertCurrent();
           const client = getDbClient();
           const now = Date.now();
-          const markers = ns.extraInsertColumns(botContextId, userId);
+          const markers = ns.extraInsertColumns(botContextId, userId, scopeKey);
           const imBotContextId = markers.imBotContextId;
           const imUserId = markers.imUserId;
           if (typeof imBotContextId !== 'string' || typeof imUserId !== 'string') {

@@ -412,6 +412,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       getService: () => host.secrets.read('feishu_bot_service') === 'lark' ? 'lark' : 'feishu',
       getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
       onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
+      startReplyFileRecovery() { return () => {}; },
       onCardAction() { return () => {}; },
       onTaskCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },

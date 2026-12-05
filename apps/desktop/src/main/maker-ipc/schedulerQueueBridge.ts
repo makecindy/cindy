@@ -43,7 +43,7 @@ export interface SchedulerQueuedPromptRequest {
   text: string;
   /** 落库与队列气泡展示的用户原始 prompt(不含隐藏协议)。 */
   persistedContent: string;
-  origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
+  origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   /** In-memory run lifetime; never persisted or sent over the wire. */
   signal?: AbortSignal;
   /** Runs under the send lock before the live session is captured or a user row is written. */

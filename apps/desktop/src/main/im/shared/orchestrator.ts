@@ -1,3 +1,4 @@
+import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 /**
  * main/im/shared/orchestrator.ts
  * ---------------------------------------------------------------------------
@@ -11,11 +12,13 @@
  */
 
 import { readImRuntimePorts } from './runtimePorts.js';
+import fs from 'node:fs/promises';
 import { createLogger } from '../../logger';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
-import { botSessionLinks, sessions } from '../../localDb/schema';
-import { onChannelTurn } from '../../maker-ipc/channelTurnSignal';
+import { botProfiles, botSessionLinks, sessions as sessionsTable } from '../../localDb/schema';
+import { ChannelReplyUnavailableError, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
+import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../feishu/notificationOrigin';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { bindingStore } from '../binding';
 import { createImChannelDefaultRouteSync } from './channelDefaultRouteSync';
@@ -70,8 +73,12 @@ const registry = new Map<string, ImOrchestrator>();
 
 // Background sends can be the first activity after restart: restore only output
 // routing from the saved channel identity, without creating/resuming a session.
-onChannelTurn(async (session, phase, source) => {
-  if (phase !== 'starting') {
+onChannelTurn(async (session, phase, source, request) => {
+  // Normal IM input already owns an admitted reply route. Restoring its persisted
+  // lane here can encode the same private topic differently and trip the live
+  // destination-change guard before the provider starts. Only background sources
+  // need recovery; unmarked desktop/internal input must not acquire a cold route.
+  if (phase !== 'starting' || source === undefined) {
     for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
     return;
   }
@@ -80,17 +87,47 @@ onChannelTurn(async (session, phase, source) => {
     // call. Only output already wired for a channel can be marked in time; a cold route restored
     // after the row query would relay from mid-turn, so it is not attempted. Same admission as
     // below: a logged-out or replaced account, or a disconnected channel, relays nothing.
-    if (captureImAccountGeneration() === null) return;
+    const generation = captureImAccountGeneration();
+    if (generation === null) return;
+    let wired = false;
     for (const orchestrator of registry.values()) {
-      if (orchestrator.adapter.im.getStatus().kind === 'connected') orchestrator.turnRunner.noteChannelTurnSource(session, source);
+      if (orchestrator.adapter.im.getStatus().kind === 'connected') {
+        const known = request ? orchestrator.turnRunner.noteChannelTurnSource(session, source, request)
+          : orchestrator.turnRunner.noteChannelTurnSource(session, source);
+        wired = known || wired;
+      }
+    }
+    // A cold provider wake has already started. Do not attach halfway through it or
+    // guess an external destination; persist only an account-bound local failure.
+    if (!wired && source === 'provider-wake' && await hasFeishuOutputAssociation(session.id) &&
+        isImAccountGenerationCurrent(generation)) {
+      const adapter = [...registry.values()].find(o => o.adapter.channel === 'feishu')?.adapter;
+      await adapter?.reportDeliveryFailure?.(session.id);
     }
     return;
   }
   const generation = captureImAccountGeneration();
   if (generation === null || ![...registry.values()].some((o) => o.adapter.im.getStatus().kind === 'connected')) return;
-  const [row] = await getDbClient().drizzle.select().from(sessions)
-    .where(eq(sessions.id, session.id)).limit(1);
+  const [row] = await getDbClient().drizzle.select().from(sessionsTable)
+    .where(eq(sessionsTable.id, session.id)).limit(1);
   if (!row || row.status === 'deleted' || row.status === 'archived' || !isImAccountGenerationCurrent(generation)) return;
+  if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
+    const input = await readFeishuReplyInput(request.sessionId, request.clientId);
+    if (!isImAccountGenerationCurrent(generation)) return;
+    if (input?.feishuReply) {
+      // Retire any earlier topic before resolving this exact callback. No last-topic fallback.
+      for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, undefined);
+      for (const { adapter, turnRunner } of registry.values()) {
+        if (adapter.im.getStatus().kind !== 'connected' || !adapter.resolveReplyInput) continue;
+        const route = await adapter.resolveReplyInput(session.id, input);
+        if (!isImAccountGenerationCurrent(generation)) return;
+        if (!route) continue;
+        turnRunner.attachSessionOutput(session, route.userId, { attached: false, scopeKey: route.scopeKey, replyInputBound: true, replyRequest: request }, source);
+        return;
+      }
+      throw new ChannelReplyUnavailableError();
+    }
+  }
   if (row.source === 'bot') {
     // The canonical session can span many channels. Only a dedicated, active
     // session link can restore a cold route before the first incoming message.
@@ -98,18 +135,42 @@ onChannelTurn(async (session, phase, source) => {
       adapter.connectedChatForLane && adapter.im.getStatus().kind === 'connected');
     const [link] = hasColdRoutes ? await getDbClient().drizzle
       .select({ botId: botSessionLinks.botId, routeKey: botSessionLinks.routeKey })
-      .from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, session.id),
-        eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(1) : [];
+      .from(botSessionLinks).innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(and(eq(botSessionLinks.sessionId, session.id),
+        eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1) : [];
     if (!isImAccountGenerationCurrent(generation)) return;
+    const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
+      await hasFeishuOutputAssociation(session.id);
+    if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
+    let feishuRouteRestored = false;
     for (const { adapter, turnRunner } of registry.values()) {
       if (adapter.im.getStatus().kind !== 'connected') continue;
       const chat = link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
-      if (chat) turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
-      else turnRunner.noteChannelTurnSource(session, source);
+      if (chat) {
+        turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
+        if (adapter.channel === 'feishu') feishuRouteRestored = true;
+      } else turnRunner.noteChannelTurnSource(session, requiresFeishuRoute ? undefined : source);
+    }
+    if (requiresFeishuRoute && !feishuRouteRestored) {
+      if (source !== 'scheduled-followup' || request) throw new ChannelReplyUnavailableError();
+      // Old schedules can still compute their result locally. No route is inferred
+      // from recent activity and the missing delivery remains visible in the task.
+      for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+      const adapter = [...registry.values()].find(o => o.adapter.channel === 'feishu')?.adapter;
+      await adapter?.reportDeliveryFailure?.(session.id);
     }
     return;
   }
   const binding = bindingStore.findByTarget(session.id);
+  if (!binding && row.source !== 'feishu' && (source === 'other-task' || source === 'scheduled-followup') &&
+      await hasFeishuOutputAssociation(session.id)) {
+    if (source !== 'scheduled-followup' || request) throw new ChannelReplyUnavailableError();
+    for (const { adapter, turnRunner } of registry.values()) {
+      turnRunner.noteChannelTurnSource(session, 'local-only');
+      if (adapter.channel === 'feishu') await adapter.reportDeliveryFailure?.(session.id);
+    }
+    return;
+  }
   const orchestrator = registry.get((binding?.channel ?? row.source) as ImChannelName);
   if (!orchestrator) return;
   const status = orchestrator.adapter.im.getStatus();
@@ -118,8 +179,11 @@ onChannelTurn(async (session, phase, source) => {
   const connectedBotId = orchestrator.adapter.getBotContextId?.() ?? status.appId;
   if (!connectedBotId || connectedBotId !== botId) return;
   const userId = binding?.userId ?? (row.source === 'feishu' ? row.feishuOpenId : row.imUserId);
+  if (row.source === 'feishu' && userId?.startsWith('feishu-topic:') &&
+      (!row.imUserId || row.imUserId !== orchestrator.adapter.replyFileTransport?.().getOwnerOpenId())) return;
   if (userId) orchestrator.turnRunner.attachSessionOutput(session, userId, {
     attached: binding !== null,
+    ...(binding === null ? { nativeChannel: true } : {}),
     scopeKey: binding?.scopeKey,
   }, source);
 });
@@ -274,6 +338,43 @@ export function createImOrchestrator(
     offCard = attachCardActionHandler(adapter.output.im);
   }
 
+  const stopFileRecovery = adapter.startFileRecovery?.(async payload => {
+    const generation = captureImAccountGeneration();
+    const status = adapter.im.getStatus();
+    if (generation === null || status.kind !== 'connected') return false;
+    const db = getDbClient();
+    const [row] = await db.drizzle.select().from(sessionsTable).where(eq(sessionsTable.id, payload.sessionId)).limit(1);
+    if (!row || row.status !== 'active' || !row.workingDir || row.remoteHostId) return false;
+    const root = await fs.realpath(row.workingDir).catch(() => null);
+    const handoff = taskFileHandoffRoot(row.id);
+    const handoffReal = payload.root === handoff ? await fs.realpath(handoff).catch(() => null) : null;
+    if (payload.root !== root && (payload.root !== handoff || handoffReal !== handoff)) return false;
+    let routed = false;
+    if (row.source === 'bot') {
+      const [link] = await db.drizzle.select({ botId: botSessionLinks.botId, routeKey: botSessionLinks.routeKey })
+        .from(botSessionLinks).innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+        .where(and(eq(botSessionLinks.sessionId, row.id), eq(botSessionLinks.role, 'channel'),
+          isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
+      routed = !!link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey) === payload.lane;
+    } else if (row.source === 'feishu') {
+      routed = row.feishuBotAppId === (adapter.getBotContextId?.() ?? status.appId) &&
+        row.feishuOpenId === payload.lane &&
+        (!payload.lane.startsWith('feishu-topic:') || (!!row.imUserId && row.imUserId === adapter.replyFileTransport?.().getOwnerOpenId()));
+    }
+    if (!routed && payload.lane.startsWith('feishu-topic:') && adapter.resolveReplyInput) {
+      const ownerId = adapter.replyFileTransport?.().getOwnerOpenId();
+      const botContextId = adapter.replyFileTransport?.().getBotAppId();
+      // A registered notification can belong to a shared task. Its durable receipt,
+      // not a canonical-task default or a remembered last topic, authorizes recovery.
+      if (ownerId && botContextId) {
+        const route = await adapter.resolveReplyInput(row.id, { im: 'feishu',
+          feishuReply: { ownerId, botContextId, scopeKey: payload.lane } });
+        routed = route?.scopeKey === payload.lane;
+      }
+    }
+    return routed && getDbClient() === db && isImAccountGenerationCurrent(generation);
+  });
+
   const orchestrator: ImOrchestrator = {
     channel: adapter.channel,
     adapter,
@@ -285,6 +386,7 @@ export function createImOrchestrator(
     unregister: () => {
       offMessage();
       offCard?.();
+      stopFileRecovery?.();
       unregisterVendorOptionsResolver();
       if (registry.get(instanceKey) === orchestrator) registry.delete(instanceKey);
     },

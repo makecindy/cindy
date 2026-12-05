@@ -546,7 +546,7 @@ describe('private topic notification ancestry', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       senderId: OWNER, chatId: 'oc_chat1',
-      replyThread: { rootMessageId: 'om_notification', threadId: 'omt_topic' },
+      replyThread: { rootMessageId: 'om_notification', threadId: 'omt_topic', parentMessageId: 'om_previous_reply' },
     });
     expect(events[0].speaker).toBeUndefined();
   });

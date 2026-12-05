@@ -800,6 +800,41 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
   });
 
+  // Production runner regression: two private topics used to select the same
+  // canonical session because the lane resolver never received scopeKey. Existing
+  // group tests encode the topic in userId and miss this case. Tier: unit.
+  it('routes private topic scopes to independent durable companion lanes', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu',
+      companionLane: (userId, scopeKey) => scopeKey
+        ? { kind: 'direct-topic', userId, scopeKey } : { kind: 'owner-dm' },
+    }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    for (const topic of ['a', 'b']) {
+      const scopeKey = 'feishu-topic:om_' + topic + ':omt_' + topic + ':oc_private';
+      await runner.runAgentTurn({ botContextId: BOT_CONTEXT, userId: OWNER, scopeKey,
+        userMessageId: 'om_input_' + topic, text: 'verification', attachments: [], requesterIsOwner: true });
+      expect(companion.resolveSession).toHaveBeenCalledWith(expect.objectContaining({
+        target: expect.objectContaining({ kind: 'channel', routeKey: 'im:feishu:777:p:' + OWNER + ':' + scopeKey }),
+      }));
+    }
+    expect(harnesses.has('mimi-main')).toBe(false);
+  });
+
+  // Production output observer: a restored private topic must receive both task
+  // callbacks and scheduled followups without a new user turn. Existing tests
+  // only dispatch inbound messages. Tier: unit; transport spy observes destination.
+  it.each(['other-task', 'scheduler'] as const)('relays a cold private-topic %s result to its exact scope', async source => {
+    const topic = 'feishu-topic:om_root:omt_topic:oc_private';
+    const h = makeSessionHarness('cold-topic');
+    runner.attachSessionOutput(h.session, topic, { attached: false, companionChannel: true },
+      source === 'other-task' ? 'other-task' : undefined);
+    const origin = source === 'scheduler' ? { kind: 'scheduler' as const, scheduleId: 'schedule', scheduleName: 'verification' } : undefined;
+    h.emit({ type: 'text', data: { text: 'verification result' }, ...(origin ? { turnOrigin: origin } : {}) });
+    h.emit({ type: 'done', data: {}, ...(origin ? { turnOrigin: origin } : {}) });
+    await vi.waitFor(() => expect(mocks.im.startStreamingText).toHaveBeenCalledWith(topic, undefined, { threadTs: undefined }));
+    expect(mocks.im.startStreamingText.mock.calls.every(call => call[0] === topic)).toBe(true);
+    await runner.disposeOneSession('cold-topic');
+  });
+
   it('routes a group and a topic into their own channel lanes with channel tools mounted', async () => {
     await runTurn('g/-100123');
     await runTurn('g/-100123/9');

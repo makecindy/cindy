@@ -169,6 +169,9 @@ export function createMessageHandler(
       }
     }
 
+    if (event.replyThread) {
+      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.replyThread.rootMessageId };
+    }
     let notificationSessionId: string | undefined;
     if (event.replyThread && adapter.resolveNotificationReply) {
       try {
@@ -177,16 +180,14 @@ export function createMessageHandler(
         if (isImAccountScopeClosedError(error)) throw error;
         log.warn('notification reply route unavailable');
         await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.unavailable, {
-          threadTs: event.replyThread.rootMessageId,
+          threadTs: event.scopeKey,
         });
         return;
       }
-      if (notificationSessionId) {
-        event = { ...event, scopeKey: event.replyThread.rootMessageId };
-        if (pureTextCommandInput && looksLikeSlashCommand(event.text)) {
-          await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.commands, { threadTs: event.scopeKey });
-          return;
-        }
+      // Topic commands must not change the owner's main-conversation binding.
+      if (pureTextCommandInput && looksLikeSlashCommand(event.text)) {
+        await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.commands, { threadTs: event.scopeKey });
+        return;
       }
     }
 
@@ -246,7 +247,7 @@ export function createMessageHandler(
         const result = await turnRunner.stopActiveTurn({
           botContextId: event.contextId,
           userId: event.senderId,
-          scopeKey: notificationSessionId || threadScoped ? event.scopeKey : undefined,
+          scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
         reply = result.stopped || droppedExternal > 0
@@ -494,7 +495,7 @@ export function createMessageHandler(
             (await turnRunner.persistInboundUserMessageEarly?.({
               botContextId: event.contextId,
               userId: event.senderId,
-              scopeKey: threadScoped ? event.scopeKey : undefined,
+              scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
               text: event.text,
               attachments: event.attachments,
               requesterIsOwner,
@@ -609,7 +610,7 @@ export function createMessageHandler(
         // 只取 adapter 实际交给模型的回复投影(可能已被过滤成占位), 不用 event 原值。
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
         // threadScoped 渠道: scopeKey = thread root ts(thread = session 路由键)
-        scopeKey: notificationSessionId || threadScoped ? event.scopeKey : undefined,
+        scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
         // Title generation and similar detached work must stay visible to the
         // same account drain without delaying the foreground message dispatch.
         trackBackgroundTask: (operation) => {
@@ -700,7 +701,7 @@ export function createMessageHandler(
         return answer().catch(() => log.warn('IM question reply failed'));
       }
       // threadScoped 渠道: 同 thread 串行、跨 thread 并行(scopeKey 进锁键);
-      // feishu scopeKey 恒 undefined — 键多一个冒号后缀, 行为不变。
+      // Feishu private topics keep the owner input lock; routing/output still use their per-input scope.
       const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
       const work = prev
