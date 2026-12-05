@@ -4,8 +4,8 @@ description: "Set up smart routing across model connections you already use."
 sidebar:
   order: 2
 sources:
-  - "docs/product-rules/model-groups.md"
-  - "docs/product-rules/model-selector-unified.md"
+  - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---

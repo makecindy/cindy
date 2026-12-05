@@ -7,7 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
-  - "docs/product-rules/local-model-selection.md"
+  - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---
