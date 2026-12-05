@@ -120,6 +120,7 @@ function settlePendingSideChatCreation(
   deviceId: string | null,
   owner: DataOwnerGeneration,
   creationPromise: Promise<Session>,
+  onAutoCloseRestore?: () => void,
 ): void {
   void creationPromise.then(
     async (child) => {
@@ -184,6 +185,7 @@ function settlePendingSideChatCreation(
       } else {
         clearDraft(draftKey);
         removePendingSideChat(tabId);
+        onAutoCloseRestore?.();
         await closeTab(sessionId, tabId, { skipBeforeClose: true }).catch(() => undefined);
       }
       flushDeferredRestore(sessionId, owner);
@@ -436,6 +438,28 @@ export async function openSideChatTab(
     clearedGlobalTabId: null,
   };
   let creationPromise: Promise<Session> | null = null;
+  const restorePreviousReveal = (restoreOptions?: { requireBucketActive?: boolean }) => {
+    const previousGroupActive = pendingReveal.previousGroupActive;
+    const revealedTabId = pendingReveal.tabId;
+    if (!previousGroupActive || !revealedTabId) return;
+    if (getGroupActiveTabId(previousGroupActive.groupId, sessionId) !== revealedTabId) return;
+    if (restoreOptions?.requireBucketActive) {
+      const bucketActive = getBucket(sessionId).activeTabId;
+      if (bucketActive !== undefined && bucketActive !== null && bucketActive !== revealedTabId) return;
+    }
+    pendingReveal.previousGroupActive = null;
+    const clearedGlobalTabId = pendingReveal.clearedGlobalTabId;
+    pendingReveal.clearedGlobalTabId = null;
+    setGroupActiveTabId(previousGroupActive.groupId, sessionId, previousGroupActive.tabId);
+    if (
+      clearedGlobalTabId &&
+      getActiveGlobalTabId() === null &&
+      getTabGroup(clearedGlobalTabId) === previousGroupActive.groupId &&
+      !isTabPoppedOut(clearedGlobalTabId)
+    ) {
+      setActiveGlobalTabId(clearedGlobalTabId);
+    }
+  };
   try {
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
       if (!isDataOwnerGenerationCurrent(owner)) return false;
@@ -511,22 +535,22 @@ export async function openSideChatTab(
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     }
-    settlePendingSideChatCreation(sessionId, tab.id, draftKey, deviceId, owner, creationPromise);
+    settlePendingSideChatCreation(
+      sessionId,
+      tab.id,
+      draftKey,
+      deviceId,
+      owner,
+      creationPromise,
+      () => restorePreviousReveal({ requireBucketActive: true }),
+    );
     return true;
   } catch (error) {
     if (registeredTabId) {
       cancelPendingSideChat(registeredTabId);
       removePendingSideChat(registeredTabId);
     }
-    if (
-      pendingReveal.previousGroupActive &&
-      getGroupActiveTabId(pendingReveal.previousGroupActive.groupId, sessionId) === pendingReveal.tabId
-    ) {
-      setGroupActiveTabId(pendingReveal.previousGroupActive.groupId, sessionId, pendingReveal.previousGroupActive.tabId);
-      if (pendingReveal.clearedGlobalTabId && getActiveGlobalTabId() === null) {
-        setActiveGlobalTabId(pendingReveal.clearedGlobalTabId);
-      }
-    }
+    restorePreviousReveal();
     // These files still belong to the parent's rejected send; do not recycle them.
     clearDraft(draftKey);
     if (creationPromise) {

@@ -723,4 +723,39 @@ describe('side chat task entry', () => {
     expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
     expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
   });
+
+  it('restores a cleared global plugin tab on async fork auto-close only when the user stayed on the optimistic tab', async () => {
+    mocks.tabs = [{ id: 'tab-files', kind: 'file-browser', state: null }];
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let failFirstFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFirstFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    failFirstFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-1', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+
+    const otherGlobal = addGlobalPluginTab('plugin-right-2', { groupId: 'right' })!;
+    let failSecondFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failSecondFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    setGroupActiveTabId('right', 'parent', otherGlobal.id);
+    setActiveGlobalTabId(otherGlobal.id);
+
+    failSecondFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(2));
+    expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
+  });
 });
