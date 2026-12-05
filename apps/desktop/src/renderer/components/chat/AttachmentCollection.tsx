@@ -75,6 +75,9 @@ export function AttachmentCollectionPreview({
   const [origin] = useState(fileContext);
   const beforeLeave = useRef<PreviewLeaveGuard | null>(null);
   const scopeRef = useRef<HTMLElement | null>(null);
+  // One owner for a collection page change observed while an independent image
+  // operation is busy; the newest requested index is replayed after it settles.
+  const pendingIndexRef = useRef<number | null>(null);
   const item = items[index]!;
   const closing = useRef(false);
   const close = () => {
@@ -91,13 +94,34 @@ export function AttachmentCollectionPreview({
     if (next < 0 || next >= items.length || next === index) return;
     const leave = () => {
       beforeLeave.current = null;
+      pendingIndexRef.current = null;
       setIndex(next);
     };
-    if (beforeLeave.current) void beforeLeave.current(leave);
-    else leave();
+    if (!beforeLeave.current) {
+      leave();
+      return;
+    }
+    void beforeLeave.current(leave).then((outcome) => {
+      if (outcome === 'applied') return;
+      if (outcome === 'busy') {
+        pendingIndexRef.current = next;
+        return;
+      }
+      pendingIndexRef.current = null;
+    });
   };
   const selectRef = useRef(select);
   selectRef.current = select;
+  const replayPendingCollectionIndex = () => {
+    const pending = pendingIndexRef.current;
+    if (pending === null) return;
+    pendingIndexRef.current = null;
+    selectRef.current(pending);
+  };
+  const settleCollectionLeave = () => {
+    replayPendingCollectionIndex();
+    onLeaveSettled?.();
+  };
   // Host source changes must settle through the currently mounted collection
   // item, not the unmounted initial item's guard.
   useEffect(() => {
@@ -137,7 +161,7 @@ export function AttachmentCollectionPreview({
     <ChatSessionFileProvider value={origin}>
       <AttachmentCollectionContext.Provider value={null}>
         <ImageGalleryContext.Provider value={null}>
-          <ActivePreviewCollection.Provider value={{ items, index, select, beforeLeave, scopeRef, restoreFocus }}>
+          <ActivePreviewCollection.Provider value={{ items, index, select, beforeLeave, onLeaveSettled: replayPendingCollectionIndex, scopeRef, restoreFocus }}>
             <Suspense
               key={item.id}
               fallback={<LoadingPreview name={item.name} onClose={close} />}
@@ -155,7 +179,7 @@ export function AttachmentCollectionPreview({
                   onClose={close}
                   leaveGuardRef={leaveGuardRef}
                   pendingSourceRef={pendingSourceRef}
-                  onLeaveSettled={onLeaveSettled}
+                  onLeaveSettled={settleCollectionLeave}
                 />
               ) : item.media && (item.kind === 'video' || item.kind === 'audio') ? (
                 <VideoLightbox

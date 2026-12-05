@@ -385,6 +385,7 @@ it('guards rail navigation re-anchor outside the current window', () => {
     visibleRenderItems: [] as Array<{ key: string }>,
     targetKey: 'target',
     blockAnnotationRenderWindowTrim,
+    retainedWindowKeysRef: { current: () => new Set<string>() },
     setFirstVisibleItemKey,
     setAnchoredForwardItems,
     RENDER_WINDOW_FIRST_PAINT_ITEMS: 15,
@@ -397,7 +398,7 @@ it('guards rail navigation re-anchor outside the current window', () => {
 
   runReanchor();
   expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
-  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true);
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true, expect.any(Set));
   expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
   expect(setAnchoredForwardItems).not.toHaveBeenCalled();
 
@@ -425,6 +426,7 @@ it('guards task-focus re-anchor outside the current window', () => {
     visibleRenderItems: [] as Array<{ key: string }>,
     targetKey: 'focus-target',
     blockAnnotationRenderWindowTrim,
+    retainedWindowKeysRef: { current: () => new Set<string>() },
     setFirstVisibleItemKey,
     setAnchoredForwardItems,
     RENDER_WINDOW_FIRST_PAINT_ITEMS: 15,
@@ -437,7 +439,7 @@ it('guards task-focus re-anchor outside the current window', () => {
 
   runReanchor();
   expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
-  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true);
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true, expect.any(Set));
   expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
   expect(setAnchoredForwardItems).not.toHaveBeenCalled();
 
@@ -488,6 +490,29 @@ it('matches only the initiating message stream instance', () => {
   }
 });
 
+// 测试价值
+// - 生产入口与可观察结果：目标窗口保留了预览所属的 keyed 消息行时，裁窗守卫不再
+//   误拦截；目标窗口移除该行时仍聚焦并保留未保存标注预览。
+// - Bug／规则依据：#11952 round 61 review PRRT_kwDOTgdRUs7AHfVy。
+// - 现有覆盖缺口：上一轮只按是否存在历史锚点判断是否裁窗，默认尾窗保留同一行也会被锁住。
+// - 最小失败输入：row key 在 retainedRowKeys 中 -> 不聚焦；不在集合中 -> 聚焦。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('exempts preview rows retained by the target window', () => {
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAnnotationTrimHost = STREAM_A;
+  preview.dataset.previewAnnotationRowKey = 'row:retained';
+  preview.tabIndex = -1;
+  try {
+    expect(focusBlockingAnnotationPreview(true, STREAM_A, new Set(['row:retained']))).toBe(false);
+    expect(document.activeElement).not.toBe(preview);
+    expect(focusBlockingAnnotationPreview(true, STREAM_A, new Set(['row:other']))).toBe(true);
+    expect(document.activeElement).toBe(preview);
+  } finally {
+    preview.remove();
+  }
+});
+
 it('guards host-trimming navigation from the default tail window', () => {
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
@@ -498,6 +523,7 @@ it('guards host-trimming navigation from the default tail window', () => {
     focusBlockingAnnotationPreview,
     streamInstanceId: STREAM_A,
     firstVisibleItemKeyRef: { current: null },
+    defaultTailKeysRef: { current: new Set<string>() },
   };
   try {
     const guard = new Function(

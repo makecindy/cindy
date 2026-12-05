@@ -8,11 +8,20 @@ export const UNSAVED_ANNOTATION_PREVIEW_SELECTOR = '[data-preview-annotation-uns
 export const BLOCKING_ANNOTATION_PREVIEW_SELECTOR = `${UNSAVED_ANNOTATION_PREVIEW_SELECTOR}[data-preview-annotation-trim-host]`;
 
 /** Keep the historical window and focus its editor when a trim would unmount it. */
-export function focusBlockingAnnotationPreview(hasHistoricalWindow: boolean, streamId: string | null): boolean {
+export function focusBlockingAnnotationPreview(
+  hasHistoricalWindow: boolean,
+  streamId: string | null,
+  retainedRowKeys?: ReadonlySet<string>,
+): boolean {
   if (!hasHistoricalWindow || !streamId) return false;
   const preview = Array.from(
     document.querySelectorAll<HTMLElement>(BLOCKING_ANNOTATION_PREVIEW_SELECTOR),
-  ).find((candidate) => candidate.dataset.previewAnnotationTrimHost === streamId);
+  ).find((candidate) => {
+    if (candidate.dataset.previewAnnotationTrimHost !== streamId) return false;
+    const rowKey = candidate.dataset.previewAnnotationRowKey;
+    // Previews without a row identity keep the conservative pre-fix behaviour.
+    return !rowKey || !retainedRowKeys?.has(rowKey);
+  });
   if (!preview) return false;
   preview.focus({ preventScroll: true });
   return true;

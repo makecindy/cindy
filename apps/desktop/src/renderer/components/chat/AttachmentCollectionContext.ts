@@ -68,6 +68,8 @@ export const AttachmentCollectionContext = createContext<
 >(null);
 /** Marks previews whose host lives in MessageStream's trimmable render window. */
 export const MessageStreamPreviewScope = createContext<string | null>(null);
+/** Stable render-item key of the MessageStream row that opened the preview. */
+export const MessageStreamPreviewRowScope = createContext<string | null>(null);
 /** Marks portaled previews opened from a collapsible work group by stable group id. */
 export const WorkGroupPreviewScope = createContext<string | null>(null);
 /** Ordered ancestor work-group ids, including the current group, for nested collapse guards. */
@@ -81,6 +83,8 @@ export const ActivePreviewCollection = createContext<{
   index: number;
   select(index: number): void;
   beforeLeave: { current: PreviewLeaveGuard | null };
+  /** Replay the newest collection-local index after an independent leave settles. */
+  onLeaveSettled?(): void;
   /** The foreground image preview registers its non-modal keyboard scope here. */
   scopeRef: { current: HTMLElement | null };
   restoreFocus?(event: Event): void;

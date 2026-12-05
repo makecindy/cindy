@@ -2291,3 +2291,167 @@ it('keeps persisted strokes editable after switching collection items', () => {
   expect(committedPaths('stroke')).toHaveLength(0);
   expect(lightboxImage().getAttribute('src')).toBe(SRC);
 });
+
+// 测试价值
+// - 生产入口与可观察结果：直接发送在途时翻到带持久化标注的会话图库页面，新页面仍
+//   预置自己的笔迹基线，不沿用上一张图的笔迹，也不让用户操作锁吞掉程序化换页复位。
+// - Bug／规则依据：#11952 round 61 review PRRT_kwDOTgdRUs7AHfVt。
+// - 现有覆盖缺口：异步发送用例只验证用户笔迹冻结，没有覆盖 session-gallery 的程序化换页。
+// - 最小失败输入：A 直接发送并挂起缓存 -> 翻到持久化标注 B；修复前 B 仍持有 A 的空笔迹。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('installs a persisted annotation page baseline while a send is in flight', async () => {
+  const HTTP_A = 'https://example.test/gallery-a.png';
+  const HTTP_B = 'https://example.test/gallery-b.png';
+  const BURNED_B = 'cindy-media://blobs/gallery-b.png';
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  try {
+    const gallery = [
+      { src: HTTP_A, galleryId: 'gallery-a' },
+      {
+        src: BURNED_B,
+        galleryId: 'gallery-b',
+        annotationSourceUrl: HTTP_B,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }],
+      },
+    ];
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <ImageGalleryContext.Provider value={gallery}>
+            <ImageGalleryScopeContext.Provider value={null}>
+              <ImageLightbox
+                src={HTTP_A}
+                galleryId="gallery-a"
+                enableGallery
+                onClose={vi.fn()}
+              />
+            </ImageGalleryScopeContext.Provider>
+          </ImageGalleryContext.Provider>
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.nextImage') }));
+    });
+    expect(lightboxImage().getAttribute('src')).toBe(HTTP_B);
+    loadImage(lightboxImage());
+    expect(committedPaths('stroke')).toHaveLength(1);
+    expect(resolveCache).toBeTypeOf('function');
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：附件集合 A 的直接发送在途时点击 Next，busy 守卫保留最新 index；
+//   发送完成后重放一次并切到 B，不把自动关闭当作集合翻页的结算。
+// - Bug／规则依据：#11952 round 61 review PRRT_kwDOTgdRUs7AHfVv。
+// - 现有覆盖缺口：宿主队列覆盖了 busy 重放，集合内 index 请求仍被丢弃。
+// - 最小失败输入：A 发送挂起缓存 -> Next 返回 busy -> 缓存完成；修复前仍停在 A。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('replays collection navigation after a busy leave guard', async () => {
+  const HTTP_A = 'https://example.test/collection-a.png';
+  const HTTP_B = 'https://example.test/collection-b.png';
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  const onClose = vi.fn();
+  const items: AttachmentCollectionItem[] = [
+    { id: 'a', name: 'a.png', source: HTTP_A, kind: 'image', media: true, image: {} },
+    { id: 'b', name: 'b.png', source: HTTP_B, kind: 'image', media: true, image: {} },
+  ];
+  try {
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <AttachmentCollectionPreview
+            items={items}
+            source={HTTP_A}
+            onClose={onClose}
+            initial={(imageProps) => (
+              <ImageLightbox
+                src={HTTP_A}
+                {...imageProps}
+                onClose={onClose}
+              />
+            )}
+          />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.next') }));
+    });
+    expect(lightboxImage().getAttribute('src')).toBe(HTTP_A);
+    await act(async () => {
+      resolveCache?.({
+        name: 'a.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: HTTP_A,
+      });
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(HTTP_B));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});

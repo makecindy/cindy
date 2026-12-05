@@ -411,6 +411,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { MessageStreamPreviewRowScope } from './AttachmentCollectionContext';
 import { focusBlockingAnnotationPreview } from './messageStreamAnnotationGuard';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
@@ -3725,12 +3726,20 @@ export function MessageStream({
   // Mirror the anchor for navigation callbacks declared before the scroll helpers.
   const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
   firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  // Keys retained by the target render window. The guard must distinguish an
+  // off-window trim from a default-tail slice that keeps the preview's row.
+  const defaultTailKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const retainedWindowKeysRef = useRef<
+    (anchorKey: string | null, forwardItems?: number) => ReadonlySet<string>
+  >(() => new Set());
   // One predicate for every path that can trim the current preview host. Rail
-  // and task-focus navigation pass `true` because their target outside the
-  // visible rows trims the current host even in the default tail window.
+  // and task-focus navigation pass their target window's retained keys.
   const blockAnnotationRenderWindowTrim = useCallback(
-    (hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null) =>
-      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId),
+    (
+      hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null,
+      retainedKeys = defaultTailKeysRef.current,
+    ) =>
+      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId, retainedKeys),
     [streamInstanceId],
   );
   const [highlightMessageClientId, setHighlightMessageClientId] = useState<string | null>(null);
@@ -3999,6 +4008,26 @@ export function MessageStream({
     messages,
     botTailReplyIds,
   ]);
+  // Compute the exact rows a proposed render window would retain. A non-null
+  // history anchor alone does not prove that the preview's owning row is lost.
+  retainedWindowKeysRef.current = (anchorKey, forwardItems = RENDER_WINDOW_FIRST_PAINT_ITEMS) => {
+    if (allRenderItems.length === 0) return new Set();
+    if (anchorKey === null) {
+      const startIdx = snapRenderWindowStartIdx(
+        allRenderItems,
+        Math.max(0, allRenderItems.length - defaultWindowItems),
+      );
+      return new Set(allRenderItems.slice(startIdx).map((item) => item.key));
+    }
+    const anchorIdx = allRenderItems.findIndex((item) => item.key === anchorKey);
+    if (anchorIdx < 0) return new Set();
+    const startIdx = snapRenderWindowStartIdx(allRenderItems, anchorIdx);
+    const count = resolveAnchoredWindowItemCount(startIdx, anchorIdx, forwardItems);
+    return new Set(
+      allRenderItems.slice(startIdx, startIdx + count).map((item) => item.key),
+    );
+  };
+  defaultTailKeysRef.current = retainedWindowKeysRef.current(null, defaultWindowItems);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
     () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
@@ -4664,7 +4693,7 @@ export function MessageStream({
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
       // Task-focus navigation can trim the rows that own an unsaved preview
       // just like rail navigation. Use the same coordinator before re-anchoring.
-      if (blockAnnotationRenderWindowTrim(true)) return;
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4895,7 +4924,13 @@ export function MessageStream({
   // the jump-to-bottom measurement after React commits the new render window.
   const clearHistoryWindowAnchor = useCallback(
     (sync = false) => {
-      if (blockAnnotationRenderWindowTrim()) return false;
+      if (
+        blockAnnotationRenderWindowTrim(
+          firstVisibleItemKeyRef.current !== null,
+          defaultTailKeysRef.current,
+        )
+      )
+        return false;
       if (sync) flushSync(() => setFirstVisibleItemKey(null));
       else setFirstVisibleItemKey(null);
       return true;
@@ -7107,7 +7142,7 @@ export function MessageStream({
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
       // Re-anchoring outside the current window would trim its message rows and
       // unmount any row-owned annotation editor. Settle that leave guard first.
-      if (blockAnnotationRenderWindowTrim(true)) return;
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       // 目标在渲染窗口外:先把窗口锚到目标。本 effect 因 visibleRenderItems
       // 变化重跑,下一轮走下面的滚动分支(focus-jump 同款两段式)。
       setFirstVisibleItemKey(targetKey);
@@ -7434,8 +7469,8 @@ export function MessageStream({
                   )}
                 >
                   {visibleRenderItems.map((item, itemIndex) => (
+                        <MessageStreamPreviewRowScope.Provider key={item.key} value={item.key}>
                         <AttachmentCollectionContext.Provider
-                          key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
                         >
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
@@ -7790,6 +7825,7 @@ export function MessageStream({
                           </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
+                        </MessageStreamPreviewRowScope.Provider>
                       ))}
                 </div>
                   )}</MessageViewport>

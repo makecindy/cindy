@@ -158,6 +158,7 @@ import {
 } from './AttachmentCollection';
 import {
   AttachmentCollectionContext,
+  MessageStreamPreviewRowScope,
   MessageStreamPreviewScope,
   PersistentWorkGroupPreviewScope,
   PreviewHostScope,
@@ -1088,8 +1089,11 @@ function ImageLightboxContent({
   // A host leave that arrives while an independent annotation operation is
   // running is replayed once when that operation releases the editor lock.
   const leaveRequestedDuringOperationRef = useRef(false);
+  const activeCollectionRef = useRef<{ onLeaveSettled?(): void } | null>(null);
   const settleBusyLeave = useCallback(() => {
     leaveRequestedDuringOperationRef.current = false;
+    // Replay collection-local navigation before a host request can unmount it.
+    activeCollectionRef.current?.onLeaveSettled?.();
     onLeaveSettledRef.current?.();
   }, []);
   // Direct toolbar save/send and close-confirm save share one in-flight state so
@@ -1181,10 +1185,11 @@ function ImageLightboxContent({
     : null;
 
   /** Single writer for viewer strokes and the owning attachment draft. */
-  const syncAnnotationDraft = useCallback((next: AnnotationStroke[]) => {
-    // A save/send has frozen its snapshot. Keep the editor unchanged until the
-    // operation settles, so no later strokes can be silently dropped by its leave.
-    if (annotationEditorLocked()) return;
+  const syncAnnotationDraft = useCallback((next: AnnotationStroke[], programmatic = false) => {
+    // A save/send has frozen its snapshot. Keep user-invoked edits unchanged
+    // until the operation settles; programmatic page/source resets must still
+    // install the newly displayed item's baseline.
+    if (!programmatic && annotationEditorLocked()) return;
     const currentParentStrokes = parentDraftStrokesRef.current;
     const previousPublished = publishedStrokesRef.current;
     const previousLocalStrokes = strokesRef.current;
@@ -1323,7 +1328,9 @@ function ImageLightboxContent({
   // once-bound keydown handler 通过 ref 调用最新的放弃逻辑(依赖 confirmDialog 等
   // 每次渲染的值)。
   const activeCollection = useContext(ActivePreviewCollection);
+  activeCollectionRef.current = activeCollection;
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
+  const messageStreamRowKey = useContext(MessageStreamPreviewRowScope);
   const workGroupPreviewId = useContext(WorkGroupPreviewScope);
   const workGroupAncestors = useContext(WorkGroupPreviewAncestors);
   const persistentWorkGroupPreviewHost = useContext(PersistentWorkGroupPreviewScope);
@@ -1499,7 +1506,7 @@ function ImageLightboxContent({
     );
     resetDraftStroke();
     setRedoStack([]);
-    syncAnnotationDraftRef.current([...baselineStrokesRef.current]);
+    syncAnnotationDraftRef.current([...baselineStrokesRef.current], true);
     setNaturalSize(null);
     // biome-ignore lint/correctness/useExhaustiveDependencies: galleryItems 挂载时固定。
   }, [index, resetViewport]);
@@ -1866,7 +1873,7 @@ function ImageLightboxContent({
     }
     if (draft && draft.points.length > 0) {
       setRedoStack([]);
-      syncAnnotationDraftRef.current([...strokesRef.current, draft]);
+      syncAnnotationDraftRef.current([...strokesRef.current, draft], true);
     } else {
       draftPathCacheRef.current = null;
       writeDraftPath('');
@@ -2407,6 +2414,9 @@ function ImageLightboxContent({
       data-preview-annotation-trim-host={
         viewerLocalAnnotationPending && messageStreamTrimHost ? messageStreamTrimHost : undefined
       }
+      data-preview-annotation-row-key={
+        viewerLocalAnnotationPending && messageStreamRowKey ? messageStreamRowKey : undefined
+      }
       data-work-group-preview={workGroupPreviewId ?? undefined}
       data-preview-host={previewHostId ?? workGroupPreviewId ?? undefined}
       data-preview-ancestor-hosts={
@@ -2579,7 +2589,7 @@ function ImageLightboxContent({
               baselineStrokesRef.current = EMPTY_STROKES;
               resetDraftStroke();
               setRedoStack([]);
-              syncAnnotationDraftRef.current([]);
+              syncAnnotationDraftRef.current([], true);
               return;
             }
               setLoadFailed(currentLoad);
