@@ -255,6 +255,7 @@ describe('MessageNavRail', () => {
       scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
     const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
     act(() => {
+      localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
       window.dispatchEvent(new StorageEvent('storage', {
         key: 'chat.messageNavRail.onlyOwn',
         newValue: 'true',
@@ -262,6 +263,36 @@ describe('MessageNavRail', () => {
     });
     expect((await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' })).getAttribute('aria-pressed')).toBe('true');
     expect(toggle.isConnected).toBe(true);
+  });
+
+  // Unit. Basis: cross-window updates must reflect the current shared preference;
+  // queued storage events can arrive after this renderer's own write. The old
+  // event payload must not undo that write. Minimal failure: stale "true" event
+  // after the mounted rail has removed the key. Production entry: real rail hook.
+  it('旧的 storage 事件不会覆盖本窗口较新的选择', async () => {
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
+    const root = buildScrollContainer(1000, []);
+    render(<MemoryRouter><MessageNavRail entries={MIXED_ENTRIES}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.showAll' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+
+    // Another window's writes queue a true event; this window then turns the
+    // filter off before that older event is delivered.
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'false');
+    localStorage.setItem('chat.messageNavRail.onlyOwn', 'true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'chat.messageNavRail.onlyOwn',
+        newValue: 'true',
+      }));
+    });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('chat.messageNavRail.onlyOwn')).toBeNull();
   });
 
   it('没有导航条监听期间会从存储补读变化；存储不可用时仍保留内存选择', async () => {

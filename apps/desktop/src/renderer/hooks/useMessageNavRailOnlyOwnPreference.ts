@@ -47,7 +47,14 @@ export function useMessageNavRailOnlyOwnPreference(): [boolean, (next: boolean) 
     const sync = () => setOnlyOwn(readPreference());
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY && event.key !== null) return;
-      memoryValue = event.newValue === 'true';
+      try {
+        // Events may be queued while this renderer writes its own newer value;
+        // use current storage instead of letting an old payload roll memory back.
+        memoryValue = localStorage.getItem(STORAGE_KEY) === 'true';
+      } catch {
+        // Keep cross-window updates usable when storage itself cannot be read.
+        memoryValue = event.newValue === 'true';
+      }
       memoryHasUnpersistedChange = false;
       sync();
     };
