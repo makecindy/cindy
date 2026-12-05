@@ -32,6 +32,7 @@ export interface ProjectGitBootstrapRequest {
   autoSnapshotEnabled?: boolean | null;
   autoInitProjectGit?: boolean | null;
   source?: string;
+  assertCurrent?: () => void;
 }
 
 export interface ProjectGitBootstrapResult {
@@ -97,7 +98,10 @@ async function ensureProjectGitInitializedInner(
       return { status: 'skipped', reason: 'non-empty-project' };
     }
 
-    await gitExec(['init'], request.workingDir);
+    await gitExec(['init'], request.workingDir, request.assertCurrent
+      ? { assertBeforeSpawn: request.assertCurrent, repairSafeDirectory: false }
+      : undefined);
+    request.assertCurrent?.();
     const snapshot = await createSnapshotDetailed(request.workingDir, {
       label: INITIAL_PROJECT_LABEL,
       meta: {
@@ -105,6 +109,7 @@ async function ensureProjectGitInitializedInner(
         kind: 'manual',
       },
       allowEmpty: true,
+      assertCurrent: request.assertCurrent,
     });
 
     log.info('[project-git-bootstrap] initialized empty project git repository', {
