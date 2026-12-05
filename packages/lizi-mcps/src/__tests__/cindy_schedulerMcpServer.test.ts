@@ -1435,10 +1435,12 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
       const sched = await scheduler.create({
         name: 'silent-real-test',
         prompt: 'check',
+        kind: 'cron',
         cronExpr: '*/5 * * * *',
         timezone: 'Asia/Shanghai',
         recurring: true,
         agentKind: 'claude-code',
+        useWorktree: false,
         targetSessionId: 'sess-real',
         silentWhenIdle: true,
         notify: { desktop: true, feishu: false },
