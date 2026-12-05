@@ -98,7 +98,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'rememberCreatedWorkspace', 'latestLocalWorkdirChoice', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -282,10 +282,6 @@ async function submit(options: {
   branchSaving?: boolean;
   currentBranch?: string | null;
   displayedBranch?: string | null;
-  storage?: Storage;
-  dataOwnerId?: string | null;
-  latestLocalWorkdirChoice?: workdirModelMemory.WorkdirModelChoice | null;
-  rememberCreatedWorkspace?: (...args: unknown[]) => void;
   detectFailure?: boolean;
   gitInstalled?: boolean;
   modelNaming?: boolean;
@@ -397,22 +393,18 @@ async function submit(options: {
     register: async () => ({ persisted: true }),
     forget: async () => ({ persisted: true }),
   });
-  const localStorageStub = options.storage ?? { getItem: () => null, setItem: () => {}, removeItem: () => {} };
-  vi.stubGlobal('localStorage', localStorageStub);
-  vi.stubGlobal('window', {
-    localStorage: localStorageStub,
-    electronAPI: {
-      worktreeDetectCwd: detectCwd,
-      deviceLink: { invoke: invokeRemote },
-      worktreeCreate: createWorktree,
-      ghosts: { routeNewTask: options.pluginRoute },
-      localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
-      enableOrca,
-      setGoal, listAgentSkills,
-      listDesktopCommands: async () => ({ success: true, commands: [] }),
-      listAgentCommands: async () => ({ success: true, commands: [] }),
-    } },
-  });
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  vi.stubGlobal('window', { electronAPI: {
+    worktreeDetectCwd: detectCwd,
+    deviceLink: { invoke: invokeRemote },
+    worktreeCreate: createWorktree,
+    ghosts: { routeNewTask: options.pluginRoute },
+    localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
+    enableOrca,
+    setGoal, listAgentSkills,
+    listDesktopCommands: async () => ({ success: true, commands: [] }),
+    listAgentCommands: async () => ({ success: true, commands: [] }),
+  } } });
   const createSession = vi.fn(async (body) => {
     try { return await createSessionViaIpc(body); }
     catch (error) { errors.push(error); return null; }
@@ -531,7 +523,7 @@ async function submit(options: {
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
     wtBranchPreferenceErrorRef: { current: false },
-    getDataOwnerGeneration: () => ({ dataOwnerId: options.dataOwnerId ?? 'fixture' }), dataOwnerId: options.dataOwnerId ?? 'fixture',
+    getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
     t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
@@ -539,9 +531,7 @@ async function submit(options: {
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
-    createSession, rememberCreatedWorkspace: options.rememberCreatedWorkspace ?? vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
-    latestLocalWorkdirChoice: options.latestLocalWorkdirChoice ?? null,
-    getWorkdirModelChoiceVersion: workdirModelMemory.getWorkdirModelChoiceVersion,
+    createSession, rememberCreatedWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
@@ -2328,19 +2318,13 @@ describe('local plugin engine merged source route submission', () => {
 
 // 测试价值
 // - 生产入口与可观察结果：真实联动 NewMakerDraftRoute 的 pluginEnginesProps、modelGroupsProps、
-//   latestLocalWorkdirChoice、rememberCreatedWorkspace、sendWithPluginEngine、handleSend、
 //   prepareLocalWorkdirModelRestore、buildRestoredWorkdirChoicePlan 及异步目录补恢复 effect
 //   与真实 newMakerDraft / workdirModelMemory 存储。
-// - 规则/Bug 依据：PR #15395 评审意见 —— 1) 合并插件引擎路由调档与建任务不得被记成单成员锁死；
-//   2) 创建请求在途时另一窗口改写草稿、同一目录新选模或切账号不得覆盖新选择/污染新账号；
-//   3) 异步加载慢时切目录不得丢弃合法插件记忆，加载就绪后需补做恢复并在手动改选/切目录/切账号后取消；
-//   4) 插件引擎从仓库子目录建 worktree 时，检出用仓库根路径，但最近工作区与模型记忆只归属子目录、不改写仓库根偏好。
-// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 创建任务 → 切回目录、
-//   子目录 worktree 建任务以及同目录双窗口在途竞争的全链路联动。
-// - 最小失败输入：1) 选合并插件引擎路由并调档 high → 建任务 → 切去 repo-b 再切回 repo-a；2) 窗口 A 发送等待期间
-//   窗口 B 对同目录显式改选 Y、对异目录写入或切账号；3) pluginModelsLoaded=false 时切目录再异步就绪；
-//   4) 仓库根 /work/monorepo 与子目录 /work/monorepo/packages/sub 各有不同模型时从子目录开 worktree。
-// - tier：unit（真实回调 + 真实 store + 共享内存 localStorage）。
+// - 规则/Bug 依据：PR #15395 评审意见 —— 1) 合并插件引擎路由选路由并调档后切回目录不得退化成单成员锁死；
+//   2) 异步加载慢时切目录不得丢弃合法插件记忆，加载就绪后需补做恢复并在手动改选/切目录/切账号后取消。
+// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 切走再切回目录与异步补恢复的联动。
+// - 最小失败输入：1) 选合并插件引擎路由并调档 high → 切去 repo-b 再切回 repo-a；2) pluginModelsLoaded=false 时切目录再异步就绪。
+// - tier：unit（真实回调 + 真实 store + 内存 localStorage）。
 describe('per-workdir model memory end-to-end linkage', () => {
   function makeStorage() {
     const map = new Map<string, string>();
@@ -2354,7 +2338,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
     };
   }
 
-  it('preserves merged local plugin-engine route across select, effort tune, task creation, and switching back', async () => {
+  it('preserves merged local plugin-engine route across select, effort tune, and switching back', async () => {
     const storage = makeStorage();
     vi.stubGlobal('window', { localStorage: storage });
     vi.stubGlobal('localStorage', storage);
@@ -2482,50 +2466,9 @@ describe('per-workdir model memory end-to-end linkage', () => {
         pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' },
       });
 
-      // 3. 计算提交时的 latestLocalWorkdirChoice 并经 rememberCreatedWorkspace 写回：保持完整合并路由
-      const activeEngine = resolveActivePluginEngine([engine], draftStore.getDraft().pluginEngine, 'default');
-      const choiceAtSend = runInNewContext(executable('latestLocalWorkdirChoice'), {
-        localProjectWorkingDir: repoA,
-        effectiveAgentDeviceId: undefined,
-        localAlternate: null,
-        activePluginModel: null,
-        activePluginEngine: activeEngine,
-        modelGroupsConfig: mergedConfig,
-        activeModelGroup: mergedRoute,
-        sourceRoutesImplicit: true,
-        resolveDraftPluginSourceRoute,
-        effectiveDisplayModelGroup: mergedRoute,
-        activeSourceRouteName: 'Antigravity',
-        draft: draftStore.getDraft(),
-        draftInitialModel: 'claude-sonnet-4-6',
-        chatInitialProviderId: 'anthropic',
-        draftInitialEffort: 'high',
-        effectiveFastMode: false,
-        selectedFavoriteUid: null,
-        buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
-      })();
-      expect(choiceAtSend).toEqual({
-        kind: 'model-group',
-        modelGroup: mergedRoute,
-        pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' },
-      });
-
       const ownerGen = { dataOwnerId: 'owner-1', generation: 1 };
-      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-1',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: repoA,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace: vi.fn(),
-        isDataOwnerGenerationCurrent: () => true,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-      rememberCreated({ ownerGeneration: ownerGen, ownerId: 'owner-1', workingDir: repoA, workdirChoice: choiceAtSend });
-      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual(choiceAtSend);
 
-      // 4. 切换到 repo-b 并选单成员，再切回 repo-a：完整恢复合并路由（sourcePinned=false）及 high 档位
+      // 3. 切换到 repo-b 并选单成员，再切回 repo-a：完整恢复合并路由（sourcePinned=false）及 high 档位
       draftStore.patchDraft({ workingDir: repoB, modelGroup: null, pluginEngine: null, sourcePinned: true });
       const selectabilityCtx: workdirModelMemory.WorkdirModelSelectabilityContext = {
         providers: [],
@@ -2589,77 +2532,6 @@ describe('per-workdir model memory end-to-end linkage', () => {
         modelId: 'gemini-3-pro',
         effort: 'high',
       }));
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('writes the submit-time snapshot rather than another window’s later model and guards account switches', async () => {
-    const storage = makeStorage();
-    vi.stubGlobal('window', { localStorage: storage });
-    vi.stubGlobal('localStorage', storage);
-    workdirModelMemory.__resetForTest();
-    workdirModelMemory.setWorkdirModelMemoryOwner('owner-a');
-    try {
-      const repoA = '/work/window-a-repo';
-      const choiceWindowA: workdirModelMemory.WorkdirModelChoice = {
-        kind: 'builtin',
-        vendor: 'cc',
-        model: 'claude-sonnet-4-6',
-        providerId: 'anthropic',
-        effort: 'high',
-      };
-      const choiceWindowB: workdirModelMemory.WorkdirModelChoice = {
-        kind: 'builtin',
-        vendor: 'codex',
-        model: 'gpt-5.4',
-        providerId: 'openai',
-        effort: 'low',
-      };
-
-      let currentGen = { dataOwnerId: 'owner-a' as string | null, generation: 1 };
-      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-a',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: repoA,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace: vi.fn(),
-        isDataOwnerGenerationCurrent: (gen: { dataOwnerId: string | null; generation: number }) =>
-          gen.dataOwnerId === currentGen.dataOwnerId && gen.generation === currentGen.generation,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-
-      // 窗口 A 提交时捕获快照；创建等待期间窗口 B 写入另一目录 / 改写最新渲染选择，窗口 A 成功后仍按快照写回。
-      let renderedLatestChoice: workdirModelMemory.WorkdirModelChoice = choiceWindowA;
-      let releaseCreate!: () => void;
-      const createWait = new Promise<void>((resolve) => { releaseCreate = resolve; });
-      const snapshotAtSubmit = {
-        ownerGeneration: { ...currentGen },
-        ownerId: 'owner-a',
-        workingDir: repoA,
-        workdirChoice: renderedLatestChoice,
-      };
-      const submitTask = (async () => {
-        await createWait;
-        rememberCreated(snapshotAtSubmit);
-      })();
-
-      // 模拟窗口 B 在创建在途期间把渲染态切成了 model B，同时给 repo-b 写了记忆
-      renderedLatestChoice = choiceWindowB;
-      workdirModelMemory.setWorkdirModelChoice('/work/window-b-repo', choiceWindowB, { ownerId: 'owner-a' });
-      releaseCreate();
-      await submitTask;
-
-      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual(choiceWindowA);
-      expect(workdirModelMemory.getWorkdirModelChoice('/work/window-b-repo')).toEqual(choiceWindowB);
-
-      // 若在途期间切换账号代次，旧账号快照不得污染新账号分区
-      currentGen = { dataOwnerId: 'owner-b', generation: 2 };
-      workdirModelMemory.setWorkdirModelMemoryOwner('owner-b');
-      rememberCreated(snapshotAtSubmit);
-      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2803,322 +2675,6 @@ describe('per-workdir model memory end-to-end linkage', () => {
         patchDraft: draftStore.patchDraft,
       })();
       expect(draftStore.getDraft().pluginModel).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('keeps repo root preference intact when creating a plugin-engine worktree from a repository subdirectory', async () => {
-    const storage = makeStorage();
-    vi.stubGlobal('window', { localStorage: storage });
-    vi.stubGlobal('localStorage', storage);
-    workdirModelMemory.__resetForTest();
-    workdirModelMemory.setWorkdirModelMemoryOwner('owner-wt');
-    try {
-      const repoRoot = '/work/monorepo';
-      const repoSub = '/work/monorepo/packages/sub';
-      const rootChoice: workdirModelMemory.WorkdirModelChoice = {
-        kind: 'builtin',
-        vendor: 'codex',
-        model: 'gpt-5.4',
-        providerId: 'openai',
-        effort: 'high',
-      };
-      workdirModelMemory.setWorkdirModelChoice(repoRoot, rootChoice, { ownerId: 'owner-wt' });
-
-      const rememberCreatedTaskWorkspace = vi.fn();
-      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-wt',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: repoSub,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace,
-        isDataOwnerGenerationCurrent: () => true,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-
-      const result = await submit({
-        storage,
-        dataOwnerId: 'owner-wt',
-        workingDir: repoSub,
-        activePluginEngine: syntheticPluginEngine,
-        worktree: {
-          enabled: true,
-          baseRepo: repoRoot,
-          sourceBranch: 'main',
-        },
-        rememberCreatedWorkspace: rememberCreated,
-      });
-      expect(result.errors).toEqual([]);
-      expect(result.ipcCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          workingDir: repoRoot,
-          localPluginWorktree: expect.objectContaining({ sourceBranch: 'main' }),
-        }),
-      );
-      expect(rememberCreatedTaskWorkspace).toHaveBeenCalledWith(
-        'owner-wt',
-        expect.objectContaining({ workingDir: repoSub }),
-      );
-
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('localStorage', storage);
-      expect(workdirModelMemory.getWorkdirModelChoice(repoRoot)).toEqual(rootChoice);
-      expect(workdirModelMemory.getWorkdirModelChoice(repoSub)).toEqual({
-        kind: 'plugin-engine',
-        pluginEngine: {
-          providerId: syntheticPluginEngine.engine.providerId,
-          modelId: syntheticPluginEngine.modelId,
-          ...(syntheticPluginEngine.effort ? { effort: syntheticPluginEngine.effort } : {}),
-        },
-      });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('preserves a newer explicit selection made by another window on the same directory when an in-flight submission finishes late', async () => {
-    const storage = makeStorage();
-    vi.stubGlobal('window', { localStorage: storage });
-    vi.stubGlobal('localStorage', storage);
-    workdirModelMemory.__resetForTest();
-    workdirModelMemory.setWorkdirModelMemoryOwner('owner-same');
-    try {
-      const choiceX: workdirModelMemory.WorkdirModelChoice = {
-        kind: 'builtin',
-        vendor: 'cc',
-        model: 'claude-sonnet-4-6',
-        providerId: 'anthropic',
-        effort: 'high',
-      };
-      const choiceY: workdirModelMemory.WorkdirModelChoice = {
-        kind: 'builtin',
-        vendor: 'codex',
-        model: 'gpt-5.4',
-        providerId: 'openai',
-        effort: 'medium',
-      };
-
-      const runConcurrentSameDirCase = async (dir: string, preseedX: boolean) => {
-        vi.stubGlobal('window', { localStorage: storage });
-        vi.stubGlobal('localStorage', storage);
-        if (preseedX) {
-          workdirModelMemory.setWorkdirModelChoice(dir, choiceX, { ownerId: 'owner-same' });
-        }
-
-        const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
-          dataOwnerId: 'owner-same',
-          effectiveDeviceLinkDeviceId: undefined,
-          effectiveDeviceLinkDeviceName: null,
-          effectiveRemoteHostId: null,
-          effectiveWorkingDir: dir,
-          recordRecentDeviceUsage: vi.fn(),
-          rememberCreatedTaskWorkspace: vi.fn(),
-          isDataOwnerGenerationCurrent: () => true,
-          setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-        });
-
-        let finishCreate!: (row: Record<string, unknown>) => void;
-        let createEntered!: () => void;
-        const entered = new Promise<void>((resolve) => { createEntered = resolve; });
-        const pendingSubmit = submit({
-          storage,
-          dataOwnerId: 'owner-same',
-          workingDir: dir,
-          latestLocalWorkdirChoice: choiceX,
-          rememberCreatedWorkspace: rememberCreated,
-          createLocal: (body) => new Promise((resolve) => {
-            finishCreate = resolve;
-            createEntered();
-            void body;
-          }),
-        });
-
-        await entered;
-        // 窗口 A 创建在途时，窗口 B 对同一目录显式改选了模型 Y（写入共享 storage）
-        workdirModelMemory.setWorkdirModelChoice(dir, choiceY, { ownerId: 'owner-same' });
-        finishCreate({ id: 'draft-id', workingDir: dir, model: modelId, effort: '', agentKind: 'pi', providerId });
-        const result = await pendingSubmit;
-        expect(result.errors).toEqual([]);
-
-        vi.stubGlobal('window', { localStorage: storage });
-        vi.stubGlobal('localStorage', storage);
-        expect(workdirModelMemory.getWorkdirModelChoice(dir)).toEqual(choiceY);
-      };
-
-      // 场景 1：目录提交前已有记录 X；场景 2：目录提交前无记录（版本 null）
-      await runConcurrentSameDirCase('/work/shared-same-dir', true);
-      await runConcurrentSameDirCase('/work/shared-same-dir-fresh', false);
-
-      // 场景 3：无记录目录提交 → 另一独立窗口上下文改选 Y 后点击「恢复推荐」主动清除 → 原提交晚到完成
-      // 必须确认目录仍无模型记忆，不会被晚到创建结果复活成 X。
-      const clearedDir = '/work/shared-same-dir-reset-recommended';
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('localStorage', storage);
-      expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-      const initialEmptyVersion = workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' });
-      expect(initialEmptyVersion).toBe('e:0');
-
-      const rememberCreatedForReset = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-same',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: clearedDir,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace: vi.fn(),
-        isDataOwnerGenerationCurrent: () => true,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-
-      let finishResetCreate!: (row: Record<string, unknown>) => void;
-      let resetCreateEntered!: () => void;
-      const resetEntered = new Promise<void>((resolve) => { resetCreateEntered = resolve; });
-      const pendingResetSubmit = submit({
-        storage,
-        dataOwnerId: 'owner-same',
-        workingDir: clearedDir,
-        latestLocalWorkdirChoice: choiceX,
-        rememberCreatedWorkspace: rememberCreatedForReset,
-        createLocal: (body) => new Promise((resolve) => {
-          finishResetCreate = resolve;
-          resetCreateEntered();
-          void body;
-        }),
-      });
-
-      await resetEntered;
-      // reset-modules: 构造独立窗口 B 模块实例，验证双窗口共享 localStorage 下先改选再点「恢复推荐」不与窗口 A 共用模块内存态
-      vi.resetModules();
-      const windowBMemory = await import('../../../state/workdirModelMemory');
-      windowBMemory.setWorkdirModelMemoryOwner('owner-same');
-      windowBMemory.setWorkdirModelChoice(clearedDir, choiceY, { ownerId: 'owner-same' });
-      windowBMemory.setWorkdirModelChoice(clearedDir, null, { ownerId: 'owner-same' });
-      expect(windowBMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-
-      finishResetCreate({ id: 'draft-id', workingDir: clearedDir, model: modelId, effort: '', agentKind: 'pi', providerId });
-      const resetResult = await pendingResetSubmit;
-      expect(resetResult.errors).toEqual([]);
-
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('localStorage', storage);
-      expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-      expect(windowBMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).not.toBe(initialEmptyVersion);
-
-      // 场景 4：无记录目录提交 → 另一窗口改选并恢复推荐 → 超过 100 次其它目录清除把该墓碑淘汰 → 原提交晚到完成
-      // 淘汰水位推进后，晚到创建仍须识别过时快照，不得复活 X。
-      const evictedDir = '/work/shared-same-dir-evicted-reset';
-      const versionBeforeEvictSubmit = workdirModelMemory.getWorkdirModelChoiceVersion(evictedDir, { ownerId: 'owner-same' });
-      expect(versionBeforeEvictSubmit?.startsWith('e:')).toBe(true);
-
-      const rememberCreatedForEvict = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-same',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: evictedDir,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace: vi.fn(),
-        isDataOwnerGenerationCurrent: () => true,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-
-      let finishEvictCreate!: (row: Record<string, unknown>) => void;
-      let evictCreateEntered!: () => void;
-      const evictEntered = new Promise<void>((resolve) => { evictCreateEntered = resolve; });
-      const pendingEvictSubmit = submit({
-        storage,
-        dataOwnerId: 'owner-same',
-        workingDir: evictedDir,
-        latestLocalWorkdirChoice: choiceX,
-        rememberCreatedWorkspace: rememberCreatedForEvict,
-        createLocal: (body) => new Promise((resolve) => {
-          finishEvictCreate = resolve;
-          evictCreateEntered();
-          void body;
-        }),
-      });
-
-      await evictEntered;
-      windowBMemory.setWorkdirModelChoice(evictedDir, choiceY, { ownerId: 'owner-same' });
-      windowBMemory.setWorkdirModelChoice(evictedDir, null, { ownerId: 'owner-same' });
-      for (let i = 0; i < 105; i += 1) {
-        windowBMemory.setWorkdirModelChoice(`/work/shared-evict-other-${i}`, null, { ownerId: 'owner-same' });
-      }
-      const evictedSlotKey = windowBMemory.workdirModelSlotStorageKey(evictedDir, 'owner-same')!;
-      expect(storage.getItem(evictedSlotKey)).toBeNull();
-
-      finishEvictCreate({ id: 'draft-id', workingDir: evictedDir, model: modelId, effort: '', agentKind: 'pi', providerId });
-      const evictResult = await pendingEvictSubmit;
-      expect(evictResult.errors).toEqual([]);
-
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('localStorage', storage);
-      expect(workdirModelMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
-      expect(windowBMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
-      expect(workdirModelMemory.getWorkdirModelChoiceVersion(evictedDir, { ownerId: 'owner-same' })).not.toBe(versionBeforeEvictSubmit);
-
-      // 场景 5：空目录提交 → 窗口 B 选 Y 后被 100 条其它有效偏好淘汰 → 原提交晚到完成，
-      // 有效偏好淘汰已推进水位，晚到提交不得复活 X 也不得挤掉新偏好，全新窗口读到空。
-      const activeEvictDir = '/work/shared-same-dir-active-evicted';
-      const versionBeforeActiveEvict = workdirModelMemory.getWorkdirModelChoiceVersion(activeEvictDir, { ownerId: 'owner-same' });
-      expect(versionBeforeActiveEvict?.startsWith('e:')).toBe(true);
-
-      const rememberCreatedForActiveEvict = runInNewContext(executable('rememberCreatedWorkspace'), {
-        dataOwnerId: 'owner-same',
-        effectiveDeviceLinkDeviceId: undefined,
-        effectiveDeviceLinkDeviceName: null,
-        effectiveRemoteHostId: null,
-        effectiveWorkingDir: activeEvictDir,
-        recordRecentDeviceUsage: vi.fn(),
-        rememberCreatedTaskWorkspace: vi.fn(),
-        isDataOwnerGenerationCurrent: () => true,
-        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
-      });
-
-      let finishActiveEvictCreate!: (row: Record<string, unknown>) => void;
-      let activeEvictCreateEntered!: () => void;
-      const activeEvictEntered = new Promise<void>((resolve) => { activeEvictCreateEntered = resolve; });
-      const pendingActiveEvictSubmit = submit({
-        storage,
-        dataOwnerId: 'owner-same',
-        workingDir: activeEvictDir,
-        latestLocalWorkdirChoice: choiceX,
-        rememberCreatedWorkspace: rememberCreatedForActiveEvict,
-        createLocal: (body) => new Promise((resolve) => {
-          finishActiveEvictCreate = resolve;
-          activeEvictCreateEntered();
-          void body;
-        }),
-      });
-
-      await activeEvictEntered;
-      windowBMemory.setWorkdirModelChoice(activeEvictDir, choiceY, { ownerId: 'owner-same' });
-      for (let i = 0; i < 100; i += 1) {
-        windowBMemory.setWorkdirModelChoice(
-          `/work/shared-active-keep-${i}`,
-          { kind: 'builtin', vendor: 'cc', model: `keep-${i}`, providerId: 'anthropic' },
-          { ownerId: 'owner-same' },
-        );
-      }
-      expect(storage.getItem(windowBMemory.workdirModelSlotStorageKey(activeEvictDir, 'owner-same')!)).toBeNull();
-
-      finishActiveEvictCreate({ id: 'draft-id', workingDir: activeEvictDir, model: modelId, effort: '', agentKind: 'pi', providerId });
-      const activeEvictResult = await pendingActiveEvictSubmit;
-      expect(activeEvictResult.errors).toEqual([]);
-
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('localStorage', storage);
-      // reset-modules: 验证全新窗口 C 读取共享 Storage 为空，且 100 条新有效偏好均未被挤掉
-      vi.resetModules();
-      const windowCMemory = await import('../../../state/workdirModelMemory');
-      windowCMemory.setWorkdirModelMemoryOwner('owner-same');
-      expect(windowCMemory.getWorkdirModelChoice(activeEvictDir)).toBeNull();
-      expect(windowCMemory.getWorkdirModelChoice('/work/shared-active-keep-0')).toMatchObject({ model: 'keep-0' });
-      expect(windowCMemory.getWorkdirModelChoice('/work/shared-active-keep-99')).toMatchObject({ model: 'keep-99' });
     } finally {
       vi.unstubAllGlobals();
     }

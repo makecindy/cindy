@@ -206,66 +206,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     });
   });
 
-  it('带 expectedVersion 条件写入：同一目录在提交后被另一窗口改选时，晚到回写保留新选择', () => {
-    const dir = '/work/same-repo';
-    const choiceX: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'cc',
-      model: 'claude-sonnet-4-6',
-      providerId: 'anthropic',
-    };
-    const choiceY: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'codex',
-      model: 'gpt-5.4',
-      providerId: 'openai',
-    };
-
-    // 场景 1：目录原无记录（空版本 e:0），窗口 A 提交前抓取该版本，窗口 B 在途写入 Y，窗口 A 晚到回写 X 不覆盖 Y
-    const versionWhenEmpty = m.getWorkdirModelChoiceVersion(dir);
-    expect(versionWhenEmpty).toBe('e:0');
-    m.setWorkdirModelChoice(dir, choiceY);
-    m.setWorkdirModelChoice(dir, choiceX, { expectedVersion: versionWhenEmpty });
-    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
-
-    // 场景 2：目录已有记录 Y（版本 s:v1），窗口 A 抓取 v1 后窗口 B 改选 X（版本 s:v2），窗口 A 晚到回写 Y 不覆盖 X
-    const versionV1 = m.getWorkdirModelChoiceVersion(dir);
-    expect(versionV1?.startsWith('s:')).toBe(true);
-    m.setWorkdirModelChoice(dir, choiceX);
-    const versionV2 = m.getWorkdirModelChoiceVersion(dir);
-    expect(versionV2).not.toBe(versionV1);
-    m.setWorkdirModelChoice(dir, choiceY, { expectedVersion: versionV1 });
-    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceX);
-
-    // 场景 3：版本未变化时条件写入正常生效
-    m.setWorkdirModelChoice(dir, choiceY, { expectedVersion: versionV2 });
-    expect(m.getWorkdirModelChoice(dir)).toEqual(choiceY);
-
-    // 场景 4：目录从未记忆（版本 e:0），窗口 A 抓取后，另一窗口先选 Y 再点「恢复推荐」主动清除，
-    // 主动清除推进版本（与初始 e:0 区分），窗口 A 晚到回写 X 不得撤销清除
-    const clearedDir = '/work/same-repo-cleared';
-    const initialVersion = m.getWorkdirModelChoiceVersion(clearedDir);
-    expect(initialVersion).toBe('e:0');
-    m.setWorkdirModelChoice(clearedDir, choiceY);
-    const afterSelectVersion = m.getWorkdirModelChoiceVersion(clearedDir);
-    expect(afterSelectVersion?.startsWith('s:')).toBe(true);
-    m.setWorkdirModelChoice(clearedDir, null);
-    const afterClearVersion = m.getWorkdirModelChoiceVersion(clearedDir);
-    expect(afterClearVersion?.startsWith('s:')).toBe(true);
-    expect(afterClearVersion).not.toBe(afterSelectVersion);
-    expect(afterClearVersion).not.toBe(initialVersion);
-    expect(m.getWorkdirModelChoice(clearedDir)).toBeNull();
-
-    m.setWorkdirModelChoice(clearedDir, choiceX, { expectedVersion: initialVersion });
-    expect(m.getWorkdirModelChoice(clearedDir)).toBeNull();
-
-    // 清除后再基于新版本提交写入时，仍可正常记入新模型
-    m.setWorkdirModelChoice(clearedDir, choiceX, { expectedVersion: afterClearVersion });
-    expect(m.getWorkdirModelChoice(clearedDir)).toEqual(choiceX);
-  });
-
-  it('有效偏好与清除墓碑分开计容，墓碑淘汰后推进水位仍拦截过时快照', () => {
-    // 1. 存满 100 条有效偏好后，在从未记忆的目录点「恢复推荐」不会挤掉任何有效偏好
+  it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入刷新时间保留，传 null 清除对应目录键', () => {
     for (let i = 0; i < 100; i += 1) {
       m.setWorkdirModelChoice(`/work/project-${i}`, {
         kind: 'builtin',
@@ -274,17 +215,7 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
         providerId: 'anthropic',
       });
     }
-    for (let i = 0; i < 10; i += 1) {
-      m.setWorkdirModelChoice(`/work/never-memorized-${i}`, null);
-    }
-    for (let i = 0; i < 100; i += 1) {
-      expect(m.getWorkdirModelChoice(`/work/project-${i}`)).toMatchObject({
-        kind: 'builtin',
-        model: `model-${i}`,
-      });
-    }
-
-    // 2. 有效偏好自身仍受 100 条 LRU 上限约束：重写入 project-0 刷新时间，写第 101 条淘汰 project-1
+    // 重新写入 project-0 刷新时间，写第 101 条淘汰 project-1 而保留 project-0
     m.setWorkdirModelChoice('/work/project-0', {
       kind: 'builtin',
       vendor: 'cc',
@@ -303,47 +234,20 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     });
     expect(m.getWorkdirModelChoice('/work/project-1')).toBeNull();
     expect(m.getWorkdirModelChoice('/work/project-100')).not.toBeNull();
+    expect(memStorage.length).toBe(100);
 
-    // 3. 清除墓碑淘汰后，淘汰水位推进，过时提交快照（e:0）仍被拦截、不会复活已清除的选择
+    // 传 null（恢复推荐）直接移除对应存储键
     memStorage.clear();
     m.__resetForTest();
-    const targetDir = '/work/tombstone-evicted-dir';
-    const snapshotBeforeClear = m.getWorkdirModelChoiceVersion(targetDir);
-    expect(snapshotBeforeClear).toBe('e:0');
-
-    const choiceX: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'cc',
-      model: 'claude-sonnet-4-6',
-      providerId: 'anthropic',
-    };
-    const choiceY: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'codex',
-      model: 'gpt-5.4',
-      providerId: 'openai',
-    };
-    m.setWorkdirModelChoice(targetDir, choiceY);
-    m.setWorkdirModelChoice(targetDir, null);
-    const targetKey = m.workdirModelSlotStorageKey(targetDir)!;
-    expect(memStorage.getItem(targetKey)).not.toBeNull();
-
-    // 连续清除 105 个其它目录，触发清除墓碑容量淘汰，把 targetDir 的墓碑淘汰出 localStorage
-    for (let i = 0; i < 105; i += 1) {
-      m.setWorkdirModelChoice(`/work/clear-other-${i}`, null);
-    }
-    expect(memStorage.getItem(targetKey)).toBeNull();
-
-    // 墓碑被淘汰后，空版本已推进为 e:<watermark>（≠ e:0），旧快照回写 X 仍被拦截
-    const versionAfterEviction = m.getWorkdirModelChoiceVersion(targetDir);
-    expect(versionAfterEviction?.startsWith('e:')).toBe(true);
-    expect(versionAfterEviction).not.toBe(snapshotBeforeClear);
-    m.setWorkdirModelChoice(targetDir, choiceX, { expectedVersion: snapshotBeforeClear });
-    expect(m.getWorkdirModelChoice(targetDir)).toBeNull();
-
-    // 淘汰后发起的新提交抓取新水位版本，则可正常落盘
-    m.setWorkdirModelChoice(targetDir, choiceX, { expectedVersion: versionAfterEviction });
-    expect(m.getWorkdirModelChoice(targetDir)).toEqual(choiceX);
+    m.setWorkdirModelChoice('/work/solo', {
+      kind: 'plugin-model',
+      pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
+    });
+    const soloKey = m.workdirModelSlotStorageKey('/work/solo')!;
+    expect(memStorage.getItem(soloKey)).not.toBeNull();
+    m.setWorkdirModelChoice('/work/solo', null);
+    expect(m.getWorkdirModelChoice('/work/solo')).toBeNull();
+    expect(memStorage.getItem(soloKey)).toBeNull();
   });
 
   it('配额写入失败、LRU 扫描读失败均不误删有效记录，且配额失败不留下跨窗口分叉的内存影子', async () => {
@@ -427,85 +331,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     }
     // getItem 恢复读取后，原目录仍能完整读回 Y
     expect(afterLruFailureReload.getWorkdirModelChoice(dir)).toEqual(choiceY);
-  });
-
-  it('有效偏好淘汰同样推进淘汰水位，且配额失败后经另一窗口清除淘汰不会复活过期选择', async () => {
-    const choiceX: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'cc',
-      model: 'claude-sonnet-4-6',
-      providerId: 'anthropic',
-    };
-    const choiceY: WorkdirModelChoice = {
-      kind: 'builtin',
-      vendor: 'codex',
-      model: 'gpt-5.4',
-      providerId: 'openai',
-    };
-
-    // 场景 A：空目录快照 e:0 → 另一窗口选 Y → 100 条其它有效偏好将 Y 淘汰 → 旧快照回写 X 被拦截且不挤掉 100 条新偏好
-    const dirA = '/work/active-evicted-dir';
-    const snapshotA = m.getWorkdirModelChoiceVersion(dirA);
-    expect(snapshotA).toBe('e:0');
-
-    // reset-modules: 构造独立窗口 B 模块实例，验证跨窗口有效偏好淘汰推进水位
-    vi.resetModules();
-    const windowB = await import('../state/workdirModelMemory');
-    windowB.setWorkdirModelChoice(dirA, choiceY);
-    for (let i = 0; i < 100; i += 1) {
-      windowB.setWorkdirModelChoice(`/work/newer-active-${i}`, {
-        kind: 'builtin',
-        vendor: 'cc',
-        model: `newer-${i}`,
-        providerId: 'anthropic',
-      });
-    }
-    expect(memStorage.getItem(windowB.workdirModelSlotStorageKey(dirA)!)).toBeNull();
-    expect(m.getWorkdirModelChoiceVersion(dirA)).not.toBe(snapshotA);
-
-    m.setWorkdirModelChoice(dirA, choiceX, { expectedVersion: snapshotA });
-    expect(m.getWorkdirModelChoice(dirA)).toBeNull();
-    expect(windowB.getWorkdirModelChoice(dirA)).toBeNull();
-    for (let i = 0; i < 100; i += 1) {
-      expect(windowB.getWorkdirModelChoice(`/work/newer-active-${i}`)).toMatchObject({ model: `newer-${i}` });
-    }
-
-    // 场景 B：窗口 A 在空目录选 X 时遇配额失败（不得留内存影子），同时提交快照；随后配额恢复，
-    // 窗口 B 选 Y 并清除、再淘汰清除墓碑；A 迟到回写被拦截，A / B / 新窗口均读到空
-    memStorage.clear();
-    m.__resetForTest();
-    windowB.__resetForTest();
-    const dirB = '/work/quota-then-evicted-clear';
-    const dirBKey = m.workdirModelSlotStorageKey(dirB)!;
-    const origSetItem = memStorage.setItem.bind(memStorage);
-    memStorage.setItem = (k: string, v: string) => {
-      if (k === dirBKey) throw new Error('QuotaExceededError');
-      origSetItem(k, v);
-    };
-    try {
-      m.setWorkdirModelChoice(dirB, choiceX);
-    } finally {
-      memStorage.setItem = origSetItem;
-    }
-    const snapshotB = m.getWorkdirModelChoiceVersion(dirB);
-    expect(snapshotB).toBe('e:0');
-    expect(m.getWorkdirModelChoice(dirB)).toBeNull();
-
-    windowB.setWorkdirModelChoice(dirB, choiceY);
-    windowB.setWorkdirModelChoice(dirB, null);
-    for (let i = 0; i < 105; i += 1) {
-      windowB.setWorkdirModelChoice(`/work/quota-clear-other-${i}`, null);
-    }
-    expect(memStorage.getItem(dirBKey)).toBeNull();
-
-    m.setWorkdirModelChoice(dirB, choiceX, { expectedVersion: snapshotB });
-    expect(m.getWorkdirModelChoice(dirB)).toBeNull();
-    expect(windowB.getWorkdirModelChoice(dirB)).toBeNull();
-
-    // reset-modules: 验证第三个全新窗口读取同一共享 Storage 同样为空
-    vi.resetModules();
-    const windowC = await import('../state/workdirModelMemory');
-    expect(windowC.getWorkdirModelChoice(dirB)).toBeNull();
   });
 
   it('按 dataOwnerId 分区隔离、拒绝过时 ownerId 回写，且跨窗口 storage 事件通知订阅方', () => {

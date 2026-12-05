@@ -37,9 +37,6 @@ import { getModel, isModelSelectableForNewRoute, type ProviderView } from '@cind
 
 const STORAGE_KEY = 'xdt:workdirModelMemory:v1';
 const WORKDIR_SLOT_LIMIT = 100;
-const WORKDIR_TOMBSTONE_LIMIT = 100;
-
-export type WorkdirModelChoiceVersion = string;
 
 export interface WorkdirBuiltinChoiceFields {
   vendor: MakerVendor;
@@ -99,17 +96,14 @@ export interface WorkdirModelSelectabilityContext {
 }
 
 interface StoredSlot {
-  /** null 表示用户主动清除（如「恢复推荐」），保留递增的 updatedAt 版本标记以区别于从未记忆的空状态。 */
-  choice: WorkdirModelChoice | null;
+  choice: WorkdirModelChoice;
   updatedAt: number;
 }
 
 let activeDataOwnerId: string | null = null;
 let lastWrittenAt = 0;
-/** 仅在无 localStorage 或写入抛出配额异常时用于内存降级。 */
+/** 仅在无 window.localStorage 环境（如无 DOM 单测）使用的内存回退。 */
 const fallbackSlots = new Map<string, StoredSlot>();
-/** 记录被淘汰清除墓碑的最高版本水位，供内存降级与跨窗口水位取大。 */
-const fallbackEvictedWatermarks = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function normalizeOwnerId(ownerId: string | null | undefined): string | null {
@@ -120,12 +114,6 @@ function slotPrefix(ownerId: string | null = activeDataOwnerId): string {
   return ownerId
     ? `${STORAGE_KEY}:owner:${encodeURIComponent(ownerId)}:dir:`
     : `${STORAGE_KEY}:anon:dir:`;
-}
-
-function evictedWatermarkKey(ownerId: string | null = activeDataOwnerId): string {
-  return ownerId
-    ? `${STORAGE_KEY}:owner:${encodeURIComponent(ownerId)}:evicted`
-    : `${STORAGE_KEY}:anon:evicted`;
 }
 
 export function workdirModelSlotStorageKey(
@@ -255,15 +243,12 @@ function sanitizeChoice(raw: unknown): WorkdirModelChoice | null {
 function sanitizeStoredSlot(raw: unknown): StoredSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as { choice?: unknown; updatedAt?: unknown };
+  const choice = sanitizeChoice(r.choice);
+  if (!choice) return null;
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt >= 0
       ? r.updatedAt
       : 0;
-  if (r.choice === null) {
-    return updatedAt > 0 ? { choice: null, updatedAt } : null;
-  }
-  const choice = sanitizeChoice(r.choice);
-  if (!choice) return null;
   return { choice, updatedAt };
 }
 
@@ -297,10 +282,6 @@ type StorageSlotRead =
   | { status: 'corrupt' }
   | { status: 'error' };
 
-type StorageWatermarkRead =
-  | { status: 'ok'; value: number }
-  | { status: 'error' };
-
 function readSlotFromStorageWithStatus(storage: Storage, fullKey: string): StorageSlotRead {
   let raw: string | null;
   try {
@@ -323,48 +304,19 @@ function nextMonotonicTimestamp(existingMax = 0): number {
   return now;
 }
 
-function readEvictedWatermarkWithStatus(
-  storage: Storage | null,
-  ownerId: string | null = activeDataOwnerId,
-): StorageWatermarkRead {
-  const key = evictedWatermarkKey(ownerId);
-  if (!storage) {
-    return { status: 'ok', value: fallbackEvictedWatermarks.get(key) ?? 0 };
-  }
-  try {
-    const raw = storage.getItem(key);
-    if (!raw) return { status: 'ok', value: 0 };
-    const parsed = Number(raw);
-    return { status: 'ok', value: Number.isFinite(parsed) && parsed > 0 ? parsed : 0 };
-  } catch {
-    return { status: 'error' };
-  }
-}
-
-function formatSlotVersion(slot: StoredSlot | null, evictedWatermark: number): WorkdirModelChoiceVersion {
-  return slot ? `s:${slot.updatedAt}` : `e:${evictedWatermark}`;
-}
-
-function enforceStorageLruCap(
-  storage: Storage,
-  prefix: string,
-  ownerId: string | null = activeDataOwnerId,
-): void {
+function enforceStorageLruCap(storage: Storage, prefix: string): void {
   const keys = listStorageKeysWithPrefix(storage, prefix);
   const activeEntries: Array<{ key: string; updatedAt: number }> = [];
-  const tombstoneEntries: Array<{ key: string; updatedAt: number }> = [];
   const corruptKeys: string[] = [];
 
   for (const key of keys) {
     const read = readSlotFromStorageWithStatus(storage, key);
     if (read.status === 'error' || read.status === 'missing') {
-      // 读取失败时跳过该键，绝不误删可能有效的持久化偏好。
+      // 读取失败时跳过该键，不误删可能有效的持久化偏好。
       continue;
     }
     if (read.status === 'corrupt') {
       corruptKeys.push(key);
-    } else if (read.slot.choice === null) {
-      tombstoneEntries.push({ key, updatedAt: read.slot.updatedAt });
     } else {
       activeEntries.push({ key, updatedAt: read.slot.updatedAt });
     }
@@ -378,34 +330,9 @@ function enforceStorageLruCap(
     }
   }
 
-  const staleEntries: Array<{ key: string; updatedAt: number }> = [];
-  if (activeEntries.length > WORKDIR_SLOT_LIMIT) {
-    activeEntries.sort((a, b) => b.updatedAt - a.updatedAt);
-    staleEntries.push(...activeEntries.slice(WORKDIR_SLOT_LIMIT));
-  }
-  if (tombstoneEntries.length > WORKDIR_TOMBSTONE_LIMIT) {
-    tombstoneEntries.sort((a, b) => b.updatedAt - a.updatedAt);
-    staleEntries.push(...tombstoneEntries.slice(WORKDIR_TOMBSTONE_LIMIT));
-  }
-
-  if (staleEntries.length === 0) return;
-
-  const wmRead = readEvictedWatermarkWithStatus(storage, ownerId);
-  if (wmRead.status === 'error') {
-    // 无法确认当前淘汰水位时不执行淘汰，避免丢失版本失效标记。
-    return;
-  }
-  const evictedMaxAt = staleEntries.reduce((max, item) => Math.max(max, item.updatedAt), 0);
-  const nextWatermark = Math.max(wmRead.value + 1, evictedMaxAt);
-  const wmKey = evictedWatermarkKey(ownerId);
-  // 无论淘汰的是有效偏好还是清除墓碑，都先持久化推进淘汰水位再删除旧键：
-  // 确保空目录版本（e:<watermark>）永不回退到旧值；若水位落盘失败则保留旧键不删。
-  try {
-    storage.setItem(wmKey, String(nextWatermark));
-  } catch {
-    return;
-  }
-  for (const stale of staleEntries) {
+  if (activeEntries.length <= WORKDIR_SLOT_LIMIT) return;
+  activeEntries.sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const stale of activeEntries.slice(WORKDIR_SLOT_LIMIT)) {
     try {
       storage.removeItem(stale.key);
     } catch {
@@ -414,40 +341,19 @@ function enforceStorageLruCap(
   }
 }
 
-function enforceFallbackLruCap(
-  prefix: string,
-  ownerId: string | null = activeDataOwnerId,
-): void {
-  const activeEntries: Array<[string, StoredSlot]> = [];
-  const tombstoneEntries: Array<[string, StoredSlot]> = [];
+function enforceFallbackLruCap(prefix: string): void {
+  const entries: Array<[string, StoredSlot]> = [];
   for (const entry of fallbackSlots.entries()) {
-    if (!entry[0].startsWith(prefix)) continue;
-    if (entry[1].choice === null) {
-      tombstoneEntries.push(entry);
-    } else {
-      activeEntries.push(entry);
-    }
+    if (entry[0].startsWith(prefix)) entries.push(entry);
   }
-  const staleEntries: Array<[string, StoredSlot]> = [];
-  if (activeEntries.length > WORKDIR_SLOT_LIMIT) {
-    activeEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    staleEntries.push(...activeEntries.slice(WORKDIR_SLOT_LIMIT));
-  }
-  if (tombstoneEntries.length > WORKDIR_TOMBSTONE_LIMIT) {
-    tombstoneEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    staleEntries.push(...tombstoneEntries.slice(WORKDIR_TOMBSTONE_LIMIT));
-  }
-  if (staleEntries.length === 0) return;
-  const evictedMaxAt = staleEntries.reduce((max, [, slot]) => Math.max(max, slot.updatedAt), 0);
-  const wmKey = evictedWatermarkKey(ownerId);
-  const prev = fallbackEvictedWatermarks.get(wmKey) ?? 0;
-  fallbackEvictedWatermarks.set(wmKey, Math.max(prev + 1, evictedMaxAt));
-  for (const [staleKey] of staleEntries) {
+  if (entries.length <= WORKDIR_SLOT_LIMIT) return;
+  entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+  for (const [staleKey] of entries.slice(WORKDIR_SLOT_LIMIT)) {
     fallbackSlots.delete(staleKey);
   }
 }
 
-/** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆或已清除返回 null。 */
+/** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆返回 null。 */
 export function getWorkdirModelChoice(workingDir: string | null | undefined): WorkdirModelChoice | null {
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
@@ -461,44 +367,16 @@ export function getWorkdirModelChoice(workingDir: string | null | undefined): Wo
 }
 
 /**
- * 读取某个本机项目目录记忆的当前版本标记：
- * - 存在记录或主动清除墓碑时返回 `s:<updatedAt>`；
- * - 无记录时返回 `e:<evictedWatermark>`（包含该账号所有已淘汰记录/墓碑的最高水位）；
- * - 账号不匹配或存储读取异常时返回 `null`。
- */
-export function getWorkdirModelChoiceVersion(
-  workingDir: string | null | undefined,
-  options?: { ownerId?: string | null },
-): WorkdirModelChoiceVersion | null {
-  if (options && 'ownerId' in options) {
-    const expectedOwner = normalizeOwnerId(options.ownerId);
-    if (expectedOwner !== activeDataOwnerId) return null;
-  }
-  const key = normalizeWorkdirMemoryKey(workingDir);
-  if (!key) return null;
-  const storage = getLocalStorage();
-  const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
-  const wmRead = readEvictedWatermarkWithStatus(storage);
-  if (wmRead.status === 'error') return null;
-  if (storage) {
-    const slotRead = readSlotFromStorageWithStatus(storage, fullKey);
-    if (slotRead.status === 'error') return null;
-    return formatSlotVersion(slotRead.status === 'ok' ? slotRead.slot : null, wmRead.value);
-  }
-  return formatSlotVersion(fallbackSlots.get(fullKey) ?? null, wmRead.value);
-}
-
-/**
- * 写入或主动清除（choice=null）某个本机项目目录的模型记忆。
- * - 当 `localStorage` 可用时它作为唯一事实来源：写入失败（如配额满）保留原持久化记录不删除、
- *   不写入窗口私有内存影子；写入成功后的 LRU 扫描失败独立隔离且跳过读失败键。
- * - 有效偏好（100）与清除墓碑（100）分开计容；任一类发生淘汰均先推进持久化淘汰水位。
- * - 传入 expectedVersion 时仅在读取正常且当前版本严格匹配时写入，防止过时回调覆盖或复活已清除/已淘汰选择。
+ * 写入或清除（choice=null）某个本机项目目录的模型记忆。
+ * - 仅由用户显式选模／调档／切路由／点「恢复推荐」同步触发；每个目录独立落盘，
+ *   对标 providerModelMemory / agentDeviceModelMemory，不在渲染层自建跨窗口事务。
+ * - localStorage 可用时它作为唯一事实来源：写入失败保留原持久化记录不删除、不写内存影子；
+ *   写入成功后的 LRU 扫描失败独立隔离且跳过读失败键。
  */
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
   choice: WorkdirModelChoice | null,
-  options?: { ownerId?: string | null; expectedVersion?: WorkdirModelChoiceVersion | null },
+  options?: { ownerId?: string | null },
 ): void {
   if (options && 'ownerId' in options) {
     const expectedOwner = normalizeOwnerId(options.ownerId);
@@ -509,51 +387,46 @@ export function setWorkdirModelChoice(
   const prefix = slotPrefix();
   const fullKey = `${prefix}${encodeURIComponent(key)}`;
   const storage = getLocalStorage();
-  const hasExpectedVersion = Boolean(options && 'expectedVersion' in options && options.expectedVersion !== undefined);
 
-  const wmRead = readEvictedWatermarkWithStatus(storage);
-  if (hasExpectedVersion && wmRead.status === 'error') return;
-  const watermark = wmRead.status === 'ok' ? wmRead.value : 0;
-
-  let existing: StoredSlot | null = null;
-  if (storage) {
-    const slotRead = readSlotFromStorageWithStatus(storage, fullKey);
-    if (hasExpectedVersion && slotRead.status === 'error') return;
-    existing = slotRead.status === 'ok' ? slotRead.slot : null;
-  } else {
-    existing = fallbackSlots.get(fullKey) ?? null;
-  }
-
-  if (hasExpectedVersion) {
-    const currentVersion = formatSlotVersion(existing, watermark);
-    if (currentVersion !== options?.expectedVersion) {
+  if (choice === null) {
+    if (storage) {
+      try {
+        storage.removeItem(fullKey);
+        emit();
+      } catch {
+        // 忽略受限环境删除失败
+      }
       return;
     }
+    if (fallbackSlots.delete(fullKey)) emit();
+    return;
   }
 
-  const sanitized = choice === null ? null : sanitizeChoice(choice);
-  if (choice !== null && !sanitized) return;
+  const sanitized = sanitizeChoice(choice);
+  if (!sanitized) return;
 
-  const updatedAt = nextMonotonicTimestamp(Math.max(existing?.updatedAt ?? 0, watermark));
+  const existing = storage
+    ? (() => {
+        const read = readSlotFromStorageWithStatus(storage, fullKey);
+        return read.status === 'ok' ? read.slot : null;
+      })()
+    : (fallbackSlots.get(fullKey) ?? null);
+  const updatedAt = nextMonotonicTimestamp(existing?.updatedAt ?? 0);
   const nextSlot: StoredSlot = { choice: sanitized, updatedAt };
 
   if (storage) {
-    let persisted = false;
     try {
       storage.setItem(fullKey, JSON.stringify(nextSlot));
-      persisted = true;
     } catch {
-      // 写入失败（如配额满或受限环境）保留原持久化记录，不写窗口内存影子以免与其它窗口分叉。
+      // 写入失败（如配额满或受限环境）保留原持久化记录不删除、不写窗口内存影子。
       return;
     }
-    if (persisted) {
-      try {
-        enforceStorageLruCap(storage, prefix);
-      } catch {
-        // LRU 扫描/清理异常不影响刚写入成功的记录。
-      }
-      emit();
+    try {
+      enforceStorageLruCap(storage, prefix);
+    } catch {
+      // LRU 扫描/清理异常不影响刚写入成功的记录。
     }
+    emit();
     return;
   }
 
@@ -774,7 +647,6 @@ export function __resetForTest(): void {
   activeDataOwnerId = null;
   lastWrittenAt = 0;
   fallbackSlots.clear();
-  fallbackEvictedWatermarks.clear();
   listeners.clear();
 }
 
