@@ -353,7 +353,9 @@ class CustomToolResponseTransform extends Transform {
     }
 
     const active = this.calls.get(index);
-    const call = active && nonEmptyId(event.item_id) === active.itemId ? active : undefined;
+    const argumentItemId = nonEmptyId(event.item_id);
+    const conflictsWithActive = argumentItemId !== undefined && active?.itemId !== undefined && argumentItemId !== active.itemId;
+    const call = conflictsWithActive ? undefined : active;
     if (event.type === 'response.function_call_arguments.delta' && call) {
       if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
@@ -377,11 +379,13 @@ class CustomToolResponseTransform extends Transform {
       }
       if (typeof event.arguments === 'string' && event.arguments !== '') call.hasExplicitCompletion = true;
       const input = this.restoreInput(argumentsText, call.spec, call.callId);
+      const itemId = argumentItemId ?? call.itemId;
+      const outputEvent = customToolEvent(itemId === undefined ? event : { ...event, item_id: itemId });
       const delta: Record<string, unknown> = {
-        ...customToolEvent(event), type: 'response.custom_tool_call_input.delta', delta: input,
+        ...outputEvent, type: 'response.custom_tool_call_input.delta', delta: input,
       };
       const done: Record<string, unknown> = {
-        ...customToolEvent(event), type: 'response.custom_tool_call_input.done', input,
+        ...outputEvent, type: 'response.custom_tool_call_input.done', input,
       };
       delete delta.arguments;
       delete done.arguments;

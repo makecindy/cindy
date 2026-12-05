@@ -623,23 +623,40 @@ describe('request-owned Responses compatibility', () => {
     expect(frames.at(-1).response.output).toEqual([explicitRestored, restored]);
   });
 
-  it('keeps arguments from a different item id out of the active tool call', async () => {
+  it.each([
+    { label: 'matching ids', itemId: 'fc_a', argumentId: 'fc_a', matches: true },
+    { label: 'missing id on arguments', itemId: 'fc_a', argumentId: undefined, matches: true },
+    { label: 'missing id on item', itemId: undefined, argumentId: 'fc_a', matches: true },
+    { label: 'both ids missing', itemId: undefined, argumentId: undefined, matches: true },
+    { label: 'conflicting ids', itemId: 'fc_a', argumentId: 'fc_other', matches: false },
+  ])('routes streamed Code Mode arguments without crossing item identities ($label)', async ({ itemId, argumentId, matches }) => {
     const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
     const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec' }] }, 7) as { tools: Array<{ name: string }> };
-    const item = { type: 'function_call', name: request.tools[0]!.name, id: 'fc_a', call_id: 'call_a', arguments: '' };
+    const item = { type: 'function_call', name: request.tools[0]!.name, id: itemId, call_id: 'call_a', arguments: '' };
     const events = [
       { type: 'response.output_item.added', output_index: 0, item },
-      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: '{"input":"text(1)"}' },
-      { type: 'response.function_call_arguments.done', output_index: 0, item_id: 'fc_other', arguments: '{"input":"text(2)"}' },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: itemId, delta: '{"input":"text(' },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: argumentId, delta: '1)"}' },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: argumentId, arguments: '' },
       { type: 'response.output_item.done', output_index: 0, item },
       { type: 'response.completed', response: { output: [item] } },
     ];
     const output = await responseText(adapter.createResponseTransform(7, { contentType: 'text/event-stream', contentEncoding: '' })!,
       events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
-    expect(frames).toContainEqual(events[2]);
-    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toMatchObject({ input: 'text(1)' });
-    expect(frames.at(-1).response.output).toEqual([{ type: 'custom_tool_call', name: 'exec', id: 'ctc_a', call_id: 'call_a', input: 'text(1)' }]);
+    const input = matches ? 'text(1)' : '{"input":"text(';
+    if (matches) {
+      const restoredEvent = frames.find(frame => frame.type === 'response.custom_tool_call_input.done');
+      expect(restoredEvent?.input).toBe(input);
+      expect(restoredEvent?.item_id).toBe(itemId || argumentId ? 'ctc_a' : undefined);
+      expect(frames.some(frame => frame.type.startsWith('response.function_call_arguments.'))).toBe(false);
+    } else {
+      expect(frames).toContainEqual(events[2]);
+      expect(frames).toContainEqual(events[3]);
+    }
+    const restored = { type: 'custom_tool_call', name: 'exec', ...(itemId ? { id: 'ctc_a' } : {}), call_id: 'call_a', input };
+    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
+    expect(frames.at(-1).response.output).toEqual([restored]);
   });
 
   it.each(['nameless', 'anonymous'])('releases %s completed calls before accepting more active calls', async (kind) => {
