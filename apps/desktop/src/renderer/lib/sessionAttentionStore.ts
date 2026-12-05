@@ -566,10 +566,9 @@ export function clearSessionAttention(
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
   groupReplyAttention.delete(sessionId);
   const removed = attentionMap.delete(sessionId);
-  if (removed) {
-    emit();
-    persistDoneState([sessionId]);
-  }
+  if (removed) emit();
+  // explicit 时本窗口可能没有这条(另一窗口写的持久记录),一并删掉,免得重启后又亮。
+  if (removed || intent === 'explicit') persistDoneState([sessionId]);
   // explicit = 告警已处置 / 已消失:即使本地没有角标条目(renderer 重载丢内存态 /
   // 未读来自 schedule 元数据),main 侧灵动岛可能仍挂着未读 error,桥接必须照发;
   // passive 保持原语义(真的删了本地条目才同步 badge)。
@@ -638,10 +637,8 @@ export function clearSessionAttentionMany(
     // 同上:explicit 对全部请求的 id 桥接,不只对本地删除成功的。
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }
-  if (changed > 0) {
-    emit();
-    persistDoneState(bridgeSessionIds);
-  }
+  if (changed > 0) emit();
+  if (bridgeSessionIds.length > 0) persistDoneState(bridgeSessionIds);
   for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent);
   return changed;
 }
