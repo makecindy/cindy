@@ -25636,6 +25636,7 @@
     "failed": "无法读取或更新账号。请检查 CLI 登录和网络连接后重试。",
     "unreachable": "暂时连不上账号服务，无法确认登录状态。请检查网络后重试。",
     "openDirectory": "启账号目录",
+    "claudeSettingsDirectoryHint": "用户钩子，读取此目录之 settings.json。各账号目录间，Cindy 不自动同步钩子，~/.claude 亦然。",
     "openDirectoryFailed": "账号目录未能启，或已移或已删。",
     "loginAgain": "重登",
     "login": "登录",
