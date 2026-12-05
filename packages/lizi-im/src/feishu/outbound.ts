@@ -2192,31 +2192,21 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
 }
 
-const NON_JSON_CALL_API_ERROR =
-  'Binary or non-JSON response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
+const BINARY_CALL_API_ERROR =
+  'Binary or corrupted media response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
 
-/** Normalize a callApi response into a JSON object; reject binary/non-JSON payloads instead of leaking UTF-8-corrupted bytes. */
-function normalizeJsonApiResponse(res: unknown): Record<string, unknown> {
+/** Replacement char (U+FFFD) or binary C0 control bytes (excluding \t, \n, \v, \f, \r). */
+// eslint-disable-next-line no-control-regex
+const BINARY_MEDIA_TEXT_RE = /[\uFFFD\x00-\x08\x0E-\x1F]/;
+
+/** Reject binary or UTF-8-corrupted media responses while keeping JSON objects, arrays, scalars, plain text, and empty bodies intact. */
+function rejectBinaryApiResponse(res: unknown): Record<string, unknown> {
   if (res === null || res === undefined || res === '') return {};
   if (Buffer.isBuffer(res) || ArrayBuffer.isView(res) || res instanceof ArrayBuffer) {
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
   }
-  if (typeof res === 'string') {
-    const trimmed = res.trim();
-    if (trimmed.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Fall through to structured non-JSON rejection.
-      }
-    }
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
-  }
-  if (typeof res !== 'object' || Array.isArray(res)) {
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
+  if (typeof res === 'string' && BINARY_MEDIA_TEXT_RE.test(res)) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
   }
   return res as Record<string, unknown>;
 }
@@ -2235,7 +2225,7 @@ export type FeishuApiMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 /**
  * 以本连接 bot 的 tenant_access_token 调任意飞书 Open API。`path` 形如
  * `/open-apis/im/v1/chats/{chat_id}`(SDK 自动拼 Feishu / Lark 域名并带 token)。
- * 返回响应体(含 `code` / `msg` / `data`); HTTP 错误、业务码非零或二进制/非 JSON 响应一律抛 FeishuApiError。
+ * 返回响应体(含 `code` / `msg` / `data`); HTTP 错误、业务码非零或二进制/损坏媒体响应一律抛 FeishuApiError。
  */
 export async function callApi(args: {
   method: FeishuApiMethod;
@@ -2252,8 +2242,8 @@ export async function callApi(args: {
       ...(args.params ? { params: args.params } : {}),
       ...(args.data !== undefined ? { data: args.data } : {}),
     });
-    const normalized = normalizeJsonApiResponse(res);
-    return unwrapApiResponse(normalized as { code?: number; msg?: string }) as Record<string, unknown>;
+    const checked = rejectBinaryApiResponse(res);
+    return unwrapApiResponse(checked as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
     throw toFeishuApiError(err);
   }

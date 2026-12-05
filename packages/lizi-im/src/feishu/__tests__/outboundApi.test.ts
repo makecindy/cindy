@@ -97,7 +97,7 @@ describe('feishu outbound callApi', () => {
     expect(larkMocks.request).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'DELETE', url: 'open-apis/im/v1/messages/om_2' }));
   });
 
-  it('非 JSON / 二进制响应(如 resources 下载返回的 PNG 串或 Buffer)拒绝并抛明确 FeishuApiError', async () => {
+  it('二进制或损坏媒体响应(如 resources 下载返回的 PNG 串或 Buffer)拒绝并抛明确 FeishuApiError，同时保留普通文本/数组/标量既有行为', async () => {
     larkMocks.request.mockResolvedValueOnce('\uFFFDPNG\r\n\x1a\n\x00\x00\x00\rIHDR');
     await expect(
       outbound.callApi({
@@ -108,7 +108,7 @@ describe('feishu outbound callApi', () => {
     ).rejects.toMatchObject({
       name: 'FeishuApiError',
       httpStatus: 200,
-      apiMsg: expect.stringContaining('Binary or non-JSON'),
+      apiMsg: expect.stringContaining('Binary or corrupted media'),
     });
 
     larkMocks.request.mockResolvedValueOnce(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -121,11 +121,21 @@ describe('feishu outbound callApi', () => {
     ).rejects.toMatchObject({
       name: 'FeishuApiError',
       httpStatus: 200,
-      apiMsg: expect.stringContaining('Binary or non-JSON'),
+      apiMsg: expect.stringContaining('Binary or corrupted media'),
     });
 
     // Empty body (e.g. 204 No Content) remains valid and returns {}.
     larkMocks.request.mockResolvedValueOnce('');
     expect(await outbound.callApi({ method: 'DELETE', path: '/open-apis/im/v1/pins/om_1' })).toEqual({});
+
+    // Valid plain text, JSON arrays, and scalar values retain existing pass-through behavior.
+    larkMocks.request.mockResolvedValueOnce('plain text ok\nline 2');
+    expect(await outbound.callApi({ method: 'GET', path: '/open-apis/im/v1/custom/text' })).toBe('plain text ok\nline 2');
+
+    larkMocks.request.mockResolvedValueOnce([{ id: 1 }]);
+    expect(await outbound.callApi({ method: 'GET', path: '/open-apis/im/v1/custom/list' })).toEqual([{ id: 1 }]);
+
+    larkMocks.request.mockResolvedValueOnce(42);
+    expect(await outbound.callApi({ method: 'GET', path: '/open-apis/im/v1/custom/count' })).toBe(42);
   });
 });
