@@ -133,6 +133,14 @@ export function createHostIpcRoute(deps) {
       if (entry.access !== 'read') deps.assertWritable();
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
+      // A failure that straddled an account switch must not deliver the previous owner's
+      // business code either: the desktop proxy refreshes only on owner_scope_changed.
+      if (!signal.aborted) {
+        const egress = ownerStamp();
+        if (!egress || !sameOwner(ingress, egress)) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+      }
       return handlerFailure(error, signal);
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
