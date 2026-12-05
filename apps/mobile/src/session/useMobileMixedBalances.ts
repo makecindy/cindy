@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
-import { sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
+import { capacityPlanLabel, sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { subscribeRemoteSubscriptionAccountsChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
@@ -133,7 +133,9 @@ function parseBalancePool(raw: unknown, providerId: string): BalancePool | null 
     accounts: pool.accounts.slice(0, 64).flatMap((item): BalancePool['accounts'] => {
       if (item === null || typeof item !== 'object') return [];
       const account = item as Record<string, unknown>;
-      const rawPlan = account.planDisplayName ?? account.planTier ?? account.planType ?? account.plan;
+      const usage = account.usage !== null && typeof account.usage === 'object'
+        ? account.usage as BalancePool['accounts'][number]['usage'] : undefined;
+      const plan = capacityPlanLabel(usage?.claude ? 'claude' : usage?.codex ? 'codex' : providerId, account);
       const capacity = sanitizeSubscriptionCapacityEstimates(account.capacity);
       return [{
         ...(typeof account.id === 'string' ? { id: account.id.slice(0, 128) } : {}),
@@ -142,9 +144,9 @@ function parseBalancePool(raw: unknown, providerId: string): BalancePool | null 
         ...(typeof account.running === 'number' ? { running: account.running } : {}),
         ...(typeof account.identity === 'string' && account.identity.trim() ? { identity: account.identity.trim().slice(0, 256) } : {}),
         ...(typeof account.accountKey === 'string' && account.accountKey ? { accountKey: account.accountKey.slice(0, 128) } : {}),
-        ...(typeof rawPlan === 'string' && rawPlan.trim() ? { plan: rawPlan.trim().slice(0, 128) } : {}),
+        ...(plan ? { plan: plan.slice(0, 128) } : {}),
         ...(capacity ? { capacity } : {}),
-        ...(account.usage !== null && typeof account.usage === 'object' ? { usage: account.usage as BalancePool['accounts'][number]['usage'] } : {}),
+        ...(usage ? { usage } : {}),
       }];
     }),
   };

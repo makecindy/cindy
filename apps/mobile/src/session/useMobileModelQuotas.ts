@@ -33,6 +33,7 @@ import {
 } from "@/device-link/DeviceLinkContext";
 import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
 import {
+  capacityPlanLabel,
   sanitizeSubscriptionCapacityEstimates,
   type SubscriptionCapacityEstimate,
 } from "@cindy/maker-shared/subscription-capacity";
@@ -353,12 +354,7 @@ export function useMobileModelQuotas(
               if (pool && account !== undefined) {
                 const accountValue = (member: typeof account): QuotaValue => {
                   const buckets = member?.usage?.codex?.buckets;
-                  const plan =
-                    member?.planDisplayName
-                    ?? member?.planTier
-                    ?? member?.planType
-                    ?? member?.plan
-                    ?? null;
+                  const plan = capacityPlanLabel(source, member);
                   const capacity = sanitizeSubscriptionCapacityEstimates(member?.capacity);
                   return {
                     source,
@@ -385,7 +381,7 @@ export function useMobileModelQuotas(
                 const members = subscriptionQuotaAccounts(pool);
                 const balancePool: BalancePool = {
                   accounts: pool.accounts.map((member) => {
-                    const plan = member.planDisplayName ?? member.planTier ?? member.planType ?? member.plan;
+                    const plan = capacityPlanLabel(source, member);
                     const capacity = sanitizeSubscriptionCapacityEstimates(member.capacity);
                     return {
                       ...(typeof member.id === "string" ? { id: member.id } : {}),

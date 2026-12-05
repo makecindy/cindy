@@ -1004,8 +1004,8 @@ function normalizeFamilyKey(raw: string | null | undefined): string {
   // Callers pass a family name or a provider id, which may carry an account suffix
   // ("anthropic:account:work"); every surface has to land on the same tier table.
   const head = lower.split(':')[0]!;
-  if (head === 'anthropic' || head.startsWith('claude')) return 'claude';
-  if (head === 'openai' || head === 'codex' || head.startsWith('chatgpt')) return 'codex';
+  if (head === 'anthropic' || /^anthropic-sub-[a-f0-9]{8}$/.test(head) || head.startsWith('claude')) return 'claude';
+  if (head === 'openai' || /^openai-sub-[a-f0-9]{8}$/.test(head) || head === 'codex' || head.startsWith('chatgpt')) return 'codex';
   if (head === 'xai' || head === 'grok') return 'grok';
   if (lower === 'zhipu' || lower === 'glm' || lower.includes('zhipu') || lower.includes('zai')) return 'zhipu';
   if (lower === 'kimi' || lower.includes('kimi')) return 'kimi';
@@ -1111,6 +1111,18 @@ export function normalizeCapacityPlanTier(
     return { family, tierKey: 'basic', multiplier: 1, defaultWeeklyUsd: 60 };
   }
   return null;
+}
+
+export function capacityPlanLabel(family: string | null | undefined, account: {
+  planTier?: unknown;
+  planType?: unknown;
+  planDisplayName?: unknown;
+  plan?: unknown;
+} | null | undefined): string | null {
+  const labels = [account?.planTier, account?.planType, account?.planDisplayName, account?.plan];
+  return labels.find((label): label is string =>
+    typeof label === 'string' && normalizeCapacityPlanTier(family, label) !== null,
+  )?.trim() ?? null;
 }
 
 function medianPositive(values: readonly number[]): number | null {

@@ -2,7 +2,7 @@ import { modelAccountQuotaStatus, modelQuotaWarning } from './modelAccountQuotaS
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
+import { capacityPlanLabel, formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
   extractAccountQuotaState,
@@ -43,12 +43,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
         accounts.map((member, index) => {
           const id = 'id' in member && typeof member.id === 'string' ? member.id : String(index);
           const identity = member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 });
-          const plan =
-            ('planDisplayName' in member ? member.planDisplayName : undefined)
-            ?? ('planTier' in member ? member.planTier : undefined)
-            ?? ('planType' in member ? member.planType : undefined)
-            ?? ('plan' in member ? member.plan : undefined)
-            ?? null;
+          const plan = capacityPlanLabel(quotaProviderId, member);
           const capacity = 'capacity' in member ? member.capacity : undefined;
           return {
             id,

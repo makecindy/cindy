@@ -126,6 +126,7 @@ export interface MenubarSubscriptionInput {
   /** Account email when the provider exposes one (Codex accounts). */
   account: string | null;
   plan: string | null;
+  capacityPlan?: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
   /**
@@ -1110,7 +1111,7 @@ class Builder {
         : pluginGroups.length > 0 ? JSON.stringify([accountKey, 'plugin', pluginGroups.sort()]) : accountKey,
       name: this.who(source),
       family: this.capacityFamily(source),
-      plan: source.plan,
+      plan: source.capacityPlan ?? source.plan,
       windows: liveWindows.map((w) => ({
         remainingPercent: clamp(100 - w.usedPercent, 0, 100),
         resetsAtMs: w.resetsAtMs,
@@ -2102,7 +2103,7 @@ class Builder {
         dedupeKey: source.id,
         name: source.brand,
         family: this.capacityFamily(source),
-        plan: source.plan ?? null,
+        plan: source.capacityPlan ?? source.plan,
         windows: windows.map((entry) => ({
           remainingPercent: entry.remaining,
           resetsAtMs: entry.window.resetsAtMs,

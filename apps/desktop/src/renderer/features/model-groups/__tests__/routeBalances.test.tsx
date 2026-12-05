@@ -133,6 +133,23 @@ const account = (id: string, weekUsed: number, weekResetIn: number, extra: Parti
   ...extra,
 } as unknown as SubscriptionAccountView);
 
+it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s display name', (planDisplayName) => {
+  const providerId = 'anthropic';
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [{ agentKind: 'cc', providerId, model: 'opus' }] }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [
+      account('max', 100, 48 * HOUR, { planTier: 'max_20x', planDisplayName }),
+      account('pro', 0, 48 * HOUR, { plan: 'Pro' }),
+    ] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Anthropic',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true }), t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(5);
+});
+
 it('flags only quota that is about to reset unused: long windows within a day, never the 5-hour window', () => {
   const now = Date.now();
   // 周限还剩一半、五小时后重置：照这个速度用不完，六小时内为 crit。

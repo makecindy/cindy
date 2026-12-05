@@ -100,6 +100,23 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     });
   });
 
+  it.each([
+    { cycle: 80, shortTokens: 100_000_000, expected: 10_000_000 },
+    { cycle: 5, shortTokens: 800_000_000, expected: 50_000_000 },
+    { cycle: 5, shortTokens: 100_000_000, expected: 10_000_000 },
+    { cycle: 80, shortTokens: null, expected: null },
+  ])('bounds immediately usable tokens by each window’s own capacity ($cycle, $shortTokens)', ({ cycle, shortTokens, expected }) => {
+    const pool = computeWeightedQuotaPool([{
+      id: 'claude', name: 'Claude', family: 'claude',
+      usage: { claude: { fiveHour: { utilization: 90 }, sevenDay: { utilization: 100 - cycle } } },
+      capacity: [readyEst({ fullTokens: 1_000_000_000 }), readyEst({
+        poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: shortTokens,
+      })],
+    }], NOW);
+    expect(pool.members[0]?.usableTokens).toBe(expected);
+    expect(pool.totalUsableTokens).toBe(expected);
+  });
+
   it('models 5h throttling as dual-layer usableNow vs cycleRemaining and forecasts 5h unlock wave', () => {
     const fiveHourEst = readyEst({
       poolKey: CAPACITY_FIVE_HOUR_POOL_KEY,

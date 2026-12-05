@@ -61,6 +61,20 @@ const payloadOf = (extra: Partial<HostModelGroupsPayload>): HostModelGroupsPaylo
   ({ groups: [], sourceRoutes: [], expandedRoutes: [], ...extra });
 
 describe('手机上的混合余额', () => {
+  it('按 Codex 档位给独立连接的 Pro 和通用连接的 Plus 加权', () => {
+    const codexUsage = (usedPercent: number) => ({ codex: { buckets: {
+      codex: { primary: { usedPercent, windowMinutes: 10_080, resetsAt: seconds(NOW + 96 * HOUR) } },
+    } } });
+    const standalone = 'openai-sub-a1b2c3d4';
+    const balances = build(payloadOf({ sourceRoutes: [{ id: 'all', name: 'All', sources: [
+      { providerId: standalone }, { providerId: 'openai' },
+    ] }] }), {
+      ['/'.concat(standalone)]: { accounts: [{ id: 'pro', plan: 'Pro', usage: codexUsage(100) }] },
+      '/openai': { accounts: [{ id: 'plus', plan: 'Plus', usage: codexUsage(0) }] },
+    });
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(9);
+  });
+
   it.each([false, true])('独立的 Spark 桶单独算，同用通用桶的两行只算一次（反序：%s）', (reverse) => {
     const models = ['gpt-5.3-codex-spark', 'gpt-6-astra', 'gpt-6-nova'];
     const candidates = (reverse ? [...models].reverse() : models).map((model) => ({

@@ -17,6 +17,7 @@ import {
   type QuotaPoolWindow,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
+import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
 
@@ -647,8 +648,6 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       account.usage?.claude ? 'claude'
         : account.usage?.codex ? 'codex'
           : providerId;
-    const accountPlanOf = (account: SubscriptionAccountView): string | null =>
-      account.planDisplayName?.trim() || account.planTier?.trim() || account.planType?.trim() || account.plan?.trim() || null;
     const tightestModelOf = (account: SubscriptionAccountView, models: readonly PluginQuotaModelRef[]) => {
       let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
       for (const model of models) {
@@ -668,7 +667,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       dedupeKey: verifiedQuotaMember(account, model?.id, now) ?? account.accountKey ?? null,
       name: label,
       family: accountFamilyOf(providerId, account),
-      plan: accountPlanOf(account),
+      plan: capacityPlanLabel(accountFamilyOf(providerId, account), account),
       usage: account.usage ?? null,
       capacity: account.capacity ?? null,
       model: model ?? null,

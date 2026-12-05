@@ -5,6 +5,7 @@
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  capacityPlanLabel,
   formatCapacityMoney,
   formatCapacityTokens,
   primaryCapacityEstimates,
@@ -189,12 +190,7 @@ export function computeSettingsAccountsPool(
       id: account.id,
       name: account.label || account.identity || `#${index + 1}`,
       family,
-      plan:
-        account.planDisplayName?.trim()
-        || account.planTier?.trim()
-        || account.planType?.trim()
-        || account.plan?.trim()
-        || null,
+      plan: capacityPlanLabel(family, account),
       capacity: account.capacity,
       usage: account.usage,
     })),

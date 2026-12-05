@@ -923,7 +923,7 @@ export function computeWeightedQuotaPool(
   const resolvedWeights = resolveMemberCapacityWeights(
     deduped.map(({ input, state }) => ({
       id: input.id,
-      family: input.family,
+      family: input.usage?.claude ? 'claude' : input.usage?.codex ? 'codex' : input.family,
       plan: input.plan,
       quotaGroupKey: state.quotaGroupKey,
       estimate: state.primaryEstimate,
@@ -955,8 +955,13 @@ export function computeWeightedQuotaPool(
     const fullTokens = resolved.fullTokens;
     const remainingTokens =
       fullTokens !== null ? Math.round(fullTokens * (state.cycleRemainingPercent / 100)) : null;
-    const usableTokens =
-      fullTokens !== null ? Math.round(fullTokens * (state.usableNowPercent / 100)) : null;
+    const shortRemaining = state.shortWindow ? clampPercent(state.shortWindow.remainingPercent) : null;
+    const shortTokens = shortRemaining !== null && resolved.shortFullTokens !== null
+      ? Math.round(resolved.shortFullTokens * (shortRemaining / 100)) : null;
+    const usableTokens = state.usableNowPercent === 0 ? 0
+      : remainingTokens === null ? null
+      : shortTokens !== null ? Math.min(remainingTokens, shortTokens)
+      : state.lockedByShortPercent > 0 ? null : remainingTokens;
 
     return {
       id: input.id,
@@ -1037,8 +1042,9 @@ export function computeWeightedQuotaPool(
   const totalRemainingTokens = allHaveTokens
     ? memberDetails.reduce((sum, m) => sum + (m.remainingTokens ?? 0), 0)
     : null;
-  const totalUsableTokens = shortThrottled
-    ? (allHaveTokens ? memberDetails.reduce((sum, m) => sum + (m.usableTokens ?? 0), 0) : null)
+  const totalUsableTokens = memberDetails.length === 1 || shortThrottled
+    ? (allHaveTokens && memberDetails.every((m) => m.usableTokens !== null)
+      ? memberDetails.reduce((sum, m) => sum + (m.usableTokens ?? 0), 0) : null)
     : totalRemainingTokens;
 
   const recovery = computeQuotaRecoveryForecast(
