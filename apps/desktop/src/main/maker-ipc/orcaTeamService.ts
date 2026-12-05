@@ -21,6 +21,7 @@ import {
   type SessionQueueHoldGate,
 } from './sessionQueueControl.js';
 import type { OrcaSteerFallbackReason } from './orcaInterAgentDispatcher.js';
+import type { RemoteWorkerReportContext } from './orcaRemoteWorkerRuntime.js';
 
 /**
  * OrcaTeamService 只接管已存在 worker 的派活、释放、归档与 auto-bridge。
@@ -349,7 +350,9 @@ export interface WorkerTerminalTurnParams {
   /** Provider/session diagnostic used when an error turn has no assistant output. */
   diagnostic?: string;
   capture?: WorkerTerminalTurnCapture;
-  remoteReport?: { proxySessionId: string; inputClientIds: string[]; messageId?: string };
+  /** Visible message clientId of the ending Worker turn, used as the auto-bridge source jump anchor. */
+  sourceMessageClientId?: string;
+  remoteReport?: RemoteWorkerReportContext;
 }
 
 /** INPUT_STOP / ABORT_SESSION 记录的手动中断快照，用来让 terminal handler 静默收尾。 */
@@ -365,6 +368,8 @@ export interface WorkerTerminalTurnCapture {
   autoBridgeIdentity: object | null;
   runtime?: { getTurnGeneration?(): number } | null;
   turnGeneration?: number;
+  /** Active input clientId captured before `onTurnEnd` clears it, for auto-bridge source navigation. */
+  sourceMessageClientId?: string;
 }
 
 /** The coordinator restored the exact failed input before vendor dispatch. Its
@@ -548,6 +553,8 @@ export interface OrcaTeamServiceDeps {
   }>;
   /** Synchronous coordinator projection used when the stop adapter cannot return a result. */
   getWorkerQueuePaused(sessionId: string): boolean;
+  /** Optional active input clientId reader captured before `onTurnEnd` clears turn state. */
+  getActiveInputClientId?(sessionId: string): string | null;
   /** 目标队列是否有用户停点(held):给排队回执说明「本条不会自动执行」。 */
   getWorkerQueueHeld(sessionId: string): boolean;
   /** 把队列停点挂到指定条目(宿主侧操作;异步实现时等持久化闸门收口)。 */
@@ -560,6 +567,7 @@ export interface OrcaTeamServiceDeps {
     workerId: string,
     report?: WorkerTerminalTurnParams['remoteReport'],
     reportClientId?: string,
+    sourceMessageClientId?: string,
   ): Promise<{ accepted: boolean; reportRejected?: true; deliveryUnknown?: true }>;
   /**
    * 读取目标 session 输入队列的当前快照(pendingQueue + steering 中的 clientId)。
@@ -753,6 +761,7 @@ interface AutoBridgeState {
     status: 'done' | 'error';
     finalText: string;
     diagnostic?: string;
+    sourceMessageClientId?: string;
     remoteReport?: WorkerTerminalTurnParams['remoteReport'];
   };
 }
@@ -972,7 +981,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   async function bridgeWorkerCompletion(
     sessionId: string,
-    turn: { status: 'done' | 'error'; finalText: string; diagnostic?: string; remoteReport?: WorkerTerminalTurnParams['remoteReport'] },
+    turn: {
+      status: 'done' | 'error';
+      finalText: string;
+      diagnostic?: string;
+      sourceMessageClientId?: string;
+      remoteReport?: WorkerTerminalTurnParams['remoteReport'];
+    },
     state: AutoBridgeState | undefined,
   ): Promise<'accepted' | 'deferred' | 'rejected' | 'skipped'> {
     if (!state) return 'skipped';
@@ -1005,10 +1020,18 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     let accepted = false;
     let deliveryUnknown = false;
     try {
-      const delivery = await deps.sendAutoBridgeToLead(
-        state.leadSessionId, report, state.workerId,
-        ...(turn.remoteReport ? [turn.remoteReport] as const : []),
-      );
+      const delivery = turn.sourceMessageClientId
+        ? await deps.sendAutoBridgeToLead(
+            state.leadSessionId,
+            report,
+            state.workerId,
+            turn.remoteReport,
+            undefined,
+            turn.sourceMessageClientId,
+          )
+        : turn.remoteReport
+          ? await deps.sendAutoBridgeToLead(state.leadSessionId, report, state.workerId, turn.remoteReport)
+          : await deps.sendAutoBridgeToLead(state.leadSessionId, report, state.workerId);
       accepted = delivery.accepted;
       deliveryUnknown = delivery.deliveryUnknown === true;
     } catch (err) {
@@ -1084,11 +1107,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   function captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture {
     const runtime = deps.getLiveSession(sessionId);
+    const activeClientId = deps.getActiveInputClientId?.(sessionId)?.trim() || undefined;
     return {
       sessionId,
       manualInterrupt: deps.getManualInterrupt(sessionId),
       autoBridgeIdentity: autoBridge.get(sessionId) ?? null,
       ...(runtime?.getTurnGeneration ? { runtime, turnGeneration: runtime.getTurnGeneration() } : {}),
+      ...(activeClientId ? { sourceMessageClientId: activeClientId } : {}),
     };
   }
 
@@ -2764,7 +2789,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         }
         if (staleTerminal) return;
         if (completionState) {
-          await bridgeWorkerCompletion(params.sessionId, params, completionState);
+          const sourceMessageClientId = params.sourceMessageClientId ?? capture.sourceMessageClientId;
+          await bridgeWorkerCompletion(
+            params.sessionId,
+            sourceMessageClientId ? { ...params, sourceMessageClientId } : params,
+            completionState,
+          );
           // Manual acceptance can win while terminal waits outside the lock.
           await withWorkerTransition(link.workerId, async () => {
             if (completionState && autoBridge.get(params.sessionId) === completionState && !completionState.pending) {
