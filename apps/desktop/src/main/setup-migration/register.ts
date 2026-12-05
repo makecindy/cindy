@@ -91,8 +91,8 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
-import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import * as skillInstallService from '../skillhub/installService.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
+import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';

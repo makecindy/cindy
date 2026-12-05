@@ -232,7 +232,7 @@ export interface CoexistenceMonitorOptions {
    * after two clean scans in a row and repeats on each later clean scan, so a reopen that had to wait
    * (a turn still running) is tried again. Both must be safe to receive repeatedly.
    */
-  onScan(state: CoexistenceState): void;
+  onScan(state: CoexistenceState): void | Promise<void>;
   log: { warn(message: string, fields?: Record<string, unknown>): void };
   intervalMs?: number;
   debounceMs?: number;
@@ -293,7 +293,7 @@ export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): Co
       if (cleanScans >= 2) state = { state: 'clear', desktops: [] };
     }
     ensureWatcher();
-    if (!stopped) options.onScan(state);
+    if (!stopped) await options.onScan(state);
   }
 
   function scanNow(): Promise<void> {
@@ -338,6 +338,7 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
     releaseDesktopHold(): Promise<boolean>;
   };
   reconcileWorktreesAfterRelease?(): Promise<void> | undefined;
+  holdHandoff?(transition: () => void): Promise<void>;
   getPlugins(): ProfilePluginRuntime | null;
   refreshPlugins(): Promise<void> | undefined;
   setState(state: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] }): void;
@@ -373,13 +374,18 @@ export function createHostProfileCoexistenceMonitor(options: HostProfileCoexiste
   }
   const monitor = createCoexistenceMonitor({
     ...options,
-    onScan: state => {
+    onScan: async state => {
       if (!isCurrent()) return;
       if (state.state === 'desktop-running') {
         if (!input.isHeldForDesktop()) log.warn('a desktop opened this profile; new sends are held', { pids: state.desktops });
-        input.holdForDesktop(options.message);
-        getPlugins()?.pauseForDesktop(options.message);
-        setState({ ...state });
+        const hold = () => {
+          if (!isCurrent()) return;
+          input.holdForDesktop(options.message);
+          getPlugins()?.pauseForDesktop(options.message);
+        };
+        hold();
+        if (options.holdHandoff) await options.holdHandoff(() => {});
+        if (isCurrent()) setState({ ...state });
         return;
       }
       if (!input.isHeldForDesktop()) {

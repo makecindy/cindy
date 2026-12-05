@@ -98,10 +98,18 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:registry:get-by-name', params: [object({ name })], result: result({
     manifest: optional(nullable(object({ schemaVersion: number, skillName: text, installs: { type: 'record', values: install } }))),
   }) },
+  { ...read, channel: 'skillhub:retry-uninstall-cleanup', access: 'write', params: [bounded(64)],
+    result: object({ complete: boolean, source: optional(text) }) },
   { ...read, channel: 'skillhub:scan', params: [optional(object({ projects: optional(array(object({ projectRoot: absolutePath, hash: bounded(512) }), 500)) }))],
     result: result({ skills: optional(array(skill)), sources: optional(array(source)),
       pendingCleanups: optional(array(object({ token: text, name: text }))), learnSkillEnabled: optional(boolean) }) },
   { ...read, channel: 'skillhub:set-enabled', access: 'write', params: [object({ ...entity, enabled: boolean })], result: object({ cindyEnabled: boolean }) },
+  { ...read, channel: 'skillhub:uninstall', access: 'write', params: [{ type: 'oneOf', variants: [
+    object({ phase: choice('prepare'), ...entity, identity: bounded(512) }),
+    object({ phase: choice('claim', 'begin'), token: bounded(64), identity: bounded(512), nonce: bounded(64) }),
+    object({ phase: choice('settle'), token: bounded(64) }),
+  ] }], result: result({ token: optional(text), path: optional(text), identity: optional(text),
+    parentIdentity: optional(text), stageIdentity: optional(text), expiresAt: optional(number), cleanupToken: optional(text) }) },
   { ...read, channel: 'skillhub:validate-frontmatter', params: [object({ content: { type: 'string', maxLength: 1_048_576 }, kind: choice('skill', 'command', 'agent', 'sibling') })],
     result: result({ issues: optional(array(object({ field: text, message: text }))) }) },
 ];

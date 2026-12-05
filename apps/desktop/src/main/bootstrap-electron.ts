@@ -1,3 +1,5 @@
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -1690,18 +1692,65 @@ function installHostClientMode(): boolean {
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
     },
-    proxy: {
-      ...ipcProxy,
-      async invoke(entry, args, document) {
-        const result = await ipcProxy.invoke(entry, args, document);
-        if (entry.channel === 'skillhub:set-enabled') {
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (!isTrustedAppRendererWindow(win)) continue;
-            try { win.webContents.send(SKILLHUB_LOCAL_STATE_CHANGED); } catch { /* Window closed. */ }
-          }
+    proxy: ipcProxy,
+    async invoke(event, entry, args, document) {
+      const notifySkillChange = () => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!isTrustedAppRendererWindow(win)) continue;
+          try { win.webContents.send(SKILLHUB_LOCAL_STATE_CHANGED); } catch { /* Window closed. */ }
         }
-        return result;
-      },
+      };
+      const uninstall = async (raw: unknown) => {
+        const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
+        if (!uninstallEntry) throw new Error('Skill uninstall contract is unavailable');
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const owner = projectWindowOwnerStamp();
+        const check = () => {
+          document.signal.throwIfAborted();
+          const current = projectWindowOwnerStamp();
+          if (owner.dataOwnerId !== current.dataOwnerId || owner.ownerGeneration !== current.ownerGeneration) {
+            throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
+          }
+          if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending()) {
+            throwIpcError('PRECONDITION_FAILED', 'Skill uninstall confirmation expired');
+          }
+        };
+        return runNativeSkillUninstall(raw, {
+          check, document: document.id,
+          async invoke(input) {
+            const result = await ipcProxy.invoke(uninstallEntry, [input], document);
+            if (input.phase === 'settle') notifySkillChange();
+            return result;
+          },
+          trashItem: file => shell.trashItem(file),
+          async confirm(name, file) {
+            const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => name);
+            const decision = await dialog.showMessageBox(parent!, {
+              type: 'warning', title, message: title,
+              detail: [t('skillhub.management.trashDescription'), t('skillhub.management.sharedImpact'), file].join(String.fromCharCode(10, 10)),
+              buttons: [t('skillhub.detail.uninstallDialog.confirm'), t('skillhub.detail.uninstallDialog.cancel')],
+              defaultId: 1, cancelId: 1, noLink: true,
+            });
+            return decision.response === 0;
+          },
+        });
+      };
+      if (entry.channel === 'skillhub:uninstall') return uninstall(args[0]);
+      const retryOwner = entry.channel === 'skillhub:retry-uninstall-cleanup' ? projectWindowOwnerStamp() : undefined;
+      const result = await ipcProxy.invoke(entry, args, document);
+      if (retryOwner) {
+        const retry = result as { complete: boolean; source?: string };
+        if (retry.complete && retry.source) {
+          const current = projectWindowOwnerStamp();
+          if (current.dataOwnerId !== retryOwner.dataOwnerId || current.ownerGeneration !== retryOwner.ownerGeneration) {
+            throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
+          }
+          await uninstall({ absolutePath: retry.source });
+          return { complete: true };
+        }
+      }
+      if (entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:retry-uninstall-cleanup') notifySkillChange();
+      return result;
     },
     admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
   });

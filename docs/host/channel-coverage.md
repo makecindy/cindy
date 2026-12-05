@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`c48ea305ad`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`116c38c5c0`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,23 +10,23 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 954 + 33 + 58 = 1045**；巡检实际调用到 **101** 个（504 次，其中 A 97）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 953 + 33 + 57 = 1043**；巡检实际调用到 **101** 个（504 次，其中 A 97）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 233（巡检调用 67） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 235（巡检调用 67） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 954（巡检调用 95） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 953（巡检调用 95） |
 | **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 395（巡检调用 69） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 5（巡检调用 1） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 8（巡检调用 7） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） | 6（巡检调用 3） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 | 6（巡检调用 2） |
-| **C** | 跨两边，按处理方式分四种 | 106（巡检调用 6） |
+| **C** | 跨两边，按处理方式分四种 | 105（巡检调用 6） |
 | 　C-后台 | | 33（巡检调用 2） |
-| 　C-两段式（窗口做界面动作，数据调 Host） | | 58（巡检调用 2） |
+| 　C-两段式（窗口做界面动作，数据调 Host） | | 57（巡检调用 2） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
 | 合计 | | 1715 |
@@ -34,7 +34,7 @@
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **371**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 48。
 
-判定依据：A:default 183、A:rule 771、B:rule 395、C:dependency 33、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 183、A:rule 770、B:rule 395、C:dependency 32、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -98,7 +98,7 @@
 | 2 | 任务、消息与输入队列 | 91 | 12 | 74 | maker-ipc 56、localDb 25、bootstrap-electron 5 |
 | 3 | git 与工作树 | 73 | 8 | 72 | git-context 24、git-review 21、worktree 21 |
 | 4 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
-| 5 | 插件、技能与 MCP | 125 | 8 | 64 | cindy-brain 62、plugin-market 27、skillhub 17 |
+| 5 | 插件、技能与 MCP | 123 | 8 | 64 | cindy-brain 62、plugin-market 27、skillhub 15 |
 | 6 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 7 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 8 | 记忆、学习与钩子 | 46 | 4 | 24 | hook-control 28、maker-ipc 9、learn-host 6 |
@@ -255,7 +255,7 @@ S·本地：界面设置与登录首帧提示，由窗口本地读同一份 prof
 | `model-favorites:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `maker-ipc/modelFavoritesSync.ts` |
 | `setup-migration:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `setup-migration/rendererPrefsHost.ts` |
 
-## C 类全量（106）
+## C 类全量（105）
 
 C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
@@ -356,7 +356,6 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `read-file-bytes` | invoke | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | 0 | `bootstrap-electron.ts` |
 | `read-file-for-attachment` | invoke | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | 0 | `bootstrap-electron.ts` |
 | `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host | 0 | `skillhub/registerIpc.ts` |
 | `task-export-directory:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `terminal:create` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:dispose` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 0 | `maker-ipc/terminal-handlers.ts` |
@@ -403,7 +402,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | worktree | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
-| skillhub | 24 | 16 | 0 | 0 | 0 | 0 | 2 | 42 |
+| skillhub | 26 | 15 | 0 | 0 | 0 | 0 | 1 | 42 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
@@ -2357,14 +2356,14 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `skillhub:reconcile-mine-registry` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:registry:get-by-name` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:rename-local` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:retry-uninstall-cleanup` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:uninstall` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | 0 | `skillhub/registerIpc.ts` |

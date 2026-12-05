@@ -65,6 +65,7 @@ export type HostIpcAccess = 'read' | 'write';
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
+  readonly nativeHostInstance?: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
 }

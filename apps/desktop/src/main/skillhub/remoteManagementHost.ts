@@ -28,7 +28,7 @@ import {
   isPluginManagedSkillPath,
 } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
-import * as installService from './installService';
+import * as installService from './installService.desktop';
 import type { SkillhubMarketService } from './marketService';
 import type { RegisterSkillhubIpcOptions } from './registerIpc';
 import { joinSharedSkillPreparation } from './sharedSkillPreparation';

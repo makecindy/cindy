@@ -76,7 +76,7 @@ describe('atomicWriteFileSync', () => {
       const rename = fs.renameSync;
       let tempRenames = 0;
       const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((target, data, options) => {
-        if (stage === 'temp-write' && String(target).endsWith('.tmp')) throw diskFull;
+        if (stage === 'temp-write' && typeof target === 'number') throw diskFull;
         return writeFile(target, data, options);
       });
       const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {

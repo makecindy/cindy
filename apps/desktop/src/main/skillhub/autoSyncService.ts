@@ -13,7 +13,7 @@ import { app, net } from 'electron';
 import { getCurrentUserId } from '../authManager';
 import { ensureBaseUrl } from '../manifestService';
 import { createLogger } from '../logger';
-import * as installService from './installService';
+import * as installService from './installService.desktop';
 import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import { listIgnoredAutoSyncSkills, recordAutoSyncCandidateSkills } from './autoSyncPreferences';
 import { registryService } from './registry';

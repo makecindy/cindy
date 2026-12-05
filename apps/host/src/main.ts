@@ -77,7 +77,7 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { holdError } from './agent/profile-hold.js';
+import { createHostWriteAdmission, holdError } from './agent/profile-hold.js';
 import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
@@ -219,7 +219,7 @@ import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
-import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -290,7 +290,7 @@ import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
-import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.js';
 import { createChatHandler } from './chat.mjs';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundary.ts';
@@ -695,6 +695,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
   const monitor = createHostProfileCoexistenceMonitor({
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
     message: profileInUseMessage(), isCurrent: () => coexistenceMonitor === monitor,
+    holdHandoff: withNativeSkillHandoff,
     input: {
       isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
       holdForDesktop: message => {
@@ -719,6 +720,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1033,7 +1035,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
   // the first await below runs before this returns: the boundary is raised synchronously, as before.
   invalidation = runOwnerBoundary(ownerBoundary, {
     beforeDispose: async () => {
-      release = beginAppSessionBoundary();
+      release = await withNativeSkillHandoff(() => beginAppSessionBoundary());
       account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
       endAuthRefreshes();
       currentSessionToken = null;
@@ -1550,7 +1552,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
     }),
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
-    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    isProfileHeld: () => Boolean(hostWriteRefusal()),
+    assertWritable: assertHostIpcWritable,
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
@@ -2025,6 +2028,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     });
   });
   runtime.state = 'ready';
+  recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
   telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
@@ -2663,20 +2667,36 @@ function writeProfileAppearance(patch: unknown) {
   return applied;
 }
 
+let recoverNativeSkillUninstalls: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['recover'] | undefined;
+let nativeSkillHandoff: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['handoff'] | undefined;
+let nativeSkillDraining: (() => boolean) | undefined;
+async function withNativeSkillHandoff<T>(transition: () => T): Promise<T> {
+  if (nativeSkillHandoff) return nativeSkillHandoff(transition, stopGuardedGhostSnapshotWrites);
+  await stopGuardedGhostSnapshotWrites();
+  return transition();
+}
+const reportSkillRecoveryError = () => hostLog.warn('Skill uninstall recovery remains pending');
 const ipcLog = createLogger('host-ipc');
 const readImProjectionProviders = () => readImProviders({
   listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   warn: (message, meta) => ipcLog.warn(message, meta),
 });
-const assertHostIpcWritable = () => {
-  const held = inputQueue.profileHoldReason();
-  if (held) throw holdError(held);
-};
+const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = createHostWriteAdmission(
+  inputQueue.profileHoldReason, () => nativeSkillDraining?.() ?? false,
+);
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
-const ipcRoute = createHostIpcRoute({
+const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
     skillhub: {
+      readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
+      registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
+      registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
+      async refreshUninstalledProject(_owner, workingDir) {
+        try { await agentGraph?.maker.listAgentSkills('codex', { workingDir, forceReload: true }); }
+        catch { hostLog.warn('Codex project Skill cache refresh failed after uninstall'); }
+      },
+      onUninstallRecoveryError: reportSkillRecoveryError,
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
         return agentGraph.maker;
@@ -2924,9 +2944,9 @@ const serverDeps = {
   ipcRoute,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
-  // Coexistence plan A: while a desktop uses this profile, only reads, stops and answers reach the
-  // handlers (service.mjs HOST_PATHS_ALLOWED_WHILE_HELD). A failed release reports its write error.
-  profileHold: inputQueue.profileHoldReason,
+  isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
+  // The HTTP and Device Link service share the IPC and plugin write admission.
+  profileHold: hostWriteRefusal,
   browserBackend: (handler: keyof NonNullable<typeof platformTools>['browserSettings'], payload: unknown) => {
     if (!platformTools) throw new Error('HOST_RUNTIME_NOT_READY');
     return platformTools.browserSettings[handler](undefined, payload);
@@ -3122,7 +3142,7 @@ const serverDeps = {
     // The signed-in account, read before disposal clears it: signing out names it in the saved accounts.
     const outgoingUser = accountUser;
     let loggedOut = false;
-    const releaseBoundary = beginAppSessionBoundary();
+    const releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
     try {
       // As the desktop's logout (authManager.ts): stop and tear down locally first, then sign out the stored
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
@@ -3795,19 +3815,32 @@ const accountSwitcher = createHostAccountSwitcher({
     return readGhostSkillProjectionBoundaryState();
   },
   runBoundary: async (steps) => {
-    const releaseBoundary = beginAppSessionBoundary();
+    let releaseBoundary = () => {};
+    const boundarySteps = {
+      ...steps,
+      beforeDispose: async () => {
+        releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
+        return steps.beforeDispose?.();
+      },
+    };
     try {
-      return await runOwnerBoundary(ownerBoundary, steps);
+      return await runOwnerBoundary(ownerBoundary, boundarySteps);
     } finally {
       releaseBoundary();
+      if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+        recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+      }
     }
   },
   withAppSessionBoundary: async (task) => {
-    const releaseBoundary = beginAppSessionBoundary();
+    const releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
     try {
       return await task();
     } finally {
       releaseBoundary();
+      if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+        recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+      }
     }
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
@@ -4855,8 +4888,7 @@ function startDeviceLink(): void {
       const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null
         && (rawOpts as { onlyIfIdle?: unknown }).onlyIfIdle === true;
       return withSendToSessionLock(id, async () => {
-        const held = inputQueue.profileHoldReason();
-        if (held) throw holdError(held);
+        assertHostIpcWritable();
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
         if (onlyIfIdle && isHostTaskBusyForArchive(id)) return;
         await agentGraph?.maker.closeSession(id);
@@ -4874,8 +4906,9 @@ function startDeviceLink(): void {
       });
     },
     // The Device Link create entry, with the runtime start admission (agent/create-runtime-session.ts).
-    // Coexistence plan A: a new task's runtime and a plugin page's calls are refused while held (device-link.ts).
+    // Business writes and the HTTP service use the same owner handoff admission.
     profileHold: inputQueue.profileHoldReason,
+    businessWriteHold: hostWriteRefusal,
     isSessionClaimed: async sessionId => {
       if (agentGraph?.maker.getSession(sessionId)) return true;
       const [row] = await getDbClient().drizzle.select({ id: sessionTable.id })
@@ -5042,8 +5075,8 @@ const stop = () => {
   // synchronously here, in the previous order.
   const boundary = runOwnerBoundary(ownerBoundary, {
     beforeDispose: async () => {
+      releaseOwnerBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
       const requestsDrained = server.stopAccepting();
-      releaseOwnerBoundary = beginAppSessionBoundary();
       // As the desktop's quit ('reap-codex-tool-trees', a sync step before the Maker shutdown):
       // once the app-servers close, the parent chain proving these trees are the Host's is gone.
       // Only on this exit; an owner change or a window handoff leaves the Host running.

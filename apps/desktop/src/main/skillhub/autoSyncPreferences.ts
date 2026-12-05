@@ -8,7 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
+import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { createLogger } from '../logger';
 
 const log = createLogger('skillhub:autoSyncPreferences');
@@ -41,7 +42,7 @@ interface ReadStoreResult {
 }
 
 function preferencesPath(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'auto-sync-preferences.json');
+  return path.join(getUserDataDir(), 'skillhub', 'auto-sync-preferences.json');
 }
 
 function normalizeSkillName(name: string): string {
@@ -132,8 +133,18 @@ async function readStore(options: { resetOnError?: boolean } = {}): Promise<Pref
   return (await readStoreResult(options)).store;
 }
 
-async function writeStore(store: PreferenceStore): Promise<void> {
+async function writeStore(store: PreferenceStore, check?: () => boolean): Promise<void> {
   const filePath = preferencesPath();
+  if (check) {
+    if (!check()) throw new Error('Skill mutation context changed');
+    for (const target of [path.dirname(filePath), filePath, filePath + '.bak']) {
+      if (fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error('Invalid Skill preference path');
+      }
+    }
+    atomicWriteFileSync(filePath, JSON.stringify(store, null, 2));
+    return;
+  }
   await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -151,9 +162,9 @@ function enqueueMutation(task: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export async function listIgnoredAutoSyncSkills(userId?: string): Promise<Set<string>> {
+export async function listIgnoredAutoSyncSkills(userId?: string, readOnly = false): Promise<Set<string>> {
   const { store, resetFromError } = await readStoreResult({ resetOnError: true });
-  if (resetFromError) {
+  if (resetFromError && !readOnly) {
     await writeStore(store);
   }
   return new Set([...store.pendingOfflineUninstalls, ...store.ignoredSkills
@@ -161,31 +172,31 @@ export async function listIgnoredAutoSyncSkills(userId?: string): Promise<Set<st
     .map((skill) => skill.name)]);
 }
 
-export async function ignoreAutoSyncSkill(name: string, userId?: string): Promise<void> {
+export async function ignoreAutoSyncSkill(name: string, userId?: string, check?: () => boolean): Promise<void> {
   const normalized = normalizeSkillName(name);
   if (!normalized) return;
   await enqueueMutation(async () => {
     const { store } = await readStoreResult({ resetOnError: true });
     if (!userId) {
-      await writeStore({ ...store, pendingOfflineUninstalls: [...new Set([...store.pendingOfflineUninstalls, normalized])] });
+      await writeStore({ ...store, pendingOfflineUninstalls: [...new Set([...store.pendingOfflineUninstalls, normalized])] }, check);
       return;
     }
     const ignoredAt = Math.floor(Date.now() / 1000);
     const next = store.ignoredSkills.filter((skill) => !(skill.name === normalized && skill.userId === userId));
     next.push({ name: normalized, userId, ignoredAt });
-    await writeStore({ ...store, schemaVersion: STORE_VERSION, ignoredSkills: next });
+    await writeStore({ ...store, schemaVersion: STORE_VERSION, ignoredSkills: next }, check);
   });
 }
 
-export async function clearIgnoredAutoSyncSkill(name: string, userId?: string): Promise<void> {
+export async function clearIgnoredAutoSyncSkill(name: string, userId?: string, check?: () => boolean): Promise<void> {
   const normalized = normalizeSkillName(name);
   if (!normalized) return;
   await enqueueMutation(async () => {
-    const { store, resetFromError } = await readStoreResult({ resetOnError: true });
+    const { store, resetFromError } = await readStoreResult({ resetOnError: !check });
     const next = store.ignoredSkills.filter((skill) => !(skill.name === normalized && skill.userId === userId));
     const pending = store.pendingOfflineUninstalls.filter((name) => name !== normalized);
     if (!resetFromError && next.length === store.ignoredSkills.length && pending.length === store.pendingOfflineUninstalls.length) return;
-    await writeStore({ ...store, schemaVersion: STORE_VERSION, ignoredSkills: next, pendingOfflineUninstalls: pending });
+    await writeStore({ ...store, schemaVersion: STORE_VERSION, ignoredSkills: next, pendingOfflineUninstalls: pending }, check);
   });
 }
 

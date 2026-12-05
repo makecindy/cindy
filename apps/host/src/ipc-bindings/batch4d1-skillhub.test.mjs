@@ -286,7 +286,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   projectRead = () => { holdGeneration += 2; };
   assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'PRECONDITION_FAILED');
   projectRead = () => { const release = beginAppSessionBoundary(); owner = { ...owner, ownerGeneration: 2 }; release(); };
-  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'OWNER_CHANGED');
+  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'owner_scope_changed');
   projectRead = () => {};
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
   const dbRelative = path.relative(root, dbFile);
@@ -779,7 +779,9 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ioFault.mock.restore();
   }
   assert.deepEqual(fileTree(root), beforeIoFault);
-  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel));
+  // The native uninstall handshake and retry run through real HTTP in batch4d3-uninstall.test.mjs.
+  const uninstallChannels = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup']);
+  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel).filter(channel => !uninstallChannels.has(channel)));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 

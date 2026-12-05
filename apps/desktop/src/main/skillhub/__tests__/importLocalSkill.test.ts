@@ -76,7 +76,7 @@ async function writeZip(files: Record<string, string | Buffer>): Promise<string>
 describe('importLocalSkill zip / installPath guards', () => {
   it('does not import over a directory leased by another client', async () => {
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
-    const { importLocalSkill } = await import('../importLocalSkill');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
     const zipPath = await writeZip({ 'SKILL.md': '---\nname: leased-import\ndescription: fixture\n---\n' });
     const target = path.join(TEST_ROOT, '.agents', 'skills', 'leased-import');
     const release = await acquireSharedSkillMutationLease(['leased-import']);
@@ -87,7 +87,7 @@ describe('importLocalSkill zip / installPath guards', () => {
   });
 
   it('inspect rejects an oversized SKILL.md before full-budget inflate', async () => {
-    const { inspectLocalSkill } = await import('../importLocalSkill');
+    const { inspectLocalSkill } = await import('../importLocalSkill.desktop');
     const huge = `---
 name: huge-skill
 description: too large
@@ -105,7 +105,7 @@ ${'x'.repeat(2 * 1024 * 1024 + 100)}
   });
 
   it('import rejects relative installPath and non-skill roots', async () => {
-    const { importLocalSkill } = await import('../importLocalSkill');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
     const zipPath = await writeZip({
       'SKILL.md': `---
 name: demo-skill
@@ -136,7 +136,7 @@ description: A demo skill
   it('creates the Claude discovery link for a global import only when projection is allowed (#9282)', async () => {
     const shared = await import('../../maker-host/shared-global-skills.js');
     const { ensureSymlinkToShared } = await import('../installService');
-    const { importLocalSkill } = await import('../importLocalSkill');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
     const fakeHome = path.join(TEST_ROOT, 'claude-gate-home');
     const home = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
     try {

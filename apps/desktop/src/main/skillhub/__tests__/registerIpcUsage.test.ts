@@ -171,8 +171,8 @@ vi.mock('../usageIndexer', () => ({
   requestLocalSkillUsageAnalyticsRefresh,
 }));
 
-vi.mock('../installService', () => installServiceMocks);
-vi.mock('../importLocalSkill', () => importLocalSkillMocks);
+vi.mock('../installService.desktop', () => installServiceMocks);
+vi.mock('../importLocalSkill.desktop', () => importLocalSkillMocks);
 
 const publish = vi.fn();
 const cancel = vi.fn();

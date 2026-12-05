@@ -1,5 +1,5 @@
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
-import { createSkillhubIpcService } from '../skills/skillhub-ipc-service.js';
+import { createSkillhubIpcService, type NativeUninstallInput } from '../skills/skillhub-ipc-service.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { computeFolderHashDetailed } from '../../../desktop/src/main/skillhub/folderHash.js';
 import { parseAndValidateFrontmatter, type MdKind } from '../../../desktop/src/main/skillhub/frontmatterValidation.js';
@@ -53,6 +53,8 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     return access;
   }
   return {
+    'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
+    'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
     'skillhub:compare-published': async ([input], ctx) => {
       const { absolutePath, skillId, includeDiff } = input as SkillhubPublishComparisonParams;
       const before = await service.requireSkill(ctx, absolutePath, skillId);
@@ -221,6 +223,9 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:set-enabled': {
     'result': {'cindyEnabled': 'required'},
   },
+  'skillhub:uninstall': { result: { success: 'required', error: 'optional', token: 'optional', path: 'optional',
+    identity: 'optional', parentIdentity: 'optional', stageIdentity: 'optional', expiresAt: 'optional', cleanupToken: 'optional' } },
+  'skillhub:retry-uninstall-cleanup': { result: { complete: 'required', source: 'optional' } },
   'skillhub:validate-frontmatter': {
     'result': {'success': 'required', 'error': 'optional', 'issues': 'optional'},
     'result.issues[]': {'field': 'required', 'message': 'required'},

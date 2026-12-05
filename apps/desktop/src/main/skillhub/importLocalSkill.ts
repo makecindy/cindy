@@ -8,10 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app } from 'electron';
 import JSZip from 'jszip';
 
-import { getCurrentDataOwnerId, getCurrentUserId } from '../authManager';
 import {
   assertGhostSkillProjectionBoundaryStableForOwner,
   withSharedGlobalSkillProjectionMutation,
@@ -36,7 +34,7 @@ import {
 } from './importLocalSkill.pure.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from './installLock';
 import { acquireSharedSkillMutationLease, type SkillMutationRelease } from './sharedMutationLease';
-import { ensureSymlinkToShared } from './installService';
+import { ensureSymlinkToShared, type SkillInstallPorts } from './installService';
 import { registryService } from './registry';
 
 const log = createLogger('skillhub:importLocal');
@@ -74,10 +72,6 @@ export type ImportLocalResult =
 
 function rand(): string {
   return crypto.randomBytes(4).toString('hex');
-}
-
-function backupsRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'backups');
 }
 
 async function pathExists(p: string): Promise<boolean> {
@@ -170,8 +164,8 @@ async function moveDir(src: string, dst: string): Promise<void> {
   await fs.promises.rm(src, { recursive: true, force: true });
 }
 
-async function movePersistentBackup(tempDir: string, skillName: string): Promise<void> {
-  const root = path.join(backupsRoot(), skillName);
+async function movePersistentBackup(tempDir: string, skillName: string, userDataDir: string): Promise<void> {
+  const root = path.join(userDataDir, 'skillhub', 'backups', skillName);
   await fs.promises.mkdir(root, { recursive: true });
   const dest = path.join(root, `${Date.now()}-${rand()}`);
   await moveDir(tempDir, dest);
@@ -422,7 +416,10 @@ export async function inspectLocalSkill(params: InspectLocalParams): Promise<Ins
   return { success: true, name, description, version };
 }
 
-export async function importLocalSkill(params: ImportLocalParams): Promise<ImportLocalResult> {
+export async function importLocalSkill(
+  ports: Pick<SkillInstallPorts, 'userDataDir' | 'getCurrentDataOwnerId' | 'getCurrentUserId'>,
+  params: ImportLocalParams,
+): Promise<ImportLocalResult> {
   if (typeof params?.filePath !== 'string' || !params.filePath.trim()) {
     return { success: false, errorCode: 'INVALID_FILE', message: '缺少 filePath' };
   }
@@ -524,7 +521,7 @@ export async function importLocalSkill(params: ImportLocalParams): Promise<Impor
     try {
       await registryService.addInstall(name, registryPath, {
         version,
-        authorId: getCurrentUserId() ?? '',
+        authorId: ports.getCurrentUserId() ?? '',
         folderHash,
         installedAt: nowSec,
         updatedAt: nowSec,
@@ -542,7 +539,7 @@ export async function importLocalSkill(params: ImportLocalParams): Promise<Impor
 
     if (replaceDir) {
       try {
-        await movePersistentBackup(replaceDir, name);
+        await movePersistentBackup(replaceDir, name, ports.userDataDir());
       } catch (err) {
         log.warn(`[importLocal] persist backup failed, left at ${maskPath(replaceDir)}:`, err);
       }
@@ -562,7 +559,7 @@ export async function importLocalSkill(params: ImportLocalParams): Promise<Impor
 
     const projectWorkingDir = await releaseShared.run(() => reconcileProjectLinks(finalDir));
     try {
-      const ownerId = getCurrentDataOwnerId();
+      const ownerId = ports.getCurrentDataOwnerId();
       const linkResult = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
         releaseShared!.run(() => prepareSharedGlobalSkillLinks({
           assertOwnerStable: () =>

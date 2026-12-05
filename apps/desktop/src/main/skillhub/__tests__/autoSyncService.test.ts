@@ -9,7 +9,7 @@ import { getCurrentUserId } from '../../authManager';
 import type { StoredInstall } from '../registry/types';
 import { registryService } from '../registry';
 import { parseAutoSyncConfig, SkillhubAutoSyncService } from '../autoSyncService';
-import type { install as installFn } from '../installService';
+import type { install as installFn } from '../installService.desktop';
 import { acquireSharedSkillMutationLease } from '../sharedMutationLease';
 
 type InstallResult = Awaited<ReturnType<typeof installFn>>;

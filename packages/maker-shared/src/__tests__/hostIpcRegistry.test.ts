@@ -138,8 +138,10 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:read-sibling-file': '6e7ded08e392f115',
   'skillhub:read-skill': 'da44cdd802cc3f90',
   'skillhub:registry:get-by-name': '26b41e819ef94abd',
+  'skillhub:retry-uninstall-cleanup': '6203b54b223dd493',
   'skillhub:scan': 'e74b6000008e6246',
   'skillhub:set-enabled': '2982343a2e465637',
+  'skillhub:uninstall': 'a269b4732f1633df',
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
 };
 

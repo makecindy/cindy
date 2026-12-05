@@ -174,10 +174,13 @@ export function createHostServer(input) {
         }
         return null;
       };
+      const nativeUninstallDrain = logoutFlight && !ownerPaused && deps.isNativeSkillDraining?.()
+        && request.method === 'POST' && url.pathname === HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall')
+        && isTrustedNativeClient();
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
-        if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -359,6 +362,10 @@ export function createHostServer(input) {
             && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
+            send(response, 409, { error: 'owner_runtime_unavailable' });
+            return;
+          }
           const controller = new AbortController();
           const onAborted = () => controller.abort();
           const onClose = () => { if (!response.writableEnded) controller.abort(); };
@@ -370,7 +377,7 @@ export function createHostServer(input) {
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           let routed;
           try {
-            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal });
+            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient: isTrustedNativeClient() });
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
