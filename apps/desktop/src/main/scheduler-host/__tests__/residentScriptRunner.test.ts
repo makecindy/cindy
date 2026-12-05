@@ -1,0 +1,195 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ResidentScriptExecutor, type ResidentExecutorOptions } from '../resident-script-runner.js';
+import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.js';
+
+const fixture = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+  } else if (frame.type === 'event') {
+    emit({ protocol: 'cindy-script/1', type: 'event_result', seq: frame.seq, ok: true, summary: '事件完成' });
+  } else if (frame.type === 'stop') {
+    emit({ protocol: 'cindy-script/1', type: 'complete', resultText: '已停止' });
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+
+const noisyFixture = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+for (let i = 0; i < 250; i += 1) process.stderr.write('line-' + i + '\\n');
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
+  }
+});
+`;
+
+const notifyFixture = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+const pending = new Map();
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+    return;
+  }
+  if (frame.type === 'call_result') {
+    const settle = pending.get(frame.id);
+    if (settle) {
+      pending.delete(frame.id);
+      settle(frame);
+    }
+    return;
+  }
+  if (frame.type === 'event') {
+    (async () => {
+      const outcomes = [];
+      for (let i = 0; i < 11; i += 1) {
+        const id = 'notify-' + i;
+        const reply = new Promise(resolve => pending.set(id, resolve));
+        emit({ protocol: 'cindy-script/1', type: 'call', id, method: 'notify', params: { title: '通知 ' + i, body: '正文' } });
+        outcomes.push(await reply);
+      }
+      emit({ protocol: 'cindy-script/1', type: 'event_result', seq: frame.seq, ok: true, summary: JSON.stringify(outcomes) });
+    })();
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+
+const silentFixture = `
+const readline = require('node:readline');
+readline.createInterface({ input: process.stdin });
+setInterval(() => {}, 60_000);
+`;
+
+const children: ResidentScriptExecutor[] = [];
+const dirs: string[] = [];
+
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const child of children.splice(0)) {
+    if (child.hasExited) continue;
+    try {
+      child.kill();
+    } catch {
+      // already gone
+    }
+  }
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {});
+});
+
+async function fixtureCommand(source: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-'));
+  dirs.push(dir);
+  const file = join(dir, 'resident-fixture.cjs');
+  await writeFile(file, source, 'utf8');
+  return `"${process.execPath}" "${file}"`;
+}
+
+function executor(command: string, overrides: Partial<ResidentExecutorOptions> = {}) {
+  const onComplete = vi.fn();
+  const onReady = vi.fn();
+  const onExit = vi.fn();
+  const options: ResidentExecutorOptions = {
+    schedule: { id: 's1', name: '常驻夹具', scriptConfig: { command }, workingDir: null },
+    runId: 'run-1',
+    firedAt: Date.now(),
+    heartbeatIntervalMs: 1_000,
+    handleCall: async () => ({}),
+    onReady,
+    onHeartbeat: vi.fn(),
+    onComplete,
+    onViolation: vi.fn(),
+    onExit,
+    ...overrides,
+  };
+  const instance = new ResidentScriptExecutor(options);
+  children.push(instance);
+  return { instance, onReady, onComplete, onExit };
+}
+
+describe('ResidentScriptExecutor (real child process)', () => {
+  it('handshakes, answers an event and shuts down cleanly', async () => {
+    const { instance, onReady, onComplete, onExit } = executor(await fixtureCommand(fixture));
+    instance.start();
+    await instance.waitForReady(5_000);
+    expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ lifecycle: 'resident', heartbeatIntervalMs: 1_000 }));
+
+    const result = await instance.sendEvent(1, { trigger: 'manual' }, Date.now(), 'run-1');
+    expect(result).toEqual(expect.objectContaining({ seq: 1, ok: true, summary: '事件完成' }));
+
+    instance.sendStop('release');
+    await vi.waitFor(() => expect(onComplete).toHaveBeenCalled());
+    instance.finishLifecycle();
+    const exit = await instance.waitForExit(5_000);
+    expect(exit?.code).toBe(0);
+    expect(onExit).toHaveBeenCalled();
+  });
+
+  it('routes child notify calls through the capability broker and rejects over-limit calls', async () => {
+    const notifyUser = vi.fn();
+    const broker = new SchedulerScriptCapabilityBroker({} as never, { notifyUser } as never);
+    const { instance } = executor(await fixtureCommand(notifyFixture), {
+      handleCall: (method, params) =>
+        broker.call({ method, params } as never, new Set(['notify']), {
+          schedule: { id: 's1', name: '常驻夹具' },
+        } as never),
+    });
+    instance.start();
+    await instance.waitForReady(5_000);
+
+    const result = await instance.sendEvent(1, { trigger: 'manual' }, Date.now(), 'run-1');
+    const outcomes = JSON.parse(String(result.summary)) as Array<{ ok: boolean; error?: { code: string; message?: string } }>;
+    expect(outcomes).toHaveLength(11);
+    expect(outcomes.slice(0, 10).every((entry) => entry.ok)).toBe(true);
+    expect(outcomes[10]).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(notifyUser).toHaveBeenCalledTimes(10);
+  });
+
+  it('keeps only the newest stderr lines and records restart markers', async () => {
+    const { instance } = executor(await fixtureCommand(noisyFixture), { stderrLinesPerSecond: 1_000 });
+    instance.start();
+    await instance.waitForReady(5_000);
+    instance.appendRestartMarker('重启 #1');
+    const lines = instance.stderrTail.split('\n');
+    expect(lines).toHaveLength(200);
+    expect(lines.at(-1)).toBe('--- 重启 #1 ---');
+    expect(instance.stderrDroppedCount).toBe(0);
+  });
+
+  it('drops stderr lines above the per-second budget and counts them', async () => {
+    const { instance } = executor(await fixtureCommand(noisyFixture));
+    instance.start();
+    await instance.waitForReady(5_000);
+    expect(instance.stderrDroppedCount).toBeGreaterThan(0);
+    expect(instance.stderrTail.split('\n').length).toBeLessThanOrEqual(101);
+  });
+
+  it('rejects start when the script never sends ready', async () => {
+    const { instance } = executor(await fixtureCommand(silentFixture));
+    instance.start();
+    await expect(instance.waitForReady(300)).rejects.toThrow('ready');
+  });
+
+  it('fails fast when the script exits without ready', async () => {
+    const { instance, onExit } = executor(await fixtureCommand('process.exit(3);'));
+    instance.start();
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 5_000 });
+    expect(instance.hasExited).toBe(true);
+  });
+});

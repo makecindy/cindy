@@ -724,8 +724,9 @@ describe('SchedulerScriptCapabilityBroker', () => {
     // state 两项能力:未装配 store 时不可用(桌面装配在 index.desktop 注入)
     expect(byMethod.get('state.get')).toBe(false);
     expect(byMethod.get('state.set')).toBe(false);
+    expect(byMethod.get('notify')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(17);
+    expect(result.methods).toHaveLength(18);
     expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
     expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
@@ -1605,6 +1606,66 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
     await expect(bare.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() }))
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+  });
+
+  it("stale resident generations cannot read or write state", async () => {
+    const broker = new SharedBroker({} as never, {
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await expect(broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    const fresh = new SharedBroker({} as never, {
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await fresh.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 2 });
+    expect(((await fresh.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 2 })) as { value: unknown }).value).toBe(1);
+  });
+
+  it("notify sends through the host channel and identifies the automation", async () => {
+    const sent: Array<{ title: string; body: string }> = [];
+    const broker = new SchedulerScriptCapabilityBroker({
+      notifyUser: ({ schedule: target, title, body }: { schedule: { name: string }; title: string; body: string }) => {
+        sent.push({ title: `${target.name} · ${title}`, body });
+      },
+    } as never);
+    const result = (await broker.call(
+      { method: "notify", params: { title: "构建完成", body: "全部通过" } },
+      new Set(["notify"]),
+      { schedule: schedule({ name: "夜间构建" }) },
+    )) as { delivered: boolean; remaining: number };
+    expect(sent).toEqual([{ title: "夜间构建 · 构建完成", body: "全部通过" }]);
+    expect(result).toEqual({ delivered: true, remaining: 9 });
+  });
+
+  it("notify is limited to 10 per executor per hour and denies without the grant", async () => {
+    const notifyUser = vi.fn();
+    const broker = new SchedulerScriptCapabilityBroker({ notifyUser } as never);
+    for (let i = 0; i < 10; i += 1) {
+      await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 });
+    }
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 }),
+    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(notifyUser).toHaveBeenCalledTimes(10);
+    // 另一个执行体代次有独立额度
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 3 }),
+    ).resolves.toBeTruthy();
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set([]), { schedule: schedule() }),
+    ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const bare = new SchedulerScriptCapabilityBroker();
+    await expect(
+      bare.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule() }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
   });
 
   it("factory runtimes resolve the store lazily and exactly once", async () => {

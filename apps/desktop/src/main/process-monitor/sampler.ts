@@ -80,6 +80,7 @@ const AGENT_KIND_TO_USAGE_KIND: Record<MonitoredAgentKind, ProcessUsageKind> = {
   codex: 'agent-codex',
   pi: 'agent-pi',
   acp: 'agent-acp',
+  script: 'agent-script',
 };
 
 export interface ProcessMonitorSampler {
@@ -214,7 +215,11 @@ export function createProcessMonitorSampler(
       const registration = deps.resolveAgentProcessRegistration?.(row.pid) ?? null;
       const kind: MonitoredAgentKind | null =
         deps.classify(row.cmdLineLower) ??
-        (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);
+        (registration?.kind === 'script'
+          ? 'script'
+          : registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower)
+            ? 'acp'
+            : null);
       if (!kind) continue;
       const registrationMatchesKind = registration?.kind === kind;
       const registeredRole = registrationMatchesKind ? registration.role : null;
@@ -240,7 +245,7 @@ export function createProcessMonitorSampler(
       entries.push({
         pid: row.pid,
         kind: AGENT_KIND_TO_USAGE_KIND[kind],
-        label: kind === 'acp' && registrationMatchesKind ? registration?.label ?? null : null,
+        label: (kind === 'acp' || kind === 'script') && registrationMatchesKind ? registration?.label ?? null : null,
         cpuPercent,
         memoryKb,
         processCount,

@@ -80,6 +80,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { QUIT_RESWEEP_BUDGET_MS } from '../quit-budget.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -87,9 +88,6 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
-
-/** 应用退出时等待执行体收尾的预算：与既有退出重扫预算同值（2.5s），不新设时限。 */
-const RESIDENT_QUIT_BUDGET_MS = 2_500;
 
 let residentSupervisor: ResidentSupervisor | null = null;
 
@@ -192,8 +190,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       },
     });
     const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
+    const showAutomationNotification = (title: string, body: string): void => {
+      if (!Notification.isSupported() || !getDesktopNotificationsEnabled()) return;
+      new Notification({ title, body }).show();
+    };
     const broker = new SchedulerScriptCapabilityBroker({
       residentLeaseStore: leaseStore,
+      notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
       projectForNewTask,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       residentStateStoreFactory: () => new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
@@ -211,10 +214,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         const scheduler = getSchedulerIfInitialized();
         return scheduler ? scheduler.update(schedule.id, { expireAt: Date.now() }).then(() => undefined) : undefined;
       },
-      notify: ({ schedule, reason }) => {
-        if (!Notification.isSupported()) return;
-        new Notification({ title: schedule.name, body: reason }).show();
-      },
+      notify: ({ schedule, reason }) => showAutomationNotification(schedule.name, reason),
     });
     residentSupervisor = supervisor;
     const scriptRunner = new ScriptScheduleRunner({
@@ -258,7 +258,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
-    await residentSupervisor?.shutdown(RESIDENT_QUIT_BUDGET_MS);
+    await residentSupervisor?.shutdown(QUIT_RESWEEP_BUDGET_MS);
     stopRewoundSchedulerPromptCleanup();
     await stopScheduleWebhooks();
   },
@@ -272,3 +272,8 @@ export const getScheduleStorage = desktop.getScheduleStorage;
 export const getScheduleStorageIfInitialized = desktop.getScheduleStorageIfInitialized;
 export const getProjectAutomationLoader = desktop.getProjectAutomationLoader;
 export const resetScheduler = desktop.resetScheduler;
+
+/** 退出流程调用：停止接收新事件并在既有退出预算内收尾所有执行体。 */
+export async function shutdownResidentExecutors(budgetMs = QUIT_RESWEEP_BUDGET_MS): Promise<void> {
+  await residentSupervisor?.shutdown(budgetMs);
+}

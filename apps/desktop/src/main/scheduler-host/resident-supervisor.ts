@@ -155,6 +155,9 @@ export class ResidentSupervisor {
     if (this.shuttingDown) throw new Error('resident supervisor is shutting down');
     const inst = this.instanceFor(input.schedule, input.config);
     if (input.signal.aborted) throw abortError();
+    // release 会把 stopping 置位直到执行体退出；恢复运行（暂停后重新启用）时，
+    // 若旧执行体已经不在，必须清掉这个标记，否则新执行体永远起不来。
+    if (!inst.executor || inst.executor.hasExited) inst.stopping = false;
     inst.desired = true;
     await this.ensureReady(inst, input.signal, inst.config.eventHardCapMs, true);
   }
@@ -178,6 +181,8 @@ export class ResidentSupervisor {
     const inst = this.instanceFor(schedule, config);
     if (ctx.signal.aborted) throw abortError();
     await this.ensureReady(inst, ctx.signal, config.eventHardCapMs, false);
+    // ensureReady 期间可能被中止；监听器还没挂上，必须在这里补一次检查。
+    if (ctx.signal.aborted) throw abortError();
     const executor = inst.executor;
     if (!executor || executor.hasExited) throw new Error('执行体未就绪');
 
@@ -228,6 +233,10 @@ export class ResidentSupervisor {
       if (outcome.kind === 'aborted') {
         inst.pendingEvent = null;
         executor.sendCancel(seq, 'aborted');
+        executor.abandonEvent(seq);
+        inst.state = 'ready';
+        inst.lastActivityAt = this.now();
+        void this.flushLease(inst, { state: 'ready', lastActiveAt: inst.lastActivityAt });
         throw abortError();
       }
       if (outcome.kind === 'timeout') {
@@ -259,15 +268,20 @@ export class ResidentSupervisor {
   /** 手动重启：清熔断、立即尝试，不等冷却。 */
   async restart(schedule: Schedule): Promise<void> {
     const inst = this.instanceFor(schedule, resolveResidentConfig(schedule.residentConfig));
-    inst.desired = true;
     inst.hardCircuit = false;
     inst.circuitUntil = null;
     inst.attempt = 0;
     this.clearBackoff(inst);
     if (inst.executor && !inst.executor.hasExited) {
-      this.killExecutor(inst, 'manual-restart');
-      return;
+      // 主动回收不算意外重启：先关掉 desired，退出回调就不会计数/排退避。
+      inst.desired = false;
+      const executor = inst.executor;
+      executor.kill();
+      await executor.waitForExit(inst.config.stopGraceMs);
+      this.clearBackoff(inst);
     }
+    inst.desired = true;
+    inst.stopping = false;
     await this.startInstance(inst);
   }
 
@@ -508,8 +522,10 @@ export class ResidentSupervisor {
     if (!command) throw new Error('持续运行脚本缺少可执行命令');
     if (!inst.schedule.workingDir?.trim()) throw new Error('持续运行脚本需要本机项目工作目录');
 
+    if (inst.stopping || !inst.desired) throw abortError();
     const job = (async () => {
       const lease = await this.deps.leaseStore.takeover(inst.schedule.id, this.now());
+      if (inst.stopping || !inst.desired) throw abortError();
       if (!lease) {
         throw codeError('RESIDENT_GENERATION_CONFLICT', '另一个实例抢先接管了执行体');
       }
@@ -521,7 +537,11 @@ export class ResidentSupervisor {
       inst.everReady = false;
       inst.startedAt = null;
       inst.pid = null;
-      const executor = this.createExecutor({
+      let executor: ResidentScriptExecutor | null = null;
+      // 代次通道隔离：只有当前执行体的回调可以改状态或走能力中介。
+      // 旧执行体在换代谢幕期间仍可能来帧，必须一律丢弃。
+      const stillCurrent = () => executor !== null && inst.executor === executor;
+      executor = this.createExecutor({
         schedule: {
           id: inst.schedule.id,
           name: inst.schedule.name,
@@ -534,21 +554,36 @@ export class ResidentSupervisor {
         runId: `resident:${inst.schedule.id}:g${inst.generation}`,
         firedAt: this.now(),
         heartbeatIntervalMs: inst.config.heartbeatIntervalMs,
-        initialEvent: this.initialEvent(inst),
-        handleCall: (method, params) => this.deps.callCapability({
-          schedule: inst.schedule,
-          generation: inst.generation,
-          runId: `resident:${inst.schedule.id}:g${inst.generation}`,
-          method,
-          params,
-        }),
-        onReady: () => this.handleReady(inst),
-        onHeartbeat: frame => this.handleHeartbeat(inst, frame),
-        onComplete: frame => this.handleComplete(inst, frame),
-        onViolation: message => this.handleViolation(inst, message),
-        onExit: info => this.handleExecutorExit(inst, info),
+        handleCall: (method, params) => {
+          if (!stillCurrent()) return Promise.reject(codeError('STALE_GENERATION', '执行体代次已失效'));
+          return this.deps.callCapability({
+            schedule: inst.schedule,
+            generation: inst.generation,
+            runId: `resident:${inst.schedule.id}:g${inst.generation}`,
+            method,
+            params,
+          });
+        },
+        onReady: () => {
+          if (stillCurrent()) this.handleReady(inst);
+        },
+        onHeartbeat: frame => {
+          if (stillCurrent()) this.handleHeartbeat(inst, frame);
+        },
+        onComplete: frame => {
+          if (stillCurrent()) this.handleComplete(inst, frame);
+        },
+        onViolation: message => {
+          if (stillCurrent()) this.handleViolation(inst, message);
+        },
+        onExit: info => {
+          if (stillCurrent()) this.handleExecutorExit(inst, info);
+        },
       });
       inst.executor = executor;
+      if (inst.stopping) {
+        executor.sendStop('release');
+      }
       if (inst.restartCount > 0) executor.appendRestartMarker(`重启 #${inst.restartCount}`);
       executor.start();
       inst.pid = executor.pid;
@@ -573,6 +608,9 @@ export class ResidentSupervisor {
   }
 
   private waitForStartOutcome(inst: Instance, signal?: AbortSignal): Promise<void> {
+    // ready 可能早于本等待注册（极快启动/测试替身），先按当前状态结算，避免空等到超时。
+    if (inst.state === 'ready' || inst.state === 'busy') return Promise.resolve();
+    if (signal?.aborted) return Promise.reject(abortError());
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: Error) => {
@@ -768,7 +806,7 @@ export class ResidentSupervisor {
           scheduleId: inst.schedule.id,
           error: inst.lastError,
         });
-        if (!inst.everReady) {
+        if (!inst.everReady && inst.restartCount === 0) {
           this.openCircuit(inst, inst.lastError, true);
           return;
         }
@@ -800,7 +838,15 @@ export class ResidentSupervisor {
 
   private async stopInstance(inst: Instance, signal: AbortSignal, graceMs: number): Promise<void> {
     this.clearBackoff(inst);
-    const executor = inst.executor;
+    let executor = inst.executor;
+    if (!executor && inst.starting) {
+      await Promise.race([
+        inst.starting.catch(() => undefined),
+        new Promise<void>(resolve => setTimeout(resolve, Math.min(graceMs, 2_000))),
+      ]);
+      executor = inst.executor;
+      if (executor && !executor.hasExited) executor.sendStop('release');
+    }
     if (!executor || executor.hasExited) {
       inst.state = 'stopped';
       inst.pid = null;
@@ -898,6 +944,7 @@ export class ResidentSupervisor {
   private retireSuperseded(inst: Instance): void {
     if (inst.executor && !inst.executor.hasExited) {
       inst.desired = false;
+      inst.stopping = true;
       this.clearBackoff(inst);
       this.killExecutor(inst, 'generation-superseded');
     }
@@ -936,7 +983,7 @@ export class ResidentSupervisor {
       if (!inst) continue;
       if (inst.state === 'circuit_open' && !inst.hardCircuit && inst.circuitUntil !== null &&
         now >= inst.circuitUntil && inst.desired && !inst.stopping && !this.shuttingDown) {
-        inst.circuitUntil = null;
+        // 不清 circuitUntil：ready 时据此判定「冷却后的首次成功」并清零计数。
         void this.startInstance(inst).catch(error => {
           inst.lastError = error instanceof Error ? error.message : String(error);
           this.openCircuit(inst, inst.lastError, false);
@@ -966,7 +1013,7 @@ export class ResidentSupervisor {
         inst.lastActivityAt = now;
         continue;
       }
-      if (now - executor.lastActiveAtValue > inst.config.heartbeatTimeoutMs) {
+      if (now - inst.lastActivityAt > inst.config.heartbeatTimeoutMs) {
         inst.lastError = `心跳超时（${inst.config.heartbeatTimeoutMs}ms 无帧）`;
         this.killExecutor(inst, 'heartbeat-timeout');
         continue;
@@ -1019,11 +1066,6 @@ export class ResidentSupervisor {
           : undefined,
       };
     }
-    return { trigger };
-  }
-
-  private initialEvent(inst: Instance): ResidentStartEvent | undefined {
-    const trigger = inst.schedule.webhookTrigger ? 'webhook' : 'schedule';
     return { trigger };
   }
 }

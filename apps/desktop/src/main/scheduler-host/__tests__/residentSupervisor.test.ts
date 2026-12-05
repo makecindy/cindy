@@ -93,6 +93,7 @@ function fakeExecutor(events: {
       return { type: 'event_result', protocol: 'cindy-script/1', seq, ok: true, summary: 'done' };
     },
     sendCancel: () => {},
+    abandonEvent: () => {},
     sendStop: () => {
       if (events.exitOnStop === false) return;
       setTimeout(() => {
@@ -141,6 +142,14 @@ describe('ResidentSupervisor', () => {
     await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal });
     expect(supervisor.statusFor(input.id).state).toBe('ready');
     expect(leaseStore.rows.get(input.id)?.generation).toBe(1);
+    const status = supervisor.statusFor(input.id);
+    expect(status).toMatchObject({ state: 'ready', pid: 4242, restartCount: 0, lastError: null });
+    expect(status.startedAt).toEqual(expect.any(Number));
+
+    const options = (pending[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    options.onHeartbeat({ type: 'heartbeat', protocol: 'cindy-script/1', memoryBytes: 48 * 1024 * 1024 });
+    expect(supervisor.statusFor(input.id).memoryMb).toBeCloseTo(48, 1);
+
     await supervisor.release({ schedule: input, signal: new AbortController().signal });
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
   });
@@ -177,6 +186,86 @@ describe('ResidentSupervisor', () => {
     const jittered = backoffDelayMs(1, () => 1);
     expect(jittered).toBeGreaterThanOrEqual(1_000);
     expect(jittered).toBeLessThanOrEqual(1_200);
+  });
+
+  it('fails an event at the hard cap and kills an executor that never answers cancel', async () => {
+    const leaseStore = new MemoryLeaseStore();
+    let killed = 0;
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      createExecutor: options => {
+        const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true, sendEvent: () => new Promise(() => {}) });
+        fake.setOptions(options);
+        const originalKill = fake.executor.kill;
+        fake.executor.kill = () => {
+          killed += 1;
+          originalKill();
+        };
+        return fake.executor;
+      },
+    });
+    const input = schedule({ residentConfig: { ...schedule().residentConfig!, eventHardCapMs: 30, stopGraceMs: 30 } });
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal });
+    await expect(
+      supervisor.deliver(input, { runId: 'run-cap', firedAt: Date.now(), timed: true, signal: new AbortController().signal }),
+    ).rejects.toThrow('30ms 上限');
+    expect(killed).toBe(1);
+  });
+
+  it('responds to an aborted wait by cancelling the event and returning to ready', async () => {
+    const leaseStore = new MemoryLeaseStore();
+    let cancels = 0;
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      createExecutor: options => {
+        const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true, sendEvent: () => new Promise(() => {}) });
+        fake.setOptions(options);
+        fake.executor.sendCancel = () => {
+          cancels += 1;
+        };
+        return fake.executor;
+      },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal });
+    const controller = new AbortController();
+    const pending = supervisor.deliver(input, { runId: 'run-abort', firedAt: Date.now(), timed: true, signal: controller.signal });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    controller.abort();
+    await expect(pending).rejects.toThrow('aborted');
+    expect(cancels).toBe(1);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('starts a fresh executor after release so a resumed schedule is not stuck stopping', async () => {
+    const leaseStore = new MemoryLeaseStore();
+    let created = 0;
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      createExecutor: options => {
+        created += 1;
+        const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true });
+        fake.setOptions(options);
+        return fake.executor;
+      },
+    });
+    const input = schedule();
+    const ensure = () => supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal });
+    await ensure();
+    await supervisor.release({ schedule: input, signal: new AbortController().signal });
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    await ensure();
+    expect(created).toBe(2);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('reports unknown for schedules it has never supervised', () => {
+    const supervisor = new ResidentSupervisor({ leaseStore: new MemoryLeaseStore(), callCapability: async () => null });
+    expect(supervisor.statusFor('missing')).toMatchObject({ state: 'unknown', startedAt: null, restartCount: 0, lastError: null });
+    expect(supervisor.stderrTailFor('missing')).toBeNull();
   });
 
   it('opens a hard circuit when the script exits before ready', async () => {

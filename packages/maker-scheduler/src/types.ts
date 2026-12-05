@@ -11,7 +11,7 @@ export type ScheduleAgentKind = AgentKind | 'acp';
 export type ScheduleStatus = 'active' | 'paused' | 'expired';
 export type ScheduleWorkspaceKind = 'project' | 'dialogue';
 export type ScheduleExecutionMode = 'agent' | 'script';
-export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read' | 'state.get' | 'state.set';
+export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read' | 'state.get' | 'state.set' | 'notify';
 
 /**
  * Host-owned session context key for the scheduler run currently dispatched
@@ -133,6 +133,7 @@ export const SCRIPT_CAPABILITIES: readonly ScriptCapability[] = [
   'usage.read',
   'state.get',
   'state.set',
+  'notify',
 ];
 
 /**

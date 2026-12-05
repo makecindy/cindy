@@ -36,6 +36,8 @@ export interface SchedulerScriptRuntime {
   residentStateStore?: ResidentStateStoreShape | (() => ResidentStateStoreShape | undefined);
   /** 代次凭证：能力调用必须持有当前租约代次（spec「代次凭证」）。 */
   residentLeaseStore?: ResidentLeaseStore | (() => ResidentLeaseStore | undefined);
+  /** 用户通知通道（notify 能力）；未装配时 notify 不可用。 */
+  notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void | Promise<void>;
   settings?: {
     captureScope(): () => void;
     deviceId(): string;
@@ -264,6 +266,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
   { method: 'state.get', capability: 'state.get', params: '{key}', description: '读本自动化自己状态文件里的一个键（文件缺失或键不存在返回 null）；与其他自动化完全隔离' },
   { method: 'state.set', capability: 'state.set', params: '{key,value}', description: '合并写入本自动化状态文件的一个键；原子写入，整个文件上限 256 KB，超限整体拒绝且原状态不变' },
+  { method: 'notify', capability: 'notify', params: '{title,body}', description: '经桌面通知通道发一条用户通知，标题里标明自动化名称；每个执行体每小时最多 10 条，超出拒绝' },
 ];
 
 /**
@@ -273,6 +276,8 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
 export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   /** 在途脚本通道调用登记簿:runId → callId 集(runner 按 run 收口用)。 */
   private readonly activeScriptCallIds = new Map<string, Set<string>>();
+  /** notify 限流：执行体键 → 最近一小时内的发送时刻（滑动窗口）。 */
+  private readonly notifyTimestamps = new Map<string, number[]>();
 
   constructor(private readonly deps: {
     projectForNewTask?: ScheduleProjectLookup;
@@ -363,7 +368,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
               && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
-              && (!entry.capability.startsWith('state.') || !!resolveResidentStateStore(this.runtime))),
+              && (!entry.capability.startsWith('state.') || !!resolveResidentStateStore(this.runtime))
+              && (entry.capability !== 'notify' || !!this.runtime.notifyUser)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -643,6 +649,27 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         const state = store.read(context.schedule.id);
         const found = Object.prototype.hasOwnProperty.call(state, key);
         return { key, found, value: found ? (state[key] ?? null) : null };
+      }
+      case 'notify': {
+        await this.assertResidentGeneration(context);
+        requireCapability(granted, 'notify');
+        const notifyUser = this.runtime.notifyUser;
+        if (!notifyUser) fail('UNSUPPORTED_CAPABILITY', 'Notifications are unavailable on this host');
+        const title = requireString(params, 'title').trim();
+        const body = requireString(params, 'body');
+        if (!title) fail('INVALID_ARGS', 'title must not be empty');
+        // 限流按执行体（schedule + 代次）计；一次性脚本按 run 计，避免并发 run 互相吃额度。
+        const bucket = `${context.schedule.id}:${context.generation !== undefined ? `g${context.generation}` : context.runId ?? 'shared'}`;
+        const now = Date.now();
+        const recent = (this.notifyTimestamps.get(bucket) ?? []).filter((at) => now - at < 3_600_000);
+        if (recent.length >= 10) {
+          this.notifyTimestamps.set(bucket, recent);
+          fail('RATE_LIMITED', 'notify limit exceeded: at most 10 notifications per executor per hour');
+        }
+        recent.push(now);
+        this.notifyTimestamps.set(bucket, recent);
+        await notifyUser({ schedule: context.schedule, title, body });
+        return { delivered: true, remaining: 10 - recent.length };
       }
       case 'state.set': {
         await this.assertResidentGeneration(context);

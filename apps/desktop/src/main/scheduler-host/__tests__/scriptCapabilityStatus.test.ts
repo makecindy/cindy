@@ -18,6 +18,7 @@ describe('resolveScriptCapabilityStatuses', () => {
       { capability: 'usage.read', state: 'ok' },
       { capability: 'state.get', state: 'ok' },
       { capability: 'state.set', state: 'ok' },
+      { capability: 'notify', state: 'ok' },
     ]);
   });
 

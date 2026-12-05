@@ -9,6 +9,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
+import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
 import { buildScriptEnv } from './script-runner.js';
 import { killProcessTree } from './proc-util.js';
 import {
@@ -44,6 +45,8 @@ export interface ResidentExecutorOptions {
   runId: string;
   firedAt: number;
   heartbeatIntervalMs: number;
+  /** stderr lines admitted per second before dropping (default 100). */
+  stderrLinesPerSecond?: number;
   /** Optional first trigger recorded on the start frame (webhook context). */
   initialEvent?: ResidentStartEvent;
   handleCall: (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -58,6 +61,7 @@ export interface ResidentExecutorOptions {
 const STDERR_RING_LINES = 200;
 const STDERR_LINE_CAP = 400;
 const STDERR_RING_CAP = 32 * 1024;
+const STDERR_MAX_LINES_PER_SEC = 100;
 
 function newEventFrame(seq: number, runId: string, event: ResidentStartEvent, firedAt: number): EventFrame {
   const metadata = event.webhook
@@ -78,6 +82,7 @@ function newEventFrame(seq: number, runId: string, event: ResidentStartEvent, fi
 export class ResidentScriptExecutor {
   readonly startedAt = Date.now();
   private child: ChildProcess | null = null;
+  private unregisterProcess: (() => void) | null = null;
   private exited = false;
   private exitInfo: { code: number | null; signal: NodeJS.Signals | null; error?: Error } | null = null;
   private readonly stdoutDecoder = new StringDecoder('utf8');
@@ -85,6 +90,10 @@ export class ResidentScriptExecutor {
   private stdoutBuffer = '';
   private stderrLines: string[] = [];
   private stderrBuffer = '';
+  private stderrWindowStart = Date.now();
+  private stderrWindowCount = 0;
+  private stderrDropped = 0;
+  private readonly stderrLinesPerSecond: number;
   private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
   private eventWaiter: { seq: number; resolve: (frame: EventResultFrame) => void; reject: (error: Error) => void } | null = null;
@@ -92,8 +101,11 @@ export class ResidentScriptExecutor {
   private lastActivityAt = Date.now();
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>;
   private resolveExit!: (info: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void;
+  private readyFrame: ReadyFrame | null = null;
+  private readonly readyWaiters = new Set<(frame: ReadyFrame) => void>();
 
   constructor(private readonly options: ResidentExecutorOptions) {
+    this.stderrLinesPerSecond = options.stderrLinesPerSecond ?? STDERR_MAX_LINES_PER_SEC;
     this.exitPromise = new Promise(resolve => {
       this.resolveExit = resolve;
     });
@@ -120,9 +132,29 @@ export class ResidentScriptExecutor {
     return this.stderrLines.join('\n');
   }
 
-  /** Mark a restart boundary without counting it as script output. */
+  /** Lines dropped by the per-second rate limit since the executor started. */
+  get stderrDroppedCount(): number {
+    return this.stderrDropped;
+  }
+
+  /** Mark a restart boundary without counting it as script output or against the rate limit. */
   appendRestartMarker(label: string): void {
-    this.pushStderrLine(`--- ${label} ---`);
+    this.pushStderrLine(`--- ${label} ---`, true);
+  }
+
+  waitForReady(timeoutMs: number): Promise<ReadyFrame> {
+    if (this.readyFrame) return Promise.resolve(this.readyFrame);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(onReady);
+        reject(new Error('等待 ready 帧超时'));
+      }, timeoutMs);
+      const onReady = (frame: ReadyFrame) => {
+        clearTimeout(timer);
+        resolve(frame);
+      };
+      this.readyWaiters.add(onReady);
+    });
   }
 
   waitForExit(timeoutMs: number): Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error } | null> {
@@ -148,6 +180,16 @@ export class ResidentScriptExecutor {
       shell: true,
     });
     this.child = child;
+    if (child.pid != null) {
+      this.unregisterProcess = registerAgentProcess(
+        child.pid,
+        'script',
+        'control-plane-service',
+        null,
+        undefined,
+        this.options.schedule.name,
+      );
+    }
     child.stdin?.on('error', () => {
       // 脚本可能已退出；退出由 close 统一收口。
     });
@@ -189,6 +231,11 @@ export class ResidentScriptExecutor {
     this.writeFrame({ type: 'cancel', seq, reason });
   }
 
+  /** 放弃某个事件的应答等待；之后迟到的 event_result 直接丢弃。 */
+  abandonEvent(seq: number): void {
+    if (this.eventWaiter?.seq === seq) this.eventWaiter = null;
+  }
+
   /** Ask the script to exit; it must answer with a final complete. */
   sendStop(reason: string): void {
     this.writeFrame({ type: 'stop', reason });
@@ -218,6 +265,8 @@ export class ResidentScriptExecutor {
   }
 
   kill(): void {
+    this.unregisterProcess?.();
+    this.unregisterProcess = null;
     if (this.child?.pid) {
       try {
         killProcessTree(this.child.pid, this.child);
@@ -264,7 +313,19 @@ export class ResidentScriptExecutor {
     }
   }
 
-  private pushStderrLine(raw: string): void {
+  private pushStderrLine(raw: string, bypassRateLimit = false): void {
+    if (!bypassRateLimit) {
+      const now = Date.now();
+      if (now - this.stderrWindowStart >= 1_000) {
+        this.stderrWindowStart = now;
+        this.stderrWindowCount = 0;
+      }
+      if (this.stderrWindowCount >= this.stderrLinesPerSecond) {
+        this.stderrDropped += 1;
+        return;
+      }
+      this.stderrWindowCount += 1;
+    }
     const line = raw.length > STDERR_LINE_CAP ? `${raw.slice(0, STDERR_LINE_CAP)}…` : raw;
     this.stderrLines.push(line);
     if (this.stderrLines.length > STDERR_RING_LINES) {
@@ -288,6 +349,9 @@ export class ResidentScriptExecutor {
     const frame = parsed.frame;
     switch (frame.type) {
       case 'ready':
+        this.readyFrame = frame;
+        for (const waiter of [...this.readyWaiters]) waiter(frame);
+        this.readyWaiters.clear();
         this.options.onReady(frame);
         return;
       case 'heartbeat':
