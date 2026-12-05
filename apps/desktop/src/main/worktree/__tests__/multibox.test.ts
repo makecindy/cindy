@@ -13,7 +13,9 @@ vi.mock('../gitExec', () => ({
 
 import {
   buildMultiboxGitEnv,
+  buildMultiboxRemoveArgs,
   invalidateMultiboxProbeCache,
+  normalizeMultiboxWarnings,
   parseMultiboxAddResult,
   parseMultiboxConfig,
   parseMultiboxProgressLine,
@@ -231,5 +233,32 @@ describe('multibox config parsing & zero-regression routing', () => {
       GIT_CONFIG_KEY_0: 'core.fsmonitor',
       GIT_CONFIG_VALUE_0: 'false',
     });
+  });
+
+  it('builds multibox remove args without --wait by default so background throttled purge applies', () => {
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a')).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '/repo/.cindy-worktrees/a',
+    ]);
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a', { force: true })).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '-f', '/repo/.cindy-worktrees/a',
+    ]);
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a', { force: true, wait: true })).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '--wait', '-f', '/repo/.cindy-worktrees/a',
+    ]);
+  });
+
+  it('normalizes, deduplicates, and bounds multibox warnings', () => {
+    expect(normalizeMultiboxWarnings(['', '   ', 42])).toBeUndefined();
+    const longMsg = 'x'.repeat(600);
+    const normalized = normalizeMultiboxWarnings([
+      '  Unity Client/Library/ left behind  ',
+      'Unity Client/Library/ left behind',
+      longMsg,
+      ...Array.from({ length: 12 }, (_, i) => `warn-${i}`),
+    ]);
+    expect(normalized).toHaveLength(10);
+    expect(normalized?.[0]).toBe('Unity Client/Library/ left behind');
+    expect(normalized?.[1]?.length).toBe(500);
+    expect(normalized?.[1]?.endsWith('…')).toBe(true);
   });
 });

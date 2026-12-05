@@ -1427,6 +1427,7 @@ async function createWorktreeInner(
       throwIfCreateAborted(signal);
       const createGitOpts = signal ? { signal } : undefined;
       let multiboxEnv: Record<string, string> | undefined;
+      let multiboxWarnings: string[] | undefined;
       if (useMultibox) {
         try {
           const multiboxGitOpts = {
@@ -1458,6 +1459,9 @@ async function createWorktreeInner(
           logMultiboxAddResult(worktreePath, added.stdout, parsedSummary);
           if (parsedSummary && Object.keys(parsedSummary.environment).length > 0) {
             multiboxEnv = parsedSummary.environment;
+          }
+          if (parsedSummary && parsedSummary.warnings.length > 0) {
+            multiboxWarnings = parsedSummary.warnings;
           }
           maybeTriggerMultiboxAutoUpdate();
         } catch (err) {
@@ -1680,6 +1684,7 @@ async function createWorktreeInner(
         ...(bgPromise && !bgFinished ? { backgroundCheckoutPending: true } : {}),
         ...(useMultibox ? { multibox: true } : {}),
         ...(multiboxEnv ? { multiboxEnv } : {}),
+        ...(multiboxWarnings ? { multiboxWarnings } : {}),
         ephemeral: req.ephemeral ?? false,
       };
       await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
@@ -2233,7 +2238,9 @@ async function removeWorktreeForSessionInner(
     }
 
     try {
-      // Multibox remove keeps the same dirty check without -f; --wait makes the lstat below meaningful.
+      // Multibox remove keeps the same dirty check without -f and atomically detaches the
+      // directory to .multibox-trash-* before exiting, so the lstat below still verifies
+      // removal while letting the detached __purge worker drain files at low priority.
       // Incomplete staged checkouts (--no-checkout whose background checkout was aborted or failed)
       // leave missing-from-checkout (` D`) entries that Git refuses to remove without --force, even
       // after quarantine + temp-index verification proved zero user modifications or untracked files.
