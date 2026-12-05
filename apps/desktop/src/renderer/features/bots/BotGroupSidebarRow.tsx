@@ -1,4 +1,5 @@
 import { preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -167,7 +168,14 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
-      onPointerDown={event => { if (!selected && event.button === 0 && group.serverBacked) void preloadBotGroupDetail(group.id, group.conversationKind === 'direct'); }}
+      onMouseEnter={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onFocus={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onPointerDown={event => {
+        if (!selected && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          preloadBotChatRoute('group');
+          if (group.serverBacked) void preloadBotGroupDetail(group.id, group.conversationKind === 'direct');
+        }
+      }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {

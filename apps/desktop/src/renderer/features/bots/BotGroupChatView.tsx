@@ -168,6 +168,7 @@ import {
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
 import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
@@ -1419,6 +1420,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChromeIconButton
             tooltip={settingsLabel}
             onClick={openSettings}
+            onMouseEnter={preloadBotGroupSettingsDrawer}
+            onFocus={preloadBotGroupSettingsDrawer}
             aria-label={settingsLabel}
             className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             style={WINDOW_NO_DRAG_STYLE}
@@ -1433,6 +1436,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         <button
           type="button"
           onClick={direct ? undefined : openSettings}
+          onMouseEnter={direct ? undefined : preloadBotGroupSettingsDrawer}
+          onFocus={direct ? undefined : preloadBotGroupSettingsDrawer}
           disabled={direct}
           title={names}
           className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--surface-hover)]"

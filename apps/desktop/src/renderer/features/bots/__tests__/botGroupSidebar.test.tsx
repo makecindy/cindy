@@ -77,6 +77,9 @@ vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
   refreshBotGroups: mocks.refreshGroups,
 }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { ensureInitialMessages: vi.fn() },
+}));
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
   BotGroupCreateDialog: () => <div role="dialog">create-group-dialog</div>,

@@ -10,6 +10,8 @@ import { BotsFeatureLayout } from '../BotsFeatureLayout';
 const mocks = vi.hoisted(() => ({
   profiles: [{ id: 'one', status: 'active' }],
   registerTaskSidebar: vi.fn(),
+  settingsDrawerRender: vi.fn(),
+  groupSettingsDrawerRender: vi.fn(),
 }));
 vi.mock('../../cc-agent/SplitGroup', () => ({ SplitGroup: ({ children }: { children: import('react').ReactNode }) => children }));
 vi.mock('../botStore', () => ({
@@ -17,7 +19,18 @@ vi.mock('../botStore', () => ({
   useBotProfiles: () => mocks.profiles,
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBotSync: vi.fn() }));
-vi.mock('../BotSettingsDrawer', () => ({ BotSettingsDrawer: () => null }));
+vi.mock('../BotSettingsDrawer', () => ({
+  BotSettingsDrawer: () => {
+    mocks.settingsDrawerRender();
+    return <div data-testid="bot-settings-drawer" />;
+  },
+}));
+vi.mock('../BotGroupSettingsDrawer', () => ({
+  BotGroupSettingsDrawer: () => {
+    mocks.groupSettingsDrawerRender();
+    return <div data-testid="bot-group-settings-drawer" />;
+  },
+}));
 // The common outer task layout registers the sidebar for companion routes too.
 vi.mock('../../cc-agent/useRegisterCCAgentSidebar', () => ({
   useRegisterCCAgentSidebar: mocks.registerTaskSidebar,
@@ -32,7 +45,7 @@ function Navigation() {
       <output data-testid="location">{location.pathname + location.search + location.hash}</output>
       <button onClick={() => navigateToView('cc-agent')}>Tasks</button>
       <button onClick={() => navigateToView('bots')}>Buddies</button>
-      {['/bots', '/bots/roster', '/bots/roster/?step=avatar#picker', '/bots/remote/host/one', '/bots/missing'].map((path) => (
+      {['/bots', '/bots/roster', '/bots/roster/?step=avatar#picker', '/bots/remote/host/one', '/bots/missing', '/bots/one/session/chat?settings=1', '/bots/groups/g1', '/bots/groups/g1?groupSettings=1'].map((path) => (
         <button key={path} onClick={() => navigate(path)}>
           {path}
         </button>
@@ -60,6 +73,7 @@ function mount(history: { current: MainViewHistory }, initialEntry = '/bots/one/
             <Route path="/bots" element={<BotsFeatureLayout />}>
               <Route index element={null} />
               <Route path="roster" element={null} />
+              <Route path="groups/:groupId" element={null} />
               <Route path="remote/:deviceId/:botId" element={null} />
               <Route path=":botId" element={null} />
               <Route path=":botId/session/:sessionId" element={null} />
@@ -73,6 +87,8 @@ function mount(history: { current: MainViewHistory }, initialEntry = '/bots/one/
 afterEach(() => {
   cleanup();
   mocks.registerTaskSidebar.mockClear();
+  mocks.settingsDrawerRender.mockClear();
+  mocks.groupSettingsDrawerRender.mockClear();
 });
 
 it('registers the shared task sidebar on teammate routes', () => {
@@ -134,4 +150,24 @@ it('does not seed a new owner from the inherited router entry', () => {
   };
   mount(history);
   expect(history.current.lastBotId).toBeUndefined();
+});
+
+// 首次进入伙伴／群聊对话时不得挂载重型设置抽屉；仅当 URL 打开对应抽屉参数时按需挂载。
+it('defers mounting settings drawers until their query flag is open', async () => {
+  const history = { current: { lastMatchedKey: 'bots', paths: {} } as MainViewHistory };
+  mount(history, '/bots/one/session/chat');
+  expect(mocks.settingsDrawerRender).not.toHaveBeenCalled();
+  expect(mocks.groupSettingsDrawerRender).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('bot-settings-drawer')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '/bots/one/session/chat?settings=1' }));
+  expect(await screen.findByTestId('bot-settings-drawer')).toBeTruthy();
+  expect(mocks.groupSettingsDrawerRender).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: '/bots/groups/g1' }));
+  expect(screen.queryByTestId('bot-settings-drawer')).toBeNull();
+  expect(mocks.groupSettingsDrawerRender).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: '/bots/groups/g1?groupSettings=1' }));
+  expect(await screen.findByTestId('bot-group-settings-drawer')).toBeTruthy();
 });
