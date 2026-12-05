@@ -270,6 +270,14 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  // Palette reads refresh the advisory projection in the background; let it and
+  // the resulting state write finish before the temp roots disappear.
+  try {
+    const store = await import('../pi-package-store.js');
+    await store.__testing.settleInspectionProjection();
+  } catch {
+    /* a test may have replaced the store module */
+  }
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -745,6 +753,114 @@ describe('Pi package executable-code boundary', () => {
     expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
   });
 
+  // 测试价值：冷启动调色板/会话读到的是上次巡检落盘的投影，不再等整次包巡检。
+  // 覆盖缺口：既有用例都在同一进程内读，未覆盖「落盘 → 新进程 → 直接命中」。
+  // 最小失败输入：先读一次生成投影，resetModules 后重读；断言 pi list 不再 spawn。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('serves the persisted projection after a restart without walking the store', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-restart');
+    runtime.listOutput = `User packages:\n  npm:projection-restart\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    const first = await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    expect(first.skills).toHaveLength(1);
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    expect(walks).toBe(1);
+
+    // A fresh module stands in for the next app process: it must answer from the
+    // persisted projection instead of re-walking the package store.
+    // reset-modules: 模拟下一次应用进程，隔离上面那次巡检的内存缓存与模块状态
+    vi.resetModules();
+    const restarted = await import('../pi-package-store.js');
+    loggerRuntime.info.mockClear();
+    const second = await restarted.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
+    expect(second.skills).toEqual(first.skills);
+    // The read answered from the projection: no inspection stage ran, and the
+    // counts come from the persisted projection rather than a fresh walk.
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    expect(events.find((event) => event.stage === 'package-inspection')).toMatchObject({
+      status: 'skipped',
+      durationMs: 0,
+      packageCount: 1,
+      resourceCount: 1,
+    });
+  });
+
+  // 测试价值：投影只在其巡检身份仍然成立时复用；包商店变了必须等一次刷新再回答，
+  // 不能让会话从已被替换的资源启动。
+  // 覆盖缺口：既有 token-edge 用例只断言 pi list 次数，不区分「阻塞刷新」与「后台刷新」。
+  // 最小失败输入：读到投影后写 peer token，再次读取必须重新 spawn 且不跑指纹。
+  // tier：unit（真实临时目录 token + 进程内 spawn 计数）。
+  it('waits for one fingerprint-free refresh when the store identity moved', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-moved');
+    runtime.listOutput = `User packages:\n  npm:projection-moved\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    writePeerToken(
+      path.join(runtime.userData, 'pi-package-home', 'cindy-package-change-token'),
+      'peer:installed\n',
+    );
+    const refreshed = await store.resolveManagedPiPackageResources({
+      startupTraceId: 'fedcba9876543210',
+    });
+    expect(refreshed.packageRoots).toEqual([await fs.realpath(root)]);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks + 1);
+
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    // The refreshing read still never computes approval fingerprints.
+    expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+      status: 'skipped',
+    });
+  });
+
+  // 测试价值：设置页每次打开都重新巡检包商店，不复用调色板投影或 30 秒缓存，
+  // 保证这一页展示的是当下事实而不是几秒前的快照。
+  // 覆盖缺口：既有用例依赖 listPiPackages 复用检查缓存，未断言「每次打开都重读」。
+  // 最小失败输入：连续两次 listPiPackages；断言每次都 spawn 一次 pi list。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('re-reads the package store for every Settings listing', async () => {
+    const { root } = await createSkillOnlyPackage('npm:settings-fresh');
+    runtime.listOutput = `User packages:
+  npm:settings-fresh
+    ${root}
+`;
+    const store = await import('../pi-package-store.js');
+    const walks = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    const before = walks();
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 1);
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 2);
+  });
+
+  // 测试价值：调色板的 prompt 命令与 skill 共用同一份投影，第二次读取不再走包巡检。
+  // 覆盖缺口：既有 prompt 用例都在同一进程内首次读取。
+  // 最小失败输入：读一次 prompt 命令后重置 spawn 计数再读；断言返回相同且无新 spawn。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('serves projected prompt commands without a second package walk', async () => {
+    const { root, source } = await createPackage({ source: 'npm:projection-prompts' });
+    runtime.listOutput = `User packages:\n  ${source}\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+    const first = await store.listManagedPiPromptCommands();
+    expect(first.map((command) => command.name)).toContain('hello');
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    const second = await store.listManagedPiPromptCommands();
+    expect(second).toEqual(first);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks);
+  });
+
   it('records in-flight inspection wait separately for each startup and skips completed-cache hits', async () => {
     const { root } = await createSkillOnlyPackage('npm:waiting-startup');
     const manifest = path.join(await fs.realpath(root), 'package.json');
@@ -882,7 +998,9 @@ describe('Pi package executable-code boundary', () => {
       writePeerToken(tokenPath, 'runtime:inflight-edge\n');
       release();
       await expect(first).resolves.toMatchObject({ packageRoots: [canonicalRoot] });
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+      // The in-flight call re-inspects once after the edge so its own result is
+      // fresh: one walk that started before the token, one after it.
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
 
       // Restore the original token state: a cache written under the old
       // identity would now be a hit, while a stale result must re-inspect.
@@ -891,7 +1009,61 @@ describe('Pi package executable-code boundary', () => {
         startupTraceId: 'fedcba9876543210',
       });
       expect(second.packageRoots).toEqual([canonicalRoot]);
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(3);
+    } finally {
+      release();
+      openSpy.mockRestore();
+    }
+  });
+
+  // 测试价值：证明启动资源读取跨过身份变化时，这一次返回的就是变化后的资源，
+  // 而不是只清掉落盘投影、仍把停用前的 Skill 交给会话。
+  // Bug 依据：issue #15121 维护者指出，身份变化分支在清理内存投影后仍 return 巡检开始时的 resources。
+  // 覆盖缺口：既有 token edge 用例只验证下一次读取会重新巡检，不验证在途等待者本次拿到的结果。
+  // 最小失败输入：一个 skill-only 包；manifest 读取被 gate 时由另一进程停用并写 runtime token。
+  // tier：unit（进程内 fs.open gate + 真实临时目录 state/token 文件）。
+  it('returns resources re-inspected after an identity edge during the same read', async () => {
+    const { root, source } = await createSkillOnlyPackage('npm:inflight-disable-edge');
+    const canonicalRoot = await fs.realpath(root);
+    const packageHome = path.join(runtime.userData, 'pi-package-home');
+    await fs.mkdir(packageHome, { recursive: true });
+    const store = await import('../pi-package-store.js');
+    const open = fs.open.bind(fs);
+    const manifestPath = path.join(canonicalRoot, 'package.json');
+    let entered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!entered && path.resolve(String(args[0])) === manifestPath) {
+        entered = true;
+        await gate;
+      }
+      return open(...args);
+    });
+    const first = store.resolveManagedPiPackageResources();
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      // Another Cindy process disables the package: shared state + runtime token.
+      const statePath = path.join(packageHome, 'cindy-package-state.json');
+      const state = JSON.parse(
+        await fs.readFile(statePath, 'utf8').catch(() => 'null'),
+      ) ?? {
+        version: 3,
+        disabledSources: [],
+        approvedExtensionSources: [],
+        approvedExtensionFingerprints: {},
+        snapshotUnavailablePackages: [],
+      };
+      await fs.writeFile(statePath, JSON.stringify({
+        ...state,
+        disabledSources: [...new Set([...(state.disabledSources ?? []), source])],
+      }));
+      writePeerToken(
+        path.join(packageHome, 'cindy-package-runtime-change-token'),
+        'runtime:disable-edge\n',
+      );
+      release();
+      await expect(first).resolves.toMatchObject({ packageRoots: [], skills: [] });
     } finally {
       release();
       openSpy.mockRestore();
@@ -2241,11 +2413,14 @@ describe('Pi package executable-code boundary', () => {
       }),
     ]);
     expect(snapshot.packageRoots).toEqual([path.join(snapshotRoot, '0')]);
+    // Settings re-inspects instead of inheriting the snapshot's in-memory
+    // aggregate limit: a copy-budget failure never becomes a package warning or
+    // a durable disable.
     expect(listed).toMatchObject({
       packages: [
         { enabled: true },
-        { enabled: true, warning: 'inspection-limit' },
-        { enabled: true, warning: 'inspection-limit' },
+        { enabled: true },
+        { enabled: true },
       ],
     });
     const stateFile = await fs.readFile(
@@ -2663,8 +2838,10 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'inspection-duration-first-snapshot'),
       })).resolves.toMatchObject({ packageRoots: [] });
+      // The Settings read retries the walk instead of reusing the transient
+      // duration limit, and the retry succeeds.
       await expect(store.listPiPackages()).resolves.toMatchObject({
-        packages: [{ source, enabled: true, warning: 'inspection-limit' }],
+        packages: [{ source, enabled: true }],
       });
 
       const stateFile = await fs.readFile(
@@ -2948,10 +3125,12 @@ describe('Pi package executable-code boundary', () => {
       skills: [{ path: path.join(snapshotRoot, '0', 'skills', 'ancestor', 'SKILL.md') }],
       packageRoots: [path.join(snapshotRoot, '0')],
     });
+    // Settings re-inspects, so the ancestor snapshot's transient limit is not
+    // projected onto the descendant; the fresh listing verifies both packages.
     await expect(store.listPiPackages()).resolves.toMatchObject({
       packages: [
         { source: ancestorRoot, enabled: true },
-        { source: descendantRoot, enabled: true, warning: 'inspection-limit' },
+        { source: descendantRoot, enabled: true },
       ],
     });
     // After the 30-second cache expires, a fresh inspection clears this
@@ -3004,6 +3183,10 @@ describe('Pi package executable-code boundary', () => {
           packages: [{ source, enabled: true }],
         });
         await expect(store.listManagedPiPromptCommands()).resolves.not.toEqual([]);
+        // The advisory projection refresh publishes its own change; only the
+        // snapshot below is under test here.
+        await store.__testing.settleInspectionProjection();
+        listener.mockClear();
 
         const recoveredSnapshotRoot = path.join(runtime.userData, 'recovered-package-snapshot');
         await expect(store.resolveManagedPiPackageResources({
@@ -5335,6 +5518,64 @@ describe('Pi package executable-code boundary', () => {
     });
   }, 30_000);
 
+  // 测试价值：证明父目录在「枚举之后、打开文件之前」被换成 symlink 时，仍会
+  // 因为打开句柄与枚举 stat 的身份不符而拒绝，不依赖每文件父目录复验。
+  // 覆盖缺口：既有用例在枚举阶段 lstat 时换父目录，依赖枚举后的父目录校验。
+  // 最小失败输入：payload 打开瞬间把 data 换成包外同名文件；tier：unit（真实临时目录）。
+  it('rejects a parent swapped after enumeration but before the file is opened', async () => {
+    const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-pkg-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-outside-'));
+    roots.push(packageRoot, outsideRoot);
+    const canonicalPackageRoot = await fs.realpath(packageRoot);
+    const dataDir = path.join(canonicalPackageRoot, 'data');
+    const payload = path.join(dataDir, 'payload.txt');
+    const outsideData = path.join(outsideRoot, 'data');
+    const outsidePayload = path.join(outsideData, 'payload.txt');
+    await fs.mkdir(path.join(packageRoot, 'extensions'), { recursive: true });
+    await fs.mkdir(dataDir);
+    await fs.mkdir(outsideData);
+    await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({
+      name: 'parent-swap-open',
+      version: '1.0.0',
+      pi: { extensions: ['./extensions/index.js'] },
+    }));
+    await fs.writeFile(
+      path.join(packageRoot, 'extensions', 'index.js'),
+      'export default function setup() {}\n',
+    );
+    await fs.writeFile(payload, 'inside');
+    await fs.writeFile(outsidePayload, 'outside');
+    const source = 'npm:parent-swap-open';
+    runtime.listOutput = `User packages:\n  ${source}\n    ${packageRoot}\n`;
+
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+
+    const originalOpen = fs.open.bind(fs);
+    let swapped = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!swapped && path.resolve(String(args[0])) === payload) {
+        swapped = true;
+        await fs.rm(dataDir, { recursive: true, force: true });
+        await fs.symlink(outsideData, dataDir, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return originalOpen(...args as Parameters<typeof fs.open>);
+    });
+    let snapshot;
+    try {
+      snapshot = await store.resolveManagedPiPackageResources({
+        snapshotRoot: path.join(runtime.userData, 'parent-swap-open-snapshot'),
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect(swapped).toBe(true);
+    expect(snapshot).toEqual({
+      extensions: [], skills: [], promptTemplates: [], packageRoots: [],
+    });
+  }, 30_000);
+
   it('does not project convention resources that resolve outside the package root', async () => {
     const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-confined-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-outside-'));
@@ -5733,7 +5974,15 @@ describe('Pi package executable-code boundary', () => {
       expect(events.find((event) => event.stage === 'package-snapshot')).toMatchObject({
         status: 'skipped', durationMs: 0, packageCount: 1, resourceCount: 1,
       });
-      for (const event of events.filter((event) => event.stage !== 'package-snapshot')) {
+      // The palette/session read is the advisory lane: it never computes
+      // approval fingerprints, so that stage stays skipped even though the walk
+      // completed within the same millisecond.
+      expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+        status: 'skipped', durationMs: 0,
+      });
+      for (const event of events.filter((event) => (
+        event.stage !== 'package-snapshot' && event.stage !== 'package-fingerprint'
+      ))) {
         expect(event).toMatchObject({ status: 'ok', durationMs: 0 });
       }
 
@@ -6200,6 +6449,59 @@ describe('Pi package fingerprint ordering', () => {
       })).resolves.toEqual(expect.any(String));
       expect(maxActive).toBeGreaterThan(1);
       expect(maxActive).toBeLessThanOrEqual(2);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  // 测试价值：证明遍历中途失败（越界链接/预算/读取失败）时会先停发新读取、逐个等已启动的读取
+  // 关闭句柄，再向调用方抛错，避免调用方清理或复用快照时仍有句柄在读同一目录。
+  // Bug 依据：Greptile 在 #14929 指出 visit 抛错会跳过后面的完成等待，已启动的读取仍在运行；
+  // 批次级 Promise.all 还会在首个读取失败时提前结束，把同批其余读取留在后台。
+  // 覆盖缺口：byte / in-flight 用例只覆盖打开前的预算，不覆盖失败后的收尾。
+  // 最小失败输入：40 个小文件 + 只容得下首批的 maxEntries + 一个先失败的读取；tier：unit。
+  it('settles started reads before surfacing a walk failure', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-failure-drain');
+    await fs.mkdir(root, { recursive: true });
+    for (let index = 0; index < 40; index += 1) {
+      await fs.writeFile(path.join(root, `f-${String(index).padStart(2, '0')}.txt`), 'x');
+    }
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let opened = 0;
+    let openHandles = 0;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (...args) => {
+      const handle = await originalOpen(...args);
+      if (!String(args[0]).includes('fingerprint-failure-drain')) return handle;
+      const failsFast = String(args[0]).endsWith('f-00.txt');
+      opened += 1;
+      openHandles += 1;
+      const originalRead = handle.read.bind(handle);
+      const originalClose = handle.close.bind(handle);
+      return {
+        stat: (...statArgs: Parameters<typeof handle.stat>) => handle.stat(...statArgs),
+        read: async (...readArgs: Parameters<typeof handle.read>) => {
+          // One read rejects early while its batch siblings are still open; a
+          // batch-level Promise.all would settle there and leave them running.
+          // real-wait: 需要部分读取先失败、其余仍在途，才能验证失败路径逐个等句柄关闭。
+          await new Promise((resolve) => setTimeout(resolve, failsFast ? 50 : 150));
+          if (failsFast) throw new Error('simulated read failure');
+          return originalRead(...readArgs);
+        },
+        close: async (...closeArgs: Parameters<typeof handle.close>) => {
+          openHandles -= 1;
+          return originalClose(...closeArgs);
+        },
+      } as Awaited<ReturnType<typeof fs.open>>;
+    }) as typeof fs.open);
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 33,
+        maxBytes: 64 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).rejects.toThrow();
+      expect(opened).toBeGreaterThan(0);
+      expect(openHandles).toBe(0);
     } finally {
       openSpy.mockRestore();
     }
