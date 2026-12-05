@@ -66,6 +66,15 @@ const plugin: InstalledGhost = {
   },
 };
 
+if (ctx.data.toolbarAlignment) {
+  plugin.manifest.mcpApps?.host?.contributions?.push(
+    { id: 'default-toolbar', title: '任务状态', position: 'composer.toolbar', view: 'header', presentation: 'popover' },
+    { id: 'left-toolbar', title: '核对项', position: 'composer.toolbar', toolbarAlignment: 'left', tool: 'run' },
+    { id: 'center-toolbar', title: '中间入口', position: 'composer.toolbar', toolbarAlignment: 'center', tool: 'run' },
+    { id: 'right-toolbar', title: '右侧入口', position: 'composer.toolbar', toolbarAlignment: 'right', tool: 'run' },
+  );
+}
+
 if (ctx.data.headerNoMatch) {
   for (const entry of plugin.manifest.mcpApps?.host?.contributions ?? []) entry.match = { roles: ['assistant'] };
 }
