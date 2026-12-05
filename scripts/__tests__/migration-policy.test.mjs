@@ -160,6 +160,20 @@ test('hasTsComment distinguishes regex literals and template interpolations accu
   assert.equal(hasTsComment(`const x = 1; // trailing eof`), true);
 });
 
+test('hasTsComment rejects own-line comments throughout companion scripts', () => {
+  for (const comment of ['// own line', '/* own line */']) {
+    for (const source of [
+      '${comment}\nfunction run() {}',
+      'const first = 1;\n${comment}\nconst second = 2;',
+      'function run() {\n  ${comment}\n  return 1;\n}',
+      'const value = `${\n  ${comment}\n  1\n}`;',
+      'module.exports = { run };\n${comment}',
+    ]) {
+      assert.equal(hasTsComment(source.replaceAll('${comment}', comment)), true, source);
+    }
+  }
+});
+
 test('hasSqlComment handles quotes, comments with apostrophes, and Drizzle statement-breakpoint', () => {
   assert.equal(hasSqlComment(`CREATE TABLE b(id INT);\n--> statement-breakpoint\nINSERT INTO b VALUES ('-- not a comment', '/* also not */');`), false);
   assert.equal(hasSqlComment(`SELECT "col--name" FROM b;`), false);

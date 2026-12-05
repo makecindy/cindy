@@ -368,6 +368,7 @@ import { useStableValue } from '@/utils/useStableValue';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
@@ -928,6 +929,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
         source: session.source,
       }, options) ?? null,
+    onMarkedRead: (sessionId, runIds) => {
+      setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
+    },
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -3075,11 +3079,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
     return () => subscription.remove();
   }, []);
+  const inboxCompletePreviewIds = remoteSessionStore.getInboxCompletePreviewIds();
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
-      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases)
+      ? buildInboxHomeSections(
+          filteredHome,
+          EMPTY_INBOX_COLLAPSED,
+          priorityContext,
+          inboxNow,
+          orcaLeadFollowingKeys,
+          projectAliases,
+          inboxCompletePreviewIds,
+        )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases],
+    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(

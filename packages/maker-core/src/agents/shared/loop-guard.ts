@@ -137,6 +137,17 @@ export function classifyToolContractError(
   return null;
 }
 
+/** Use the full scheduler registry receipt; the embedded schema may exceed evidence capture limits. */
+function isSchedulerArgumentRejection(output: string): boolean {
+  try {
+    const receipt = JSON.parse(output);
+    return receipt?.ok === false && receipt.errorCode === 'INVALID_ARGS'
+      && Array.isArray(receipt.data?.validation_errors) && receipt.data.validation_errors.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * TaskOutput 是 SDK 明确定义的等待/轮询工具。状态文本不变只代表任务仍在等待,
  * 不能作为模型死循环证据。它本身不进入指纹,但也不重置普通工具的轨迹,
@@ -250,6 +261,8 @@ export type ToolLoopGuardVerdict =
     toolName: string;
     /** 仅 reason='contract' 时存在:命中的契约错误类别。 */
     contractCategory?: ToolContractErrorCategory;
+    /** Consecutive identical errors rejected by the scheduler's argument validator. */
+    repeatedInvalidArgs?: true;
     /**
      * true = 证据已足以直接中断(最终上限、长只读轮转);false = 疑似,调用方
      * 可交给辅助模型复核后再决定。
@@ -558,7 +571,13 @@ export class ToolLoopGuard {
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
     if (this.consecutiveStreak >= this.consecutiveLimit) {
+      const repeatedInvalidArgs = !inGrace && isError && output !== null
+        && (toolUse.name === 'mcp__cindy_scheduler__call_tool' || toolUse.name === 'mcp:cindy_scheduler:call_tool')
+        && this.consecutiveLimit <= this.evidence.length
+        && this.evidence.slice(-this.consecutiveLimit).every(call => call.isError)
+        && isSchedulerArgumentRejection(output);
       return suspect({
+        ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
         kind: 'hard',
         reason: 'consecutive',
         count: this.consecutiveStreak,
