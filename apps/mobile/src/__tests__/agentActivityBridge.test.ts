@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
@@ -692,4 +693,50 @@ it.each([false, true])('links the waiting Orca row to the right question (Lead a
     root.render(createElement(AgentActivityBridge));
   });
   expect(mock.native.setState).not.toHaveBeenCalled();
+});
+
+// Unit, #15784 r4810223674: a single bridge storage rejection at startup
+// or after a successful unrelated save must not enable unfiltered cloud writes.
+it.each(['startup', 'after save'] as const)('keeps unfiltered cloud updates off when the preference read fails at %s', async failure => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
+  const failNextRead = () => vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('storage unavailable'));
+  if (failure === 'startup') failNextRead();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  if (failure === 'after save') {
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+    // The save itself succeeds. Any read after the write would fail.
+    const reads = vi.mocked(AsyncStorage.getItem);
+    const originalRead = reads.getMockImplementation()!;
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      mock.storage.set(key, value);
+      reads.mockRejectedValue(new Error('storage unavailable'));
+    });
+    const readsBeforeSave = reads.mock.calls.length;
+    try {
+      await act(() => saveHomeViewPreferences({ groupDialogue: true }, 'tasks'));
+      expect(reads).toHaveBeenCalledTimes(readsBeforeSave + 1);
+    } finally {
+      reads.mockImplementation(originalRead);
+    }
+  }
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(
+    failure === 'startup' ? [] : ['DELETE'],
+  );
+
+  await act(() => {
+    for (const listener of mock.appStateListeners) listener('active');
+  });
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+
+  await act(() => saveHomeViewPreferences({ hideAutomations: false }, 'tasks'));
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'PUT']);
 });

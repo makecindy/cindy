@@ -74,36 +74,56 @@ export function AgentActivityBridge() {
     preferences: defaultHomeViewPreferences(),
   }));
   useEffect(() => {
-    if (!initialized || !isAuthenticated || !accountId) {
+    if (!native || !initialized || !isAuthenticated || !accountId) {
       setPrefState({
         owner: preferenceOwner,
         generation: accountGeneration,
-        hydrated: true,
+        hydrated: false,
         preferences: defaultHomeViewPreferences(),
       });
       return;
     }
     let cancelled = false;
     let requestSeq = 0;
+    let retryOnActive = false;
+    const apply = (preferences: HomeViewPreferences) => {
+      if (cancelled) return;
+      retryOnActive = false;
+      setPrefState({
+        owner: preferenceOwner,
+        generation: accountGeneration,
+        hydrated: true,
+        preferences,
+      });
+    };
     const load = () => {
       const seq = ++requestSeq;
-      void readHomeViewPreferences(preferenceOwner)
-        .catch(() => defaultHomeViewPreferences())
-        .then((preferences) => {
+      retryOnActive = false;
+      void readHomeViewPreferences(preferenceOwner).then(
+        (preferences) => {
+          if (seq === requestSeq) apply(preferences);
+        },
+        () => {
           if (cancelled || seq !== requestSeq) return;
-          setPrefState({
-            owner: preferenceOwner,
-            generation: accountGeneration,
-            hydrated: true,
-            preferences,
-          });
-        });
+          // A storage failure is not a filter reset. Keep the confirmed scope,
+          // or stay unhydrated for this account until a read succeeds.
+          retryOnActive = true;
+        },
+      );
     };
     load();
-    const unsubscribe = subscribeHomeViewPreferences(load);
+    const unsubscribe = subscribeHomeViewPreferences(preferenceOwner, (preferences) => {
+      // A confirmed save is newer than any startup read still in flight.
+      requestSeq++;
+      apply(preferences);
+    });
+    const appStateListener = AppState.addEventListener("change", (state) => {
+      if (state === "active" && retryOnActive) load();
+    });
     return () => {
       cancelled = true;
       unsubscribe();
+      appStateListener.remove();
     };
   }, [initialized, isAuthenticated, accountId, preferenceOwner, accountGeneration]);
   const preferencesHydrated =
