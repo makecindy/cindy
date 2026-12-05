@@ -4,17 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthMembership } from '@cindy/auth-client';
+import { AUTH_STARTUP_HINTS_SYNC_CHANNEL } from '../../shared/orgSplash';
 import { createBlobStore } from '../cindy-media/blobStore';
 import { fileSymlinkFixture } from '../cindy-media/__tests__/fileSymlinkFixture';
 import {
-  AUTH_GET_ORG_SPLASH_SYNC_CHANNEL,
   clearActiveDesktopOrgSplash,
   ORG_SPLASH_MANIFEST_FILE,
   ORG_SPLASH_MAX_BYTES,
   parseOrgSplashMediaUrl,
   readActiveDesktopOrgSplashSync,
   readOrgSplashMediaFile,
-  registerOrgSplashSyncIpc,
+  registerAuthStartupHintsIpc,
   sniffSplashImageExt,
   syncDesktopOrgSplashCache,
 } from '../orgSplashCache';
@@ -331,14 +331,13 @@ describe('orgSplashCache (Desktop)', () => {
 
   /*
    * 测试价值
-   * - 生产入口与可观察结果：registerOrgSplashSyncIpc 注册的 auth:get-org-splash-sync handler；
-   *   非可信 sender 同步收到 null（不泄露 orgId/启动图配置且不抛错），可信主窗口顶层 frame 收到完整配置。
-   * - Bug／规则依据：docs/dev-rules/electron-security-and-process-boundaries.md §5、§8 第 7 条（PR #15452 review P1）。
-   * - 现有覆盖缺口：原测试仅直调 readActiveDesktopOrgSplashSync，未覆盖 IPC 注册入口的 sender 校验边界。
-   * - 最小失败输入：已写入企业启动图后，非可信 event 调用 auth:get-org-splash-sync handler。
+   * - 生产入口与可观察结果：会话线索 IPC 的无参调用仍返回布尔值；可信顶层页面可请求同一份启动快照。
+   * - Bug／规则依据：noNewSendSync 约束及 Electron IPC 授权边界（PR #15452 review P1）。
+   * - 现有覆盖缺口：原测试仅覆盖独立启动图通道，未覆盖共用通道的布尔回包兼容。
+   * - 最小失败输入：已写入启动图时，旧 preload 无参调用，或非可信来源传 true 请求启动图。
    * - tier：unit；纯进程内依赖注入，无真实 Electron 进程或网络等待。
    */
-  it('returns cached org splash only to trusted app renderer senders via auth:get-org-splash-sync', async () => {
+  it('keeps the legacy boolean reply and returns startup artwork only to trusted callers', async () => {
     const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
     await syncDesktopOrgSplashCache({
       userDataPath: tmpDir,
@@ -346,29 +345,39 @@ describe('orgSplashCache (Desktop)', () => {
       fetchImpl: fetchMock,
     });
 
-    const handlers = new Map<string, (event: { trusted: boolean; returnValue: unknown }) => void>();
-    registerOrgSplashSyncIpc<{ trusted: boolean; returnValue: unknown }>({
+    type Event = { trusted: boolean; returnValue: unknown };
+    const handlers = new Map<string, (event: Event, includeOrgSplash?: unknown) => void>();
+    registerAuthStartupHintsIpc<Event>({
       ipcMain: {
         on: (channel, listener) => {
           handlers.set(channel, listener);
         },
       },
       getUserDataPath: () => tmpDir,
+      hasPersistedSession: () => true,
       isTrustedEvent: (event) => event.trusted,
     });
 
-    const handler = handlers.get(AUTH_GET_ORG_SPLASH_SYNC_CHANNEL);
+    const handler = handlers.get(AUTH_STARTUP_HINTS_SYNC_CHANNEL);
     expect(handler).toBeTypeOf('function');
 
-    const untrustedEvent = { trusted: false, returnValue: undefined as unknown };
-    handler!(untrustedEvent);
+    const legacyEvent: Event = { trusted: true, returnValue: undefined };
+    handler!(legacyEvent);
+    expect(legacyEvent.returnValue).toBe(true);
+
+    const untrustedEvent: Event = { trusted: false, returnValue: undefined };
+    handler!(untrustedEvent, true);
     expect(untrustedEvent.returnValue).toBeNull();
 
-    const trustedEvent = { trusted: true, returnValue: undefined as unknown };
-    handler!(trustedEvent);
+    const invalidRequest: Event = { trusted: true, returnValue: undefined };
+    handler!(invalidRequest, 'true');
+    expect(invalidRequest.returnValue).toBeNull();
+
+    const trustedEvent: Event = { trusted: true, returnValue: undefined };
+    handler!(trustedEvent, true);
     expect(trustedEvent.returnValue).toMatchObject({
-      orgId: 'org-1',
-      fitMode: 'cover',
+      hasPersistedSession: true,
+      orgSplash: { orgId: 'org-1', fitMode: 'cover' },
     });
   });
 
