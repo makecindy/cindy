@@ -41,6 +41,7 @@ import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { messages } from '../../desktop/src/main/localDb/schema.js';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.js';
 import { resolveLenientSessionRouteWithProviders } from '../../desktop/src/main/maker-host/model-route-guard-catalog.js';
+import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { acquireSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { redactToolInputForUntrustedBoundary } from '../../desktop/src/main/toolInputRedaction.js';
 import { beginTurnChangeSetAtDispatch } from '../../desktop/src/main/turn-change-set/dispatchBoundary.js';
@@ -93,6 +94,14 @@ function safeInitializationFailure(error: unknown): string {
   return error instanceof TypeError ? 'TypeError'
     : error instanceof RangeError ? 'RangeError' : error instanceof Error ? 'Error' : 'Unknown';
 }
+
+/**
+ * The model-visibility port the IM runtime hands to both the settings projection and the real
+ * default resolution (resolveImSessionDefaults): the Host account's mirror, with the catalog
+ * default while the mirror is not ready yet.
+ */
+export const hostImModelVisibilityPort = async (
+): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
 
 export async function initializeHostTelegramRuntime(
   ports: HostTelegramRuntimePorts,
@@ -206,9 +215,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       }
     },
     listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
-    // Headless tasks only have the catalog and their native provider settings.
-    // There is no browser's local model-picker preference mirror to await.
-    prepareModelVisibility: async () => () => undefined,
+    // One visibility policy for the settings projection and the actual default resolution: the
+    // Host account's model mirror (before it is ready the catalog default applies, as on the desktop).
+    prepareModelVisibility: hostImModelVisibilityPort,
     readDefaults: channel => defaults.readImDefaultSettings(channel),
     sessionControl: {
       ...selection.imSessionControl,

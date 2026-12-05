@@ -350,6 +350,70 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
   }
 
   /**
+   * 跨进程锁内重读最新文档再合并这次 patch: 回填等待期间外部(桌面)写入的其他渠道
+   * 设置不会被本次请求带来的旧 document.channels 整份覆盖。Host 的写通道用它;
+   * assertWritable 同时作为锁前与每轮重试前的准入检查。
+   */
+  async function writeImDefaultSettingsPatchAtomic(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      const current = channel ? document.channels[channel] : document.global;
+      const next = mergeSettingsPatch(current, patch);
+      return channel
+        ? { channels: { ...document.channels, [channel]: next } }
+        : { global: next };
+    }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
+    log.info('im default settings written', { channel: channel ?? 'global', patch });
+    return readImDefaultSettingsState(channel);
+  }
+
+  /** 跨进程锁内把某个渠道(或全局)恢复成系统默认, 保留其他渠道的并发写入。 */
+  async function resetImDefaultSettingsAtomic(
+    channel?: ImDefaultSettingsChannel,
+    options?: { assertWritable?: () => void },
+  ): Promise<OverrideSettingsState<ImDefaultSettings>> {
+    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
+      const document = state.value;
+      return channel
+        ? { channels: { ...document.channels, [channel]: cloneSettings(IM_DEFAULT_SETTINGS) } }
+        : { global: cloneSettings(IM_DEFAULT_SETTINGS) };
+    }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
+    log.info('im default settings reset', { channel: channel ?? 'global' });
+    return readImDefaultSettingsState(channel);
+  }
+
+  /**
+   * 保存前的变更预览: 从磁盘重读到同一份 current 后再算出 next, 前后指纹都取自这一份快照。
+   * 另一个实例刚改过磁盘时, 纯权限保存不会拿旧缓存算 before、拿新磁盘算 after, 从而误判
+   * 成路由变更并触发阻塞回填。
+   */
+  function previewImDefaultSettingsChange(
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    store.invalidateIfChanged();
+    const document = store.read();
+    const current = channel ? document.channels[channel] : document.global;
+    return { current, next: mergeSettingsPatch(current, patch) };
+  }
+
+  /** reset 的同一份快照预览: current 与恢复默认后的 next 出自同一次读盘。 */
+  function previewImDefaultSettingsReset(
+    channel?: ImDefaultSettingsChannel,
+  ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    store.invalidateIfChanged();
+    const document = store.read();
+    return {
+      current: channel ? document.channels[channel] : document.global,
+      next: cloneSettings(IM_DEFAULT_SETTINGS),
+    };
+  }
+
+  /**
    * 合并后的设置预览(不写盘) —— 保存前比较路由指纹用: 只改权限档等不动路由默认的
    * 保存, 不该被阻塞式回填(PR #5155 review P2)。
    */
@@ -389,10 +453,14 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     readImDefaultSettings,
     readImDefaultSettingsState,
     writeImDefaultSettingsPatch,
+    writeImDefaultSettingsPatchAtomic,
     previewImDefaultSettingsPatch,
+    previewImDefaultSettingsChange,
+    previewImDefaultSettingsReset,
     resetImDefaultSettings,
     resetImDefaultSettingsGlobal,
     resetImDefaultSettingsChannel,
+    resetImDefaultSettingsAtomic,
   };
 }
 
