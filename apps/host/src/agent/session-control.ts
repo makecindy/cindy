@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
@@ -199,11 +200,22 @@ export function createHostSessionControl(ports: {
         ? await deps.captureRequest!(params.callerSessionId, params.message, { sessionId: params.targetSessionId })
         : null;
       const text = captured?.message ?? params.message;
+      const localSenderMessageClientId = !params.remoteSender && params.callerSessionId
+        ? await readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, params.callerSessionId, {
+            candidateClientIds: [
+              coordinator().getActiveInputClientId(params.callerSessionId),
+              coordinator().getAcceptedInputProvenance(params.callerSessionId)?.retrySourceClientId,
+            ],
+          })
+        : undefined;
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
+          ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
         : params.callerSessionId
-          ? { kind: 'session', senderSessionId: params.callerSessionId, displayText: text }
+          ? { kind: 'session', senderSessionId: params.callerSessionId,
+            ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
+            displayText: text }
           : undefined;
       const sourcePlugin = params.remoteSender?.kind === 'plugin' ? params.remoteSender.sourcePlugin
         : plugin ? { pluginId: plugin.caller.pluginId } : undefined;

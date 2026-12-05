@@ -61,7 +61,9 @@
     "all": "모두",
     "allHint": "사람만",
     "label": "동반자 멘션",
-    "avatarHint": "초안 끝에 이 동반자를 멘션합니다.",
+    "memberAction": "@ {{name}}",
+    "copyName": "이름 복사",
+    "avatarHint": "탭하면 멤버 메뉴가 열리고 길게 누르면 멘션합니다.",
     "allBots": "모든 동반자",
     "groupBuddyTag": "그룹 동반자",
     "allBotsHint": "동반자만"

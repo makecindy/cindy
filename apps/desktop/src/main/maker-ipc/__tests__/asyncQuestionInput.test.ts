@@ -2,13 +2,11 @@ import {
   persistAskUserQuestionAttachments,
   sanitizeAskUserDecisionForBroadcast,
 } from '../askUserQuestionAttachments';
-import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer, telegramQuestionOrigin, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
+import { channelQuestionAnswerOrigin, hasChannelQuestionRoute, hasTelegramQuestionRoute, telegramQuestionOrigin, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import ts from 'typescript';
+import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
 import { expect, it, vi } from 'vitest';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
@@ -17,18 +15,6 @@ import {
   isAnsweredAsyncQuestionClientId,
 } from '@cindy/maker-shared/interaction';
 
-// Exercise the actual Host dispatcher without booting Electron or a real account.
-const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, true);
-let body = '';
-function visit(node: ts.Node): void {
-  if (ts.isBinaryExpression(node) && node.left.getText(ast) === 'asyncQuestionInputDispatcher'
-    && ts.isArrowFunction(node.right)) body = node.right.getText(ast);
-  ts.forEachChild(node, visit);
-}
-visit(ast);
-if (!body) throw new Error('Question input binding missing');
-const compiled = ts.transpileModule(`return ${body}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function harness() {
   let paused = false;
   const generation = 1;
@@ -48,15 +34,12 @@ function harness() {
   };
   const build = vi.fn(async (params: unknown) => params);
   const noteAsyncQuestionReplyClientId = vi.fn();
-  const identityDeps = { hasTelegramQuestionRoute, stampTelegramQuestionAnswer, noteAsyncQuestionReplyClientId,
-    getDeviceLinkInvokeContext: () => undefined, stampSharedTaskInput: (item: unknown) => item,
-    stampTrustedDeviceLinkQueuedOrigin: (item: unknown) => item, stampTrustedDesktopQueuedOrigin: (item: unknown) => item,
-    stampMobileClientOrigin: (item: unknown) => item, isMobileControllerInvoke: () => false, isDeviceLinkInvoke: () => false,
-    readDeviceLinkInvokeSourceDevice: () => undefined };
-  const run = new Function('maker', 'inputCoordinator', 'buildSessionControlInputItem', 'createHash', 'ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX', ...Object.keys(identityDeps), compiled)(
-    { getSessionMeta: async () => ({}), getSession: () => session }, coordinator, build, createHash, ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, ...Object.values(identityDeps),
-  ) as (session: unknown, text: string, signal: AbortSignal, requestId: string, displayText: string, origin?: SendOrigin, attachments?: unknown[]) => Promise<void>;
-  return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin, attachments),
+  const run = createAsyncQuestionInputDispatcher({
+    maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
+    inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
+    stampOrigin: item => item, noteAsyncQuestionReplyClientId,
+  });
+  return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -130,13 +113,15 @@ it.each(['rejected', 'error', 'held'])('leaves %s admission unconsumed', async (
 
 // Unit regression: an answer after the originating Telegram turn ended starts its own
 // queued turn, even when another input now occupies the session.
-it('queues late Telegram answers with host-only provenance and rejects edited copies', async () => {
+it.each(['telegram', 'feishu'])('queues late %s answers with host-only provenance and rejects edited copies', async channel => {
   const h = harness();
-  const origin = telegramQuestionOrigin(() => {});
+  const origin = channel === 'telegram' ? telegramQuestionOrigin(() => {}) : channelQuestionAnswerOrigin({ kind: 'user' }, () => {});
   await h.run('Answer', origin);
   expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
   const item = h.coordinator.enqueue.mock.calls[0][1];
-  expect(hasTelegramQuestionRoute(telegramQuestionAnswerOrigin(item))).toBe(true);
+  const queuedOrigin = telegramQuestionAnswerOrigin(item);
+  expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
+  expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(channel === 'telegram');
   expect(telegramQuestionAnswerOrigin({ ...item, text: 'unrelated' })).toBeUndefined();
   expect(telegramQuestionAnswerOrigin(JSON.parse(JSON.stringify(item)))).toBeUndefined();
 });

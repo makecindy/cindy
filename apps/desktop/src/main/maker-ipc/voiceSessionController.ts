@@ -48,6 +48,7 @@ export const VOICE_VISIBLE_SESSIONS_SQL = `SELECT
   s.snoozed_at AS snoozedAt,
   s.user_send_at AS userSendAt,
   s.last_activity_at AS lastActivityAt,
+  s.inbox_handled_at AS inboxHandledAt,
   s.active_turn_started_at AS activeTurnStartedAt,
   s.last_turn_ended_at AS lastTurnEndedAt,
   s.cleared_at AS clearedAt,
@@ -90,6 +91,7 @@ export type VoiceVisibleSessionRow = {
   snoozedAt: number | null;
   userSendAt: number | null;
   lastActivityAt: number | null;
+  inboxHandledAt: number | null;
   activeTurnStartedAt: number | null;
   lastTurnEndedAt: number | null;
   clearedAt: number | null;
@@ -689,6 +691,8 @@ export function createVoiceSessionController(
                   snoozedUntil: toIso(row.snoozedUntil),
                   snoozedAt: toIso(row.snoozedAt),
                   userSendAt: toIso(inputAt),
+                  lastActivityAt: toIso(row.lastActivityAt),
+                  inboxHandledAt: toIso(row.inboxHandledAt),
                 },
                 {
                   waiting: waiting || errored,

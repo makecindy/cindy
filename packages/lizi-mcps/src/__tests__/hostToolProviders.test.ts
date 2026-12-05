@@ -4,7 +4,6 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createBrowserMcpServer } from '../browser/server.js';
 import { createComputerMcpServer } from '../computer/server.js';
-import { createSshMcpServer } from '../cindy_sshMcpServer.js';
 import { createCindyDocsMcpServer } from '../cindy_docsMcpServer.js';
 import { createXdtHelperHostTools, createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
 import { createLiziMcpProviders } from '../providers.js';
@@ -50,17 +49,31 @@ describe('shared Host service adapters', () => {
     } finally { await runtime.close(); }
   });
 
-  it('uses the existing SSH pool and schema without returning authentication values', async () => {
-    const runtime = createSshMcpServer({
+  // #15688, unit: two plugins issuing identical invalid reads on the same cached SSH registry.
+  it('isolates SSH validation feedback on the shared Host provider', async () => {
+    const [provider] = createLiziMcpProviders({ ssh: {
       getPool: async () => ({ list: () => [], get: () => undefined }), ensureReady: async () => {},
       addHost: async () => {}, reloadConfig: async () => ({ diagnostic: null, warningCount: 0 }),
       redactSensitiveText: (_snapshot, text) => text,
-    }).hostTools;
+    } });
+    const runtime = provider!.toHostTools!(context);
+    let active: LiziMcpSessionContext | undefined = { ...context,
+      hostCaller: { ...context.hostCaller!, pluginId: 'second-plugin' },
+    };
+    const second = provider!.toHostTools!({ ...context, getSessionContext: () => active });
     try {
+      const first = await payload(runtime, 'ssh_host_status');
+      expect(first.data.schema).toBeDefined();
+      expect((await payload(runtime, 'ssh_host_status')).data.schema).toBeUndefined();
+      expect((await payload(second, 'ssh_host_status')).data.schema).toEqual(first.data.schema);
+      active = undefined;
+      for (let i = 0; i < 2; i++) {
+        expect((await payload(second, 'ssh_host_status')).data.schema).toEqual(first.data.schema);
+      }
       expect(await payload(runtime, 'ssh_list_hosts')).toMatchObject({ ok: true, hosts: [] });
       expect((await payload(runtime, 'ssh_exec', { command: 'pwd' })).errorCode).toBe('INVALID_ARGS');
       expect(runtime.describe('ssh_exec')?.category).toBe('ssh');
-    } finally { await runtime.close(); }
+    } finally { await Promise.all([runtime.close(), second.close()]); }
   });
 
   it('reads only the plugin document root and refuses traversal under an unrelated ambient task', async () => {

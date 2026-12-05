@@ -219,6 +219,9 @@ function BotSessionGateView() {
     if (isDataOwnerGenerationCurrent(readOwner.current) && gate.kind === 'ready' && gate.verified && gate.isCanonical && botId && gate.identity.sessionId === sessionId) markBotRead(botId, at);
   }, [botId, gate, sessionId]);
 
+  if (gate.kind === 'ordinary' && location.state?.companionShortcut === true) {
+    return <SessionEntryError reason="missing" onRetry={() => setReloadVersion(value => value + 1)} />;
+  }
   if (gate.kind === 'ordinary' && botId && isBotDirectEntryState(location.state)) {
     // The sidebar skipped the Bot page on a roster that looked healthy; the fresh
     // read disagrees, so let that page validate and repair the main chat.
@@ -252,6 +255,8 @@ function BotSessionGateView() {
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
+              ? location.key : undefined}
             botMentions={mentions}
             botIdentity={chatIdentity ?? gate.identity}
             botInvitationStage={gate.isCanonical ? liveInvitationStage : undefined}

@@ -6,6 +6,7 @@ import type { FeishuIM } from '@cindy/im';
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
 import { DesktopNotifier } from '../notifier.desktop';
+import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
@@ -402,4 +403,41 @@ it.each(['failed', 'success'] as const)('does not notify a replacement account a
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('includes a localized subscription-limit failure reason in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const futureReset = Date.now() + 86_400_000;
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    {
+      ...run('failed'),
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    },
+  );
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.objectContaining({
+      title: schedule.name,
+      kind: 'error',
+      body: expect.any(String),
+    }),
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body?.trim().length).toBeGreaterThan(0);
+  expect(payload?.body).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+});
+
+it('names a plugin-engine refusal instead of a model outage in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    { ...run('failed'), errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body).toBe(
+    t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
+  );
 });

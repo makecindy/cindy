@@ -27,6 +27,10 @@ describe('account weekly quota',()=>{
     expect(mobileQuotaSource(provider({id:'openai'}))).toBeNull();
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'}}))).toBe('codex');
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'},suspended:true}))).toBeNull();
+    // Created subscription pool providers have oauth without auth.native; synthetic sroute: entries never own a quota source.
+    expect(mobileQuotaSource(provider({id:'openai-sub-1',auth:{method:'oauth'},subscriptionPool:'openai'}))).toBe('codex');
+    expect(mobileQuotaSource(provider({id:'anthropic-sub-1',auth:{method:'oauth'},subscriptionPool:'anthropic'}))).toBe('claude');
+    expect(mobileQuotaSource(provider({id:'sroute:auto:openai',auth:{method:'oauth',native:'codex'},subscriptionPool:'openai'}))).toBeNull();
   });
   it('keeps reset countdown compact',()=>{
     expect(quotaCountdown(90060,0)).toBe('2d');
