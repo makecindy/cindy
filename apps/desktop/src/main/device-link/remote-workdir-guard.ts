@@ -18,6 +18,8 @@
  *
  * 路径比较复用 normalizeWorkingDirForStorage,只做路径形态归一。
  * 新建任务可用历史会话解析唯一 SSH 归属,但记录不能替代远端实时探测。
+ * 目录唯一归属 SSH 主机时 SSH 优先于远程 Agent 选择(执行层二者互斥,#14675):
+ * 守卫放行 SSH 探测,dispatch 回填主机时剥离 agentDeviceId 及其来源 providerId。
  * worktree:create / 远程 `/cmd` 仍只接受本地目录。空 / 非法 / 不存在 / 非目录路径仍拒绝。
  */
 
@@ -82,7 +84,7 @@ export function createRemoteWorkingDirGuard(
       return { allowed: false, reason: 'invalid' };
     }
     const checkSsh = async (hostId: string): Promise<RemoteWorkingDirGuardValue> => {
-      if (context.agentDeviceId != null || /[\r\n\0]/.test(dir)) {
+      if (/[\r\n\0]/.test(dir)) {
         return { allowed: false, reason: 'invalid' };
       }
       try {
@@ -94,12 +96,19 @@ export function createRemoteWorkingDirGuard(
         return { allowed: false, reason: 'unavailable' };
       }
     };
-    if (typeof explicitHost === 'string') return checkSsh(explicitHost);
+    if (typeof explicitHost === 'string') {
+      // 显式双 ID 仍是冲突:执行层(maker-core)里 SSH 与远程 Agent 互斥,不能同时表达。
+      if (context.agentDeviceId != null) return { allowed: false, reason: 'invalid' };
+      return checkSsh(explicitHost);
+    }
     const local = await checkRemoteWorkingDir(dir, probeOptions);
-    // null explicitly selects local; an Agent on another device still uses this host's files.
-    if (explicitHost === null || context.agentDeviceId != null || (!local.allowed && local.reason === 'invalid')) {
+    // null explicitly selects local.
+    if (explicitHost === null || (!local.allowed && local.reason === 'invalid')) {
       return local;
     }
+    // 远程 Agent + 本地目录存在 → 文件仍归本机;本地不存在时不再短路,继续反查 SSH
+    // 归属(#14675):SSH 项目的目录本来就不在被控端本机,误报 not-found 会挡掉合法创建。
+    if (context.agentDeviceId != null && local.allowed) return local;
     let hosts: string[];
     try {
       hosts = [...new Set(await deps.findSshHosts(normalized))];
