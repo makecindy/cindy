@@ -86,6 +86,8 @@ export {
   createToolExchangeAdjacencyRecoveryRule,
   compactOversizedImageHistory,
   createToolUseProviderSpecificFieldsRecoveryRule,
+  coalesceAnthropicSystemRoleMessages,
+  createAnthropicSystemRoleRecoveryRule,
   dedupeDuplicateToolUseIds,
   dedupeDuplicateToolUseIdsFromBody,
   repairToolExchangeAdjacency,

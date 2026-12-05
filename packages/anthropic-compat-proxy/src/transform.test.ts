@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { createThreadStripController } from './thread-strip-controller.js';
 import {
+  coalesceAnthropicSystemRoleMessages,
+  createAnthropicSystemRoleRecoveryRule,
   compactOversizedImageHistory,
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
@@ -2334,5 +2336,87 @@ describe('Anthropic context management recovery (#7041)', () => {
     }
     expect(rule.applyOnUnmatchedRetry).toBe(false);
     expect(rule.allowExtraRules).toBe(false);
+  });
+});
+
+describe('GH-14123 strict Anthropic message roles', () => {
+  const rejection = 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
+    + '"message":"Invalid discriminator value. Expected \'user\' | \'assistant\' at messages.1.role"}}';
+
+  it('matches only the role-discriminator rejection wording', () => {
+    const rule = createAnthropicSystemRoleRecoveryRule();
+    expect(rule.id).toBe('anthropic_system_role');
+    // 只吃 Anthropic-wire 的 400，且不参与其它规则命中的“整轮叠洗”。
+    expect(rule.statusCodes).toEqual([400]);
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.matches(rejection)).toBe(true);
+    expect(rule.matches("messages.3.role: Input should be 'user' or 'assistant'")).toBe(true);
+    expect(rule.matches("Invalid discriminator value. Expected 'user' | 'assistant'")).toBe(true);
+    for (const other of [
+      'unknown parameter: effort',
+      'text content blocks must be non-empty',
+      "Invalid discriminator value. Expected 'tool_use' | 'tool_result'",
+    ]) {
+      expect(rule.matches(other)).toBe(false);
+    }
+  });
+
+  it('moves system/developer messages into the top-level system and keeps the rest intact', () => {
+    const input = {
+      model: 'deepseek/deepseek-v4.1-flash',
+      system: 'base instructions',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        { role: 'system', content: [{ type: 'text', text: '# Environment\ncwd=X' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+        { role: 'developer', content: 'later note' },
+      ],
+    };
+    const parsed = JSON.parse(coalesceAnthropicSystemRoleMessages(Buffer.from(JSON.stringify(input)))!.toString());
+    expect(parsed.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant']);
+    // 原消息逐字节保留,只把 role 序列里非法的条目搬走
+    expect(parsed.messages[0]).toEqual(input.messages[0]);
+    expect(parsed.system).toBe('base instructions\n\n# Environment\ncwd=X\n\nlater note');
+    expect(parsed.model).toBe(input.model);
+  });
+
+  it('appends text blocks to an array system and creates system when missing', () => {
+    const withArray = {
+      system: [{ type: 'text', text: 'base' }],
+      messages: [{ role: 'user', content: 'q' }, { role: 'system', content: 's1' }],
+    };
+    const parsedArray = JSON.parse(coalesceAnthropicSystemRoleMessages(Buffer.from(JSON.stringify(withArray)))!.toString());
+    expect(parsedArray.system).toEqual([{ type: 'text', text: 'base' }, { type: 'text', text: 's1' }]);
+
+    const without = { messages: [{ role: 'user', content: 'q' }, { role: 'system', content: 's1' }] };
+    const parsedBare = JSON.parse(coalesceAnthropicSystemRoleMessages(Buffer.from(JSON.stringify(without)))!.toString());
+    expect(parsedBare.system).toBe('s1');
+  });
+
+  it('is a byte passthrough when nothing needs moving', () => {
+    const clean = Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: 'q' }] }));
+    expect(coalesceAnthropicSystemRoleMessages(clean)).toBeNull();
+    expect(coalesceAnthropicSystemRoleMessages(Buffer.from('{invalid'))).toBeNull();
+    expect(coalesceAnthropicSystemRoleMessages(Buffer.from(JSON.stringify({ input: [] })))).toBeNull();
+  });
+
+  it('leaves an all-system body untouched instead of sending empty messages', () => {
+    const body = Buffer.from(JSON.stringify({ messages: [{ role: 'system', content: 's' }] }));
+    expect(coalesceAnthropicSystemRoleMessages(body)).toBeNull();
+  });
+
+  it('drops empty system messages but still fixes the role sequence', () => {
+    const body = { messages: [{ role: 'user', content: 'q' }, { role: 'system', content: '   ' }] };
+    const parsed = JSON.parse(coalesceAnthropicSystemRoleMessages(Buffer.from(JSON.stringify(body)))!.toString());
+    expect(parsed.messages).toEqual([{ role: 'user', content: 'q' }]);
+    expect(parsed.system).toBeUndefined();
+  });
+
+  it('uses the same strip for the retry rule and the active pre-strip', () => {
+    const rule = createAnthropicSystemRoleRecoveryRule();
+    const body = Buffer.from(JSON.stringify({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'q' }] }));
+    const stripped = rule.strip(body);
+    expect(JSON.parse(stripped!.toString()).messages).toEqual([{ role: 'user', content: 'q' }]);
+    expect(JSON.parse(stripped!.toString()).system).toBe('s');
   });
 });
