@@ -387,6 +387,8 @@ export interface SchedulerMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
+  /** Captured before an explicit create/update. Only the verified Feishu owner may grant delivery. */
+  captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   /** Live physical device ID, for matching qualified local task references without device discovery. */
   getLocalDeviceId?: () => string | null;

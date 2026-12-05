@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "Configurar voz em tempo real de reserva",
     "restoreDefaults": "Repor definições de voz predefinidas",
     "sharedSectionTitle": "Reconhecimento partilhado",
-    "sharedSectionHint": "Dicionário pessoal e filtro vocal aplicam-se tanto a chamadas como ao ditado."
+    "sharedSectionHint": "Dicionário pessoal e filtro vocal aplicam-se tanto a chamadas como ao ditado.",
+    "realtimeTierStandard": "Predefinido (Padrão)",
+    "realtimeTierPro": "Alta qualidade (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
+    "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
   }
 }

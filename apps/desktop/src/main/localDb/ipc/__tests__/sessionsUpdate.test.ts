@@ -98,6 +98,9 @@ const h = vi.hoisted(() => ({
   ),
   captureOwnerScope: false,
   ownerCurrent: true,
+  ownerGeneration: 1,
+  userId: undefined as string | undefined,
+  clientEpoch: 1,
   requestRecycle: vi.fn(async () => undefined),
   routeLock: vi.fn(async <T>(_sessionId: string, task: () => Promise<T>): Promise<T> =>
     task(),
@@ -130,6 +133,7 @@ vi.mock('@cindy/maker-core/pi-subagent-runs', () => ({
 vi.mock('../../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
+  getDataOwnerLifetime: () => 1,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.userDataDir!, ...parts),
@@ -160,15 +164,20 @@ vi.mock('../../../device-link/sharedTaskRuntime.js', () => ({
 vi.mock('../recentWorkdirs', () => ({ touchRecentWorkdir: h.touchRecentWorkdir }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() =>
-    h.captureOwnerScope ? { ownerStamp: { dataOwnerId: 'owner-a', generation: 1 } } : null,
+    h.captureOwnerScope ? { ownerScopeKey: `owner-a:${h.ownerGeneration}` } : null,
   ),
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
-  isDataOwnerBroadcastScopeCurrent: vi.fn(() => h.ownerCurrent),
+  isDataOwnerBroadcastScopeCurrent: vi.fn((scope: { ownerScopeKey?: string }) =>
+    h.ownerCurrent && scope.ownerScopeKey === `owner-a:${h.ownerGeneration}`),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
 vi.mock('../../../sessionTaskSummary.js', () => ({
+  backfillPinnedSessionSummaries: vi.fn(),
   maybeGenerateSessionTaskSummary: h.summarizeSession,
   setPinnedSectionCardMode: h.setPinnedSectionCardMode,
+}));
+vi.mock('../../../maker-ipc/register.js', () => ({
+  getHandoffProvisioningService: () => undefined,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -373,7 +382,7 @@ function createDb(): void {
       rewind_at INTEGER
     );
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
-    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
       last_used_at INTEGER NOT NULL
@@ -428,6 +437,38 @@ async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
   return handler({ sender: { id: 7 } }, body);
 }
 
+it('rejects an interrupted-alert read from a retired owner and allows a fresh read to find the alert', async () => {
+  h.captureOwnerScope = true;
+  h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(1000, 'cc-local');
+  const handler = h.handlers.get('local-db:sessions:interrupted-pending')!;
+  const staleRead = handler({});
+  h.ownerCurrent = false;
+  await expect(staleRead).rejects.toThrow('[PRECONDITION_FAILED]');
+
+  h.ownerCurrent = true;
+  await expect(handler({})).resolves.toEqual(['cc-local']);
+});
+
+it('rejects stale reads without a newer owner generation joining their flights', async () => {
+  h.captureOwnerScope = true;
+  h.userId = 'owner-a';
+  const list = h.handlers.get('local-db:sessions:list')!;
+  const getMany = h.handlers.get('local-db:sessions:get-many')!;
+  const get = h.handlers.get('local-db:sessions:get')!;
+  const staleList = list({}, 20, 'active');
+  const staleBatch = getMany({}, ['cc-local']);
+  const staleDetail = get({}, 'cc-local');
+  h.ownerGeneration += 1;
+  await Promise.all([
+    expect(staleList).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(staleBatch).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(staleDetail).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(list({}, 20, 'active')).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'cc-local' })])),
+    expect(getMany({}, ['cc-local'])).resolves.toEqual([expect.objectContaining({ id: 'cc-local' })]),
+    expect(get({}, 'cc-local')).resolves.toMatchObject({ id: 'cc-local' }),
+  ]);
+});
+
 beforeEach(() => {
   // Exercise the real worktree lookup without constructing electron-store in this Node fixture.
   // Each case owns its registry; the separate safe-directory cleanup store is never used here.
@@ -447,6 +488,8 @@ beforeEach(() => {
   h.touchRecentWorkdir.mockImplementation(async () => true);
   h.captureOwnerScope = false;
   h.ownerCurrent = true;
+  h.ownerGeneration = 1;
+  h.userId = undefined;
   h.requestRecycle.mockResolvedValue(undefined);
   h.handlers.clear();
   h.windows = [];
@@ -599,7 +642,7 @@ it.each(['local', 'device-link'])('stops an ordinarily archived follow-up on exp
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'codex-local';
     INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
-    INSERT INTO orca_workers VALUES ('worker', 'team');
+    INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
   `);
   Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
   const status = () => h.sqlite!.prepare("SELECT status FROM orca_teams WHERE id = 'team'").pluck().get();
@@ -661,7 +704,7 @@ it('makes a follow-up independently visible only when its worker exists', async 
   const read = () => h.handlers.get('local-db:sessions:get')!({}, 'codex-local');
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({ source: 'side-chat', sdkSessionId: 'native-fork' });
-  h.sqlite!.exec("INSERT INTO orca_workers VALUES ('worker', 'team')");
+  h.sqlite!.exec("INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team')");
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({
     id: 'codex-local', source: 'desktop', sideChatPromoted: true, parentSessionId: 'cc-local',

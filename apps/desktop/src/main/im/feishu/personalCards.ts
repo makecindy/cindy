@@ -1,3 +1,5 @@
+import { submitScheduledCard } from './scheduledCardTurn.js';
+import { personalScheduleChannel } from './scheduledPersonal.js';
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
 import { decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
 import { createHash } from 'node:crypto';
@@ -8,18 +10,19 @@ import { cardOwner, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, 
 import { readImRuntimePorts } from '../shared/runtimePorts.js';
 import { currentOfficialCardRoute, submitOfficialCardOperation } from '../../hook-control/taskCards.js';
 
-const connections = new Map<FeishuToolTransport, { id: string; companion: () => string | null; current: (row: CardRecord) => boolean }>();
+const connections = new Map<FeishuToolTransport, { id: string; connected: () => boolean; companion: () => string | null; current: (row: CardRecord) => boolean; scheduledTarget?: (sessionId: string) => string | undefined }>();
 function bindingId(im: FeishuToolTransport, id: string, create = false) {
   const generation = im.cardBindingGeneration(create);
   if (!generation) return null;
   return JSON.stringify([id, im.getOwnerOpenId(), generation, id === 'personal' ? personalFeishuCardGeneration() : 0]);
 }
-export function attachPersonalCards(im: FeishuIM, id: string | undefined, binding?: string | (() => string | null)) {
+export function attachPersonalCards(im: FeishuIM, id: string | undefined, binding?: string | (() => string | null),
+  scheduledTarget?: (sessionId: string) => string | undefined) {
   const companion = typeof binding === 'function' ? binding : () => binding ?? null;
   const current = (row: CardRecord): boolean => connections.get(im) === connection && im.getStatus().kind === 'connected' &&
     row.route.channel === 'personal' && row.route.bindingId === bindingId(im, connection.id) &&
     row.route.scopeId === im.getBotAppId() && row.route.companion === companion();
-  const connection = { id: id ?? 'personal', companion, current };
+  const connection = { id: id ?? 'personal', connected: () => im.getStatus().kind === 'connected', companion, current, scheduledTarget };
   connections.set(im, connection);
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
@@ -53,6 +56,39 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   if (im.getStatus().kind === 'connected') recover();
   return () => { connections.delete(im); clearTimeout(retry); status(); handle(); };
 }
+/** Only the personal transport already forwarding this scheduled turn may create its card. */
+export function hasPersonalScheduledTarget(sessionId: string) {
+  return [...connections.values()].some(binding => !!binding.scheduledTarget?.(sessionId));
+}
+export function scheduledPersonalChannel(sessionId: string) {
+  const matches = [...connections].flatMap(([im, binding]) => {
+    const conversation = binding.scheduledTarget?.(sessionId);
+    return conversation ? [{ im, binding, conversation }] : [];
+  });
+  if (matches.length !== 1) return;
+  const [{ im, binding, conversation }] = matches;
+  const scopeId = im.getBotAppId();
+  const respondent = im.getOwnerOpenId();
+  if (!scopeId || !respondent) return;
+  if (conversation !== respondent && !decodeFeishuLaneUserId(conversation)) throw new Error('BOUND_SCOPE_UNAVAILABLE');
+  const companion = binding.companion();
+  let generation = bindingId(im, binding.id);
+  const assertCurrent = () => {
+    if (connections.get(im) !== binding || binding.scheduledTarget?.(sessionId) !== conversation ||
+        companion !== binding.companion() || im.getBotAppId() !== scopeId || im.getOwnerOpenId() !== respondent ||
+        (generation && bindingId(im, binding.id) !== generation)) throw new Error('CARD_ROUTE_CHANGED');
+    if (!binding.connected()) throw new Error('CARD_CONNECTION_UNAVAILABLE');
+  };
+  // A read/preview must never create a keychain entry. Initialize a first-generation
+  // binding only when the scheduled card tool actually needs to address CardKit.
+  return () => {
+    assertCurrent();
+    generation ??= bindingId(im, binding.id, true);
+    if (!generation) throw new Error('CARD_CONNECTION_UNAVAILABLE');
+    return personalScheduleChannel(im, { channel: 'personal', scopeId, respondent, ownerOpenId: respondent,
+      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent);
+  };
+}
 /** Reply to the recorded card message, including after the original lane's live topic anchor is gone. */
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
   const owner = cardOwner();
@@ -72,6 +108,11 @@ export async function sendPersonalCardReply(row: CardRecord, text: string, clien
 }
 export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
+  const instance = readImRuntimePorts().maker().getSession(session.sessionId);
+  if (instance?.instanceId === session.sessionInstanceId) {
+    const scheduled = submitScheduledCard(instance, input, () => readImRuntimePorts().maker().getSession(session.sessionId!) === instance);
+    if (scheduled) return scheduled;
+  }
   const official = submitOfficialCardOperation(session, input);
   if (official) return official;
   const scope = readChannelToolScope(session);

@@ -59,7 +59,9 @@ import {
   mcpHandshakeOutcome,
   isRemoteExecMcpUnreadyError,
   parseMcpHandshakeRequest,
-  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  describeStartupMcpError,
+  normalizedStartupMcpError,
+  startupMcpErrorMessage,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
@@ -1170,7 +1172,7 @@ async function prepareAndStartRemoteAgentSession(
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        throw new Error(startupMcpErrorMessage(unreadyMcp));
       }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
@@ -1443,13 +1445,15 @@ async function prepareAndStartRemoteAgentSession(
           if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
             retriedMcpUnready = true;
             requireOpen();
-            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete cindy_exec MCP handshake', {
+            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete startup MCP handshake', {
+              detail: describeStartupMcpError(error),
               kind,
               reconnect,
             });
             runId = reserveRun();
             continue;
           }
+          if (pluginEngine && isRemoteExecMcpUnreadyError(error)) throw normalizedStartupMcpError(error);
           if (retriedRunLimit || !deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
           retriedRunLimit = true;
           requireOpen();

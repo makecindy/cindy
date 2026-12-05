@@ -40,6 +40,7 @@ import {
  * 是后台任务被静默提权到 Full access。
  */
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -54,6 +55,8 @@ import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
+import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
+import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
@@ -302,6 +305,8 @@ function botTaskDispatchHarness(
     normalizeAutoTitle,
     // The real argument check: a malformed or misplaced base must be refused by production code.
     checkWorktreeBaseRefArg,
+    isInSystemTemporaryDirectory,
+    shouldRecycleHandoffWorktreeOnFailure,
     resolveExplicitSourceRef: asyncNoop,
     refineCreatedTaskTitle: asyncNoop,
     messages: {},
@@ -1092,7 +1097,7 @@ it.each([
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
     resolveFreshSourceBranch: vi.fn(),
-    prepareHandoffWorktree: async () => ({ ok: true, sessionId: 'new-child', meta: { path: executionDir } }),
+    prepareHandoffWorktree: async () => ({ ok: true, sessionId: 'new-child', meta: { path: executionDir, baseRepo: '/repo' } }),
   });
   const result = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Work',
     projectDir, workingDir, useWorktree, forceQueue: true });
@@ -1118,7 +1123,7 @@ it.each([
     options?.sourceRef === 'origin/gone'
       ? { ok: false as const, message: 'no such ref' }
       : { ok: true as const, sessionId: 'new-child', staleBaseReason: options?.sourceRef ? 'fetch-failed' : undefined,
-        meta: { path: '/repo/.cindy-worktrees/child',
+        meta: { path: '/repo/.cindy-worktrees/child', baseRepo: options?.sourceRef ? tmpdir() : '/repo',
           sourceBranch: options?.sourceRef ? `refs/remotes/${options.sourceRef}` : 'refs/remotes/origin/main' } });
   const open = vi.fn(async (input: { body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
     const row = { ...input.body, id: 'new-child', workspaceKind: 'project' };
@@ -1145,6 +1150,7 @@ it.each([
     // The source task runs on this computer's own provider, so the new task does too.
     providerDeviceId: null });
   expect((result as { worktreeBaseStaleReason?: string }).worktreeBaseStaleReason).toBe(explicit ? 'fetch-failed' : undefined);
+  expect((result as { worktreeTemporaryLocation?: true }).worktreeTemporaryLocation).toBe(explicit ? true : undefined);
   expect(result).not.toHaveProperty('providerDeviceInherited');
 });
 
@@ -1163,7 +1169,7 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
     permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
     defaultPermissionMode: 'default',
   };
-  const prepareWorktree = vi.fn(async () => ({ ok: true, sessionId: 'acp-child', meta: { path: '/repo/.cindy-worktrees/acp-child' } }));
+  const prepareWorktree = vi.fn(async () => ({ ok: true, sessionId: 'acp-child', meta: { path: '/repo/.cindy-worktrees/acp-child', baseRepo: '/repo' } }));
   const open = vi.fn(async (input: { id?: string; body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
     const row = { ...input.body, id: input.id ?? 'acp-child', workspaceKind: 'project', workingDir: input.body.workingDir ?? '/tmp/fixture/source' };
     return { row, value: await create(row, async () => {}) };
@@ -2384,7 +2390,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         beginProvisioning: vi.fn(async ({ sessionId }: { sessionId: string }) => {
           const r = dbRows.get(sessionId);
           if (r) r.workingDir = '/repo/.cindy-worktrees/fast-wt';
-          return { state: 'ready' as const, meta: { path: '/repo/.cindy-worktrees/fast-wt' } };
+          return { state: 'ready' as const, meta: { path: '/repo/.cindy-worktrees/fast-wt', baseRepo: tmpdir() } };
         }),
         cancelProvisioning: vi.fn(),
         enforceLockIfBlocked: vi.fn(),
@@ -2396,6 +2402,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         ok: true,
         wakeKind: 'created',
         worktreePath: '/repo/.cindy-worktrees/fast-wt',
+        worktreeTemporaryLocation: true,
         workingDir: '/repo/.cindy-worktrees/fast-wt',
       });
       expect(enqueue).toHaveBeenCalledTimes(1);
@@ -2416,13 +2423,17 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         enforceLockIfBlocked,
         isBlocked: (id: string) => blockedIds.has(id),
       };
-      const h = makeHarness({ handoffProvisioningHolder: holder });
+      const h = makeHarness({
+        handoffProvisioningHolder: holder,
+        resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: tmpdir() })),
+      });
       const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Slow repo work', useWorktree: true });
       expect(res).toMatchObject({
         ok: true,
         wakeKind: 'provisioning',
         worktreeStatus: 'provisioning',
         worktreePath: null,
+        worktreeTemporaryLocation: true,
       });
       const createdId = (res as { targetSessionId: string }).targetSessionId;
       expect(enqueue).toHaveBeenCalledTimes(2);

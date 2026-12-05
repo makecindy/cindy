@@ -73,6 +73,8 @@ export interface MessageSessionOrigin {
    * device-link/sharedTaskMessageOrigin），此时标签只显示通用文案且不可点击。
    */
   senderSessionId?: string;
+  /** 发送方任务里触发这条消息所在对话段的锚点消息 clientId；点击来源标签时定位并高亮。 */
+  senderMessageClientId?: string;
   /** 发送时的来源任务标题快照；实时标题拿不到时回退用。 */
   senderSessionTitle?: string;
   /** 来源任务属于某个伙伴时：标签显示伙伴名与头像（名字优先取实时资料，其次用快照）。 */
@@ -105,7 +107,15 @@ export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOri
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
   | (MessageSessionOrigin & { displayText?: string })
-  | { kind: 'orca'; senderLabel?: string; displayText?: string; senderSessionId?: string; autoBridge?: true; autoBridgeBatchCount?: number };
+  | {
+      kind: 'orca';
+      senderLabel?: string;
+      displayText?: string;
+      senderSessionId?: string;
+      senderMessageClientId?: string;
+      autoBridge?: true;
+      autoBridgeBatchCount?: number;
+    };
 
 /** 新任务「让插件选」的结果记录(第一条消息下方的一行说明)。 */
 export interface PluginModelRouteNote {
@@ -511,6 +521,12 @@ export interface Session {
   activeTurnStartedAt?: number | null;
   /** Host-confirmed pre-boot interruption generation; absent on older hosts. */
   interruptedTurnStartedAt?: number | null;
+  /**
+   * The host is continuing this pre-boot interruption automatically after restart: show
+   * "waiting to continue" instead of an error (`interruptedTurnStartedAt` is withheld meanwhile).
+   * Only meaningful while the turn is still unended; absent on older hosts.
+   */
+  autoContinuePending?: boolean;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。
