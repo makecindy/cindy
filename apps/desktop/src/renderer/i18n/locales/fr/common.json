@@ -5600,6 +5600,31 @@
         "description": "Le Bot ID, le Secret et l'association du propriétaire enregistrés seront supprimés de cet ordinateur.",
         "confirm": "Dissocier",
         "cancel": "Annuler"
+      },
+      "qr": {
+        "description": "Scannez avec WeCom pour créer un bot intelligent en un clic. Après confirmation, les identifiants sont enregistrés et connectés automatiquement.",
+        "scanned": "Scanné. Confirmez la création dans WeCom…",
+        "connecting": "Connexion du bot WeCom…",
+        "openLink": "Ouvrir la page QR dans le navigateur",
+        "cancel": "Annuler",
+        "begin": "Scanner le QR pour créer et connecter",
+        "retry": "Générer un nouveau QR code",
+        "qrAlt": "QR code de configuration du bot WeCom",
+        "expiresIn": "Le QR code expire dans {{seconds}} secondes",
+        "switchToManual": "Vous avez déjà un bot ? Saisir Bot ID et Secret manuellement",
+        "switchToQr": "Utiliser plutôt le QR code WeCom",
+        "openConsole": "Ouvrir la console WeCom ↗"
+      },
+      "saved": {
+        "errorHeading": "Échec de connexion du bot WeCom",
+        "conflictNote": "Les identifiants sont enregistrés, mais ce Bot ID est utilisé sur un autre appareil.",
+        "errorNote": "L’association est conservée, mais la connexion a échoué. Reconnectez sans dissocier.",
+        "reconnect": "Reconnecter"
+      },
+      "lifecycleAnnouncement": {
+        "label": "Annonce de connexion/déconnexion",
+        "cellLabel": "Notification par message",
+        "hint": "Envoyer un message de notification au bot lors de la connexion/déconnexion"
       }
     },
     "telegramBot": {
@@ -15323,7 +15348,15 @@
           "imagesUnresolved_many": "⚠️ {{count}} images n'ont pas été envoyées (elles n'existent plus ou sont illisibles).",
           "attachmentsFailed_other": "⚠️ {{count}} pièces jointes n'ont pas pu être envoyées. Réessayez plus tard.",
           "attachmentsFailed_one": "⚠️ {{count}} pièce jointe n'a pas pu être envoyée. Réessayez plus tard.",
-          "attachmentsFailed_many": "⚠️ {{count}} pièces jointes n'ont pas pu être envoyées. Réessayez plus tard."
+          "attachmentsFailed_many": "⚠️ {{count}} pièces jointes n'ont pas pu être envoyées. Réessayez plus tard.",
+          "cardPrevPage": "Précédent",
+          "cardNextPage": "Suivant",
+          "cardPageDesc": "Page {{current}}/{{total}}",
+          "thinking": "Réflexion…",
+          "lifecycleOnline": "🟢 Le bot WeCom Cindy est en ligne. Envoyez un message pour commencer.",
+          "lifecycleOffline": "⚪ Le bot WeCom Cindy est hors ligne.",
+          "welcomeBound": "Bonjour ! Votre bot WeCom Cindy est prêt. Envoyez un message pour commencer ou /help pour voir toutes les commandes.",
+          "welcomeUnbound": "Bonjour ! Envoyez un message pour vous lier comme propriétaire de cet ordinateur et utiliser Cindy, ou /help pour les commandes."
         }
       },
       "telegram": {
@@ -15636,12 +15669,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 Nouvelle tâche démarrée. Le contexte précédent a été effacé.",
-          "help": "🤖 Commandes disponibles :\n\n/new         Démarrer une nouvelle tâche\n/stop        Arrêter la tâche en cours\n/exctr       Mettre fin à la prise de contrôle\n/help        Afficher l'aide\n\nPendant l'exécution d'une tâche, envoyez `!stop` pour l'arrêter et vider les messages en attente.",
-          "unknownCommand": "Commande `{{cmd}}` non reconnue. Commandes disponibles : /new, /stop, /exctr, /help",
+          "help": "🤖 Available commands:\n\n/new         Start a new task (clears current context)\n/project     Switch working project directory\n/model       Switch model\n/permission  Switch permission mode\n/session     Recent desktop tasks (quick takeover)\n/ctr         Take over a desktop task by project\n/exctr       Exit current takeover\n/settings    View current project, model, and permission settings\n/stop        Stop the running task\n/help        Show this help\n\nSend `!stop` while a task is running to abort it immediately and clear queued messages.",
+          "unknownCommand": "Unknown command `{{cmd}}`. Available: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
           "detachedBySlash": "🚪 Prise de contrôle terminée. Les messages suivants reviennent à la conversation WeCom.",
           "detachedByRevoke": "⚠️ La prise de contrôle a été révoquée depuis Cindy Desktop. Les messages suivants reviennent à la conversation WeCom.",
           "notAttached": "Vous ne contrôlez aucune tâche pour le moment.",
-          "companionManagedCommand": "🧭 Cette connexion est confiée à un ami : le modèle, les autorisations et le répertoire de travail suivent ses paramètres. Modifiez-les dans les paramètres de l’ami dans Cindy."
+          "companionManagedCommand": "🧭 Cette connexion est confiée à un ami : le modèle, les autorisations et le répertoire de travail suivent ses paramètres. Modifiez-les dans les paramètres de l’ami dans Cindy.",
+          "settings": "⚙️ Paramètres actuels\n\nProjet : {{workspace}}\nAgent : {{agent}}\nModèle : {{model}}\nEffort de raisonnement : {{effort}}\nAutorisations : {{permission}}\n\nPour les modifier, envoyez /project, /model ou /permission.",
+          "settingsCompanion": "⚙️ Paramètres actuels (ami)\n\nProjet : {{workspace}}\nAgent : {{agent}}\nModèle : {{model}}\nEffort de raisonnement : {{effort}}\nAutorisations : {{permission}}\n\nLe modèle, les autorisations et le répertoire de travail suivent les paramètres de l’ami. Modifiez-les dans les paramètres de l’ami dans Cindy.",
+          "companionDmNew": "🧭 Ceci est la conversation principale de votre ami : elle continue en permanence et n'ouvre pas de nouvelle session. Pour changer de sujet, dites-le simplement ; pour un travail à part, votre ami ouvrira lui-même une session en arrière-plan.",
+          "companionLaneNew": "🌱 Nouvelle conversation lancée pour ce groupe ; le contexte précédent a été mis de côté. On repart de zéro !"
         },
         "agent": {
           "completedNoText": "✅ Tâche terminée (aucune sortie texte pour ce tour)",
@@ -15685,7 +15722,13 @@
           },
           "ask": {
             "noOptionsHint": "_Répondez directement par un message texte._",
-            "resolved": "✅ Sélection : {{option}}"
+            "resolved": "✅ Sélection : {{option}}",
+            "multi": {
+              "title": "❓ Quelques points à confirmer",
+              "multiSelectHint": " (plusieurs choix possibles)",
+              "submitLabel": "Envoyer les réponses",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 Plan d'exécution",
@@ -15733,7 +15776,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ Cette tâche est toujours en cours. Réessayez plus tard.",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** est en cours d'exécution. Attendez la fin du tour actuel.",
             "takeoverLoadingPrompt": "⏳ Prise de contrôle de **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ Nouvelle tâche créée dans **{{workspaceName}}**. Envoyez votre première instruction."
+            "newSessionWelcomePrompt": "✨ Nouvelle tâche créée dans **{{workspaceName}}**. Envoyez votre première instruction.",
+            "recentSessions": {
+              "title": "🕑 Sessions récentes",
+              "hint": "Touchez-en une pour la reprendre et continuer (triées par date, tous projets confondus) · Pour choisir par projet, utilisez /ctr · 🚪 Quitter pour annuler",
+              "emptyBody": "_Aucune session active sur le bureau pour l'instant. Démarrez-en une sur le bureau, puis revenez._"
+            }
+          },
+          "project": {
+            "title": "📂 Changer de dossier de projet",
+            "hint": "**Actuel** : {{name}}\nChoisissez un projet et les prochains messages travailleront dans ce dossier (le contexte repart de zéro ; les paramètres de modèle et d'autorisation sont conservés)",
+            "emptyBody": "_Aucun espace de travail de projet actif sur le bureau pour l'instant. Ouvrez d'abord un projet sur le bureau, puis revenez._",
+            "btnDialogue": "💬 Retour à la conversation",
+            "btnCancel": "🚪 Laisser tomber",
+            "resolvedPick": "📂 Passé à **{{name}}** — le nouveau contexte est prêt, envoyez une instruction pour commencer. Pour revenir à une conversation normale, envoyez /project et choisissez « Retour à la conversation »",
+            "resolvedDialogue": "💬 De retour dans le dossier de conversation, le contexte repart de zéro.",
+            "resolvedCancel": "🚪 Pas de changement, tout reste comme avant",
+            "switchFailed": "❌ Impossible de changer : {{reason}} (le dossier a peut-être été déplacé ou supprimé)",
+            "attachedUnsupported": "🎮 Vous contrôlez une session du bureau via /ctr — pendant la prise de contrôle, les messages vont directement dans cette session, /project n'est donc pas nécessaire. Pour changer de projet, quittez d'abord la prise de contrôle avec `/exctr`",
+            "dialogueName": "Conversation (dossier géré)"
           }
         },
         "interaction": {
