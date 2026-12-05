@@ -1,4 +1,4 @@
-import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from './index.js';
+import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../../../desktop/src/main/plugin-market/ipcError.js';
 import type { HostPluginMarketReads } from '../plugins/plugin-market-reads.js';
@@ -40,8 +40,40 @@ export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): 
   };
 }
 
+type AuthorUsage = NonNullable<Awaited<ReturnType<HostPluginMarketReads['authorUsage']>>>;
+type UsageDay = AuthorUsage['days'][number];
+type UsageAverage = AuthorUsage['dailyAverage'];
+type DailyCount = UsageDay['total'];
+type AverageCount = UsageAverage['total'];
+
+const usageKindFields = {
+  tool: 'required', execution: 'required', 'main-view': 'required', panel: 'required',
+  'task-view': 'required', 'card-action': 'required', 'control-point': 'required', 'engine-turn': 'required',
+} as const satisfies ResultFields<UsageDay['byKind']> & ResultFields<UsageAverage['byKind']>;
+const exactCountFields = { state: 'required', value: 'required' } as const satisfies
+  ResultFields<Extract<DailyCount, { state: 'exact' }>> & ResultFields<Extract<AverageCount, { state: 'exact' }>>;
+const hiddenCountFields = { state: 'required' } as const satisfies
+  ResultFields<Exclude<DailyCount, { state: 'exact' }>> & ResultFields<Exclude<AverageCount, { state: 'exact' }>>;
+
+const deviceCountFields = (path: string) => Object.fromEntries(
+  [path + '.total', ...Object.keys(usageKindFields).map(kind => path + '.byKind.' + kind)]
+    .flatMap(countPath => [[countPath + '|0', exactCountFields], [countPath + '|1', hiddenCountFields]] as const),
+);
+
 export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
+  'plugin-market:author-usage': {
+    result: {
+      schemaVersion: 'required', timeZone: 'required', asOf: 'required', days: 'required', dailyAverage: 'required',
+    } satisfies ResultFields<AuthorUsage>,
+    'result.days[]': { date: 'required', total: 'required', byKind: 'required' } satisfies ResultFields<UsageDay>,
+    'result.days[].byKind': usageKindFields,
+    ...deviceCountFields('result.days[]'),
+    'result.dailyAverage': { total: 'required', byKind: 'required' } satisfies ResultFields<UsageAverage>,
+    'result.dailyAverage.byKind': usageKindFields,
+    ...deviceCountFields('result.dailyAverage'),
+  },
   'plugin-market:git-preflight': {
-    'result': { ok: 'required', version: 'required' },
+    result: { ok: 'required', version: 'required' } satisfies
+      ResultFields<Awaited<ReturnType<HostPluginMarketReads['gitPreflight']>>>,
   },
 };
