@@ -367,7 +367,13 @@ describe('ComputerUseSection driver update completion', () => {
   // Background updates start in main without a click. With Settings open, the page
   // must join that install (never start another) and say the result was automatic.
   it('joins a background update that starts while Settings is open and labels the result', async () => {
-    const { computer } = installApi();
+    const { computer, setEnabled } = installApi(true);
+    const result = installed(true);
+    computer.updateDriver.mockResolvedValue({
+      ...result,
+      observationOnly: true,
+      status: { ...result.status, permissionState: { ...result.status.permissionState!, status: 'missing' } },
+    });
     const current = { ...offer, latestVersion: oldVersion, updateAvailable: false };
     const autoUpdated = {
       ...upToDate,
@@ -384,6 +390,10 @@ describe('ComputerUseSection driver update completion', () => {
     act(() => listeners.at(-1)!({ phase: 'downloading', downloadedBytes: 1, totalBytes: 10 }));
     await screen.findByText(`${updateKey}.autoUpdated: ${newVersion}`);
     expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
+    expect(computer.status).not.toHaveBeenCalledWith({ forcePermissionProbe: true, freshPermissionProbe: true });
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   // Opening Settings mid-install: the opening check and the first broadcast both

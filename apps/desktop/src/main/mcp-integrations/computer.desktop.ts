@@ -30,6 +30,7 @@ export const {
   matchAssetSizeByFilename,
   updateComputerDriver,
   autoUpdateComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   getComputerDriverAppIcon,
   resetComputerDriverAppIconCacheForTests,
   cancelComputerDriverPermissionGrant,

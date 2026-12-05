@@ -124,6 +124,7 @@ export interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  observationOnly?: true;
 }
 
 /**
@@ -2728,7 +2729,7 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
   }
   // The installer stops the daemon and swaps the binary. A new session waits for
   // it instead of connecting to the driver that is about to be replaced.
-  const installing = driverUpdateInstallInFlight;
+  const installing = driverUpdateInstallInFlight?.promise;
   if (installing) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settled = await waitForCuaSession(Promise.race([
@@ -2751,6 +2752,7 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
       return started;
     }
   }
+  assertComputerDriverToolDispatchAvailable();
   const entry = createCuaMcpSession(sessionId);
   await waitForCuaSession(entry.ready, signal);
   return entry;
@@ -3530,7 +3532,10 @@ async function probeCuaDriverReleaseAsset(
 // 缓存与 in-flight 都托管在 main:设置面板只是显示层,关闭/重开不丢状态。
 let cachedDriverUpdateCheck: Omit<ComputerDriverUpdateCheck, 'updating'> | null = null;
 let driverUpdateCheckInFlight: Promise<Omit<ComputerDriverUpdateCheck, 'updating'>> | null = null;
-let driverUpdateInstallInFlight: Promise<ComputerDriverInstallResult> | null = null;
+let driverUpdateInstallInFlight: {
+  promise: Promise<ComputerDriverInstallResult>;
+  background: boolean;
+} | null = null;
 // 当前更新目标的 asset(name + size),供更新进度采样换算总字节数。
 let upstreamFallbackVersion: string | null = null;
 let cachedDriverReleaseAssets: CuaDriverReleaseAsset[] = [];
@@ -3870,14 +3875,29 @@ async function updateComputerDriver(
   onProgress?: (progress: ComputerDriverUpdateProgress) => void,
   opts?: { joinOnly?: boolean; fetchImpl?: typeof fetch },
 ): Promise<ComputerDriverInstallResult> {
-  if (!driverUpdateInstallInFlight && opts?.joinOnly) {
-    const status = await getComputerDriverStatus();
-    return { ok: true, stdout: '', stderr: '', status };
+  const activeInstall = driverUpdateInstallInFlight;
+  if (activeInstall) {
+    if (!activeInstall.background) return activeInstall.promise;
+    try {
+      return { ...await activeInstall.promise, observationOnly: true };
+    } catch {
+      return readDriverUpdateObservation(false);
+    }
   }
-  return driverUpdateInstallInFlight ?? startDriverUpdateInstall(
+  if (opts?.joinOnly) return readDriverUpdateObservation(true);
+  return startDriverUpdateInstall(
     () => revalidateComputerDriverUpdateTarget(opts?.fetchImpl ?? outboundFetch),
     onProgress,
   );
+}
+
+async function readDriverUpdateObservation(ok: boolean): Promise<ComputerDriverInstallResult> {
+  const status = await getComputerDriverStatus({ passivePermissionProbeOnly: true });
+  return { ok, stdout: '', stderr: '', status, observationOnly: true };
+}
+
+function isComputerDriverBackgroundUpdateInstalling(): boolean {
+  return driverUpdateInstallInFlight?.background === true;
 }
 
 /**
@@ -3891,7 +3911,13 @@ function startDriverUpdateInstall(
   afterInstall?: (result: ComputerDriverInstallResult) => Promise<ComputerDriverInstallResult>,
 ): Promise<ComputerDriverInstallResult> {
   let stopSampler: () => void = () => {};
-  const report = onProgress ? withStandardDriverProgress(onProgress) : undefined;
+  const report = onProgress ? withStandardDriverProgress((progress) => {
+    try {
+      onProgress(progress);
+    } catch (error) {
+      logger.debug('could not deliver cua-driver update progress', { error: String(error) });
+    }
+  }) : undefined;
   // preflight + install 立即收进同一个 Promise,避免并发点击各起一轮安装。
   const pending = (async () => {
     const targetVersion = await resolveTarget();
@@ -3922,7 +3948,8 @@ function startDriverUpdateInstall(
     stopSampler();
     report?.({ phase: 'done', downloadedBytes: null, totalBytes: null });
   });
-  driverUpdateInstallInFlight = pending;
+  driverUpdateInstallInFlight = { promise: pending, background: afterInstall !== undefined };
+  if (afterInstall) report?.({ phase: 'downloading', downloadedBytes: null, totalBytes: null });
   return pending;
 }
 
@@ -4050,13 +4077,6 @@ async function autoUpdateComputerDriver(options: {
         return { ...result, status: status.installed ? status : result.status };
       },
     );
-    // The slot is claimed: tell open Settings pages now. Windows reports no byte
-    // progress, and a fast download may finish before the first sample.
-    try {
-      options.onProgress?.({ phase: 'downloading', downloadedBytes: null, totalBytes: null });
-    } catch {
-      // A closing window must not detach this attempt from the install it started.
-    }
     await install;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -4804,5 +4824,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

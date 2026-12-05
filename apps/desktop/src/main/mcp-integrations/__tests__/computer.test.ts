@@ -138,6 +138,7 @@ import {
   installComputerDriver,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
+  resumeComputerDriverPermissionProbe,
   resetComputerDriverPermissionProbeCacheForTests,
   resetAtMentionWindowCacheForTests,
   resetDesktopInputGuardStateForTests,
@@ -5892,13 +5893,14 @@ describe('background computer driver update', () => {
   });
 
   /** Starts a background install whose installer stays open until the test finishes it. */
-  async function startHeldInstall() {
+  async function startHeldInstall(onProgress?: NonNullable<Parameters<typeof autoUpdateComputerDriver>[0]>['onProgress']) {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     mockProcessSnapshotSpawn([]);
     mockProcessSnapshotSpawn([]);
     const installer = mockControlledSpawn();
     const update = autoUpdateComputerDriver({
       fetchImpl: releasedVersionFetch('0.7.0') as unknown as typeof fetch,
+      onProgress,
     });
     await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(4));
     return {
@@ -5925,6 +5927,32 @@ describe('background computer driver update', () => {
     await install.finish();
     await call;
     expect(transportCtorMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not start a waiting MCP session if permission onboarding paused dispatch', async () => {
+    const install = await startHeldInstall();
+    const call = callComputerDriverTool('list_windows', {}, { sessionId: 'paused-during-install' });
+    const rejected = expect(call).rejects.toThrow('paused while permission onboarding is active');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await pauseComputerDriverPermissionProbe();
+    try {
+      await install.finish();
+      await rejected;
+      expect(transportCtorMock).not.toHaveBeenCalled();
+    } finally {
+      resumeComputerDriverPermissionProbe();
+    }
+  });
+
+  it('keeps a completed background install successful if delivery of its progress throws', async () => {
+    const onProgress = vi.fn((progress: { phase: string }) => {
+      throw new Error(`window closed: ${progress.phase}`);
+    });
+    const install = await startHeldInstall(onProgress);
+    const joined = updateComputerDriver(undefined, { joinOnly: true });
+    await install.finish();
+    await expect(joined).resolves.toMatchObject({ ok: true, observationOnly: true, status: { installed: true } });
+    expect(onProgress.mock.calls.map(([progress]) => progress.phase)).toEqual(['downloading', 'done']);
   });
 
   // A slow download must not hang a task's tool call without explanation.

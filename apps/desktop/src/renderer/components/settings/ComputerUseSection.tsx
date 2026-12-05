@@ -898,6 +898,13 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           const result = await window.electronAPI.maker.computer.updateDriver(
             joinOnly ? { joinOnly: true } : undefined,
           );
+          if (result.observationOnly) {
+            if (computerUseSectionMountedRef.current) {
+              setComputerStatus(result.status);
+              setDriverUpdate(null);
+            }
+            return;
+          }
           nextStatus = result.status;
           updateSucceeded = true;
         } catch (err) {
