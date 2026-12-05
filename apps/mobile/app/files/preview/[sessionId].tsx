@@ -465,21 +465,33 @@ function RemoteFilePreviewContent() {
     }).catch(() => undefined);
   }, [auth]);
 
+  // SSH 远程工作区的取件上下文:三项必须同时给(被控端 parseSshMediaOrigin 会按
+  // sessionId 反查会话库逐项比对);本机会话为 null,取件走被控桌面本机路径。
+  const sshMediaContext = useMemo((): RemoteMediaSshContext | null => {
+    const remoteHostId = session?.remoteHostId?.trim();
+    if (!remoteHostId || !sessionId || !workdir) return null;
+    return { sessionId, remoteHostId, workdir };
+  }, [session?.remoteHostId, sessionId, workdir]);
+
   /**
    * 两段式导出 → presign 下载地址(图片/PDF/音视频原件与「下载原文件」共用)。
    * 实现在 fileBrowserExport(与浏览页长按分享共用):path+mtime 缓存、
    * 轮询瞬断重试、卸载中止。
-   * absPath 单文件模式改走 media:fetch 绝对路径取件(exportFile* 对 workdir
-   * 外路径一律拒绝),relPath/mtime 参数此时被忽略。
+   * absPath 单文件模式(及 SSH 会话)改走 media:fetch 绝对路径取件(exportFile* 对 workdir
+   * 外路径与嵌套 SSH 一律拒绝),relPath/mtime 参数此时被忽略。
    */
   const exportToUrl = useCallback(
     (relPath: string, mtimeMs: number, options?: ExportToUrlOptions): Promise<string> => {
       const stream = options?.stream ?? true;
       const isCancelled = () => unmountedRef.current || options?.isCancelled?.() === true;
-      if (singleAbsPath) {
+      if (singleAbsPath || sshMediaContext) {
+        const absPath =
+          singleAbsPath ??
+          `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
           { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
-          singleAbsPath,
+          absPath,
+          sshMediaContext,
         );
       }
       return exportRemoteFileToUrl(
@@ -498,16 +510,8 @@ function RemoteFilePreviewContent() {
         mtimeMs,
       );
     },
-    [deleteResourceOssObject, deviceId, maker, openLink, presignGet, singleAbsPath, workdir],
+    [deleteResourceOssObject, deviceId, maker, openLink, presignGet, singleAbsPath, sshMediaContext, workdir],
   );
-
-  // SSH 远程工作区的取件上下文:三项必须同时给(被控端 parseSshMediaOrigin 会按
-  // sessionId 反查会话库逐项比对);本机会话为 null,取件走被控桌面本机路径。
-  const sshMediaContext = useMemo((): RemoteMediaSshContext | null => {
-    const remoteHostId = session?.remoteHostId?.trim();
-    if (!remoteHostId || !sessionId || !workdir) return null;
-    return { sessionId, remoteHostId, workdir };
-  }, [session?.remoteHostId, sessionId, workdir]);
 
   const prepareHtmlPreview = useCallback<PrepareMobileHtmlPreview>(
     (absPath, signal, onProgress, preferCache) => prepareMobileHtmlPreview(absPath, {
@@ -531,7 +535,10 @@ function RemoteFilePreviewContent() {
         const channel = singleAbsPath ? 'text-preview' : 'read-file';
         try {
           const res = singleAbsPath
-            ? adaptTextFilePreviewResult(singleAbsPath, await maker.fs.readTextFilePreview(singleAbsPath, { signal }))
+            ? adaptTextFilePreviewResult(
+                singleAbsPath,
+                await maker.fs.readTextFilePreview(singleAbsPath, { signal, ssh: sshMediaContext }),
+              )
             : await maker.fileBrowser.readFile(workdir, relPath, { acceptGzip: true });
           // Whole-text reads share the relay with rendered-HTML resource requests; size only.
           // gzip 回包是压缩数据的 base64,与纯文本字符数分字段记录,避免两种口径混用。
@@ -556,7 +563,7 @@ function RemoteFilePreviewContent() {
           throw error;
         }
       }),
-    [deviceId, maker, openLink, singleAbsPath, workdir],
+    [deviceId, maker, openLink, singleAbsPath, sshMediaContext, workdir],
   );
 
   // 进行中的「下载原文件 / 分享」:提示上点「取消」即标记本次已取消并立刻收起提示,

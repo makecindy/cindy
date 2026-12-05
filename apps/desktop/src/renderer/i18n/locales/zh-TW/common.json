@@ -17438,6 +17438,27 @@
         "search_other": "搜尋 {{count}} 次",
         "list_one": "列出目錄 {{count}} 次",
         "list_other": "列出目錄 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "工作節奏",
+        "phase": "第 {{index}} 段，共 {{total}} 段",
+        "running": "進行中",
+        "steps_one": "共 {{count}} 步",
+        "steps_other": "共 {{count}} 步",
+        "kind": {
+          "thinking": "思考",
+          "looking": "查看",
+          "acting": "執行",
+          "editing": "修改",
+          "failed": "出錯"
+        },
+        "edited": "改了 {{files}}",
+        "editedMore_one": "改了 {{files}} 等 {{count}} 個檔案",
+        "editedMore_other": "改了 {{files}} 等 {{count}} 個檔案",
+        "failedStep": "出錯：{{step}}",
+        "openPhase": "點擊跳到這一段",
+        "openFailure": "點擊查看出錯的那一步",
+        "openFirstFailure": "查看第一處出錯"
       }
     },
     "agentTask": {
@@ -17891,6 +17912,8 @@
       "fetchFailed": "從遠端取得檔案失敗",
       "notFound": "遠端檔案不存在",
       "outsideWorkdir": "該檔案在任務工作目錄之外，遠端任務暫不支援存取；可將交付副本放入任務目錄後再開啟",
+      "forbidden": "基於安全策略限制，無法存取該遠端路徑",
+      "dirOutsideWorkdir": "該目錄在任務工作目錄之外，無法在側邊欄檔案瀏覽器中定位；可右鍵選擇「下載到本機」",
       "staleCopy": "遠端連線不可用，已顯示本機歷史副本（可能不是最新版本）",
       "staleBadge": "歷史副本",
       "downloadToLocal": "下載到本機",

@@ -190,6 +190,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  const getHostToolGhost = (id: string) => {
+    if (!current()) return null;
+    const target = options.manager.readInstalledInstanceTarget?.(id);
+    if (target === null) return null;
+    if (target) {
+      return suspended.has(target.instanceKey) ? { ...target, enabled: false } : target;
+    }
+    return getGhost(id);
+  };
   const verifyPluginApp = typeof options.manager.readInstalledInstanceAppAuth === 'function'
     ? (id: string) => {
         if (!current()) return null;
@@ -987,7 +996,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
     browserExtensions, taskPlugins,
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     identity,

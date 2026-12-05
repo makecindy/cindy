@@ -284,3 +284,78 @@ describe('adaptTextFilePreviewResult', () => {
     });
   });
 });
+
+// Two-hop Mobile → Host Desktop → SSH text preview: skips Host Desktop's local
+// text-file:read-preview and fetches via media:fetch with SSH query context,
+// decoding inline bytes directly and mapping [MEDIA_SOURCE_MISSING]/[PERMISSION_DENIED].
+describe('readRemoteTextFilePreview (SSH outside-workdir)', () => {
+  const ssh = { sessionId: 'sess-ssh', remoteHostId: 'host-1', workdir: '/home/u/proj' };
+
+  it('skips local readPreview and decodes inline SSH text bytes via media:fetch', async () => {
+    const text = '# remote outside note\nhello';
+    const raw = Buffer.from(text, 'utf8');
+    const readPreview = vi.fn();
+    const fetchRemoteMedia = vi.fn().mockResolvedValue({
+      ossKey: '',
+      mimeType: 'text/markdown',
+      size: raw.byteLength,
+      inlineBase64: raw.toString('base64'),
+    });
+    const res = await readRemoteTextFilePreview(
+      {
+        deviceId: 'host-desktop',
+        maker: { fetchRemoteMedia },
+        openLink: vi.fn().mockResolvedValue(undefined),
+        presignGet: vi.fn(),
+        readPreview,
+        isCurrent: () => true,
+      },
+      '/tmp/outside.md',
+      new AbortController().signal,
+      ssh,
+    );
+    expect(readPreview).not.toHaveBeenCalled();
+    expect(fetchRemoteMedia).toHaveBeenCalledWith(
+      expect.stringContaining('sessionId=sess-ssh&remoteHostId=host-1'),
+      expect.objectContaining({ stream: false, revalidate: true }),
+    );
+    expect(res).toEqual({ success: true, data: text, size: raw.byteLength, limitMb: 10 });
+  });
+
+  it('maps [MEDIA_SOURCE_MISSING] to not_found and [PERMISSION_DENIED] to forbidden on SSH', async () => {
+    const makeBase = (err: Error) => ({
+      deviceId: 'host-desktop',
+      maker: { fetchRemoteMedia: vi.fn().mockRejectedValue(err) },
+      openLink: vi.fn().mockResolvedValue(undefined),
+      presignGet: vi.fn(),
+      readPreview: vi.fn(),
+      isCurrent: () => true,
+    });
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[MEDIA_SOURCE_MISSING] not found')),
+        '/tmp/missing.md',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'not_found' });
+
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[PERMISSION_DENIED] blocked')),
+        '/etc/passwd',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'forbidden' });
+
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[PERMISSION_DENIED] SSH 媒体取回失败（403）：资源超出取件大小上限')),
+        '/tmp/large.md',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'oversize' });
+  });
+});

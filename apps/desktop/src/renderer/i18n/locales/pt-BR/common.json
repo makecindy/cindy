@@ -17658,6 +17658,29 @@
         "read_many": "Leu {{count}} arquivos",
         "search_many": "Pesquisou {{count}} vezes",
         "list_many": "Listou arquivos {{count}} vezes"
+      },
+      "rhythm": {
+        "label": "Ritmo de trabalho",
+        "phase": "Fase {{index}} de {{total}}",
+        "running": "Em andamento",
+        "steps_one": "{{count}} etapa",
+        "steps_many": "{{count}} etapas",
+        "steps_other": "{{count}} etapas",
+        "kind": {
+          "thinking": "Reflexão",
+          "looking": "Consulta",
+          "acting": "Execução",
+          "editing": "Edição",
+          "failed": "Falhas"
+        },
+        "edited": "Alterações em {{files}}",
+        "editedMore_one": "Alterações em {{files}} e outros ({{count}} arquivo)",
+        "editedMore_many": "Alterações em {{files}} e outros ({{count}} arquivos)",
+        "editedMore_other": "Alterações em {{files}} e outros ({{count}} arquivos)",
+        "failedStep": "Falhou: {{step}}",
+        "openPhase": "Clique para abrir esta fase",
+        "openFailure": "Clique para ver a etapa que falhou",
+        "openFirstFailure": "Ver a primeira etapa que falhou"
       }
     },
     "agentTask": {
@@ -18132,6 +18155,8 @@
       "fetchFailed": "Falha ao buscar arquivo remoto",
       "notFound": "Arquivo não encontrado no dispositivo remoto",
       "outsideWorkdir": "Este arquivo está fora do diretório de trabalho da sessão e ainda não pode ser acessado em sessões remotas; coloque uma cópia no diretório de trabalho da sessão para abri-lo",
+      "forbidden": "O acesso a este caminho remoto está bloqueado por motivos de segurança",
+      "dirOutsideWorkdir": "Este diretório está fora do diretório de trabalho da sessão e não pode ser aberto no explorador de arquivos da barra lateral; clique com o botão direito para baixá-lo",
       "staleCopy": "Conexão remota indisponível — exibindo uma cópia local em cache (pode estar desatualizada)",
       "staleBadge": "Cópia em cache",
       "downloadToLocal": "Baixar para este computador",
