@@ -53,7 +53,7 @@ export async function fetchPublicImageBytes(
   url: string,
   maxBytes: number,
   guardedFetch: GuardedImageFetch = fetchWithSsrFGuard,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number; includeNonImageMime?: boolean } = {},
 ): Promise<{ buffer: Uint8Array; mimeType?: string }> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error('invalid remote image size limit');
@@ -79,7 +79,7 @@ export async function fetchPublicImageBytes(
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim();
     return {
       buffer,
-      ...(contentType?.startsWith('image/') ? { mimeType: contentType } : {}),
+      ...(contentType && (options.includeNonImageMime || contentType.startsWith('image/')) ? { mimeType: contentType } : {}),
     };
   } finally {
     clearTimeout(timer);

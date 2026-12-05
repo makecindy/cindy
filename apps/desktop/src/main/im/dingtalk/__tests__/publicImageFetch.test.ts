@@ -32,6 +32,20 @@ describe('IM public image fetch', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  // Unit regression for #14801: image-only callers previously lost the content type
+  // of extensionless video files; a guarded file fetch must retain it for routing.
+  it('preserves non-image MIME only when explicitly requested for a file', async () => {
+    const guardedFetch: GuardedImageFetch = async () => ({
+      response: new Response(PNG_BYTES, { headers: { 'content-type': 'video/mp4; charset=binary' } }),
+      finalUrl: 'https://cdn.example/file',
+      release: async () => undefined,
+    });
+    await expect(fetchPublicImageBytes('https://cdn.example/file', 1024, guardedFetch))
+      .resolves.toEqual({ buffer: PNG_BYTES });
+    await expect(fetchPublicImageBytes('https://cdn.example/file', 1024, guardedFetch, { includeNonImageMime: true }))
+      .resolves.toEqual({ buffer: PNG_BYTES, mimeType: 'video/mp4' });
+  });
+
   it('rejects an oversized response before reading its body', async () => {
     const release = vi.fn(async () => undefined);
     const guardedFetch: GuardedImageFetch = async () => ({
