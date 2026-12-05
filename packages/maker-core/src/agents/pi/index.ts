@@ -2742,8 +2742,13 @@ export class PiAgent extends BaseAgent {
     // Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1): 解析结果不会被用。
     // 解析必须发生在 MCP ctx 注册之前, 并把结果冻进 ctx, 避免工具侧 60s TTL
     // 后再解析漂移到 raw worktree 路径 (Codex #2399 P2)。
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = makerMemoryPromptEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
+          opts.workingDir,
+          opts.remoteHostId,
+          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+        )))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     const remote = Boolean(opts.remoteHostId);
     // 设备托管：Pi 在本机运行，文件与命令在任务所在电脑。权限判断、提示里的路径都按那台

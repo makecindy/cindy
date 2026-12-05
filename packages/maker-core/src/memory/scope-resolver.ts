@@ -54,6 +54,13 @@ export interface ResolveMemoryScopeKeyDeps {
    * 取消信号: 当该 key 下所有等待者都取消时, 中止底层 git 探测且不缓存回落结果。
    */
   signal?: AbortSignal;
+  /**
+   * 任务归属的产品项目目录 (`opts.projectDir`)。
+   * 当 `workingDir` 不在任何 Git 仓库内 (如自动化/定时任务的外部工作目录), 但任务显式
+   * 归属于某个 `projectDir` 时, 回落到 `projectDir` 的作用域解析结果, 让任务共享所属项目
+   * 的记忆, 而不是落成孤立作用域。`workingDir` 本身位于 Git 仓库内时绝不覆盖。
+   */
+  projectDir?: string | null;
 }
 
 /** 单次 git 探测超时。会话启动路径, 宁可回落也不卡 spawn。 */
@@ -176,8 +183,13 @@ interface InFlightProbe {
   activeCallers: number;
 }
 
+interface LocalScopeResolution {
+  scopeKey: string;
+  inGitRepo: boolean;
+}
+
 interface CacheEntry {
-  value: Promise<string>;
+  value: Promise<LocalScopeResolution>;
   expiresAt: number;
   inFlight?: InFlightProbe;
 }
@@ -188,7 +200,7 @@ function attachInFlightCaller(
   cacheKey: string,
   entry: CacheEntry,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<LocalScopeResolution> {
   const inFlight = entry.inFlight;
   if (!inFlight) return entry.value;
   inFlight.activeCallers += 1;
@@ -211,6 +223,50 @@ function attachInFlightCaller(
 /** 测试专用: 清空进程内缓存。生产代码不应调用。 */
 export function __clearMemoryScopeKeyCacheForTests(): void {
   scopeKeyCache.clear();
+}
+
+function resolveLocalScopeKey(
+  workingDir: string,
+  deps?: Pick<ResolveMemoryScopeKeyDeps, 'execGit' | 'now' | 'signal'>,
+): Promise<LocalScopeResolution> {
+  const execGit = deps?.execGit;
+  const now = deps?.now ?? (() => Date.now());
+  const signal = deps?.signal;
+  // Windows 路径大小写不敏感, 缓存 key 统一小写 (返回值保留原始大小写)。
+  const cacheKey = process.platform === 'win32' ? workingDir.toLowerCase() : workingDir;
+  const hit = scopeKeyCache.get(cacheKey);
+  if (hit && hit.expiresAt > now()) return attachInFlightCaller(cacheKey, hit, signal);
+
+  const controller = new AbortController();
+  const inFlight: InFlightProbe = { controller, activeCallers: 0 };
+  const entry: CacheEntry = {
+    value: Promise.resolve({ scopeKey: workingDir, inGitRepo: false }),
+    expiresAt: now() + CACHE_TTL_MS,
+    inFlight,
+  };
+  entry.value = (async (): Promise<LocalScopeResolution> => {
+    try {
+      if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
+      // 非仓库目录预检 (默认探测路径): 没有 .git 标记时 git rev-parse 必然失败,
+      // 直接回落, 省掉一次进程 spawn (也避开 Windows 临时目录的 EPERM 竞争)。
+      // 注入了 execGit 的调用方显式接管探测, 跳过预检。
+      if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
+        return { scopeKey: workingDir, inGitRepo: false };
+      }
+      if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
+      // 任何失败都回落 cwd 原样 — 归一化是纯增强, 绝不让 git 探测故障阻断 memory。
+      const probe: GitProbe = execGit ?? ((args, cwd, sig) => defaultExecGit(args, cwd, sig));
+      return await canonicalizeLocalWorkdir(workingDir, probe, controller.signal)
+        .catch(() => ({ scopeKey: workingDir, inGitRepo: false }));
+    } finally {
+      entry.inFlight = undefined;
+      if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
+        scopeKeyCache.delete(cacheKey);
+      }
+    }
+  })();
+  scopeKeyCache.set(cacheKey, entry);
+  return attachInFlightCaller(cacheKey, entry, signal);
 }
 
 /**
@@ -237,43 +293,21 @@ export async function resolveMemoryScopeKey(
   }
   if (deps?.signal?.aborted) return workingDir;
 
-  const execGit = deps?.execGit;
-  const now = deps?.now ?? (() => Date.now());
-  const signal = deps?.signal;
-  // Windows 路径大小写不敏感, 缓存 key 统一小写 (返回值保留原始大小写)。
-  const cacheKey = process.platform === 'win32' ? workingDir.toLowerCase() : workingDir;
-  const hit = scopeKeyCache.get(cacheKey);
-  if (hit && hit.expiresAt > now()) return attachInFlightCaller(cacheKey, hit, signal);
-
-  const controller = new AbortController();
-  const inFlight: InFlightProbe = { controller, activeCallers: 0 };
-  const entry: CacheEntry = {
-    value: Promise.resolve(workingDir),
-    expiresAt: now() + CACHE_TTL_MS,
-    inFlight,
-  };
-  entry.value = (async () => {
-    try {
-      if (controller.signal.aborted) return workingDir;
-      // 非仓库目录预检 (默认探测路径): 没有 .git 标记时 git rev-parse 必然失败,
-      // 直接回落, 省掉一次进程 spawn (也避开 Windows 临时目录的 EPERM 竞争)。
-      // 注入了 execGit 的调用方显式接管探测, 跳过预检。
-      if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
-        return workingDir;
-      }
-      if (controller.signal.aborted) return workingDir;
-      // 任何失败都回落 cwd 原样 — 归一化是纯增强, 绝不让 git 探测故障阻断 memory。
-      const probe: GitProbe = execGit ?? ((args, cwd, sig) => defaultExecGit(args, cwd, sig));
-      return await canonicalizeLocalWorkdir(workingDir, probe, controller.signal).catch(() => workingDir);
-    } finally {
-      entry.inFlight = undefined;
-      if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
-        scopeKeyCache.delete(cacheKey);
-      }
-    }
-  })();
-  scopeKeyCache.set(cacheKey, entry);
-  return attachInFlightCaller(cacheKey, entry, signal);
+  const local = await resolveLocalScopeKey(workingDir, deps);
+  const projectDir = deps?.projectDir?.trim();
+  if (
+    local.inGitRepo
+    || !projectDir
+    || deps?.signal?.aborted
+    || samePath(path.normalize(projectDir), path.normalize(workingDir))
+  ) {
+    return local.scopeKey;
+  }
+  return resolveMemoryScopeKey(projectDir, undefined, {
+    execGit: deps?.execGit,
+    now: deps?.now,
+    signal: deps?.signal,
+  });
 }
 
 /**
@@ -286,8 +320,8 @@ async function canonicalizeLocalWorkdir(
   workingDir: string,
   execGit: GitProbe,
   signal?: AbortSignal,
-): Promise<string> {
-  if (signal?.aborted) return workingDir;
+): Promise<LocalScopeResolution> {
+  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
   const cwd = path.normalize(workingDir);
   const out = await execGit(
     [
@@ -300,13 +334,13 @@ async function canonicalizeLocalWorkdir(
     cwd,
     signal,
   );
-  if (signal?.aborted) return workingDir;
+  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
   const [toplevelRaw, gitDirRaw, commonDirRaw, superRaw] = out.split('\n');
   const toplevel = resolveGitDirOutput(toplevelRaw ?? '', cwd);
   const gitDir = resolveGitDirOutput(gitDirRaw ?? '', cwd);
   const commonDir = resolveGitDirOutput(commonDirRaw ?? '', cwd);
   const directSuper = resolveGitDirOutput(superRaw ?? '', cwd);
-  if (!toplevel || !gitDir || !commonDir) return workingDir;
+  if (!toplevel || !gitDir || !commonDir) return { scopeKey: workingDir, inGitRepo: false };
 
   // 判定链:
   //  1. 有 superproject → cwd 在 submodule 里。submodule 属于外层项目, 把**最外层**
@@ -323,10 +357,14 @@ async function canonicalizeLocalWorkdir(
   const outermostSuper = directSuper
     ? await walkOutermostSuperproject(directSuper, execGit, signal)
     : null;
-  if (signal?.aborted) return workingDir;
+  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
   if (!outermostSuper) {
-    if (samePath(gitDir, commonDir)) return callerSpelledRoot(workingDir, cwd, toplevel);
-    if (path.basename(commonDir) !== '.git') return callerSpelledRoot(workingDir, cwd, toplevel);
+    if (samePath(gitDir, commonDir)) {
+      return { scopeKey: await callerSpelledRoot(workingDir, cwd, toplevel), inGitRepo: true };
+    }
+    if (path.basename(commonDir) !== '.git') {
+      return { scopeKey: await callerSpelledRoot(workingDir, cwd, toplevel), inGitRepo: true };
+    }
   }
 
   const mappingRoot = outermostSuper ?? toplevel;
@@ -334,11 +372,11 @@ async function canonicalizeLocalWorkdir(
   // common-dir 是 git 存储目录, dirname 不一定是工作树。统一用
   // `git worktree list --porcelain` 第一条记录 — git 保证主工作树排第一。
   const mainRoot = await resolveMainWorktreeRoot(mappingRoot, execGit, signal);
-  if (signal?.aborted) return workingDir;
+  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
   if (!mainRoot || samePath(mappingRoot, mainRoot)) {
-    return callerSpelledRoot(workingDir, cwd, mappingRoot);
+    return { scopeKey: await callerSpelledRoot(workingDir, cwd, mappingRoot), inGitRepo: true };
   }
-  return mainRoot;
+  return { scopeKey: mainRoot, inGitRepo: true };
 }
 
 /** 去掉结尾的 `/` 与 `\`。逐字符回退而不用 `/[\\/]+$/`: 那个正则对大量连续分隔符是多项式时间 (CodeQL)。 */

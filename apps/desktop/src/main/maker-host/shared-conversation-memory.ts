@@ -14,6 +14,8 @@ import { resolveMemoryScopeKey, type MakerMemoryManager } from '@cindy/maker-cor
 
 export interface SharedConversationMemoryOpts {
   workingDir?: string;
+  projectDir?: string | null;
+  workspaceKind?: string;
   remoteHostId?: string | null;
   makerMemoryScopeKey?: string;
   makerMemoryIndexSnapshot?: string;
@@ -50,8 +52,13 @@ export async function withholdAccountMemoryIndexInSharedConversation(
   }
   deps.noteStart?.(sessionId, false);
   try {
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const scopeKey = opts.makerMemoryScopeKey
-      ?? await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId ?? undefined);
+      ?? await resolveMemoryScopeKey(
+        opts.workingDir,
+        opts.remoteHostId ?? undefined,
+        memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+      );
     opts.makerMemoryIndexSnapshot = await deps.manager.getPromptIndex(scopeKey, { withholdUser: true });
   } catch (error) {
     // 取不到 (记忆已关闭、账号正在切换): 给空快照, 不能让引擎回落去读完整的索引。

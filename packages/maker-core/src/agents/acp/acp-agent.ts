@@ -361,8 +361,13 @@ export class AcpAgent extends BaseAgent {
     const useProjectMemoryDefault = !hosted && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned && !opts.makerMemoryScopeKey;
     const memoryEnabled = !reviewMode && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled
       ?? (useProjectMemoryDefault && this.deps.makerMemory?.isEnabled())) === true;
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = memoryEnabled && !hosted
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
+          opts.workingDir,
+          opts.remoteHostId,
+          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+        )))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     let extra: PiExtraSpawnConfig | null = null;
     // Hosted for another computer: Cindy tools are that computer's and arrive through the tunnel,

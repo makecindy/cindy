@@ -18,21 +18,28 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  backupMakerMemoryScopes,
   buildGlobalMemoryTidyPrompt,
   createGlobalMemoryTidyCoordinator,
   DEFAULT_MEMORY_TIDY_CADENCE,
   defaultTidyState,
   evaluateGlobalMemoryTidyPlan,
   GLOBAL_MEMORY_TIDY_STATE_FILE,
+  inspectMakerMemoryScopesForTidy,
+  MAKER_MEMORY_BACKUPS_DIR,
+  MAX_MAKER_MEMORY_BACKUPS,
   readGlobalMemoryTidyState,
   resolveEffectiveCadence,
   selectLocalTidyRoute,
   TIDY_CORE_INDEX_SOFT_BYTES,
   TIDY_ERROR_RETRY_BACKOFF_MS,
+  TIDY_MAKER_INDEX_SOFT_BYTES,
+  TIDY_MAKER_SHARD_SOFT_BYTES,
   TIDY_MAX_BOTS_PER_RUN,
   TIDY_MIN_HUMAN_MESSAGES,
   type TidyTeammateInput,
 } from '../globalMemoryTidy.js';
+import { memoryScopeDirName, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { teammateProjectMemoryDir } from '../botProjectMemory.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -310,5 +317,103 @@ describe('globalMemoryTidy', () => {
       model: 'claude-sonnet-4-6',
       providerId: 'anthropic',
     });
+  });
+
+  it('triggers AutoDream tidy for oversized Cindy Maker Memory even with zero teammates, creates bounded backups, and skips when idle or disabled', async () => {
+    const userDir = path.join(root, 'user-memory');
+    const projectScopeKey = '/repo/app';
+    const projectDir = path.join(root, 'maker-memory', memoryScopeDirName(projectScopeKey));
+    await fs.mkdir(userDir, { recursive: true });
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.writeFile(path.join(userDir, 'MEMORY.md'), `# Memory Index\n${'a'.repeat(TIDY_MAKER_INDEX_SOFT_BYTES + 128)}\n`);
+    await fs.writeFile(
+      path.join(userDir, 'user_prefs.md'),
+      `---\ntitle: Prefs\ndescription: pref\ntype: user\nupdatedAt: 2026-12-01T00:00:00.000Z\n---\n${'x'.repeat(TIDY_MAKER_SHARD_SOFT_BYTES + 200)}\n`,
+    );
+    await fs.writeFile(path.join(projectDir, 'MEMORY.md'), '# Memory Index\n- [project_note.md] Note — brief\n');
+    await fs.writeFile(
+      path.join(projectDir, 'project_note.md'),
+      '---\ntitle: Note\ndescription: brief\ntype: project\nupdatedAt: 2026-12-01T00:00:00.000Z\n---\nshort body\n',
+    );
+
+    const inspected = await inspectMakerMemoryScopesForTidy(root, async () => [
+      { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 1 },
+      { scopeKey: projectScopeKey, kind: 'project', count: 1 },
+    ]);
+    expect(inspected).toHaveLength(2);
+    expect(inspected[0]!.oversizedShards).toEqual(['user_prefs.md']);
+
+    // Disabled Maker Memory => never triggers when no teammates exist.
+    const disabledPlan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [],
+      state: defaultTidyState(),
+      now: Date.now(),
+      makerMemoryEnabled: false,
+      makerMemoryScopes: inspected,
+      countHumanMessages: async () => 0,
+    });
+    expect(disabledPlan.shouldRun).toBe(false);
+    expect(disabledPlan.reason).toBe('no-teammates');
+
+    // Recently tidied small project scope alone => zero backlog, zero LLM call.
+    const now = Date.now();
+    const idleState = { ...defaultTidyState(), makerMemoryScopes: { [projectScopeKey]: now - DAY_MS } };
+    const idlePlan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [],
+      state: idleState,
+      now,
+      makerMemoryEnabled: true,
+      makerMemoryScopes: [inspected[1]!],
+      countHumanMessages: async () => 0,
+    });
+    expect(idlePlan.shouldRun).toBe(false);
+    expect(idlePlan.reason).toBe('no-backlog');
+
+    // Coordinator run with oversized user-memory: creates pre-tidy backup, enables Maker Memory in prompt & session, advances watermark.
+    let clock = 1_950_000_000_000;
+    const executeTidyPrompt = vi.fn(async (_input: { prompt: string; enableMakerMemory?: boolean }) => ({
+      ok: true,
+      output: 'Trimmed user_prefs.md under 2 KB.',
+      sessionId: 'tidy-maker-1',
+    }));
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent: () => {},
+      listLocalTeammates: async () => [],
+      listMakerMemoryScopes: async () => ({ enabled: true, scopes: inspected }),
+      countHumanMessages: async () => 0,
+      executeTidyPrompt,
+      now: () => clock,
+    });
+    const res = await coordinator.run({ manual: false });
+    expect(res.outcome).toBe('updated');
+    expect(executeTidyPrompt).toHaveBeenCalledOnce();
+    const callArg = executeTidyPrompt.mock.calls[0]![0];
+    expect(callArg.enableMakerMemory).toBe(true);
+    expect(callArg.prompt).toContain('AutoDream Offline Tidy');
+    expect(callArg.prompt).toContain('user_prefs.md');
+    expect(callArg.prompt).toContain('NEVER widen a repo-specific');
+
+    const backupDirs = await fs.readdir(path.join(root, MAKER_MEMORY_BACKUPS_DIR));
+    expect(backupDirs).toHaveLength(1);
+    const backedUpShard = await fs.readFile(path.join(root, MAKER_MEMORY_BACKUPS_DIR, backupDirs[0]!, 'user-memory', 'user_prefs.md'), 'utf8');
+    expect(backedUpShard).toContain('title: Prefs');
+
+    const persistedState = await readGlobalMemoryTidyState(root);
+    expect(persistedState.makerMemoryScopes?.[USER_MEMORY_SCOPE_KEY]).toBe(clock);
+
+    // Backup retention caps at MAX_MAKER_MEMORY_BACKUPS (5).
+    const plan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [],
+      state: defaultTidyState(),
+      now: clock,
+      makerMemoryEnabled: true,
+      makerMemoryScopes: inspected,
+      countHumanMessages: async () => 0,
+    });
+    for (let i = 1; i <= MAX_MAKER_MEMORY_BACKUPS + 2; i += 1) {
+      await backupMakerMemoryScopes(root, plan.makerMemoryCandidates, clock + i * 1000);
+    }
+    expect(await fs.readdir(path.join(root, MAKER_MEMORY_BACKUPS_DIR))).toHaveLength(MAX_MAKER_MEMORY_BACKUPS);
   });
 });

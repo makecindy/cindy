@@ -1997,8 +1997,13 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
+          opts.workingDir,
+          opts.remoteHostId,
+          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+        )))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     // This per-session injection flag must not mutate the shared manager.
     if (makerMemoryEnabled && makerMemory) {
