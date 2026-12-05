@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
+import { invalidateMobileWolPeerCapability, noteMobileWolPeerVersion } from './wolStore';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import { findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
@@ -1836,6 +1837,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       syncSharedTaskAvailable();
       if (next !== 'online') {
         invalidateConnectionPeers(routed);
+        invalidateMobileWolPeerCapability(
+          (id) => !isScopedPeer(id) && routed.connectionFor(id) === routed && !routed.hasOfflineDirectPath(id),
+        );
         return;
       }
       // A new authenticated connection already supersedes any retained old path.
@@ -1913,6 +1917,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         noteSessionLiveStreamsInterrupted,
       );
       if (shouldRecover) void rehydrate(deviceId);
+      if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
     };
     recoverPeerOnNewSession = recoverPeerTransport;
     const offPeerTransportReset = client.onPeerTransportReset(({ deviceId }) => recoverPeerTransport(deviceId));
@@ -1973,6 +1978,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       if (presence.available) {
         presenceUnavailableVerdictsRef.current.delete(snap.deviceId);
+        if (!isScopedPeer(snap.deviceId)) {
+          noteMobileWolPeerVersion(snap.deviceId, effectiveSnap.appVersion, { fromPresence: source === 'ws' });
+        }
       } else {
         // Relay presence 是权威 availability verdict,普通目标应答不能推翻。
         suspendRemoteProjectAliases(snap.deviceId);
@@ -1984,6 +1992,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             snap.deviceId,
           ),
         });
+        if (!isScopedPeer(snap.deviceId)) {
+          invalidateMobileWolPeerCapability(snap.deviceId);
+        }
       }
       const wipeTimers = presenceWipeTimersRef.current;
       if (!presence.available) {
@@ -2108,6 +2119,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         peerRecoverySchedulerRef.current?.cancel(deviceId);
         for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
         for (const listener of remoteTerminalHostDisconnectedListeners) listener(deviceId);
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
@@ -2167,6 +2179,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         } else {
           forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         }
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       },
       onProjectAliasesChanged: (deviceId, ownerStamp) => refreshProjectAliasesForClient(client, deviceId, true, ownerStamp),
       onProviderChanged: (deviceId) => {

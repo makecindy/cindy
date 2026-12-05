@@ -605,7 +605,7 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   if (rawCode === 'UNSUPPORTED_CAPABILITY') {
     return 'WOL_PROXY_UPDATE_REQUIRED';
   }
-  if (rawCode === 'CHANNEL_NOT_ALLOWED') {
+  if (rawCode === 'CHANNEL_NOT_ALLOWED' || rawCode === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
     return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   if (WOL_ERROR_CODES.has(rawCode)) {
@@ -614,7 +614,7 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   if (/\bUNSUPPORTED_CAPABILITY\b/.test(message)) {
     return 'WOL_PROXY_UPDATE_REQUIRED';
   }
-  if (/\bCHANNEL_NOT_ALLOWED\b/.test(message)) {
+  if (/\b(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\b/.test(message)) {
     return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   const bracketed = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1];

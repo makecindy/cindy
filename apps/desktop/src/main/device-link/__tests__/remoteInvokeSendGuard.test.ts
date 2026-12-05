@@ -53,7 +53,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     openLinkInFlight: new Map(),
-    invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+    invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {}, desktopWolService: { handlePeerLinkReset: vi.fn() },
     linkedShareUpgrade: null,
     transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
     ensureOnlineForRequest: async () => {},
@@ -134,6 +134,35 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
   expect(listeners.size).toBe(0);
   closeRemoteLink('owner');
   expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+// Regression (#15747, docs/dev-rules/remote-and-mobile-adaptation.md, unit):
+// Explicit `closeRemoteLink` must complete epoch bump, listener notification, and
+// underlying `client.closeLink` before best-effort WOL capability reset and survive
+// any error thrown by `desktopWolService.handlePeerLinkReset`.
+it('completes explicit closeRemoteLink even when desktopWolService.handlePeerLinkReset throws', () => {
+  const epochs = new Map<string, number>();
+  const listeners = new Map<string, Set<() => void>>();
+  const order: string[] = [];
+  const closeLink = vi.fn(() => { order.push('closeLink'); });
+  const handlePeerLinkReset = vi.fn(() => {
+    order.push('wol-reset');
+    throw new Error('simulated WOL reset error');
+  });
+  const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({
+    openLinkCloseEpochs: epochs,
+    remoteLinkCloseListeners: listeners,
+    client: { closeLink },
+    desktopWolService: { handlePeerLinkReset },
+  });
+  const onClosed = vi.fn(() => { order.push('listener'); });
+  onRemoteLinkClosed('owner', onClosed);
+  expect(() => closeRemoteLink('owner')).not.toThrow();
+  expect(epochs.get('owner')).toBe(1);
+  expect(onClosed).toHaveBeenCalledTimes(1);
+  expect(closeLink).toHaveBeenCalledExactlyOnceWith('owner', 'user');
+  expect(handlePeerLinkReset).toHaveBeenCalledExactlyOnceWith('owner');
+  expect(order).toEqual(['listener', 'closeLink', 'wol-reset']);
 });
 
 // #10826, unit: the production background adapter must recover the model directory
@@ -590,7 +619,7 @@ it.each([
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       revokedByRemote: new Set<string>(),
-      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {}, desktopWolService: { handlePeerLinkReset: vi.fn() },
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
       ensureOnlineForRequest: async () => {
@@ -789,7 +818,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       revokedByRemote: new Set<string>(),
-      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {}, desktopWolService: { handlePeerLinkReset: vi.fn() },
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
       ensureOnlineForRequest: async () => {},
@@ -903,7 +932,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       revokedByRemote: new Set<string>(),
-      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {}, desktopWolService: { handlePeerLinkReset: vi.fn() },
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
       ensureOnlineForRequest: async () => {
@@ -1050,7 +1079,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       revokedByRemote: new Set<string>(),
-      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {}, desktopWolService: { handlePeerLinkReset: vi.fn() },
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
       ensureOnlineForRequest: async () => {},

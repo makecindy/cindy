@@ -10,6 +10,7 @@ import * as authManager from '../authManager.js';
 import { isControllerAccessAllowed } from './remoteControlAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import {
+  attachWolPeerLinkResetObservers,
   buildWolRelayDirectoryScope,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
@@ -70,6 +71,7 @@ export const desktopWolService = createWolService({
 });
 
 export {
+  attachWolPeerLinkResetObservers,
   buildWolRelayDirectoryScope,
   WOL_OFFICIAL_DIRECTORY_SCOPE,
   WOL_WAKE_CHANNEL,
