@@ -595,11 +595,45 @@ describe('request-owned Responses compatibility', () => {
     expect(frames.at(-1).response.output).toEqual([unrelated, { type: 'custom_tool_call', name: 'exec', input: 'text(2)' }]);
   });
 
-  it('releases nameless completed calls before accepting more active calls', async () => {
+  it.each([
+    { label: 'active at terminal', itemDone: false, replacement: undefined, expected: 'text(1)' },
+    { label: 'completed at terminal', itemDone: true, replacement: undefined, expected: 'text(1)' },
+    { label: 'active slot reused', itemDone: false, replacement: 'ordinary', expected: '' },
+    { label: 'completed slot reused', itemDone: true, replacement: 'ordinary', expected: '' },
+  ])('scopes buffered input for an anonymous Code Mode call ($label)', async ({ itemDone, replacement, expected }) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 6) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, arguments: '' };
+    const unrelated = { type: 'function_call', call_id: 'call_other', name: item.name, arguments: '{"input":"text(2)"}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '{"input":"text(1)"}' } },
+      { type: 'response.output_item.done', output_index: 0, item: unrelated },
+      ...(itemDone ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+      ...(replacement ? [{ type: 'response.output_item.added', output_index: 0, item: { ...item, name: replacement } }] : []),
+      { type: 'response.completed', response: { output: [item, unrelated] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(6, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', name: 'exec', input: 'text(1)' };
+    const unrelatedRestored = { ...restored, call_id: unrelated.call_id, input: 'text(2)' };
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
+      .toEqual(itemDone ? [unrelatedRestored, restored] : [unrelatedRestored]);
+    expect(frames.at(-1).response.output).toEqual([{ ...restored, input: expected }, unrelatedRestored]);
+  });
+
+  it.each(['nameless', 'anonymous'])('releases %s completed calls before accepting more active calls', async (kind) => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec', description: 'Run JavaScript' }] }, 6) as { tools: Array<{ name: string }> };
     const events = Array.from({ length: 257 }, (_, outputIndex) => {
-      const item = { type: 'function_call', call_id: String(outputIndex), arguments: '' };
+      const item = {
+        type: 'function_call',
+        ...(kind === 'nameless' ? { call_id: String(outputIndex) } : { name: request.tools[0]!.name }),
+        arguments: '',
+      };
       return [
         { type: 'response.output_item.added', output_index: outputIndex, item: { ...item, name: request.tools[0]!.name } },
         { type: 'response.output_item.done', output_index: outputIndex, item },
