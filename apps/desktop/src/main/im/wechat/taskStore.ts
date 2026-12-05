@@ -320,21 +320,24 @@ export class WechatTaskStore {
          AND o.status = 'pending'`,
       [args.bindingEpoch, args.peerId],
     );
-    if (rows.length === 0) return;
-    await this.#db.tx('wechatRefreshOutboxContexts', {
-      bindingEpoch: args.bindingEpoch,
-      peerId: args.peerId,
-      now: args.now,
-      contexts: rows.map(({ taskId }) => ({
-        taskId,
-        context: encryptWechatContextToken(
-          args.contextToken,
-          this.#dataKey,
-          args.bindingEpoch,
+    // Each worker transaction accepts at most 100 encrypted contexts.
+    const batchSize = 100;
+    for (let offset = 0; offset < rows.length; offset += batchSize) {
+      await this.#db.tx('wechatRefreshOutboxContexts', {
+        bindingEpoch: args.bindingEpoch,
+        peerId: args.peerId,
+        now: args.now,
+        contexts: rows.slice(offset, offset + batchSize).map(({ taskId }) => ({
           taskId,
-        ),
-      })),
-    });
+          context: encryptWechatContextToken(
+            args.contextToken,
+            this.#dataKey,
+            args.bindingEpoch,
+            taskId,
+          ),
+        })),
+      });
+    }
   }
 
   releaseDispatch(bindingEpoch: string, taskId: string): Promise<boolean> {

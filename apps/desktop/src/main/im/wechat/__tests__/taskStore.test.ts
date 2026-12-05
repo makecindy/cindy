@@ -134,6 +134,18 @@ describe('WechatTaskStore', () => {
     );
     expect(JSON.stringify(tx.mock.calls[0]?.[1])).not.toContain('new-peer-context');
   });
+
+  it('refreshes all 101 pending replies within the worker transaction limit', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => ({ taskId: String(index) }));
+    const tx = vi.fn().mockResolvedValue({ refreshedTasks: 0, outboxWoken: 0 });
+    const store = new WechatTaskStore(fakeDb(tx, vi.fn().mockResolvedValue(rows)), randomBytes(32));
+    await store.refreshPendingOutboxContext({
+      bindingEpoch: 'epoch-1', peerId: 'peer-1', contextToken: 'fresh', now: 300,
+    });
+    const batches = tx.mock.calls.map(([, args]) => args.contexts as { taskId: string }[]);
+    expect(batches.map(batch => batch.length)).toEqual([100, 1]);
+    expect(batches.flat().map(row => row.taskId)).toEqual(rows.map(row => row.taskId));
+  });
 });
 
 function fakeDb(tx: ReturnType<typeof vi.fn>, query: ReturnType<typeof vi.fn> = vi.fn()): DbClient {

@@ -21,7 +21,7 @@ afterEach(() => {
 
 describe('WeChat reliable worker transactions', () => {
   // #15765, SQLite integration: a second message waits behind an accepted turn.
-  it.each(['lease', 'restart'])('queues one error at the expiry boundary during %s', (entry) => {
+  it.each(['lease', 'restart', 'restart with existing error'])('queues one error at the expiry boundary during %s', (entry) => {
     const db = createDb();
     const epoch = 'epoch-1';
     activate(db, epoch, null);
@@ -47,7 +47,15 @@ describe('WeChat reliable worker transactions', () => {
     });
     expect(claim('other-epoch')).toBeNull();
     expect(count(db, 'wechat_outbox')).toBe(0);
-    if (entry === 'restart') restart();
+    // A previously persisted error must retain its client id across recovery.
+    if (entry === 'restart with existing error') {
+      db.prepare(`INSERT INTO wechat_outbox
+        (id,binding_epoch,task_id,client_id,kind,chunk_index,text,media_json,status,attempts,next_retry_at,created_at)
+        VALUES ('old',?,'second','original-client','error',0,?,'[]','pending',0,?,?)`)
+        .run(epoch, expiredReply, now, now);
+      restart();
+      expect(db.prepare('SELECT client_id FROM wechat_outbox').pluck().all()).toEqual(['original-client']);
+    } else if (entry === 'restart') restart();
     else expect(claim(epoch)).toBeNull();
     expect(readTaskStatus(db, 'second')).toBe('expired');
     expect(count(db, 'media_refs')).toBe(0);
