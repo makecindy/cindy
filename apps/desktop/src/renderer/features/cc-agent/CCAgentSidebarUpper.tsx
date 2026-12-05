@@ -168,6 +168,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { scrollIntoNearestView } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -1901,6 +1902,8 @@ function ExpandedView({
    *   - workingDir 命中 → collapse.expand + scrollIntoView + consume
    *   - 不命中但被机器切换栏过滤掉了 → 先回落「所有」再判定(不消费,等 effect 重跑)
    *   - 仍不命中 → toast 提示 + consume(避免 effect 循环)
+   * 命令面板打开任务时会带上 sessionId:只展开任务所在项目,任务行成为当前任务后自己滚进视野;
+   * 不滚项目标题、不改机器筛选、找不到也不提示(用户要的是任务,不是项目)。
    */
   const pendingFocus = usePendingProjectFocus();
   const selfDeviceId = useOptionalAuthDeviceId();
@@ -1909,6 +1912,7 @@ function ExpandedView({
     if (!pendingFocus) return;
     if (isLoadingSessions) return; // 等首次加载完
     const targetDir = pendingFocus.workingDir;
+    const opensSession = Boolean(pendingFocus.sessionId);
     const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
     const representativeKey = findProjectRepresentativeKey(
       groupsWithPinnedProjects.projects,
@@ -1919,12 +1923,15 @@ function ExpandedView({
       collapse.expand(representativeKey);
       // RAF 等 expand 触发的 re-render 完成 (project header DOM 在折叠态下已渲染,
       // 这里 RAF 主要给"刚 mount"的场景一帧时间让 querySelector 拿到节点)。
-      requestAnimationFrame(() => {
-        const node = document.querySelector(
-          `[data-project-workingdir="${CSS.escape(representativeKey)}"]`,
-        );
-        if (node) node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      });
+      if (!opensSession) {
+        requestAnimationFrame(() => {
+          scrollIntoNearestView(
+            document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
+          );
+        });
+      }
+    } else if (opensSession) {
+      // 任务所在项目不在当前侧边栏里(被筛选或隐藏):不打扰,直接消费。
     } else if (selectedMachineId !== MACHINE_ALL) {
       // 目标项目可能在别的机器 / 本机,被机器切换栏过滤掉了 —— 深链是「跳到这个项目」的明确意图,
       // 应越过当前过滤:回落「所有」让它重新可见,**不消费**;selectedMachineId 变 → groups.projects

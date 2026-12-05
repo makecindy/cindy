@@ -26540,19 +26540,31 @@
   "shortcuts": {
     "palette": {
       "title": "Paleta de comandos",
-      "placeholder": "Busca tareas o escribe > para comandos…",
+      "placeholder": "Busca tareas y proyectos o escribe > para comandos…",
+      "projectTasksPlaceholder": "Buscar tareas en {{project}}…",
       "commandsPlaceholder": "Escribe un comando para ejecutar…",
       "empty": "No hay tareas ni comandos coincidentes",
+      "emptyProjects": "No hay proyectos coincidentes",
+      "emptyProjectTasks": "No hay tareas coincidentes en este proyecto",
       "completeTask": "Completar tarea actual",
       "archiveTask": "Archivar tarea actual",
       "openShortcutSettings": "Personalizar atajos de teclado",
       "openAutomations": "Abrir automatizaciones",
       "openSkills": "Abrir habilidades",
-      "commandPrefixHint": "Escribe > para comandos",
+      "projectTaskCount_one": "{{count}} tarea",
+      "projectTaskCount_other": "{{count}} tareas",
+      "projectTaskCount_many": "{{count}} tareas",
+      "exitProject": "Salir del proyecto {{project}}",
+      "openProject": "Ver tareas de {{project}}",
+      "prefixHint": "Escribe > para comandos o @ para proyectos",
       "footerNavigate": "Navegar",
       "footerRun": "Ejecutar",
+      "footerLocateProject": "Localizar proyecto",
+      "footerOpenProject": "Ver tareas",
+      "footerBack": "Volver",
       "footerClose": "Cerrar",
       "sections": {
+        "projects": "Proyectos",
         "tasks": "Tareas",
         "commands": "Comandos"
       }
