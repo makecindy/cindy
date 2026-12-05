@@ -417,6 +417,12 @@ describe('feishu outbound lane routing', () => {
   });
 
   it('ignores deliverToOwnerDm for non-lane userIds', async () => {
+    // 生产入口与可观察结果：feishu/outbound.routesOwnerDmCard。
+    // Bug 或规则依据：与 sendInteractive(deliverToOwnerDm) 同一判据，群/话题返回 true、私聊返回 false。
+    // 现有覆盖缺口：此前无 routesOwnerDmCard 单测。
+    // 最小失败输入与 tier：unit，已绑定 owner 时检查 g/oc_g 与 ou_dm_user。
+    expect(outbound.routesOwnerDmCard('g/oc_g')).toBe(true);
+    expect(outbound.routesOwnerDmCard('ou_dm_user')).toBe(false);
     await outbound.sendInteractive(
       'ou_dm_user',
       { body: 'hi', buttons: [] },
