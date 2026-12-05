@@ -38,6 +38,11 @@ import {
   detectLeakedToolCallMarkup,
   type LeakedToolMarkupHit,
 } from '../shared/leaked-tool-markup.js';
+import {
+  holdHarnessReminderEchoDelta,
+  stripHarnessReminderEcho,
+  type HarnessReminderEchoHold,
+} from '../shared/harness-reminder-echo.js';
 import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
@@ -210,8 +215,9 @@ export interface RuntimeState {
    * 按 parent + content-block index 隔离的停止符清洗缓冲。text_delta 可能把
    * `<|eos|>` 拆开，必须先拼回该块的快照再清洗。`emitted` 只表示本块是否已
    * 发出可见正文，不能看整轮 `uiEmittedText`，也不能跨 text block 复用。
+   * 同一缓冲也扣住块开头可能是假提示的文字（见 shared/harness-reminder-echo.ts）。
    */
-  streamStopTokenByKey: Map<string, StandaloneStopTokenHold>;
+  streamStopTokenByKey: Map<string, StandaloneStopTokenHold & HarnessReminderEchoHold>;
   /** Current message_start.message.id for each parent stream, used before the full envelope arrives. */
   streamRequestIdByParent: Map<string, string>;
   /** Per-parent active provider request used to merge message_start + message_delta usage. */
@@ -1691,6 +1697,11 @@ function assistantBlockHasSubstance(block: Record<string, unknown>): boolean {
   return true;
 }
 
+/** 推给界面的完整正文：去掉内部引用 / 泄漏停止符，再去掉模型编出来的宿主提示。 */
+function visibleClaudeText(text: string): string {
+  return stripHarnessReminderEcho(stripInternalWebCitations(text));
+}
+
 /** Both envelope and streaming text use the root-only result fallback ledger. */
 function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUseId?: string): void {
   if (parentToolUseId || text.length === 0) return;
@@ -1921,7 +1932,7 @@ function handleAssistant(
           ctx.rt.streamStopTokenByKey.delete(key);
         }
       }
-      const visibleText = stripInternalWebCitations(block.text);
+      const visibleText = visibleClaudeText(block.text);
       if (!parentToolUseId) ctx.turn.text += visibleText;
       if (visibleText.length > 0) {
         recordRootEmittedText(ctx, visibleText, parentToolUseId);
@@ -2140,7 +2151,8 @@ function handleStreamEvent(
     if (delta.type === 'text_delta' && typeof delta.text === 'string') {
       const buffer = ctx.rt.streamStopTokenByKey.get(streamKey)
         ?? { pending: '', emitted: false };
-      const visibleDelta = holdStandaloneStopTokenDelta(buffer, delta.text);
+      const echoFreeDelta = holdHarnessReminderEchoDelta(buffer, delta.text);
+      const visibleDelta = echoFreeDelta ? holdStandaloneStopTokenDelta(buffer, echoFreeDelta) : null;
       ctx.rt.streamStopTokenByKey.set(streamKey, buffer);
       if (visibleDelta && visibleDelta.length > 0) {
         recordRootEmittedText(ctx, visibleDelta, parentToolUseId);
@@ -2529,7 +2541,7 @@ function handleResult(
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
   const emitted = ctx.turn.uiEmittedText;
   const full = !msg.is_error && typeof msg.result === 'string'
-    ? stripInternalWebCitations(msg.result)
+    ? visibleClaudeText(msg.result)
     : '';
   let turnUsageDeltaAllZero: boolean;
   if (resultUsage) {
@@ -2765,16 +2777,35 @@ function handleResult(
   // interruptRequested(用户停止/watchdog)、sawCompactBoundary(compact 轮合法空)。
   // 命中后事件流仍走正常 Done/done 收尾(记账/收口零变更), 只在 done.data 附加
   // silentStop 标记交给 host 的自动续跑守卫决策; WARN 日志保留作 dev 排查。
+  // 假提示回合: 本轮没调工具, 整条回复只是模型编出来的宿主提示(见
+  // shared/harness-reminder-echo.ts), 去掉后不剩正文。对用户而言等同"没有正文就收尾",
+  // 并入 silentStop 交给 host 的自动续跑守卫。只剩 `<|eos|>` 这类停止符的回复不算:
+  // 它们仍按正常收口(先经停止符清洗, 再看假提示)。
+  const isHarnessEchoTurn =
+    ctx.turn.toolUses === 0 &&
+    full.length === 0 &&
+    typeof msg.result === 'string' &&
+    stripInternalWebCitations(msg.result).trim().length > 0;
   const isSilentStopTurn =
     !msg.is_error &&
     !isRefusalStop &&
     !ctx.turn.interruptRequested &&
     !ctx.turn.sawCompactBoundary &&
     !isEmptyResponseTurn &&
-    ctx.turn.uiEmittedText.length === 0 &&
-    !ctx.turn.lastAssistantMsgHadSubstance &&
-    fallbackTail.length === 0;
-  if (isSilentStopTurn) {
+    (isHarnessEchoTurn || (
+      ctx.turn.uiEmittedText.length === 0 &&
+      !ctx.turn.lastAssistantMsgHadSubstance &&
+      fallbackTail.length === 0
+    ));
+  if (isSilentStopTurn && isHarnessEchoTurn) {
+    ctx.log.warn('SDK ◀ turn reply only echoed harness reminders; treating it as a silent stop', {
+      model: currentModel,
+      stopReason: msg.stop_reason ?? null,
+      apiCalls: ctx.turn.apiCalls,
+      turnTextLen: ctx.turn.uiEmittedText.length,
+      resultTextLen: typeof msg.result === 'string' ? msg.result.length : 0,
+    });
+  } else if (isSilentStopTurn) {
     ctx.log.warn('SDK ◀ turn ended by silent stop (last assistant message had no content)', {
       model: currentModel,
       stopReason: msg.stop_reason ?? null,
@@ -3031,7 +3062,7 @@ function handleResult(
           ...msg,
           result: msg.is_error
             ? modelAccessMessage ?? redactSensitiveText(msg.result)
-            : stripInternalWebCitations(msg.result),
+            : visibleClaudeText(msg.result),
         }
       : msg;
   const resultWithUsageSegments = {
