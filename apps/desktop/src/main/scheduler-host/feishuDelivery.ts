@@ -141,8 +141,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     try { owner(); target = await officialTarget(schedule, currentAccount()); }
     catch (err) { prepareError = err; }
   }
-  const report: RunDelivery = snapshot ? { ...readRunDeliveries()(runId) } : {};
-  let cardInFlight = false;
   let channel: ScheduledFeishuChannel | undefined;
   let version: string | undefined;
   let expectedFingerprint: string | undefined;
@@ -156,12 +154,25 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
   }
   let initialChannel: ScheduledFeishuChannel | undefined;
   try { initialChannel = target?.channel(); } catch (err) { prepareError = err; }
+  // An ungranted plan whose target cannot be resolved stays local.
+  // Keep the card entry scoped to this run so the model receives the authorization error.
+  if (official && !grant && prepareError) {
+    return {
+      release: ownScheduledFeishuRun(runId, {
+        sessionId: id,
+        async card() { throw new Error('CARD_SCHEDULE_NEEDS_CONFIRMATION'); },
+      }),
+      finish: async () => undefined,
+    };
+  }
+  const report: RunDelivery = snapshot ? { ...readRunDeliveries()(runId) } : {};
+  let cardInFlight = false;
   const approved = !!grant && (!initialChannel ||
     grant.fingerprint === deliveryFingerprint(schedule, initialChannel.route, initialChannel.bindingGeneration));
   async function check() {
+    if (prepareError) throw new Error('CARD_CONNECTION_UNAVAILABLE');
     owner();
     if (signal.aborted) throw new Error('CARD_ROUTE_CHANGED');
-    if (prepareError) throw new Error('CARD_CONNECTION_UNAVAILABLE');
     if (!official) {
       checkPersonalBinding();
       const [current] = await snapshot!.client.drizzle.select({ target: schedules.targetSessionId }).from(schedules)
@@ -252,6 +263,6 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     await record();
     // The runner retains its own execution error. An acknowledged text fallback adds no delivery error.
     if (report.text === 'sent' && (report.card === 'CARD_SCHEDULE_UNSUPPORTED' || report.card === 'UNSUPPORTED')) return;
-    if ((approved || prepareError) && Object.values(report).some(code => code !== 'sent')) return deliverySummary(report);
+    if (approved && Object.values(report).some(code => code !== 'sent')) return deliverySummary(report);
   } };
 }

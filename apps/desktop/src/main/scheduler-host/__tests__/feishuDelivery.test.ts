@@ -20,6 +20,7 @@ import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 let dir: string;
 let runId = 'first';
 let personal = false;
+let personalBinding: string | null;
 let groupName: string | undefined;
 let online = true;
 let planIds = ['plan'];
@@ -31,7 +32,7 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (part: string) => path.join(dir, part),
 }));
 const db = { client: { drizzle: { select: (columns: Record<string, unknown>) => {
-  const rows = 'dir' in columns ? [{ status: 'active', dir: '/test', target: 'task', revision: 1, updatedAt: 1 }]
+  const rows = 'dir' in columns ? [{ status: 'active', dir: '/test', target: 'task', personal: personalBinding, revision: 1, updatedAt: 1 }]
     : 'target' in columns ? [{ target: 'task' }] : 'name' in columns && groupName ? [{ name: groupName }] : 'status' in columns ? [{ status: 'active' }] : [];
   const query = { from: () => 'id' in columns ? Promise.resolve(planIds.map(id => ({ id }))) : query,
     leftJoin: () => query, where: () => query, orderBy: () => query, limit: () => Promise.resolve(rows) };
@@ -49,7 +50,7 @@ const apply = vi.fn();
 beforeEach(async () => {
   configureImText(createMainI18n(() => ['zh-CN']));
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-scheduled-feishu-'));
-  generation = 1; runId = 'first'; personal = false; groupName = '测试群'; online = true; planIds = ['plan'];
+  generation = 1; runId = 'first'; personal = false; personalBinding = null; groupName = '测试群'; online = true; planIds = ['plan'];
   send.mockReset().mockResolvedValue(undefined); apply.mockReset().mockResolvedValue(undefined);
   registerOfficialBoundTasks(id => !personal && id === 'task');
   registerScheduledOfficial(() => {
@@ -95,6 +96,53 @@ it('requires confirmation for an old plan, including after detach and rebind to 
   rebind.release();
   expect(send).toHaveBeenCalledTimes(1);
   expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'confirm' });
+});
+
+// Unit, #15755: a second, personal binding makes official preparation fail before
+// the channel is ready. Only a previously authorized plan owes an official delivery.
+it.each([false, true])('reports an unresolvable official target only with a grant (grant=%s)', async granted => {
+  if (granted) await authorizeSavedSchedule(schedule, 'desktop');
+  personalBinding = 'personal-bot';
+  const run = await begin();
+  try {
+    if (!granted) await expect.soft(runFeishuCard(card, host)).rejects.toThrow('CARD_SCHEDULE_NEEDS_CONFIRMATION');
+    const result = await run.finish('desktop result');
+    if (granted) {
+      expect(result).toBe(deliverySummary({ text: 'CONNECTION' }));
+      expect(readRunDeliveries()(runId)).toEqual({ text: 'CONNECTION' });
+    } else {
+      expect.soft(result).toBeUndefined();
+      expect(readRunDeliveries()(runId)).toBeUndefined();
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+  } finally { run.release(); }
+});
+
+// Unit, #15755: a newer client may leave a new reason or more history rows.
+// A new run must still save its pre-send receipt, send once and record delivery.
+it.each([1, 1025])('delivers with newer run history (%i entries)', async count => {
+  const file = path.join(dir, 'scheduled-feishu-runs.json');
+  const entries = Array.from({ length: count }, (_, index) => ({
+    key: createHash('sha256').update('older-' + index).digest('hex'),
+    value: { text: count === 1 ? 'FUTURE_REASON_2' : 'sent' },
+  }));
+  await fs.writeFile(file, JSON.stringify({ entries }));
+  await authorizeSavedSchedule(schedule, 'desktop');
+  const run = await begin();
+  try {
+    await expect.soft(run.finish('result')).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
+    expect(readRunDeliveries()(runId)).toEqual({ text: 'sent' });
+    const stored = JSON.parse(await fs.readFile(file, 'utf8')).entries;
+    if (count === 1) {
+      expect(stored[0]).toEqual(entries[0]);
+      expect(deliverySummary(readRunDeliveries()('older-0')!)).toBe(deliverySummary({ text: 'FAILED' }));
+    } else {
+      expect(stored).toHaveLength(1024);
+      expect(stored[0]).toEqual(entries[2]);
+    }
+  } finally { run.release(); }
 });
 
 // Unit: silent completion must persist its disposition without using the outbound transport.

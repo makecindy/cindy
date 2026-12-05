@@ -19,7 +19,8 @@ export type DeliveryReason = typeof deliveryReasons[number] | `FEISHU_${number}`
 function isReason(value: unknown): value is DeliveryReason {
   return typeof value === 'string' && (knownReasons.has(value) || /^FEISHU_\d{1,12}$/.test(value));
 }
-function reasonText(reason: DeliveryReason) {
+function reasonText(reason: string) {
+  if (!isReason(reason)) return imText('scheduler.feishuDelivery.FAILED');
   if (reason.startsWith('FEISHU_')) return imText('scheduler.feishuDelivery.api', { code: reason.slice(7) });
   return imText('scheduler.feishuDelivery.' + (reason === 'CARD_SCHEDULE_UNSUPPORTED' ? 'UNSUPPORTED' : reason));
 }
@@ -72,7 +73,9 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     maxBytes: 512 * 1024, preserveUnreadableFile: true, logLoadedValue: false, logReadErrorDetails: false,
     log: createLogger('scheduled-feishu-delivery'),
     normalize(raw) {
-      const entries = (raw as { entries?: Entry<T>[] }).entries;
+      const stored = (raw as { entries?: Entry<T>[] }).entries;
+      // Newer clients may retain more history. Authorization files keep their strict limit.
+      const entries = name === 'runs' && Array.isArray(stored) && stored.length > cap ? stored.slice(-cap) : stored;
       if (!Array.isArray(entries) || entries.length > cap || entries.some(e => !e || !/^[a-f0-9]{64}$/.test(e.key) || !valid(e.value)))
         throw new Error('Invalid delivery ledger');
       return { entries };
@@ -88,7 +91,7 @@ const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value 
   Object.entries(value).every(([key, v]) => {
     if (key === 'pending') return v && /^[a-f0-9]{64}$/.test(v.operationId) &&
       typeof v.requestId === 'string' && v.requestId.length <= 256;
-    return (key === 'text' || key === 'card') && (v === 'sent' || isReason(v));
+    return (key === 'text' || key === 'card') && (v === 'sent' || typeof v === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(v));
   }));
 let cachedGrants: { identity: string; entries: Map<string, Grant> } | undefined;
 export function readScheduleGrant(id: string) {
