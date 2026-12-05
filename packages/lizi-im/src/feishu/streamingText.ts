@@ -31,6 +31,7 @@
  */
 
 import {
+  withLaneMentions,
   sendCardRaw,
   patchCardRaw,
   uploadImage,
@@ -41,7 +42,7 @@ import {
   getAccountEpoch,
   rearmAnchorToTrigger,
 } from './outbound.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import { buildMarkdownCardV2, buildReplyCardV2, cardPayloadBytes, FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -67,11 +68,10 @@ import {
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
-/** Feishu caps serialized card request bodies at 30 KB. */
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+export { FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 
 function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
+  return cardPayloadBytes({ content: JSON.stringify(card) });
 }
 
 /**
@@ -190,6 +190,7 @@ function buildFinalCards(
 export interface FeishuStreamingDeps {
   /** 这份载体是否仍然有效(换账号 / 断线隔离后为 false: 不再出站)。 */
   isCurrent(): boolean;
+  resolveFinalMentions?(text: string): Promise<string>;
   /** 新建这一轮的卡片, 返回消息号。 */
   createCard(card: unknown): Promise<string>;
   /** 原地更新这一轮的卡片(中间帧)。 */
@@ -383,8 +384,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private async doFinalize(): Promise<boolean> {
     const { deps } = this;
     const log = deps.log;
-    const text = this.buffer;
     if (!deps.isCurrent()) return false;
+    const text = this.buffer;
     if (!text.trim() && this.extraImageAbsPaths.length === 0) {
       // A claimed opener is also the topic's reply anchor. Only its owning
       // account/round may restore that anchor after a successful recall.
@@ -481,7 +482,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     if (!deps.isCurrent()) return false;
 
     // 3. Strip xdt-file from card text (delivered separately, no placeholder).
-    const cardText = media ? stripXdtFileLinks(text) : text;
+    let cardText = media ? stripXdtFileLinks(text) : text;
+    if (cardText.includes('@') && deps.resolveFinalMentions) {
+      cardText = await deps.resolveFinalMentions(cardText);
+      if (!deps.isCurrent()) return false;
+    }
     const cardTextTrimmed = cardText.trim();
 
     // 4. Update the original card without a recall notice. Terminal shapes:
@@ -574,6 +579,7 @@ function personalDeps(
   const stay = { ...opts, advanceRound: false };
   return {
     isCurrent,
+    resolveFinalMentions: text => withLaneMentions(openId, text, 'markdown', async resolved => resolved),
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
@@ -649,10 +655,15 @@ export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCar
  * 一次性把已有 card patch 成 v2 markdown 内容 (不流式)。/ctr 接管路径用这个
  * 把 picker card 直接转成"已接管 + 总结"视图, 替代发两张独立消息。
  */
-export async function patchMarkdown(messageId: string, markdown: string): Promise<void> {
+export async function patchMarkdown(messageId: string, markdown: string, originalMarkdown?: string): Promise<void> {
   if (!markdown.trim()) {
     await recallMessage(messageId);
     return;
   }
-  await patchCardRaw(messageId, buildMarkdownCardV2(markdown));
+  const card = buildMarkdownCardV2(markdown);
+  if (originalMarkdown !== undefined && cardRequestBytes(card) > FEISHU_CARD_REQUEST_MAX_BYTES) {
+    await patchCardRaw(messageId, buildMarkdownCardV2(originalMarkdown));
+  } else {
+    await patchCardRaw(messageId, card);
+  }
 }

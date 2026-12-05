@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn(async () => ({ code: 0 }));
+  const request = vi.fn<() => Promise<{ code: number; data?: unknown }>>(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean;
     msg_type?: string; body?: { content: string };
@@ -38,7 +38,7 @@ const larkMocks = vi.hoisted(() => {
     },
   );
   const patch = vi.fn(
-    async (): Promise<{ code?: number; msg?: string; data?: object }> => ({ data: {} }),
+    async (_payload: { data: { content: string } }): Promise<{ code?: number; msg?: string; data?: object }> => ({ data: {} }),
   );
   const getMessage = vi.fn(
     function (
@@ -66,7 +66,11 @@ const larkMocks = vi.hoisted(() => {
       return Promise.resolve({ data: { items: [] } });
     },
   );
-  return { request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
+  const upload = vi.fn(async ({ data }: { data: { file: AsyncIterable<unknown>; file_name: string } }) => {
+    for await (const _chunk of data.file) { /* consume the SDK upload stream */ }
+    return { file_key: 'synthetic_file' };
+  });
+  return { upload, request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
 });
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
@@ -85,7 +89,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
         messageReaction: { create: vi.fn(), delete: vi.fn() },
         image: { create: vi.fn() },
       },
-      file: { create: vi.fn() },
+      file: { create: larkMocks.upload },
     };
   },
   Domain: { Feishu: 'feishu-domain', Lark: 'lark-domain' },
@@ -107,7 +111,11 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 }));
 
 import * as outbound from '../outbound.js';
-import { start } from '../streamingText.js';
+import { FeishuIM } from '../index.js';
+import type { IMHost } from '../../types.js';
+import { FEISHU_CARD_REQUEST_MAX_BYTES, start } from '../streamingText.js';
+import { buildReplyCardV2 } from '../cards.js';
+import { messages } from '../messages.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
@@ -129,6 +137,397 @@ describe('feishu outbound lane routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rebindFresh();
+  });
+
+  // #14318, unit: real transport payloads. Existing routing tests only checked
+  // the destination and could not catch first-page-only name resolution.
+  it('resolves unique aliases across pages and keeps ambiguous or protected text literal', async () => {
+    const member = (member_id: string, name: string) => ({ member_id, name });
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [member('ou_a', 'Alex (小艾)'), member('ou_1', 'Sam')], has_more: true, page_token: 'next' } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [member('ou_2', 'Sam')], has_more: false } });
+    const rest = '@Sam @Nobody `@Alex` ```\n@Alex\n``` x@Alex.com https://example.test/@Alex <at user_id="ou_old">@Alex</at>';
+    await outbound.sendText('g/oc_here', '@小艾 ' + rest);
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '<at user_id="ou_a">小艾</at> ' + rest }));
+    expect(larkMocks.request).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'open-apis/im/v1/chats/oc_here/members', params: expect.objectContaining({ page_token: 'next' }) }));
+  });
+
+  it('does not query membership for protected spans or private chats', async () => {
+    await outbound.sendText('g/oc_here', '`@Alex` alex@example.test [link](https://example.test/?q=@Alex)');
+    await outbound.sendText('ou_private', '@Alex');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { has_more: true }, // missing continuation
+    { has_more: false, member_total: 2 }, // silently truncated roster
+    { has_more: false, trigger_security_conf_limit: true }, // restricted visibility
+  ])('retains the original text when the roster is incomplete: %j', async metadata => {
+    larkMocks.request.mockResolvedValueOnce({
+      code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], ...metadata },
+    });
+    await outbound.sendText('g/oc_here', '@Alex');
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
+  });
+
+  it('drops partial matches on a failed continuation and preserves the reply body', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: true, page_token: 'next' } })
+      .mockRejectedValueOnce(new Error('page unavailable'));
+    await outbound.replyText('om_here', '@Alex', 'g/oc_here');
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ content: JSON.stringify({ text: '@Alex' }) }) }));
+  });
+
+  it('writes card mentions on an explicit markdown reply and the personal bot final patch', async () => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } };
+    larkMocks.request.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+    await outbound.replyMarkdownText('om_here', '@Alex', 'g/oc_here');
+    const data = expect.objectContaining({ content: expect.stringContaining(JSON.stringify('<at id="ou_a"></at>')) });
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ data }));
+    const handle = await start('g/oc_here');
+    await handle.finalize('@Alex');
+    expect(larkMocks.patch).toHaveBeenLastCalledWith(expect.objectContaining({ data }));
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
+  });
+
+  // #14337 (unit): a linked suffix can continue a visible name. Verify both
+  // production card paths preserve the whole link and still mention plain text.
+  it.each(['reply', 'finalize'])('keeps linked name continuations intact on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_long', name: 'Alexander' },
+    ], has_more: false } });
+    const linked = '@Alex[ander](https://example.test) / [@Alex](https://example.test)ander';
+    const input = linked + ' / @Alex';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(linked + ' / <at id="ou_short"></at>');
+  });
+
+  // #14337 (unit): card rendering removes inline backticks. Inspect the SDK
+  // body so a name continued by code cannot silently notify the shorter alias.
+  it.each(['reply', 'finalize'])('checks inline code at the visible mention boundary on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_full', name: 'Alex_Dev' },
+    ], has_more: false } });
+    const input = '@Alex`_Dev` / **@Alex**`_Dev` / [@Alex](https://example.test)`_Dev` / `@Alex` / @Alex / @Alex_Dev';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(
+      '@Alex_Dev / **@Alex**_Dev / [@Alex](https://example.test)_Dev / @Alex / <at id="ou_short"></at> / <at id="ou_full"></at>',
+    );
+  });
+
+  // #14337 (unit): attachment labels are upload metadata, and font tags
+  // disappear from the visible name. Check the actual SDK upload and card.
+  it('preserves the managed file label in the final upload', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ name: 'Alex', member_id: 'ou_short' }], has_more: false } });
+    const url = new URL('../../../package.json', import.meta.url).href.replace(/^file:/, 'xdt-file:');
+    await (await start('g/oc_here')).finalize('[Notes for @Alex](' + url + ') Ping @Alex');
+    expect(larkMocks.upload.mock.lastCall?.[0].data.file_name).toBe('Notes for @Alex');
+    expect(JSON.parse(larkMocks.patch.mock.lastCall![0].data.content).body.elements[0].content.trim()).toBe('Ping <at id="ou_short"></at>');
+  });
+
+  it('preserves the visible name across font tags in the reply', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { name: 'Alex', member_id: 'ou_short' }, { name: 'Alexander', member_id: 'ou_long' },
+    ], has_more: false } });
+    const colored = "@Alex<font color='red'>ander</font>";
+    await outbound.replyMarkdownText('om_here', colored + ' / @Alex / @Alexander', 'g/oc_here');
+    const payload = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(colored + ' / <at id="ou_short"></at> / <at id="ou_long"></at>');
+  });
+
+  // #14337 (unit): use the SDK body including route fields and JSON escapes.
+  it.each(['create', 'reply'])('keeps the serialized %s text within the mention budget', async route => {
+    const id = 'ou_' + 'a'.repeat(32);
+    const send = async (text: string) => {
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: id, name: 'A' }], has_more: false } });
+      if (route === 'create') await outbound.sendText('g/oc_here', text);
+      else await outbound.replyText('om_here', text, 'g/oc_here');
+      return (route === 'create' ? larkMocks.create : larkMocks.reply).mock.lastCall![0].data as { content: string };
+    };
+    const names = ' @A'.repeat(2400);
+    const sample = await send(names);
+    const boundary = 'x'.repeat(150 * 1024 - Buffer.byteLength(JSON.stringify(sample))) + names;
+    const fits = await send(boundary);
+    expect(Buffer.byteLength(JSON.stringify(fits))).toBe(150 * 1024);
+    expect(fits.content).toContain(id);
+    const overflow = await send('x' + boundary);
+    expect(JSON.parse(overflow.content).text === 'x' + boundary).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(overflow))).toBeLessThan(150 * 1024);
+  });
+
+  it.each(['text', 'markdown'])('preserves protocol-relative URLs in %s replies', async format => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const url = '//example.test/(@Alex)';
+    const input = url + ' @Alex';
+    if (format === 'text') await outbound.replyText('om_here', input, 'g/oc_here');
+    else await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    const body = JSON.parse((larkMocks.reply.mock.lastCall![0].data as { content: string }).content);
+    if (format === 'text') expect(body.text).toBe(url + ' <at user_id="ou_a">Alex</at>');
+    else expect(body.body.elements[0].content).toBe(url + ' <at id="ou_a"></at>');
+  });
+
+  // #14337 (unit): check the rendered left boundary of link labels, and keep
+  // destination scanning correct for short closed and unfinished fragments.
+  it('keeps email-shaped link labels while mentioning standalone labels and prose', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
+    const email = 'dev[**@Alex.dev**](mailto:dev@Alex.dev)';
+    const label = '[@Alex.dev](dest)';
+    await outbound.replyMarkdownText('om_here', email + ' ' + label + ' @Alex.dev', 'g/oc_here');
+    const payload = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(email + ' [<at id="ou_a"></at>](dest) <at id="ou_a"></at>');
+  });
+
+  it('preserves closed text destinations and scans past unfinished fragments', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const prefix = '[label](rel/(@Alex)) ](x](y ';
+    await outbound.sendText('g/oc_here', prefix + '@Alex');
+    expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text).toBe(prefix + '<at user_id="ou_a">Alex</at>');
+  });
+
+  // #14337 (unit): inspect actual plain-text SDK bodies on both routes.
+  it.each(['create', 'reply'])('preserves balanced and escaped file destinations on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const links = '[docs](https://example.test/foo(bar)/(@Alex)) [x](rel/a\\)b/(@Alex)) [y](rel/a\\(b/(@Alex))';
+    const text = links + ' ](unfinished @Alex';
+    if (route === 'create') await outbound.sendText('g/oc_here', text);
+    else await outbound.replyText('om_here', text, 'g/oc_here');
+    const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).text).toBe(links + ' ](unfinished <at user_id="ou_a">Alex</at>');
+  });
+
+  // #14337 (unit): preserve existing labels, resume after a closed label or
+  // an unclosed label's line, and keep incomplete opening fragments literal.
+  it('preserves mention tag boundaries in the outgoing text', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const closed = '<AT user_id="ou_old">@Alex</AT>';
+    const unclosed = '<at user_id="ou_old"> @Alex';
+    const mention = '<at user_id="ou_a">Alex</at>';
+    await outbound.sendText('g/oc_here', closed + ' @Alex ' + unclosed + '\n<at <at @Alex');
+    expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text)
+      .toBe(closed + ' ' + mention + ' ' + unclosed + '\n<at <at ' + mention);
+  });
+
+  // #14337 (unit): names inside opaque URI data must not notify a member.
+  it.each(['send', 'reply', 'finalize'])('preserves non-hierarchical URIs on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const uris = 'mailto:team@example.test?subject=(@Alex) urn:example:note/(@Alex)';
+    const input = uris + ' @Alex';
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send') expect(body.text).toBe(uris + ' <at user_id="ou_a">Alex</at>');
+    else expect(body.body.elements[0].content).toBe(uris + ' <at id="ou_a"></at>');
+  });
+
+  // #14337 (unit): an ASCII comma separates two recipients without a space.
+  it.each(['send', 'reply', 'finalize'])('mentions both comma-separated members on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_s', name: 'Sam' },
+    ], has_more: false } });
+    const protectedText = ' https://example.test/(@Alex,@Sam) team@example.test';
+    const input = '@Alex,@Sam' + protectedText;
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>,<at user_id="ou_s">Sam</at>' + protectedText);
+    else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText);
+  });
+
+  // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.
+  it('matches repeated escaped names against the current roster by prefix', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex_A' }, { member_id: 'ou_b', name: 'Alex_B' },
+      { member_id: 'ou_c', name: 'Alex_B' }, { member_id: 'ou_short', name: 'Alex' },
+    ], has_more: false } });
+    const literal = ' @Alex\\_B @Alex_Ax https://example.test/(@Alex_A)';
+    await outbound.replyMarkdownText('om_here', '@Alex\\_A @Alex\\_A' + literal, 'g/oc_here');
+    const data = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).body.elements[0].content).toBe('<at id="ou_a"></at> <at id="ou_a"></at>' + literal);
+  });
+
+  // #14337 review: a Markdown delimiter may wrap a name or be escaped
+  // before a real code span. Verify which SDK payloads can actually ping.
+  it('converts emphasized Markdown names while keeping protected spans literal', async () => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } };
+    const emphasized = '**@Alex** *@Alex* _@Alex_';
+    await outbound.sendText('g/oc_here', emphasized);
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: emphasized }));
+
+    larkMocks.request.mockResolvedValueOnce(page);
+    const protectedText = 'alex_@Alex.com https://example.test/*@Alex* _@Alex_other';
+    await outbound.replyMarkdownText('om_here', emphasized + ' ' + protectedText, 'g/oc_here');
+    const mention = '<at id="ou_a"></at>';
+    const expected = '**' + mention + '** *' + mention + '* _' + mention + '_ ' + protectedText;
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+  });
+
+  it('protects real Markdown code after an escaped backtick', async () => {
+    await outbound.replyMarkdownText('om_here', 'Use \\` to write `hello @Alex`.', 'g/oc_here');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining('@Alex') }),
+    }));
+  });
+
+  // #14337: real finalizer + synthetic member at the serialized 30 KB cut.
+  it('keeps a generated mention whole when splitting a long single-line final card', async () => {
+    const envelope = buildReplyCardV2({ text: 'x', imageMap: null, partNote: messages.streaming.partNote(98, 99) });
+    const overhead = Buffer.byteLength(JSON.stringify({ content: JSON.stringify(envelope) })) - 1;
+    const prefix = 'x'.repeat(FEISHU_CARD_REQUEST_MAX_BYTES - overhead - 8) + ' ';
+    const suffix = ' end'.repeat(30);
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const handle = await start('g/oc_here');
+    await handle.finalize(prefix + '@Alex' + suffix);
+    expect(larkMocks.patch).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create).toHaveBeenCalledTimes(2);
+    const payloads = [larkMocks.patch.mock.calls[0][0].data, larkMocks.create.mock.calls[1][0].data];
+    const parts = payloads.map(({ content }) => {
+      expect(Buffer.byteLength(JSON.stringify({ content }))).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+      return JSON.parse(content).body.elements[0].content as string;
+    });
+    const mention = '<at id="ou_a"></at>';
+    expect(parts.join('')).toBe(prefix + mention + suffix);
+    expect(parts.filter(part => part.includes(mention))).toHaveLength(1);
+  });
+
+  it.each([
+    '> ```js\n> const ticks = "```";\n> @Alex\n> ```',
+    '- ```js\n  const ticks = "```";\n  @Alex\n  ```',
+    '>     @Alex',
+  ])('protects code inside a Markdown container: %s', async code => {
+    await outbound.replyMarkdownText('om_here', code, 'g/oc_here');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+  });
+
+  it('resolves a nested list mention while leaving an indented code sample literal', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const code = '    - @Alex';
+    const list = '- 分工\n    - ';
+    await outbound.replyMarkdownText('om_here', code + '\n\n' + list + '@Alex 请处理', 'g/oc_here');
+    const expected = code + '\n\n' + list + '<at id="ou_a"></at> 请处理';
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+  });
+
+  // #14337: exercise candidate boundaries on the SDK reply payload. A
+  // literal backtick in the previous paragraph must not open an inline span.
+  it('protects actual inline code across soft breaks and respects paragraph boundaries', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const code = 'The backtick character is `.\n\nExample: `hello @Alex`.\n\nMultiline: `hello\n@Alex`.';
+    await outbound.replyMarkdownText('om_here', code + ' Notify @Alex', 'g/oc_here');
+    const body = larkMocks.reply.mock.calls[0][0].data as { content: string };
+    const markdown: string = JSON.parse(body.content).body.elements[0].content;
+    expect(markdown.match(/@Alex/g)).toHaveLength(2);
+    expect(markdown).toMatch(/Notify <at id="ou_a"><\/at>$/);
+  });
+
+  it.each([
+    ['[docs](https://example.test/foo(bar)/(@Alex)) and ', '@Alex', ''],
+    ['|Name|Task|\n|---|---|\n|https://example.test/(@Alex)|', '@Alex', '|\n\nLiteral|@Alex|'],
+  ])('preserves the surrounding Markdown while mentioning the intended member: %s', async (before, name, after) => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    await outbound.replyMarkdownText('om_here', before + name + after, 'g/oc_here');
+    const expected = before + '<at id="ou_a"></at>' + after;
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+  });
+
+  // #14337: match the displayed alias, but replace exactly its original source.
+  it.each([
+    { name: 'Alex_Dev', source: 'Alex\\_Dev', short: 'Alex' },
+    { name: 'Alex_Dev', source: 'Alex&#95;Dev', short: 'Alex' },
+    { name: '🦄 Alex', source: '🦄 Alex', short: 'Alex' },
+    { name: '★ Lin', source: '★ Lin', short: 'Lin' },
+  ])('sends the unique full member ID for @$source and preserves protected or ambiguous text', async ({ name, source, short }) => {
+    const items = [{ member_id: 'ou_short', name: short }, { member_id: 'ou_full', name }];
+    const page = (members: typeof items) => ({ code: 0, data: { items: members, has_more: false } });
+    larkMocks.request.mockResolvedValueOnce(page(items)).mockResolvedValueOnce(page([...items, { member_id: 'ou_other', name }]));
+    const protectedText = '[docs](https://example.test/(@Alex)) <at id="ou_old">@' + source + '</at>';
+    const text = '请 @' + source + ' 确认。' + protectedText;
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    const expected = '请 <at id="ou_full"></at> 确认。' + protectedText;
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(text)) }),
+    }));
+  });
+
+  // #14337: the actual SDK body includes routing fields and the escaped card
+  // JSON. Mention expansion must not make a previously deliverable tool send fail.
+  it.each(['create', 'reply'] as const)('keeps a one-off %s card within the serialized request limit', async route => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_' + 'a'.repeat(32), name: 'Alex' }], has_more: false } };
+    const im = new FeishuIM({} as IMHost, { ipc: false });
+    runInScope(im.scope, () => outbound.bindClient(creds));
+    const send = async (body: string) => {
+      larkMocks.request.mockResolvedValueOnce(page);
+      if (route === 'create') await im.sendMarkdownText('g/oc_here', body);
+      else await im.replyMarkdownText('om_here', body, 'g/oc_here');
+      const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+      const data = sdk.mock.lastCall![0].data as { content: string };
+      return { bytes: Buffer.byteLength(JSON.stringify(data)), content: data.content };
+    };
+    const names = ' @Alex'.repeat(40);
+    const small = await send(names);
+    expect(small.content).toContain(page.data.items[0].member_id);
+    const boundary = 'x'.repeat(FEISHU_CARD_REQUEST_MAX_BYTES - small.bytes) + names;
+    const fits = await send(boundary);
+    expect(fits.bytes).toBe(FEISHU_CARD_REQUEST_MAX_BYTES);
+    expect(fits.content).toContain(page.data.items[0].member_id);
+    const overflow = await send('x' + boundary);
+    expect(overflow.bytes).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+    expect(overflow.content).toContain('x' + boundary);
+    expect(larkMocks.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops reading members as soon as the roster cannot fit the remaining page budget', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: {
+      items: [{ member_id: 'ou_a', name: 'Alex' }], member_total: 2500, has_more: true, page_token: 'next',
+    } });
+    await outbound.sendText('g/oc_here', '@Alex');
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
+  });
+
+  // #14337 (unit): Markdown emphasis can continue a visible name or surround
+  // the whole sentence. Verify the recipient and source in the outgoing card.
+  it.each([
+    ['@Alex**ander**', '@Alex**ander**'],
+    ['**@Alex**ander', '**@Alex**ander'],
+    ['**@Alex**+Team', '**@Alex**+Team'],
+    ['**@Alex**+TeamX', '**@Alex**+TeamX'],
+    ['@Alex.**Dev**', '@Alex.**Dev**'],
+    ['**@Alex 请处理**', '**<at id="ou_short"></at> 请处理**'],
+    ['*@Alexander 请处理*', '*<at id="ou_long"></at> 请处理*'],
+    ['_@Alex 请处理_', '_<at id="ou_short"></at> 请处理_'],
+  ])('uses the visible name boundary in an emphasized Markdown reply: %s', async (text, expected) => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: {
+      items: [
+        { member_id: 'ou_short', name: 'Alex' },
+        { member_id: 'ou_long', name: 'Alexander' },
+        { member_id: 'ou_team', name: 'Alex+Team' },
+      ], has_more: false,
+    } });
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    const body = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(body.content).body.elements[0].content).toBe(expected);
   });
 
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when

@@ -1,0 +1,325 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
+import { gfmTable } from 'micromark-extension-gfm-table';
+import { decodeString } from 'micromark-util-decode-string';
+import type { FeishuChatMembersPage } from './outbound.js';
+
+export const MEMBER_PAGE_SIZE = 100;
+const MAX_MEMBER_PAGES = 20;
+
+// Preserve source offsets: the SDK receives the caller's original Markdown,
+// with replacements only at valid mention positions.
+function markdownSyntax(text: string) {
+  const protectedSpans: Array<{ start: number; end: number }> = [];
+  const textSpans: Array<{ start: number; end: number }> = [];
+  const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
+  const hiddenMarkdown = new Map<number, number>();
+  const syntax = { protectedSpans, cells, textSpans, hiddenMarkdown };
+  if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
+  let options;
+  if (text.includes('|')) {
+    options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
+  }
+  const pending = fromMarkdown(text, options).children.slice();
+  // Visit right-to-left so the next source range is at the end of the stack.
+  while (pending.length) {
+    const node = pending.pop()!;
+    const start = node.position!.start.offset!;
+    const end = node.position!.end.offset!;
+    if (node.type === 'text') textSpans.push({ start, end });
+    if (node.type === 'html' && /^<\/?font(?:\s|>)/i.test(node.value)) {
+      hiddenMarkdown.set(start, end);
+    }
+    if (node.type === 'inlineCode') {
+      // The card strips backticks. Consult the visible code when checking an
+      // adjacent name, but never replace a name inside the protected span.
+      let contentStart = start;
+      while (text[contentStart] === '`') contentStart++;
+      hiddenMarkdown.set(start, contentStart);
+      hiddenMarkdown.set(end - (contentStart - start), end);
+    }
+    if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
+      || node.type === 'image' || node.type === 'imageReference') {
+      protectedSpans.push({ start, end });
+      continue;
+    }
+    if ('children' in node) {
+      if (node.type === 'strong' || node.type === 'emphasis') {
+        const first = node.children[0];
+        const last = node.children.at(-1);
+        if (first && last) {
+          hiddenMarkdown.set(start, first.position!.start.offset!);
+          hiddenMarkdown.set(last.position!.end.offset!, end);
+        }
+      } else if (node.type === 'link' || node.type === 'linkReference') {
+        // Keep the visible label eligible, and the whole destination (including
+        // balanced parentheses, title or reference identifier) byte-for-byte.
+        const labelStart = node.children[0]?.position?.start.offset ?? end;
+        const labelEnd = node.children.at(-1)?.position?.end.offset ?? start;
+        hiddenMarkdown.set(start, labelStart);
+        hiddenMarkdown.set(labelEnd, end);
+        protectedSpans.push({ start: labelEnd, end });
+      } else if (node.type === 'tableCell') {
+        const contentStart = node.children[0]?.position?.start.offset;
+        cells.push({ start, end, contentStart });
+      }
+      for (const child of node.children) pending.push(child);
+    }
+  }
+  return syntax;
+}
+
+// Follow adjacent invisible source ranges to the next rendered character.
+function skipHiddenMarkdown(offset: number, delimiters?: Map<number, number>): number {
+  let next = delimiters?.get(offset);
+  while (next !== undefined && next > offset) {
+    offset = next;
+    next = delimiters?.get(offset);
+  }
+  return offset;
+}
+
+// Index balanced targets once, including closed links inside malformed runs.
+// Whitespace ends a plain-text destination; escaped punctuation is literal.
+function plainDestinationEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  const opens: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) opens.length = 0;
+    else if (ch === '\\' && /[()\\]/.test(text[i + 1] ?? '')) i++;
+    else if (ch === '(') opens.push(i);
+    else if (ch === ')') {
+      const open = opens.pop();
+      if (open !== undefined && text[open - 1] === ']') ends.set(open, i + 1);
+    }
+  }
+  return ends;
+}
+
+// Consume code, existing tags and link destinations before looking for names.
+function mentionCandidates(text: string, format: 'text' | 'markdown') {
+  const syntax = format === 'markdown' ? markdownSyntax(text) : undefined;
+  const blocks = syntax?.protectedSpans ?? [];
+  const cells = syntax?.cells ?? [];
+  const textSpans = syntax?.textSpans ?? [];
+  const hiddenBefore = new Map<number, number>();
+  for (const [start, end] of syntax?.hiddenMarkdown ?? []) {
+    if (start < end) hiddenBefore.set(end, start);
+  }
+  let destinationEnds: Map<number, number> | undefined;
+  const lastTagEnd = text.lastIndexOf('>');
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const candidates: Array<{ start: number; limit: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(text))) {
+    while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
+    const cell = cells.at(-1);
+    // A bare URL in one cell ends at its delimiter, even without whitespace.
+    if (cell && cell.start <= match.index) tokens.lastIndex = Math.min(tokens.lastIndex, cell.end);
+    while (blocks.length && blocks[blocks.length - 1].end <= match.index) blocks.pop();
+    const block = blocks.at(-1);
+    if (block && block.start <= match.index) {
+      tokens.lastIndex = block.end;
+      continue;
+    }
+    if (match[0].toLowerCase() === '<at') {
+      // An unfinished opener past the final '>' is literal. Otherwise consume
+      // the scanned range before looking for another opener (within this cell).
+      if (tokens.lastIndex <= lastTagEnd) {
+        const limit = cell && cell.start <= match.index ? cell.end : text.length;
+        let end = tokens.lastIndex;
+        while (end < limit && text[end] !== '>') end++;
+        if (end < limit) {
+          end++;
+          while (end < limit && !/[\r\n\u2028\u2029]/.test(text[end])) {
+            if (text[end] === '<' && text.slice(end, end + 5).toLowerCase() === '</at>') {
+              end = Math.min(end + 5, limit);
+              break;
+            }
+            end++;
+          }
+        }
+        tokens.lastIndex = end;
+      }
+      continue;
+    }
+    if (match[0] === '](') {
+      if (format === 'text') {
+        destinationEnds ??= plainDestinationEnds(text);
+        tokens.lastIndex = destinationEnds.get(match.index + 1) ?? tokens.lastIndex;
+      }
+      continue;
+    }
+    if (format === 'text' && /^\s/.test(match[0])) {
+      const newline = text.indexOf('\n', tokens.lastIndex);
+      tokens.lastIndex = newline < 0 ? text.length : newline + 1;
+      continue;
+    }
+    if (match[1]) {
+      // Parsed Markdown code was skipped above. An unmatched delimiter is
+      // literal text; pairing it here could consume the next block's opener.
+      if (format === 'markdown') continue;
+      const delimiter = match[1];
+      const prefix = text.slice(Math.max(0, match.index - 4), match.index);
+      const fenced = delimiter.length >= 3 && /(?:^|\n) {0,3}$/.test(prefix);
+      const closing = fenced ? /^ {0,3}(`+|~+)[ \t]*\r?$/gm : /(`+|~+)/g;
+      closing.lastIndex = tokens.lastIndex;
+      tokens.lastIndex = text.length;
+      let end: RegExpExecArray | null;
+      while ((end = closing.exec(text))) {
+        const run = end[1];
+        if (run === delimiter || (fenced && run[0] === delimiter[0] && run.length >= delimiter.length)) {
+          tokens.lastIndex = closing.lastIndex;
+          break;
+        }
+      }
+    } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
+      if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
+      const at = tokens.lastIndex - 1;
+      if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
+      let left = at;
+      while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
+      if (left < at && left > 0 && !/[\s([{（【,，。！？、：；>|]/u.test(text[left - 1])) continue;
+      while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
+      const span = textSpans.at(-1);
+      // A display name can contain punctuation, but never consume a link,
+      // HTML tag or inline code adjacent to the visible @.
+      if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
+      candidates.push({ start: at + 1, limit: span?.end ?? text.length });
+    }
+  }
+  return { candidates, delimiters: syntax?.hiddenMarkdown };
+}
+
+type MarkdownEscapes = Map<number, { value: string; end: number }>;
+
+// CommonMark backslash escapes and character references change display length.
+// Index only those source spans; all other offsets advance one UTF-16 unit.
+function markdownEscapes(text: string) {
+  const escapes: MarkdownEscapes = new Map();
+  if (!/[\\&]/.test(text)) return escapes;
+  for (const match of text.matchAll(/\\[!-/:-@[-`{-~]|&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi)) {
+    const value = decodeString(match[0]);
+    if (value !== match[0]) escapes.set(match.index, { value, end: match.index + match[0].length });
+  }
+  return escapes;
+}
+
+interface AliasNode {
+  children?: Map<string, AliasNode>;
+  alias?: string;
+}
+
+// Shared prefixes are traversed once per candidate, including escaped input.
+function indexAliases(aliases: Iterable<string>): AliasNode {
+  const root: AliasNode = {};
+  for (const alias of aliases) {
+    let node = root;
+    for (let i = 0; i < alias.length; i++) {
+      const children = node.children ??= new Map<string, AliasNode>();
+      let child = children.get(alias[i]);
+      if (!child) {
+        child = {};
+        children.set(alias[i], child);
+      }
+      node = child;
+    }
+    node.alias = alias;
+  }
+  return root;
+}
+
+export async function resolveOutboundMentions(
+  text: string,
+  format: 'text' | 'markdown',
+  readPage: (token?: string) => Promise<FeishuChatMembersPage>,
+): Promise<string> {
+  let scan;
+  let escapes: MarkdownEscapes | undefined;
+  try {
+    scan = mentionCandidates(text, format);
+    if (scan.candidates.length && format === 'markdown') escapes = markdownEscapes(text);
+  } catch {
+    // Cannot establish protected spans: keep the original message deliverable.
+    return text;
+  }
+  const { candidates, delimiters } = scan;
+  if (!candidates.length) return text;
+  const aliases = new Map<string, string | null>();
+  const tokens = new Set<string>();
+  const ids = new Set<string>();
+  let expectedTotal = 0;
+  let token: string | undefined;
+  try {
+    do {
+      const page = await readPage(token);
+      expectedTotal = Math.max(expectedTotal, page.memberTotal ?? 0);
+      for (const { name, memberId } of page.items) {
+        ids.add(memberId);
+        const parts = /^(.+?)\s*[(（]([^()（）]+)[)）]$/.exec(name);
+        for (const part of [name, ...(parts?.slice(1) ?? [])]) {
+          const alias = part.trim();
+          if (!alias) continue;
+          const existing = aliases.get(alias);
+          aliases.set(alias, existing === undefined || existing === memberId ? memberId : null);
+        }
+      }
+      // Even a full response on every remaining page could not prove uniqueness.
+      const pagesRemaining = MAX_MEMBER_PAGES - tokens.size - 1;
+      if (expectedTotal > ids.size + pagesRemaining * MEMBER_PAGE_SIZE) return text;
+      token = page.nextPageToken ?? undefined;
+      if (token) {
+        // Bound API pressure. An incomplete scan must never produce a mention.
+        if (tokens.has(token) || pagesRemaining === 0) return text;
+        tokens.add(token);
+      }
+    } while (token);
+  } catch {
+    return text;
+  }
+  if (expectedTotal > ids.size) return text;
+  const root = indexAliases(aliases.keys());
+  let result = '';
+  let previous = 0;
+  for (const { start, limit } of candidates) {
+    const offset = start - 1;
+    if (offset < previous) continue;
+    let name: string | undefined;
+    let sourceEnd = start;
+    // Compare longer names across inline formatting before considering a shorter
+    // recipient. A match spanning text nodes is left untouched to keep markup.
+    const continuation = delimiters?.has(limit) ? delimiters : undefined;
+    let node: AliasNode | undefined = root;
+    let end = start;
+    const scanLimit = continuation ? text.length : limit;
+    while (node?.children) {
+      end = skipHiddenMarkdown(end, continuation);
+      if (end >= scanLimit) break;
+      const escape = escapes?.get(end);
+      const value = escape?.value ?? text[end];
+      for (let i = 0; node && i < value.length; i++) node = node.children?.get(value[i]);
+      end = escape?.end ?? end + 1;
+      if (!node?.alias || end > scanLimit) continue;
+      if (end > limit) {
+        name = undefined;
+        break;
+      }
+      const after = skipHiddenMarkdown(end, delimiters);
+      const next = escapes?.get(after);
+      const first = next?.value ?? text.slice(after, after + 1);
+      const second = skipHiddenMarkdown(next?.end ?? after + 1, delimiters);
+      const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
+      if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
+      name = node.alias;
+      sourceEnd = end;
+    }
+    if (!name) continue;
+    const id = aliases.get(name);
+    if (!id || !/^ou_[\w-]+$/.test(id)) continue;
+    const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    result += text.slice(previous, offset) + (format === 'text' ? `<at user_id="${id}">${escaped}</at>` : `<at id="${id}"></at>`);
+    previous = sourceEnd;
+  }
+  return result + text.slice(previous);
+}
