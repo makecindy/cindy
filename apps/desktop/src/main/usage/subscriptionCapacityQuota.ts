@@ -34,7 +34,7 @@ import {
 } from '@cindy/maker-shared/subscription-usage';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
+import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, isSubscriptionDirectRoute, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
@@ -97,6 +97,8 @@ interface InFlightCapacityTurn {
   model: string | null;
   agentKind: string | null;
   startedAtMs: number;
+  codexPending?: number;
+  codexFinal?: boolean;
   /** The turn ended and its usage is not recorded yet; held until it is, or until this time. */
   settleByMs?: number;
 }
@@ -112,13 +114,6 @@ function capacityTurnFamily(
   const id = providerId?.trim();
   // An ACP engine signs in on its own: only a plugin engine's accounts are its to spend.
   if (agentKind === 'acp' && !(id && parsePluginEngineProviderId(id))) return null;
-  // 订阅直连前缀说明这一轮实际走的是哪家的个人订阅，即使会话挂着别的供应商：
-  // Claude Code 里跑 chatgpt/ 模型消耗的是 Codex 套餐。它与记轮次时的解析一致。
-  const modelId = model?.trim() ?? '';
-  if (!(id && parsePluginEngineProviderId(id))) {
-    if (modelId.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
-    if (modelId.startsWith(XAI_MODEL_PREFIX)) return 'xai';
-  }
   if (id) {
     const pluginRef = parsePluginEngineProviderId(id);
     if (pluginRef) return `plugin:${pluginRef.engineKey}`;
@@ -129,6 +124,8 @@ function capacityTurnFamily(
     if (id === 'openai') return 'codex';
   }
   if (id && id !== 'xd') return null;
+  if (model?.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
+  if (model?.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model)) return 'xai';
   // 默认路由没有显式供应商：与轮次落账的缺省一致，Claude 记 'anthropic'，Codex 走隐式订阅池。
   if (agentKind === 'claude-code') return 'claude';
   if (agentKind === 'codex') return 'codex';
@@ -137,20 +134,15 @@ function capacityTurnFamily(
 
 /**
  * The account an in-flight turn will be recorded against, resolved as the turn-usage recorders do:
- * a subscription direct model (`chatgpt/`, `xai/`) bypasses the session's provider, and Claude
- * Code's default route records as 'anthropic'. Null or undefined when the account cannot be placed;
- * such a turn holds every account of its family, as all turns did before.
+ * the provider route is captured at turn start; unresolved accounts hold their family.
  */
 function inFlightTurnAccountScope(sessionId: string, turn: InFlightCapacityTurn): string | null | undefined {
   const model = turn.model ?? '';
-  const plugin = turn.providerId ? parsePluginEngineProviderId(turn.providerId) : null;
-  const direct = !plugin && (model.startsWith(CHATGPT_MODEL_PREFIX) || model.startsWith(XAI_MODEL_PREFIX));
-  const providerId = direct ? null : turn.providerId ?? (turn.agentKind === 'claude-code' ? 'anthropic' : null);
   try {
     const account = resolveCapacityTurnAccount({
       sessionId,
       agentKind: turn.agentKind,
-      providerId,
+      providerId: turn.providerId,
       model,
       billingRoute: 'subscription',
     });
@@ -189,13 +181,22 @@ export function markLocalCapacityTurnInFlight(
   providerId: string | null | undefined,
   model?: string | null,
   agentKind?: string | null,
+  isUserProviderRoute = false,
 ): void {
-  const family = capacityTurnFamily(providerId, model, agentKind);
-  if (!family || !sessionId) return;
+  if (!sessionId) return;
+  const id = providerId?.trim() || null;
+  const modelId = model?.trim() || null;
+  const bookingProvider = agentKind === 'claude-code'
+    ? !isUserProviderRoute && !(id && parsePluginEngineProviderId(id)) && isSubscriptionDirectRoute(modelId)
+      ? null
+      : id ?? 'anthropic'
+    : id;
+  const family = capacityTurnFamily(bookingProvider, modelId, agentKind);
+  if (!family) return;
   currentInFlightTurns()?.set(sessionId, {
     family,
-    providerId: providerId?.trim() || null,
-    model: model?.trim() || null,
+    providerId: bookingProvider,
+    model: modelId,
     agentKind: agentKind ?? null,
     startedAtMs: Date.now(),
   });
@@ -211,8 +212,8 @@ export function settleLocalCapacityTurn(sessionId: string | null | undefined): v
   const turns = currentInFlightTurns();
   const turn = turns?.get(sessionId);
   if (!turns || !turn) return;
-  if (typeof inFlightTurnAccountScope(sessionId, turn) === 'string') {
-    turns.set(sessionId, { ...turn, settleByMs: Date.now() + CAPACITY_TURN_SETTLE_MS });
+  if (!(turn.codexFinal && !turn.codexPending) && typeof inFlightTurnAccountScope(sessionId, turn) === 'string') {
+    turn.settleByMs ??= Date.now() + CAPACITY_TURN_SETTLE_MS;
   } else {
     // Its account cannot be placed, so no recorded turn would release it.
     turns.delete(sessionId);
@@ -223,8 +224,22 @@ export function settleLocalCapacityTurn(sessionId: string | null | undefined): v
 export function releaseRecordedCapacityTurn(sessionId: string | null | undefined): void {
   if (!sessionId) return;
   const turns = currentInFlightTurns();
+  const turn = turns?.get(sessionId);
   // A turn still running (incremental receipts) keeps holding until it ends.
-  if (turns?.get(sessionId)?.settleByMs !== undefined) turns.delete(sessionId);
+  if (turn?.settleByMs !== undefined && turn.codexPending === undefined) turns?.delete(sessionId);
+}
+
+export function beginCodexCapacityBooking(sessionId: string, final: boolean): (() => void) | undefined {
+  const turn = currentInFlightTurns()?.get(sessionId);
+  if (!turn) return;
+  turn.codexPending = (turn.codexPending ?? 0) + 1;
+  return () => {
+    const turns = currentInFlightTurns();
+    if (turns?.get(sessionId) !== turn) return;
+    turn.codexPending = (turn.codexPending ?? 1) - 1;
+    if (final) turn.codexFinal = true;
+    if (turn.codexFinal && !turn.codexPending && turn.settleByMs !== undefined) turns.delete(sessionId);
+  };
 }
 
 /** The session closed: nothing of it is in flight any more. */

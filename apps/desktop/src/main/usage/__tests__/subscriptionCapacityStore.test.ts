@@ -24,10 +24,21 @@ vi.mock('../../subscription-accounts/store.js', async (importOriginal) => ({
     return accountId ? { accountId } : undefined;
   },
 }));
-vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  accountProviderId: (kind: string, accountId: string) => accounts.placed.get(`${kind}|${accountId}`) ?? kind,
-}));
+vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../subscription-accounts/placement.js')>();
+  return {
+    ...original,
+    accountProviderId: (kind: string, accountId: string) => accounts.placed.get(`${kind}|${accountId}`) ?? kind,
+    resolveSubscriptionPoolProvider: (providerId: string | null | undefined) => {
+      for (const [key, placedProvider] of accounts.placed) {
+        if (providerId !== placedProvider) continue;
+        const [kind, ownAccount] = key.split('|');
+        return { kind, providerId, ownAccount, created: true };
+      }
+      return original.resolveSubscriptionPoolProvider(providerId);
+    },
+  };
+});
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
@@ -39,6 +50,7 @@ vi.mock('../../appSessionState.js', () => ({
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
 import {
   clearXaiAccountCapacity,
+  beginCodexCapacityBooking,
   extractCodexCapacityWindows,
   extractPluginCapacityWindows,
   observeCodexProviderCapacityQuota,
@@ -408,6 +420,67 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
     }, store)).toBe(true);
     expect(store.readPoolRecords('openai:work')[0]?.active?.segmentUsd).toBe(15);
+  });
+
+  it.each(['codex', 'claude-code'] as const)('holds the created provider account for a prefixed model on a %s provider route', (agentKind) => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'direct-model-provider.json'), 0);
+    const now = Date.now();
+    const providerId = 'openai-sub-0000aaaa';
+    const model = 'chatgpt/gpt-5.5';
+    const quota = (usedPercent: number) => ({
+      limitId: 'codex', secondary: { usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 604_800 },
+    });
+    accounts.placed.set('openai|work', providerId);
+    readCodexUsage.mockImplementation((provider: string, accountId: string) =>
+      provider === providerId && accountId === 'work' ? { codex: { buckets: { codex: quota(10) } } } : null);
+    observeCodexCapacityQuota('work', quota(10), now, store);
+    observeCodexCapacityQuota('default', quota(10), now, store);
+
+    markLocalCapacityTurnInFlight('prefixed-provider', providerId, model, agentKind, agentKind === 'claude-code');
+    observeCodexCapacityQuota('work', quota(16), now + 1_000, store);
+    observeCodexCapacityQuota('default', quota(16), now + 1_000, store);
+    expect(store.readPoolRecords('openai:work')[0]?.active?.baselineUsedPercent).toBe(10);
+    expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(16);
+    settleLocalCapacityTurn('prefixed-provider');
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'prefixed-provider', agentKind, providerId, model, billingRoute: 'subscription', atMs: now + 2_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observeCodexCapacityQuota('work', quota(16), now + 3_000, store);
+    expect(store.readPoolRecords('openai:work')[0]?.samples).toMatchObject([{ deltaPercent: 6, usd: 15 }]);
+  });
+
+  it.each(['receipt before done', 'done before receipt'] as const)('releases the Codex baseline after deduplicated done and receipt settle (%s)', (order) => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'codex-receipt-settle.json'), 0);
+    const now = Date.now();
+    const sessionId = 'codex-early-receipt';
+    const quota = (usedPercent: number) => ({
+      limitId: 'codex', secondary: { usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 604_800 },
+    });
+    readCodexUsage.mockReturnValue({ codex: { buckets: { codex: quota(10) } } });
+    observeCodexCapacityQuota('default', quota(10), now, store);
+    markLocalCapacityTurnInFlight(sessionId, 'openai', 'gpt-5.5', 'codex');
+    const finishReceipt = beginCodexCapacityBooking(sessionId, false);
+    const recordReceipt = () => {
+      expect(recordSubscriptionCapacityTurn({
+        sessionId, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', billingRoute: 'subscription', atMs: now + 2_000,
+        money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+      }, store)).toBe(true);
+      finishReceipt?.();
+    };
+    if (order === 'receipt before done') recordReceipt();
+
+    settleLocalCapacityTurn(sessionId);
+    beginCodexCapacityBooking(sessionId, true)?.();
+    if (order === 'done before receipt') {
+      observeCodexCapacityQuota('default', quota(16), now + 1_000, store);
+      expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(10);
+      recordReceipt();
+    }
+    observeCodexCapacityQuota('default', quota(16), now + 3_000, store);
+    expect(store.readPoolRecords('openai:default')[0]?.samples).toMatchObject([{ deltaPercent: 6, usd: 15 }]);
   });
 
   it('does not book an ACP turn to the Claude account of a provider left on its task', () => {

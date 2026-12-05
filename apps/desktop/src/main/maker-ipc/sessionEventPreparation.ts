@@ -10,6 +10,7 @@ import {
 } from './turnNotificationState.js';
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
+import { isUserProviderSession } from '../maker-host/provider-route.js';
 import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
@@ -392,11 +393,14 @@ export function prepareSessionEvent(
       }
       // Quota readings taken while this turn runs must not book its own consumption as external use.
       if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+        const providerId = getSessionProvider(session.id);
         markLocalCapacityTurnInFlight(
           session.id,
-          getSessionProvider(session.id),
+          providerId,
           session.model,
           session.agentKind,
+          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+            ?? isUserProviderSession(session.id, providerId)),
         );
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
