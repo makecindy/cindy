@@ -336,7 +336,7 @@ export function SpreadsheetTable({
         <div
           className={cn(
             'flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)]',
-            'bg-[var(--surface)] px-2',
+            'bg-[var(--surface)] px-2 py-1',
           )}
         >
           <div
@@ -362,11 +362,11 @@ export function SpreadsheetTable({
                   }}
                   onKeyDown={(e) => handleSheetKeyDown(e, index)}
                   className={cn(
-                    '-mt-px inline-flex h-8 shrink-0 select-none items-center whitespace-nowrap border-t-2 px-3',
+                    'inline-flex h-8 shrink-0 select-none items-center whitespace-nowrap rounded-full border px-3',
                     'text-12 font-medium transition-colors duration-[var(--motion-fast)]',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
                     selected
-                      ? 'border-[var(--text-primary)] bg-[var(--surface-elevated)] text-[var(--text-primary)]'
+                      ? 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-primary)]'
                       : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                   )}
                 >

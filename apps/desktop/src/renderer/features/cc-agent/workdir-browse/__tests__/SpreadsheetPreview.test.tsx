@@ -221,6 +221,54 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1, 3]);
   });
 
+  // PR #15715: the sidebar hides tabs without unmounting them. A completed
+  // old IPC must not launch the queued sheet until this view is visible again.
+  it('pauses worksheet reads while the sidebar tab is hidden', async () => {
+    const data = (sheetIndex: number) => ({
+      sheetNames: ['一月', '二月', '三月'],
+      sheetIndex,
+      sheetName: String(sheetIndex),
+      rows: [[`内容 ${sheetIndex}`]],
+      totalRows: 1,
+      totalColumns: 1,
+      truncatedRows: false,
+      truncatedColumns: false,
+    });
+    let finishSecond!: () => void;
+    readSpreadsheetPreviewMock.mockImplementation(({ sheetIndex = 0 }: { sheetIndex?: number }) =>
+      sheetIndex === 1
+        ? new Promise<ReturnType<typeof data>>((resolve) => {
+            finishSecond = () => resolve(data(1));
+          })
+        : Promise.resolve(data(sheetIndex)),
+    );
+    const view = (visible: boolean) => (
+      <FileBodyView
+        workdir="/workspace"
+        relPath="sample.xlsx"
+        visible={visible}
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'sample.xlsx', type: 'file', size: 7200, mtimeMs: 1000 },
+        }}
+      />
+    );
+    const { rerender } = render(view(false));
+    // A mounted but initially hidden view can neither start nor queue a read.
+    const initialCalls = readSpreadsheetPreviewMock.mock.calls.length;
+    rerender(view(true));
+    await screen.findByRole('cell', { name: '内容 0' });
+    fireEvent.click(screen.getByRole('tab', { name: '二月' }));
+    fireEvent.click(screen.getByRole('tab', { name: '三月' }));
+    rerender(view(false));
+    await act(async () => finishSecond());
+    expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1]);
+    expect(initialCalls).toBe(0);
+    rerender(view(true));
+    expect(await screen.findByRole('cell', { name: '内容 2' })).toBeTruthy();
+    expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1, 2]);
+  });
+
   it('renders XLSX preview, switches worksheets with cache reuse, and falls back on error', async () => {
     let finishThirdSheet!: (data: unknown) => void;
     const pendingThirdSheet = new Promise((resolve) => { finishThirdSheet = resolve; });

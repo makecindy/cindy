@@ -118,6 +118,21 @@ describe('readSpreadsheetPreview', () => {
     expect(clamped.sheetName).toBe('二月');
   });
 
+  // PR #15715: a shared formula's child stores a reference, not the translated
+  // expression. Check the real worker for both a missing result and a cached zero.
+  it('renders a translated shared formula when there is no cached result', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Report');
+    sheet.getCell('A1').value = 12;
+    sheet.getCell('A2').value = 18;
+    sheet.getCell('A3').value = 0;
+    sheet.fillFormula('B1:B3', 'A1*2', [24, 36, 0]);
+    sheet.getCell('B2').value = { sharedFormula: 'B1' };
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data.rows).toEqual([['12', '24'], ['18', '=A2*2'], ['0', '0']]);
+  });
+
   it('truncates rows and columns cleanly when bounded below workbook size', async () => {
     const buffer = await buildSampleWorkbook();
     const res = await readSpreadsheetPreview(

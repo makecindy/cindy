@@ -170,6 +170,21 @@ function formatCellValue(value) {
   return String(value);
 }
 
+function formatCell(cell) {
+  if (cell.type !== ExcelJS.ValueType.Formula) return formatCellValue(cell.value);
+  // ExcelJS's value copy omits falsy results, but the result getter keeps them.
+  const result = cell.result;
+  if (result !== undefined && result !== null) return formatCellValue(result);
+  let formula;
+  try {
+    formula = cell.formula;
+  } catch {
+    // A broken shared formula reference must not hide the rest of the worksheet.
+    return '';
+  }
+  return formula ? formatCellValue({ formula }) : '';
+}
+
 parentPort.on('message', async (task) => {
   try {
     await assertSafeXlsxArchive(task.archive);
@@ -217,7 +232,7 @@ parentPort.on('message', async (task) => {
       for (let c = 1; c <= colLimit; c += 1) {
         const cell = row.getCell(c);
         // Avoid repeating merged-region values across every slave cell.
-        const text = cell.isMerged && cell.master !== cell ? '' : formatCellValue(cell.value);
+        const text = cell.isMerged && cell.master !== cell ? '' : formatCell(cell);
         remaining -= previewStringCost(text);
         if (remaining < 0) break rowLoop;
         cells.push(text);

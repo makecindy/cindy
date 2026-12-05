@@ -946,6 +946,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           relPath={content.stat.relPath}
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
+          visible={visible}
         />
       );
     }
@@ -1580,6 +1581,7 @@ function CachedFileBody({
         relPath={cacheBase}
         size={stat.size}
         mtimeMs={stat.mtimeMs}
+        visible={visible}
         remote
         localCopyPath={cachePath}
       />

@@ -9,7 +9,7 @@
  * system-open access.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
@@ -30,6 +30,7 @@ export interface XlsxPreviewProps {
   relPath: string;
   size: number;
   mtimeMs: number;
+  visible?: boolean;
   remote?: boolean;
   localCopyPath?: string | null;
 }
@@ -44,6 +45,7 @@ export function XlsxPreview({
   relPath,
   size,
   mtimeMs,
+  visible = true,
   remote = false,
   localCopyPath = null,
 }: XlsxPreviewProps) {
@@ -52,8 +54,9 @@ export function XlsxPreview({
   const fileKey = `${absPath}\0${size}\0${mtimeMs}`;
 
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const sheetCacheRef = useRef<{ key: string; sheets: Map<number, SpreadsheetPreviewData> }>({
+  const sheetCacheRef = useRef<{ key: string; selectedSheet: number; sheets: Map<number, SpreadsheetPreviewData> }>({
     key: fileKey,
+    selectedSheet: 0,
     sheets: new Map(),
   });
   const requestIdRef = useRef(0);
@@ -79,9 +82,11 @@ export function XlsxPreview({
 
   const loadSheet = useCallback(
     (sheetIndex: number, isInitial: boolean) => {
+      if (!visible) return;
       if (sheetCacheRef.current.key !== fileKey) {
-        sheetCacheRef.current = { key: fileKey, sheets: new Map() };
+        sheetCacheRef.current = { key: fileKey, selectedSheet: 0, sheets: new Map() };
       }
+      sheetCacheRef.current.selectedSheet = sheetIndex;
 
       // Cached selections also supersede any worksheet request still in flight.
       const reqId = ++requestIdRef.current;
@@ -129,17 +134,20 @@ export function XlsxPreview({
       };
       void drainReads();
     },
-    [absPath, drainReads, fileKey, relPath],
+    [absPath, drainReads, fileKey, relPath, visible],
   );
 
-  useEffect(() => {
-    sheetCacheRef.current = { key: fileKey, sheets: new Map() };
-    loadSheet(0, true);
+  // Invalidate at the visibility commit, before an in-flight promise can
+  // settle and dispatch the pending read for a now-hidden tab.
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const sameFile = sheetCacheRef.current.key === fileKey;
+    loadSheet(sameFile ? sheetCacheRef.current.selectedSheet : 0, !sameFile);
     return () => {
       requestIdRef.current += 1;
       pendingReadRef.current = null;
     };
-  }, [fileKey, loadSheet]);
+  }, [fileKey, loadSheet, visible]);
 
   const handleSelectSheet = useCallback(
     (nextIndex: number) => {
