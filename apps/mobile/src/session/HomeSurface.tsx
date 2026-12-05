@@ -1284,7 +1284,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
         return fetched && typeof fetched.id === 'string' ? fetched : null;
       },
-      isRunning: (sessionId) => remoteSessionStore.getSessionRunStatus(sessionId).isRunning,
+      isRunning: (sessionId) =>
+        remoteSessionStore.getSessionRunStatus(sessionId).isRunning
+        || remoteSessionStore.getSessionLiveActivity(sessionId)?.phase === 'running',
       checkActiveBoundAutomation: async (_targetDeviceId, session) => {
         const result = await loadActiveScheduleTargets();
         if (!result.ok) return result.transient ? 'transient' : 'unknown';
@@ -1338,6 +1340,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         });
       },
       notifyRejected: (intent, reason: OfflineInboxReplayRejectReason) => {
+        if (reason === 'complete-failed') {
+          Alert.alert(t('devices.list.alert.actionFailed'));
+          return;
+        }
         const title = intent.sessionTitle || t('session.menu.unnamedTitle');
         const key =
           reason === 'dirty-worktree'

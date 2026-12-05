@@ -30,7 +30,9 @@ final class RTCIceCandidateErrorEvent { var errorCode = 701; var url = "stun:tes
 final class RTCConfiguration {
   enum Semantics { case unifiedPlan }
   enum BundlePolicy { case balanced, maxBundle }
+  enum IceTransportPolicy { case all, relay }
   var bundlePolicy = BundlePolicy.balanced
+  var iceTransportPolicy = IceTransportPolicy.all
   var sdpSemantics = Semantics.unifiedPlan
   var iceServers: [RTCIceServer] = []
 }
@@ -157,9 +159,17 @@ struct ReceiverTests {
     ]]))
     let applied = RTCPeerConnectionFactory.latestConfig!
     assert(applied.bundlePolicy == .maxBundle)
+    assert(applied.iceTransportPolicy == .all)
     assert(applied.iceServers.map(\.urls) == [["turn:first.test:3478"], ["turns:second.test:5349?transport=tcp"]])
     assert(applied.iceServers.allSatisfy { $0.username == "unit" && $0.credential == "placeholder" })
     bridge.stop()
+    let relayBridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
+    relayBridge.receive(message(relayBridge, "iceConfig", [
+      "iceTransportPolicy": "relay",
+      "iceServers": [["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"]],
+    ]))
+    assert(RTCPeerConnectionFactory.latestConfig!.iceTransportPolicy == .relay)
+    relayBridge.stop()
     // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
     // Hosts answer in offer order: hardware-decoded H.264 (mode 1 first) leads, and every

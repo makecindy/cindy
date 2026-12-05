@@ -989,7 +989,7 @@ export function DeviceManagementCards({
                   {node?.rttMs != null ? <span>{formatRtt(node.rttMs, t)}</span> : null}
                 </span>
               ) : d.appVersion?.trim() ? (
-                <span className="shrink-0 font-mono text-11 text-[var(--text-tertiary)]">
+                <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
                   {d.appVersion.trim().startsWith('v') ? d.appVersion.trim() : `v${d.appVersion.trim()}`}
                 </span>
               ) : null}
@@ -1032,7 +1032,7 @@ export function DeviceManagementCards({
                   </span>
                 </button>
               ) : d.appVersion?.trim() ? (
-                <span className="shrink-0 font-mono text-11 text-[var(--text-tertiary)]">
+                <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
                   {d.appVersion.trim().startsWith('v') ? d.appVersion.trim() : `v${d.appVersion.trim()}`}
                 </span>
               ) : null}

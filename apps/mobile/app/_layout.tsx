@@ -88,6 +88,7 @@ import {
   StartupSplashOverlay,
   useStartupSplash,
 } from '@/components/StartupSplashOverlay';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 import { registerDevCacheMenu } from '@/debug/devCacheMenu';
 import { migrateLegacySessionMessageCache } from '@/session/mobileSessionMessageCache';
 import { startJsStallWatchdog } from '@/debug/jsStallWatchdog';
@@ -204,7 +205,7 @@ function NavigationGate() {
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
-  const { releaseSplash, splashActive } = useStartupSplash();
+  const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
   // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
   // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
   // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
@@ -218,9 +219,10 @@ function NavigationGate() {
     platform: Platform.OS,
     mode,
     splashActive,
-    showNativeBridge: splashHandoff.showNativeBridge,
+    showNativeBridge: splashHandoff.showNativeBridge || nativeBridgeActive,
     stageTheme,
     inAuthGroup: isLoginStageSegment(segments[0]),
+    customSplashStatusBarStyle: splashStatusBarStyle,
   });
   useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
@@ -670,6 +672,9 @@ function RootLayout() {
               <StartupSplashOverlay
                 hidden={endpointGate.status === 'error' || forcedUpdate !== null}
               >
+                <StartupSplashStatusBarBridge
+                  blocked={endpointGate.status === 'error' || forcedUpdate !== null}
+                />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />

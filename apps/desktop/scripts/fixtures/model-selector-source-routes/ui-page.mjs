@@ -24,6 +24,16 @@ export default {
     'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => ({});' },
   },
   cases: {
+    'draft-effort': {
+      about: 'Pick a custom route with different source efforts. Its row, composer and slider show the configured default and follow a task override.',
+      data: { customRoute: {
+        id: 'writing', name: 'Writing', strategy: 'order', effort: 'high',
+        candidates: [
+          { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'low' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna', effort: 'medium' },
+        ],
+      } },
+    },
     default: { about: 'Two providers of one brand: the merged provider sits in the routing cell, members keep their cells, a chosen row records member and route' },
     hidden: { about: 'The user hid the provider route: members are listed as before', data: { hidden: true } },
     shared: { about: 'Every member is a provider shared by someone else: choosing a model keeps the merged entry and the selection', data: { shared: true } },
@@ -42,6 +52,38 @@ export default {
     };
     await trigger.click();
     await page.getByRole('listbox').waitFor();
+    if (ui.case === 'draft-effort') {
+      await page.locator('[data-rail-item="model-groups"]').click();
+      const row = page.locator('[data-model-group="route:writing"]');
+      const high = await ui.t('effortLevels.high');
+      assert.ok((await row.innerText()).includes(high));
+      await row.click();
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      const shortcut = page.locator('[data-composer-effort-trigger]');
+      assert.ok((await shortcut.innerText()).includes(high));
+      await shortcut.click();
+      const defaultValue = page.locator('[data-effort-quick-value="high"]');
+      assert.ok((await defaultValue.innerText()).includes(await ui.t('modelGroups.picker.routeDefault')));
+      assert.ok(await defaultValue.getByText(high, { exact: true }).evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+        'the configured effort is fully visible beside the route default label');
+      await ui.capture('route-default-effort');
+      const reset = page.locator('[data-effort-quick-reset]');
+      await page.locator('[data-effort-thumb]').click();
+      await reset.waitFor();
+      await reset.click();
+      await reset.waitFor({ state: 'hidden' });
+      await page.getByRole('slider').press('ArrowLeft');
+      await page.locator('[data-effort-quick-value="medium"]').waitFor();
+      await page.keyboard.press('Escape');
+      await trigger.click();
+      const rowEffort = row.locator('[data-model-group-row-effort]');
+      assert.equal((await rowEffort.innerText()).trim(), await ui.t('effortLevels.medium'));
+      await rowEffort.click();
+      await reset.click();
+      await defaultValue.waitFor();
+      assert.equal((await rowEffort.innerText()).trim(), high);
+      return;
+    }
     if (ui.case === 'hidden') {
       assert.deepEqual((await rail()).filter(key => key.startsWith('provider:')), ['provider:xd', 'provider:openai', 'provider:byok-1']);
       await ui.capture('members-listed');

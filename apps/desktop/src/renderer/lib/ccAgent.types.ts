@@ -470,6 +470,11 @@ export interface Session {
   /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
   archivedAt?: string | null;
   /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing (`undefined`) = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
+  /**
    * 用户最近一次"按下发送"的时刻（ISO 8601，null = 从未发过）。
    * Sidebar 排序唯一时间轴：null ⟺ 草稿（归未分类），非 null 即按倒序上浮。
    * 与 updatedAt 解耦——改 model/effort/title 等字段不会动它。
@@ -483,6 +488,8 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
+  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
+  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */

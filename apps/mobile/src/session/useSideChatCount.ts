@@ -5,7 +5,7 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
 
 /** Read the host's complete list, including children never opened on this phone. */
-export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds }: {
+export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
   sessionId: string;
   maker: Pick<MobileMakerTransport, 'listSideChats'>;
@@ -14,6 +14,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
   remoteAvailable: boolean;
   refreshKey: string;
   readPendingIds?: (hostIds?: ReadonlySet<string>) => Promise<readonly string[]>;
+  subscribePending?: (listener: () => void) => () => void;
 }): number {
   const [snapshot, setSnapshot] = useState<{
     deviceId: string;
@@ -75,9 +76,10 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     // Unknown children never enter the ordinary task list. Its created/reseed
     // signal must also refresh this separate host-owned list.
     const unsubscribeReseed = remoteAvailable ? remoteSessionStore.registerReseedHandler(deviceId, refresh) : null;
+    const unsubscribePending = subscribePending?.(refresh) ?? null;
     refresh();
-    return () => { active = false; unsubscribe(); unsubscribeReseed?.(); };
-  }, [deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds]));
+    return () => { active = false; unsubscribe(); unsubscribeReseed?.(); unsubscribePending?.(); };
+  }, [deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending]));
   return enabled && snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId
     && snapshot.owner === owner ? snapshot.count : 0;
 }
