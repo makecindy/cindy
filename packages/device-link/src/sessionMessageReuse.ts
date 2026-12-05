@@ -90,6 +90,11 @@ export class SessionMessageReuse {
     this.generation++;
   }
 
+  /** Fence in-flight decodes while retaining content-addressed bodies across a temporary background stop. */
+  fence(): void {
+    this.generation++;
+  }
+
   private remember(
     peer: string,
     session: string,

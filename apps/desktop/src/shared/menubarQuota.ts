@@ -85,8 +85,10 @@ export interface MenubarSourceCell {
   valueUnit: string | null;
   valueLabel: string | null;
   level: MenubarLevel;
-  /** Liquid height 0...1; null draws the dashed empty tube for pay-as-you-go. */
+  /** Liquid height 0...1 (immediately usable right now); null draws the dashed empty tube for pay-as-you-go. */
   fill: number | null;
+  /** Optional upper recovery waterline 0...1: projected usable level right after `when` (`resetsAtMs`) — covers both 5h unlocks and cycle refills. */
+  cycleFill?: number | null;
   /** Diagonal hatch: the window is used up but extra credits keep the account working. */
   reserve: boolean;
   /**
@@ -102,13 +104,18 @@ export interface MenubarSourceCell {
   resetsAtMs?: number | null;
   /** The reading is the last one from a computer that cannot be reached now; `when` says its age. */
   stale?: boolean;
-  /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
+  /**
+   * A long window will reset with quota unused at the current pace: that quota is free to use.
+   * `whenLevel` is then 'warn' or 'error' (kept for older readers); every renderer paints the time
+   * in the one "use freely" teal, never yellow or red (owner decision 2026-12-05).
+   */
   unusedAtReset?: boolean;
   /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
   low?: boolean;
   /**
-   * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
-   * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
+   * Pool-total expiring-unused percent (0–100, `summarizePoolExpiring`) for merged/route nodes,
+   * or the account's own expiring remaining percent on individual leaf tubes; drawn as the small
+   * teal pie beside the teal countdown time (matching the model picker).
    */
   expiringPercent?: number;
   /**
@@ -125,11 +132,11 @@ export interface MenubarSourceCell {
  * states that ask for action exist; when every tube has room there is no alert.
  */
 export interface MenubarQuotaAlert {
-  /** `error` when something is used up or nothing is left, `warn` when tubes are only running low. */
+  /** `error` when everything on screen or every subscription is used up. */
   level: Exclude<MenubarLevel, 'normal'>;
-  /** Compact pill text ("2 个快见底", "余量都用完了", "订阅都用完了"). */
+  /** Compact pill text ("余量都用完了", "订阅都用完了"). */
   badge: string;
-  /** Full sentence for the tooltip and VoiceOver: which tubes, or when quota is back. */
+  /** Full sentence for the tooltip and VoiceOver: when quota is back, or that balance still works. */
   detail: string;
 }
 
@@ -170,6 +177,11 @@ export interface MenubarDetailGroup {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
 }
 
@@ -188,6 +200,11 @@ export interface MenubarDetail {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
   /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
   groups?: MenubarDetailGroup[];
@@ -394,7 +411,7 @@ export interface MenubarRouteNode {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -404,6 +421,7 @@ export interface MenubarRouteNode {
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
   detailId?: string;
+  detailGroupId?: string;
 }
 
 export interface MenubarRoutingScope {
@@ -414,7 +432,7 @@ export interface MenubarRoutingScope {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -470,11 +488,11 @@ export interface MenubarView {
   headlineAlert: boolean;
   /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
   providersLabel?: string;
-  /** Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期"). */
+  /** Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用"). */
   expiringLabel?: string;
   /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for flat view; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for flat view; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
   headlineExpiringDetail?: string;

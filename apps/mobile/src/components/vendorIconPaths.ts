@@ -6,8 +6,8 @@
  * 桌面 XDIncMark.tsx。集中数据只为跨组件复用，不能再把两类语义混成同一图标。
  */
 
-/** CINDY BrandArrow(viewBox 0 0 24 24),Mac 桌面 806b173 同源。 */
-export const BRAND_ARROW_PATH = 'M19 10.7224V13.2775L7 22V15.1088L11.2366 11.9974L7 8.8859V2L19 10.7224Z';
+/** CINDY BrandArrow(viewBox 0 0 24 24),与桌面共用同一份品牌图形。 */
+export { BRAND_ARROW_PATH } from '@cindy/model-providers/branding';
 
 /** OpenAI provider / model brand mark(viewBox 0 0 24 24)。 */
 export const OPENAI_PROVIDER_PATH =

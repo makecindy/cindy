@@ -38,6 +38,7 @@ export interface DeviceInformationNativeListProps {
   };
   fields: Array<{ key: string; label: string; value: string }>;
   busy: boolean;
+  onEditIcon?: () => void;
   onRename(): void;
   onDelete(): void;
   /** 下拉刷新;Promise 在刷新结束后 resolve。 */

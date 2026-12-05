@@ -50,7 +50,7 @@ import { useTheme } from '@/theme';
 import { iconSize, radius, spacing } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import { deviceConnectionCardInfo, deviceConnectionGlyphColor, deviceSignalBarHeights } from './DeviceConnectionCard';
-import { DevicePlatformGlyph } from './DevicePlatformGlyph';
+import { MobileDeviceIcon } from './MobileDeviceIcon';
 
 const routeSymbols = {
   direct: 'arrow.up.right',
@@ -67,9 +67,6 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
   const { colors, colorBlindFriendly } = useTheme();
   const glyphColor = deviceConnectionGlyphColor(info, colors, colorBlindFriendly);
   const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
-  const platformSymbol = info.platform === 'macos' ? 'apple.logo'
-    : info.platform === 'cloud' ? 'cloud'
-    : info.platform === 'unknown' ? 'desktopcomputer' : null;
   const secondaryText = foregroundStyle(colors.textSecondary);
 
   return (
@@ -83,12 +80,18 @@ function DeviceConnectionLabel({ info, batteryLabel }: {
           frame({ width: 36, height: 36 }),
           background(colors.surfaceChip, shapes.roundedRectangle({ cornerRadius: radius.control })),
         ]}>
-          {platformSymbol ? <Image systemName={platformSymbol} size={iconSize.xl} color={glyphColor} /> : (
-            // SF Symbols has no Linux or Windows logo. Keep their existing brand vectors in the native tile.
-            <RNHostView matchContents>
-              <DevicePlatformGlyph platform={info.platform} color={glyphColor} />
-            </RNHostView>
-          )}
+          <RNHostView matchContents>
+            <MobileDeviceIcon
+              deviceId={info.id}
+              platform={info.devicePlatformRaw}
+              modelLabel={info.modelLabel}
+              osVersion={info.osVersion}
+              name={info.name}
+              app={info.app}
+              size={iconSize.xl}
+              color={glyphColor}
+            />
+          </RNHostView>
         </ZStack>
         {info.online ? (
           <Circle modifiers={[

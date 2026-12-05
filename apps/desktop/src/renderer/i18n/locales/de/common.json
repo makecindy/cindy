@@ -107,6 +107,24 @@
       "invalid-response": "Der Anbieter hat unlesbare Guthabendaten zurückgegeben. Versuche es später erneut.",
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan-Nutzung anzeigen",
+      "period": "Aktueller Zyklus",
+      "creditsLine": "{{remaining}} / {{total}} Credits übrig",
+      "resetsAt": "Zurücksetzung {{at}}",
+      "expiresAt": "Läuft ab am {{at}}",
+      "error": {
+        "no-credentials": "Für diesen Anbieter ist kein MiMo Token Plan-API-Schlüssel verfügbar. Bearbeite den Anbieter und füge den Schlüssel hinzu.",
+        "auth": "MiMo Token Plan hat diesen API-Schlüssel abgelehnt. Prüfe den persönlichen Token Plan-Schlüssel (tp-) und den regionalen Endpunkt und versuche es erneut.",
+        "rate-limited": "MiMo Token Plan begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy kann MiMo Token Plan nicht erreichen. Prüfe das Netzwerk und versuche es erneut.",
+        "server": "MiMo Token Plan kann das Kontingent derzeit nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "MiMo Token Plan hat unlesbare Kontingentdaten zurückgegeben. Versuche es später erneut.",
+        "throttled": "Das Kontingent wurde gerade aktualisiert. Versuche es etwas später erneut.",
+        "unknown": "Cindy kann das MiMo Token Plan-Kontingent nicht laden. Versuche es später erneut.",
+        "updating": "Die Verbindung hat sich geändert. Aktualisiere die Ansicht, um ihr Kontingent abzurufen."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Programmierung pro Monat",
       "session": "{{hours}} Stunden",
       "week": "Wöchentlich",
-      "scoped": "{{model}} wöchentlich"
+      "scoped": "{{model}} wöchentlich",
+      "planCycle": "Aktueller Zyklus"
     },
     "headline": {
       "recommend": "{{name}} hat am meisten übrig.",
@@ -1656,11 +1675,11 @@
       "scopeRoutes": "Smartes Routing",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
-      "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
-      "expiring_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
-      "expiringShort": "Läuft ab",
-      "expiringBadge_one": "{{count}} läuft ab",
-      "expiringBadge_other": "{{count}} laufen ab",
+      "expiring_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiring_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
+      "expiringShort": "Frei nutzbar",
+      "expiringBadge_one": "{{count}} frei nutzbar",
+      "expiringBadge_other": "{{count}} frei nutzbar",
       "accounts_one": "{{count}} Konto",
       "accounts_other": "{{count}} Konten",
       "sources_one": "{{count}} Quelle",
@@ -1729,6 +1748,7 @@
       "full": "Voll.",
       "relaxed": "Bei diesem Verbrauch ist noch viel Spielraum.",
       "onPace": "Im Zeitplan.",
+      "useFreely": "Das Kontingent {{window}} hat noch {{n}} % und füllt sich in {{duration}} wieder auf. Jetzt frei nutzen.",
       "windowRefresh": "Das Zeitfenster {{window}} wird {{at}} erneuert",
       "usedUpWithResets_one": "{{n}} Zurücksetzung verfügbar; damit wird das Kontingent sofort aufgefüllt.",
       "usedUpWithResets_other": "{{n}} Zurücksetzungen verfügbar; mit einer davon wird das Kontingent sofort aufgefüllt."
@@ -1812,7 +1832,12 @@
       "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
       "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
-      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster.",
+      "nextRecovery": "Nächste Erholung",
+      "nextRecoveryUnlock": "+{{percent}}% entsperrt",
+      "nextRecoveryRefill": "+{{percent}}% erneuert",
+      "nextRecoverySub": "in {{duration}} · ca. {{tokens}} Tokens",
+      "nextRecoverySubPlain": "in {{duration}}"
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -2498,6 +2523,24 @@
         "aria": "Stil der Sitzungsliste wechseln"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Hintergrundliste",
+          "import": "Lokale Dateien hinzufügen",
+          "add": "Integriertes Bild hinzufügen",
+          "current": "Aktueller Hintergrund",
+          "remove": "Entfernen",
+          "next": "Nächster Hintergrund",
+          "stop": "Wiedergabe beenden",
+          "order": "Reihenfolge",
+          "sequence": "Der Reihe nach",
+          "random": "Zufällig",
+          "trigger": "Hintergrund wechseln",
+          "manual": "Manuell",
+          "interval": "In Zeitabständen",
+          "startup": "Beim Start",
+          "minutes": "Intervall (Minuten)",
+          "error": "Die Hintergrundliste konnte nicht aktualisiert werden."
+        },
         "title": "Hintergrundbild",
         "description": "Eine Cindy-Szene, ein Bild oder ein Video für die gesamte App auswählen, unabhängig vom Design.",
         "reset": "Zurücksetzen",
@@ -5940,6 +5983,7 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
       "backToAgents": "Zurück zur Agent-Auswahl",
@@ -9649,7 +9693,9 @@
         "exported": ".cindy-Datei für „{{name}}“ exportiert",
         "exportFailed": "„{{name}}“ konnte nicht exportiert werden — versuche es erneut",
         "projectDisabled": "„{{name}}“ für dieses Projekt deaktiviert",
-        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung"
+        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung",
+        "updateScheduled": "Aktualisierung von „{{name}}“ nach Abschluss aktiver Aufgaben geplant",
+        "scheduledUpdateFailed": "„{{name}}“ konnte nicht wie geplant aktualisiert werden. Versuche es erneut."
       },
       "panelError": {
         "crashed": "Dieses Plugin ist abgestürzt",
@@ -9768,7 +9814,11 @@
         "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
         "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
         "runningEngineTasksWarning": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Beim Aktualisieren wird die Engine neu gestartet und diese Aufgaben werden unterbrochen.",
-        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren"
+        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren",
+        "runningEngineTasksWarningDeferrable": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Sofortiges Aktualisieren unterbricht diese Aufgaben; alternativ kann automatisch nach deren Abschluss aktualisiert werden.",
+        "deferUpdateAfterTasks": "Nach Aufgaben aktualisieren",
+        "updateScheduled": "Geplant",
+        "updateScheduledAria": "„{{name}}“ wird nach Abschluss aktiver Aufgaben auf v{{version}} aktualisiert"
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",
@@ -11147,6 +11197,7 @@
         "identity": "Verzeichnisidentität muss geprüft werden",
         "conflict": "Ungelöste Merge-Konflikte",
         "submodule": "Enthält initialisierte Git-Submodule",
+        "missing": "Git-Daten fehlen",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -14178,6 +14229,86 @@
             "noneHint": "Deaktiviere alle Systembenachrichtigungen für diese Gruppe. Ungelesene Nachrichten bleiben erhalten.",
             "saving": "Wird gespeichert…",
             "saveFailed": "Benachrichtigungen konnten nicht gespeichert werden. Versuche es erneut."
+          },
+          "botControls": {
+            "runtimeSectionTitle": "Group runtime settings",
+            "guestSectionTitle": "Group member access for {{name}}",
+            "scopeCaption": "Changes take effect on the next reply in this group and apply on this computer.",
+            "statusPaused": "Members paused",
+            "statusReadOnly": "Read-only project",
+            "statusAuto": "Auto approval",
+            "statusSameAsOwner": "Full partner access",
+            "statusCustom": "Customized",
+            "project": {
+              "label": "Project",
+              "followWith": "Follow group & buddy ({{name}})",
+              "followNone": "Follow group & buddy (no project)",
+              "none": "Chat only (no project)"
+            },
+            "model": {
+              "label": "Model",
+              "followBot": "Follow buddy",
+              "resetToBot": "Reset model to follow buddy"
+            },
+            "systemPrompt": {
+              "label": "Group system prompt",
+              "empty": "Not set (follows buddy SOUL & rules)",
+              "edit": "Set",
+              "collapse": "Done",
+              "clear": "Clear",
+              "placeholder": "e.g. Keep replies brief (under 3 sentences). Only answer Cindy-related questions and politely decline unrelated requests."
+            },
+            "memory": {
+              "label": "Allow group members to read buddy memory",
+              "hint": "When on, replies to members reference {{name}}'s own core memory (read-only; never exposes your private USER.md). Buddy persona and rules always apply."
+            },
+            "guestEnabled": {
+              "label": "Allow group members to ask",
+              "hint": "When on, other members who @mention or reply to {{name}} will get answers using this group's project, model, and rules."
+            },
+            "whoCanAsk": {
+              "label": "Who can ask",
+              "allTitle": "All group members",
+              "allHint": "Anyone in this group who @mentions or quotes it gets a reply.",
+              "trustedTitle": "Only people I trust",
+              "trustedHint": "Only the selected members below can ask; others are ignored silently.",
+              "selectedCount": "{{count}} selected",
+              "searchPlaceholder": "Search group members",
+              "empty": "No matching group members"
+            },
+            "guestPerm": {
+              "label": "Permissions for group members",
+              "recommendedTag": "Recommended",
+              "chatTitle": "Chat only",
+              "chatHint": "Replies using buddy persona, rules, and group prompt without calling tools or reading files.",
+              "readOnlyTitle": "Read-only bound project",
+              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked.",
+              "readOnlyNoProjectHint": "No bound project is available yet. Choose a project above or link a project to this buddy; otherwise replies fall back to chat only.",
+              "autoTitle": "Up to Auto approval",
+              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden.",
+              "sameAsOwnerTitle": "Same access as me",
+              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier, just like your own requests.",
+              "sameAsOwnerWarning": "Warning: allowed group members can make {{name}} run commands or edit files on this computer according to its own permission tier."
+            },
+            "permissionConfirm": {
+              "confirm": "Confirm",
+              "auto": {
+                "title": "Allow group members to use {{name}}'s tools?",
+                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group."
+              },
+              "same-as-owner": {
+                "title": "Give group members your own permission tier?",
+                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access)."
+              }
+            },
+            "idleLimit": {
+              "label": "Limit replies to members when I haven't spoken",
+              "hint": "Automatically pause replying to other members after {{limit}} consecutive replies without a message from you.",
+              "maxLabel": "Max consecutive replies",
+              "countOption": "{{count}} replies",
+              "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
+              "resume": "Resume"
+            }
           }
         }
       },
@@ -16040,6 +16171,7 @@
           "companionDmNew": "Hier teilst du dir eine langlebige Sitzung mit dem Freund, Verlauf und Gedächtnis bleiben also erhalten. Um den Kontext aufzuräumen, starte den Freund in Cindy neu.",
           "newConversation": "Neue Unterhaltung gestartet.",
           "unknownCommand": "Unbekannter Befehl. Sende /help, um die verfügbaren Befehle zu sehen.",
+          "queueExpired": "[{{receivedAt}}] Diese WeChat-Nachricht wurde nach 30 Minuten in der Warteschlange noch nicht verarbeitet. Bitte sende sie mit ihren Anhängen erneut.",
           "overloaded": "Gerade sind viele WeChat-Aufgaben offen. Versuch es später noch einmal."
         },
         "preDispatch": {
@@ -17499,6 +17631,15 @@
     "verificationFailed": "Cindy konnte nicht bestätigen, ob die ChatGPT-Anmeldung wiederhergestellt ist. Prüfe es erneut."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Automatischer Wiederholungsversuch",
+      "retryCurrentSource": "Erneuter Versuch mit der aktuellen Quelle",
+      "sourceSwitched": "Quelle gewechselt",
+      "tryAnotherSource": "Eine andere Quelle wird versucht…",
+      "retryRecord": "Automatischer Neuversuch",
+      "retrySucceeded": "Automatischer Wiederholungsversuch erfolgreich",
+      "retryFailed": "Automatischer Wiederholungsversuch fehlgeschlagen"
+    },
     "pluginModelRoute": {
       "routed": "hat für diese Aufgabe gewählt:",
       "kept": {
@@ -17855,6 +17996,8 @@
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an und sende sie erneut.",
       "overloadRetryingWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch…",
+      "overloadRetryingNoCount": "Der Modelldienst ist ausgelastet. Automatischer neuer Versuch…",
       "overloadBusyWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Klicke auf „Erneut versuchen“ oder wechsle das Modell.",
       "overloadBusyNoRetryWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterruptedWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Klicke auf „Erneut versuchen“.",
@@ -19306,6 +19449,7 @@
       "createSessionFailed": "Sitzung konnte nicht erstellt werden. Versuche es erneut",
       "piRemoteUnsupported": "Pi läuft nur lokal und kann keine SSH-Remotehosts nutzen. Wechsle zu Claude oder Codex, um diesen Host zu nutzen.",
       "localWorktreeCleanupPending": "Die vorherige lokale Worktree-Sitzung wartet noch auf die Bereinigung. Versuche es erneut, sobald die Bereinigung abgeschlossen ist.",
+      "worktreeTemporaryLocation": "Dieses Repository liegt in einem temporären Systemordner, der regelmäßig bereinigt wird. Änderungen in diesem Worktree können verloren gehen. Lege längerfristige Arbeit in einem anderen Ordner ab.",
       "remoteWorktreeCleanupPending": "Der vorherige Remote-Worktree wartet noch auf die Bereinigung. Verbinde das Gerät erneut und versuche es noch einmal.",
       "remoteWorktreeCleanupOpenSettings": "Worktree-Bereinigung",
       "remoteWorktreeCleanup": {
@@ -19547,7 +19691,8 @@
         "running": "Wird ausgeführt",
         "needsAttention": "Wartet auf deine Eingabe",
         "done": "Abgeschlossen — zum Anzeigen klicken",
-        "error": "Fehlgeschlagen — zum Anzeigen klicken"
+        "error": "Fehlgeschlagen — zum Anzeigen klicken",
+        "autoContinuePending": "Wartet auf automatische Fortsetzung"
       },
       "scheduleBinding": {
         "label": "Mit Automatisierung verknüpft",
@@ -19962,6 +20107,7 @@
           "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
           "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
           "worktreeRecycleSubmoduleDesc": "Initialisierte Git-Submodule haben die automatische Bereinigung gestoppt. Entferne sie oder behalte das Verzeichnis.",
+          "worktreeRecycleMissingDesc": "Die Git-Daten des Verzeichnisses fehlen, vermutlich vom System gelöscht oder verschoben. Die automatische Bereinigung wurde gestoppt. Lösche es selbst, wenn du es nicht mehr brauchst, oder behalte das Verzeichnis.",
           "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
           "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
           "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",
@@ -20537,6 +20683,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
+    "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
+    "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
+    "feishuDelivery": {
+      "SILENT": "Stiller Durchlauf. Nichts gesendet.",
+      "boundConversation": "Mit {{name}} verknüpfter Feishu-Chat",
+      "owner": "Privatchat mit dem Bot-Inhaber",
+      "sent": "{{kind}} an Feishu zugestellt.",
+      "failed": "{{kind}} nicht an Feishu zugestellt. {{reason}}",
+      "unknown": "Zustellung unklar ({{kind}}). Prüfe den ursprünglichen Chat.",
+      "text": "Text",
+      "card": "Karte",
+      "CONFIRM": "Freigabe fehlt oder Plan bzw. Zuordnung geändert. Bitte in den Plandetails bestätigen.",
+      "UNSUPPORTED": "Dieser Server unterstützt noch keine geplanten Karten.",
+      "INVALID_ARGS": "Die Kartenparameter sind ungültig.",
+      "BINDING_MISMATCH": "Die Zuordnung hat sich geändert. Bitte erneut bestätigen.",
+      "BOUND_SCOPE_UNAVAILABLE": "Der ursprüngliche Chat ist nicht verfügbar.",
+      "NOT_CHAT_MEMBER": "Der Inhaber ist nicht mehr in der Gruppe oder der Bot kann die Mitglieder nicht prüfen.",
+      "RATE_LIMITED": "Zu viele Sendeversuche.",
+      "IDEMPOTENCY_CONFLICT": "Der Inhalt hat sich beim erneuten Senden geändert.",
+      "CARD_UNAVAILABLE": "Der Server konnte die Karte nicht senden.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "Der Store-App fehlt die Schreibberechtigung für Karten.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "Der Organisations-App fehlt die Schreibberechtigung für Karten.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Dem persönlichen Bot fehlt die Schreibberechtigung für Karten.",
+      "api": "Feishu hat die Anfrage abgelehnt ({{code}}).",
+      "FAILED": "Feishu hat den Versand abgelehnt.",
+      "CONNECTION": "Die ursprüngliche Bot-Verbindung ist nicht verfügbar.",
+      "topic": "Thema"
+    },
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
@@ -21289,6 +21464,7 @@
       "runDeleted": "Ausführung gelöscht",
       "restarted": "Neu gestartet",
       "runFailed": "Ausführung fehlgeschlagen: {{error}}",
+      "runOutcomeUnknown": "Das Ergebnis des Laufs ist unbekannt – prüfe den Verlauf.",
       "actionFailed": "Aktion fehlgeschlagen: {{error}}",
       "renameFailed": "Umbenennen fehlgeschlagen: {{error}}",
       "deleteFailed": "Löschen fehlgeschlagen: {{error}}",
@@ -25815,8 +25991,8 @@
     "quotaAverage": "Ø verbleibend {{percent}} %",
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
-    "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "quotaAverageHint": "Wochenkontingent · Nach Tarifgröße gewichtet",
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen Kontingent übrig – jetzt frei nutzen.",
     "capacity": {
       "weeklyLabel": "Gesch. Wochenumfang",
       "monthlyLabel": "Gesch. Monatsumfang",
@@ -26173,12 +26349,21 @@
     "balance": {
       "current": "In Verwendung",
       "sources": "Alle Quellen",
-      "expiringShort": "Läuft ab",
-      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
-      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringShort": "Frei nutzbar",
+      "expiringTitle_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiringTitle_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
       "expiringMore_one": "{{count}} weitere",
       "expiringMore_other": "{{count}} weitere",
-      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "memberShare": "{{percent}}% Anteil",
+      "expiringTotal": "{{percent}}% insgesamt",
+      "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     }
   },
   "projectSettings": {

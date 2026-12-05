@@ -1481,6 +1481,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...cloudWindowBridges(process.argv),
   appearanceSettings: {
     ...createPluginFontReader(),
+    onWallpaperPlaylistChanged: createIpcFanOut('appearance-settings:wallpaper-playlist-changed'),
+    wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction): Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist> =>
+      ipcRenderer.invoke('appearance-settings:wallpaper-playlist', action),
     importWallpaper: () => ipcRenderer.invoke('appearance-settings:import-wallpaper'),
     ...createWallpaperAssetsBridge(),
     removeWallpaper: () => ipcRenderer.invoke('appearance-settings:remove-wallpaper'),
@@ -1912,8 +1915,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('forge-oidc-install:resolve-confirm', { requestId, confirmed }),
     onInstallConsentRequest: fanOutGhostInstallConsentRequest,
     onInstallConsentDismissed: fanOutGhostInstallConsentDismissed,
-    resolveInstallConsent: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
-      ipcRenderer.invoke('ghosts:install-consent:resolve', { requestId, confirmed }),
+    resolveInstallConsent: (
+      requestId: string,
+      confirmed: boolean,
+      options?: { deferAfterEngineTurns?: boolean },
+    ): Promise<{ handled: boolean }> =>
+      ipcRenderer.invoke('ghosts:install-consent:resolve', {
+        requestId,
+        confirmed,
+        ...(options?.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : {}),
+      }),
     onPreviewOpen: fanOutGhostPreviewOpen,
     onTaskViewOpen: fanOutGhostTaskViewOpen,
     onScheduleDraft: fanOutGhostScheduleDraft,
@@ -7667,6 +7678,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       acceptInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['acceptInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['acceptInvite']> =>
         ipcRenderer.invoke('maker:chat-server:acceptInvite', input),
     },
+    groupBotSettingsList: (
+      groupId: string,
+    ): Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>> =>
+      ipcRenderer.invoke('maker:group-bot-settings:list', groupId),
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:get', input),
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:set', input),
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:resume-guests', input),
     listBotGroups: (): Promise<import('../shared/botGroupChat').BotGroupListResult> =>
       ipcRenderer.invoke('maker:bot-group:list'),
     getBotGroup: (
@@ -9834,6 +9861,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
           }
         | UtilityTextFailure
       > => ipcRenderer.invoke('maker:schedule:generate-pre-run-hook', params),
+      feishuDelivery: (id: string, token?: string) =>
+        ipcRenderer.invoke('maker:schedule:feishu-delivery', id, token),
       listRuns: (id: string, limit?: number): Promise<unknown[]> =>
         ipcRenderer.invoke('maker:schedule:list-runs', id, limit),
       // 回传 { runs, inflightRunIds, inflightPolicies }:inflightRunIds 是引擎内存里的

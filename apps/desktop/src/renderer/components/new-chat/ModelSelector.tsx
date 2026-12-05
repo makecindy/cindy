@@ -112,7 +112,10 @@ import {
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
-import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import {
+  isPluginEngineEffort,
+  pluginEngineHostProviderIdFromProviderId,
+} from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
@@ -124,7 +127,7 @@ import {
 import {
   pluginEngineModelRows,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  isSamePluginEngineChoice,
+  findPluginEngineForDisplay,
   pluginEngineModelName,
   resolvePluginEngineEffort,
   type PluginEngineChoice,
@@ -214,8 +217,10 @@ import {
   isCustomRoutedProvider,
   isCodexGatewayWireModel,
   movedCindyAutoSourceId,
+  modelProtocolComparison,
   modelSupportsFastMode,
   providerOffersModel,
+  providerWireProtocolForApi,
   resolveCodexCompatibilityWireProtocol,
   sourcesForModel,
   unifiedModelEntries,
@@ -527,6 +532,32 @@ function modelDisplayProvider(
   });
   const defaultId = nativeDefaultSourceId(eligible, agent);
   return eligible.find((provider) => provider.id === defaultId);
+}
+
+/** Display metadata only: look up the chosen wire model on its own host provider. */
+function hostRoutedPluginEngineModelName(
+  providers: readonly ProviderView[],
+  engine: PluginEngineChoice | null,
+  hostProviderId: string,
+  modelId: string,
+): string | undefined {
+  if (!engine?.hostModelRouting?.protocols.length) return undefined;
+  const provider = providers.find((item) => item.id === hostProviderId);
+  if (!provider) return undefined;
+  // Same runtime preference as the ordinary host proxy. Resolve labels without
+  // changing the provider, wire model, or any of the engine's capabilities.
+  const agents = ['codex', 'pi', 'claude-code'] as const;
+  const models: Partial<Record<AgentKind, CatalogModel>> = {};
+  for (const agent of agents) {
+    const model = findCatalogModel(provider, modelId, agent, { exact: true });
+    if (model) models[agent] = model;
+  }
+  const comparison = modelProtocolComparison(provider, models);
+  for (const agent of agents) {
+    const protocol = providerWireProtocolForApi(comparison.forAgent(agent)?.outbound);
+    if (engine.hostModelRouting?.protocols.some((supported) => supported === protocol)) return models[agent]?.name;
+  }
+  return undefined;
 }
 
 // 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。
@@ -5615,6 +5646,7 @@ export function ModelSelector({
   const triggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
+    providerId: string;
     modelId: string;
     effort: PluginEngineEffort | null;
     pending?: boolean;
@@ -5622,6 +5654,7 @@ export function ModelSelector({
     ? {
         name: pluginEnginePending.engineName,
         engine: pluginEnginePending.engine,
+        providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
         effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
@@ -5630,24 +5663,25 @@ export function ModelSelector({
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,
+        providerId: pluginEngineSession.providerId,
         modelId: pluginEngineSession.modelId,
         effort: resolvePluginEngineEffort(pluginEngineSession.engine, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
         // 存下的是用户建的路由(设置项、草稿)：它此刻解析到插件引擎也只是预览，按钮写路由名，不写引擎里的模型。
         const active = shownModelGroupRow ? null : pluginEngines?.active;
-        const engine = active ? pluginEngines?.engines.find((item) => isSamePluginEngineChoice(item, active)) : undefined;
-        return active
-          ? {
-              name: activeSourceRouteName
-                ?? (engine
-                  ? pluginEngineChoiceLabel(engine)
-                  : resolvedTriggerSource?.sourceName ?? t('newChat.pluginEngines.genericName')),
-              engine: engine ?? null,
-              modelId: active.modelId,
-              effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
-            }
-          : null;
+        if (!active) return null;
+        const engine = findPluginEngineForDisplay(pluginEngines?.engines, active);
+        return {
+          name: activeSourceRouteName
+            ?? (engine
+              ? pluginEngineChoiceLabel(engine)
+              : resolvedTriggerSource?.sourceName ?? t('newChat.pluginEngines.genericName')),
+          engine: engine ?? null,
+          providerId: active.providerId,
+          modelId: active.modelId,
+          effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
+        };
       })();
   // The engine's level reads like a built-in task's: compact name after the model, full name in the title.
   const triggerEngineEffortLabel = triggerEngine?.effort
@@ -5656,9 +5690,15 @@ export function ModelSelector({
   const triggerEngineFullEffortLabel = triggerEngine?.effort
     ? modelEffortLabel(t, null, triggerEngine.effort)
     : null;
+  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(triggerEngine?.providerId);
+  const hostModelName = triggerEngine && triggerHostProviderId
+    ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
+    : undefined;
   const triggerEngineKnownModelName = triggerEngine
-    ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
-      ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
+    ? triggerHostProviderId
+      ? hostModelName && localizedModelName(hostModelName, t)
+      : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
+        ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
   const triggerEngineModelLabel = triggerEngine
     ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)

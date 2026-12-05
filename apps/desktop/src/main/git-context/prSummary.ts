@@ -226,6 +226,7 @@ const PR_REMOTE_FIELDS_FRAGMENT = `fragment PrRemoteFields on PullRequest {
       }
     }
   }
+  totalCommentsCount
   reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup {
     contexts(first: 100) {
@@ -272,6 +273,7 @@ interface GraphqlPrRemoteNode {
       requestedReviewer?: { __typename?: string; login?: string | null; slug?: string | null; name?: string | null } | null;
     } | null> | null;
   } | null;
+  totalCommentsCount?: number | null;
   reviewThreads?: { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } } | null;
   commits?: {
     nodes: { commit: { oid: string; statusCheckRollup: { contexts: RollupCounts } | null } }[];
@@ -296,6 +298,9 @@ function mapGraphqlMergeable(value: string | null | undefined): boolean | null {
   return null;
 }
 
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
 function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): PrRemoteState {
   const headSha = pr.headRefOid ?? '';
   const commit = pr.commits?.nodes?.[0]?.commit;
@@ -309,6 +314,8 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   const unresolved = !threads || threads.pageInfo.hasNextPage
     ? null
     : threads.nodes.filter((n) => !n.isResolved).length;
+  // GitHub's own total: conversation comments, review comments and reviews with a body.
+  const commentCount = isCount(pr.totalCommentsCount) ? pr.totalCommentsCount : null;
   const merged = Boolean(pr.merged || pr.state === 'MERGED');
   const mergeable = mapGraphqlMergeable(pr.mergeable);
   const reviewRequests: Array<{ login: string } | { slug: string; name?: string }> = [];
@@ -352,6 +359,7 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
     base_branch: pr.baseRefName ?? '',
     review_decision: pr.reviewDecision ?? null,
     unresolved_count: unresolved,
+    comment_count: commentCount,
     checks,
     merge_state: pr.mergeStateStatus ?? null,
   };

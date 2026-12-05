@@ -28,6 +28,7 @@ if (!command) {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const env = withDesktopDevNodeOptions({ ...process.env, XDT_DESKTOP_DEV_MODE: 'local' });
+delete env.CINDY_DEV_TERMINAL_SPAWNED;
 const startupConfig = applyDesktopDevStartupConfig({ argv: rawArgs, env, mode: 'local' });
 const args = stripDesktopDevRegionArgs(rawArgs);
 if (!env.XDT_ENDPOINT_MANIFEST_FILE?.trim()) {
