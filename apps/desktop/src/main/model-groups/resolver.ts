@@ -36,7 +36,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
+import { defaultModelGroupSourceTier, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
@@ -63,6 +63,7 @@ export interface LocalPluginEngineProbeResult {
 }
 
 export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  plan?: RoutingQuotaPlan;
   scopedTo?: string | null;
   models?: readonly string[];
 }
@@ -595,7 +596,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : null;
       const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
         // 只对某个模型生效的窗口，只在候选就是那个模型时参与。
-        ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        ?.filter((window) => (!window.plan || (view && routingPlanReaders[window.plan](view, agent)))
+          && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。

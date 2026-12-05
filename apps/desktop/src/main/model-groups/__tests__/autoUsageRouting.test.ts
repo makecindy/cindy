@@ -24,7 +24,7 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource.js';
+import { defaultModelGroupSourceTier, isPayAsYouGoProvider } from '../../../shared/providerQuotaSource.js';
 import {
   buildAutoUsageProfile,
   createAutoUsageProfileStore,
@@ -467,10 +467,16 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
   // 回归(独立审查 P1 #1 / P2 #4)：本地 Zhipu/Z.AI 编码套餐、Kimi/OpenCode Go、本地 Ollama(auth=none)均属默认主力，
   // 即使被用户手动移到兜底档也标 tierReserve(而非 paygReserve)；只有真正的个人按量 API Key / 账号池按量 Key / Cindy AI 默认兜底。
   it.each([
-    ['Kimi Coding', 'https://api.kimi.com/coding/v1'],
-    ['OpenCode Go', 'https://opencode.ai/zen/go/v1'],
-    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4'],
-  ])('uses the candidate engine rather than the provider-wide %s tier when routing', async (name, upstream) => {
+    ['Kimi Coding', 'https://api.kimi.com/coding/v1', 'kimi'],
+    ['Command Code', 'https://api.commandcode.ai/provider/v1', 'command-code'],
+    ['OpenCode Go', 'https://opencode.ai/zen/go/v1', 'opencode-go'],
+    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4', 'zhipu'],
+    ['Step Plan', 'https://api.stepfun.com/step_plan/v1', 'stepfun-plan'],
+    ['Bailian', 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', null],
+    ['MiMo', 'https://token-plan-cn.xiaomimimo.com/anthropic', null],
+    ['Volcengine', 'https://ark.cn-beijing.volces.com/api/plan', null],
+    ['Tencent', 'https://api.lkeap.cloud.tencent.com/coding/anthropic', null],
+  ] as const)('uses the candidate engine rather than the provider-wide %s tier when routing', async (name, upstream, plan) => {
     const model = { id: 'test-model', name: 'Test Model', mode: 'chat' };
     const mixed = {
       id: 'mixed', name, source: 'user', connected: true,
@@ -487,16 +493,35 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       views: async () => [mixed, byok],
       agents: () => ['claude-code', 'pi'],
       harnessInstalled: async () => true,
-      quotaWindows: async () => new Map(),
+      quotaWindows: async () => plan
+        ? new Map([['mixed', [{ plan, usedPercent: 52, windowMs: 7 * 86400000, resetAtMs: null }]]])
+        : new Map(),
       scope: () => 'owner',
       now: () => NOW,
     });
     const resolve = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
 
     expect(defaultModelGroupSourceTier({ providerId: mixed.id, provider: mixed })).toBe('primary');
-    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
+    expect(isPayAsYouGoProvider(mixed, 'claude-code')).toBe(false);
+    expect(isPayAsYouGoProvider(mixed, 'pi')).toBe(true);
+    const metered = await resolve();
+    expect(metered).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
+    expect(metered.trace.find(entry => entry.providerId === mixed.id)?.quota).toBeNull();
     route = { ...route, candidates: [...route.candidates, { ...candidate, agentKind: 'cc' }] };
-    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'cc' } });
+    const subscription = await resolve();
+    expect(subscription).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'cc' } });
+    expect(subscription.trace.find(entry => entry.agentKind === 'cc')?.quota).toEqual(
+      plan ? expect.objectContaining({ usedPercent: 52 }) : null,
+    );
+  });
+
+  it('distinguishes the metered GLM preset from a Coding Plan on the same Messages URL', () => {
+    const glm = (catalogPresetId: string) => ({
+      auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://api.z.ai/api/anthropic', catalogPresetId } },
+    }) as unknown as ProviderView;
+    expect(isPayAsYouGoProvider(glm('zhipu-glm-global'), 'claude-code')).toBe(true);
+    expect(isPayAsYouGoProvider(glm('zai-coding-plan-global'), 'claude-code')).toBe(false);
   });
 
   it('uses the redacted GLM hints without assuming a legacy mixed provider offers a plan on every engine', () => {

@@ -492,6 +492,32 @@ describe('collectMenubarInputs', () => {
     }
   });
 
+  // Unit regression: the routing snapshot used to classify a Command Code API-key connection as PAYG.
+  it('projects current Command Code windows to smart routing under the configured provider id', async () => {
+    const command = provider({ id: 'custom-command', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      } });
+    const readPlanUsage = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'command-code-quota', planId: null, fetchedAt: NOW, windows: [
+          { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
+          { id: 'weekly', usedPercent: 23, resetsAt: NOW + 60000 },
+          { id: 'monthly', usedPercent: 52, resetsAt: null },
+        ],
+      },
+    }));
+    const result = await collectMenubarInputs(deps({ listProviders: async () => [command], readPlanUsage }));
+    expect(readPlanUsage).toHaveBeenCalledWith(command.id, 'pi');
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      providerId: command.id, kind: 'subscription', windows: [
+        expect.objectContaining({ kind: 'week', usedPercent: 23, resetsAtMs: NOW + 60000 }),
+        expect.objectContaining({ kind: 'period', usedPercent: 52, resetsAtMs: null }),
+      ],
+    }));
+  });
+
   // #13056: the widget and desktop panel share the projected personal account.
   it('projects a single Bailian monthly quota to the panel and widget', async () => {
     const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };

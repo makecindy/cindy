@@ -700,7 +700,7 @@ export class QuotaOverviewService {
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
-      readStepFunPlan: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
+      readPlanUsage: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readOpenCodeGo: (providerId) => readOpenCodeGoAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId) => readZhipuCodingPlanAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),

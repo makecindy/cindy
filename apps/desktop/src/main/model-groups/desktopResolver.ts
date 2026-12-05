@@ -5,6 +5,7 @@
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
@@ -97,11 +98,12 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-function toModelGroupWindows(windows: readonly MenubarWindowInput[]): ModelGroupQuotaWindow[] {
+function toModelGroupWindows(windows: readonly MenubarWindowInput[], family?: MenubarSubscriptionInput['family']): ModelGroupQuotaWindow[] {
   return windows.map((window) => ({
     usedPercent: window.usedPercent,
     resetAtMs: window.resetsAtMs,
     windowMs: window.windowMinutes * 60_000,
+    ...(family && isRoutingQuotaPlan(family) ? { plan: family } : {}),
     ...(window.models !== undefined ? { models: window.models } : {}),
     ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
   }));
@@ -356,7 +358,7 @@ async function quotaWindows(options?: {
   for (const source of sources) {
     // The authorized Bailian display account may not own the model API key.
     if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = toModelGroupWindows(source.windows);
+    const windows = toModelGroupWindows(source.windows, source.family);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;

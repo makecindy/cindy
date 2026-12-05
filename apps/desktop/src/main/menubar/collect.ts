@@ -1,7 +1,8 @@
+import { isCommandCodeProviderView } from '../../shared/commandCodeUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../shared/stepFunPlanUsage.js';
-import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
@@ -15,7 +16,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
  */
 
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { type ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
@@ -102,7 +103,7 @@ export interface MenubarCollectDeps {
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readStepFunPlan?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readPlanUsage?(providerId: string, agent?: AgentKind): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
@@ -196,7 +197,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       }
     }
     if (isStepFunPlanProvider(provider)) {
-      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readStepFunPlan?.(provider.id) ?? null, null);
+      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readPlanUsage?.(provider.id) ?? null, null);
       return stepFunPlanSource(provider, result, deps.nowMs);
     }
     if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
@@ -237,6 +238,21 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       && Object.values(provider.routing ?? {}).some(isZhipuCodingPlanRoute)) {
       const result = await safe(`zhipu:${provider.id}`, () => deps.readZhipu!(provider.id), null);
       return zhipuSource(provider, result);
+    }
+    const commandAgent = PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isCommandCodeProviderView(provider, agent));
+    if (commandAgent) {
+      const result = await safe(`command-code:${provider.id}`, async () => await deps.readPlanUsage?.(provider.id, commandAgent) ?? null, null);
+      const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'command-code-quota' ? result.snapshot : null;
+      return {
+        kind: 'subscription', id: provider.id, providerId: provider.id, family: 'command-code',
+        logoSvg: providerLogo(provider.id, provider.name, provider.routing), brand: provider.name, account: null, plan: snapshot?.planId ?? null,
+        windows: snapshot?.windows.filter(w => w.resetsAt === null || w.resetsAt > deps.nowMs).map(w => ({
+          kind: w.id === 'fiveHour' ? 'session' : w.id === 'weekly' ? 'week' : 'period',
+          label: w.id, usedPercent: w.usedPercent, resetsAtMs: w.resetsAt,
+          windowMinutes: w.id === 'fiveHour' ? FIVE_HOUR_MINUTES : w.id === 'weekly' ? WEEK_MINUTES : 30 * 24 * 60,
+        })) ?? [],
+        credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+      };
     }
     return paygSource(provider);
   });
