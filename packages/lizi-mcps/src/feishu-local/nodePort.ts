@@ -27,6 +27,28 @@ import type {
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
 
+export interface FeishuLocalNodeLauncherChild {
+  stdout: {
+    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
+    once?(event: 'end', listener: () => void): unknown;
+  };
+  stderr: {
+    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
+    once?(event: 'end', listener: () => void): unknown;
+  };
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'close', listener: (code: number | null, signal: string | null) => void): unknown;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+/** Launch a resolved Node.js CLI entrypoint with the host's real Node runtime. */
+export type FeishuLocalNodeLauncher = (
+  entrypoint: string,
+  argv: string[],
+  env: Record<string, string | undefined>,
+  cwd: string,
+) => FeishuLocalNodeLauncherChild;
+
 export interface NodeFeishuLocalPortOptions {
   platform?: string;
   homeDir: string;
@@ -43,6 +65,7 @@ export interface NodeFeishuLocalPortOptions {
   additionalBinaryPaths?: readonly string[];
   requestSetup?: (input: FeishuLocalSetupInput) => Promise<{ ok: boolean; reasonCode?: FeishuLocalReasonCode; message?: string }>;
   spawnFn?: typeof spawn;
+  nodeLauncher?: FeishuLocalNodeLauncher;
 }
 
 interface ArchiveFile { rel: string; data: string }
@@ -236,6 +259,30 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     });
   }
 
+  function isWindowsCmdShim(binary: string): boolean {
+    return platform === 'win32' && path.extname(binary).toLowerCase() === '.cmd';
+  }
+
+  async function resolveWindowsCmdShim(binary: string): Promise<string | null> {
+    // npm's cmd-shim writes "%dp0%\...\cli.js"; older pnpm shims can use
+    // "%~dp0...". Resolve the Node.js entrypoint from the fixed shim file, then
+    // let the platform launcher keep argv as an argument array.
+    try {
+      const raw = await fs.readFile(binary, 'utf8');
+      const match = raw.match(/"%(?:~dp0|dp0%)([^"\r\n]*\.js)"/i);
+      if (!match) return null;
+      const parts = match[1].split(/[\\/]+/).filter(Boolean);
+      const target = path.resolve(path.dirname(binary), ...parts);
+      const homeRoot = path.resolve(options.homeDir);
+      const relative = path.relative(homeRoot, target);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+      await fs.access(target, fsConstants.R_OK);
+      return target;
+    } catch {
+      return null;
+    }
+  }
+
   async function spawnCli(
     binary: string,
     argv: string[],
@@ -243,14 +290,30 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     cwd: string,
     timeoutMs: number,
   ): Promise<FeishuLocalCliResult> {
-    return new Promise<FeishuLocalCliResult>((resolve) => {
-      const child = spawnFn(binary, argv, {
+    let child: FeishuLocalNodeLauncherChild;
+    if (isWindowsCmdShim(binary)) {
+      const entrypoint = await resolveWindowsCmdShim(binary);
+      const launcher = options.nodeLauncher;
+      if (!entrypoint || !launcher) {
+        return {
+          ok: false,
+          stdout: '',
+          stderr: '',
+          exitCode: -1,
+          reasonCode: 'CLI_FAILED',
+        };
+      }
+      child = launcher(entrypoint, argv, env, cwd);
+    } else {
+      child = spawnFn(binary, argv, {
         cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
-      });
+      }) as unknown as FeishuLocalNodeLauncherChild;
+    }
+    return new Promise<FeishuLocalCliResult>((resolve) => {
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
       let outBytes = 0;
@@ -258,28 +321,29 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       let outputTruncated = false;
       let settled = false;
       let timedOut = false;
-      const pushBounded = (chunks: Buffer[], chunk: Buffer, used: number): number => {
+      const pushBounded = (chunks: Buffer[], chunk: Buffer | string, used: number): number => {
+        const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
         const room = MAX_OUTPUT_BYTES - used;
         if (room <= 0) {
           outputTruncated = true;
           return used;
         }
-        if (chunk.byteLength > room) {
-          chunks.push(chunk.subarray(0, room));
+        if (buffer.byteLength > room) {
+          chunks.push(buffer.subarray(0, room));
           outputTruncated = true;
           return MAX_OUTPUT_BYTES;
         }
-        chunks.push(chunk);
-        return used + chunk.byteLength;
+        chunks.push(buffer);
+        return used + buffer.byteLength;
       };
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill('SIGTERM');
       }, timeoutMs);
-      child.stdout.on('data', (chunk: Buffer) => {
+      child.stdout.on('data', (chunk: Buffer | string) => {
         outBytes = pushBounded(stdout, chunk, outBytes);
       });
-      child.stderr.on('data', (chunk: Buffer) => {
+      child.stderr.on('data', (chunk: Buffer | string) => {
         errBytes = pushBounded(stderr, chunk, errBytes);
       });
       const finish = (exitCode: number) => {
@@ -306,6 +370,8 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     const fixed = platform === 'win32'
       ? [
           path.join(home, 'AppData', 'Local', 'pnpm', 'lark-cli.exe'),
+          path.join(home, 'AppData', 'Local', 'pnpm', 'lark-cli.cmd'),
+          path.join(home, 'AppData', 'Roaming', 'npm', 'lark-cli.cmd'),
           path.join(home, 'AppData', 'Roaming', 'npm', 'lark-cli.exe'),
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
         ]

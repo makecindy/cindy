@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNodeFeishuLocalPort } from '../feishu-local/nodePort.js';
+import type { FeishuLocalNodeLauncherChild } from '../feishu-local/nodePort.js';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const roots: string[] = [];
@@ -14,20 +15,36 @@ function archive(text: string): string {
   return JSON.stringify({ v: 1, files: [{ rel: 'auth.json', data: Buffer.from(text, 'utf8').toString('base64') }] });
 }
 
+type SpawnOptions = { env?: Record<string, string | undefined>; shell?: boolean; windowsHide?: boolean };
+
+type NodeLauncher = (
+  entrypoint: string,
+  argv: string[],
+  env: Record<string, string | undefined>,
+  cwd: string,
+) => FeishuLocalNodeLauncherChild;
+
 function fakeSpawn(
-  handler: (argv: string[], env: Record<string, string | undefined>, child: FakeChild) => void,
+  handler: (argv: string[], env: Record<string, string | undefined>, child: FakeChild, options: SpawnOptions) => void,
 ) {
-  return vi.fn((_binary: string, argv: string[], options: { env?: Record<string, string | undefined> }) => {
+  return vi.fn((_binary: string, argv: string[], options: SpawnOptions) => {
     const child = new EventEmitter() as FakeChild;
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = vi.fn(() => true);
-    handler(argv, options.env ?? {}, child);
+    handler(argv, options.env ?? {}, child, options);
     return child;
   });
 }
 
-async function createPort(options: { spawnFn: ReturnType<typeof fakeSpawn>; initial?: string | null }) {
+async function createPort(options: {
+  spawnFn: ReturnType<typeof fakeSpawn>;
+  initial?: string | null;
+  platform?: string;
+  managedBinaryPath?: string | null;
+  additionalBinaryPaths?: string[];
+  nodeLauncher?: NodeLauncher;
+}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-node-port-'));
   roots.push(root);
   const binary = path.join(root, 'lark-cli');
@@ -52,12 +69,14 @@ async function createPort(options: { spawnFn: ReturnType<typeof fakeSpawn>; init
     },
   };
   const port = createNodeFeishuLocalPort({
-    platform: 'linux',
+    platform: options.platform ?? 'linux',
     homeDir,
     profileDir: root,
     deviceId: () => 'device-fixture',
     credentials,
-    managedBinaryPath: binary,
+    ...(options.managedBinaryPath === null ? {} : { managedBinaryPath: options.managedBinaryPath ?? binary }),
+    ...(options.additionalBinaryPaths ? { additionalBinaryPaths: options.additionalBinaryPaths } : {}),
+    ...(options.nodeLauncher ? { nodeLauncher: options.nodeLauncher } : {}),
     resolveManagedImage: async () => null,
     spawnFn: options.spawnFn as never,
   });
@@ -93,6 +112,102 @@ describe('Feishu local CLI Node port', () => {
     expect(result.reasonCode).toBe('CLI_FAILED');
     expect(result.outputTruncated).toBe(true);
     expect(result.stdout.length).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：probeBinary()/runCli() 解析 npm cmd-shim 实际生成的 %dp0% .cmd 后，通过注入的平台 Node launcher 启动 JS 入口；argv 保持数组，shell 始终为 false。无法解析 shim 或缺少 launcher 时不启动并返回 CLI_FAILED。
+  // - Bug／规则依据：cmd-shim@7 使用 "%dp0%\...\cli.js"；Node DEP0190 警告 shell:true 参数未转义只拼接；engineering-conventions.md §4 要求区分 .cmd / .exe 与 shell 差异；Desktop 正式包 process.execPath 是 Electron，不能当 Node 启动器。
+  // - 现有覆盖缺口：既有 .cmd 测试手写 %~dp0 且使用 process.execPath，未覆盖真实 npm 格式、平台 Node launcher 注入、缺少 launcher 时 fail-closed，以及 additionalBinaryPaths 的对称路径。
+  // - 最小失败输入：platform=win32 的 npm 生成式 .cmd shim + `A&B & calc.exe` argv；或只有 `@echo off` 的 .cmd 文件；或不注入 nodeLauncher。
+  // - tier：unit（进程内 fs fake、spawn fake 与 launcher fake，不依赖真实 Windows 或真实 CLI）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，365ms。
+  describe('Windows .cmd shim boundaries', () => {
+    async function writeNpmShim(homeDir: string, shim: string) {
+      const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
+      const jsEntry = path.join(npmDir, 'node_modules', 'lark-cli', 'bin', 'lark-cli.js');
+      await fs.mkdir(path.dirname(jsEntry), { recursive: true });
+      await fs.writeFile(jsEntry, 'fixture');
+      const cmd = path.join(npmDir, 'lark-cli.cmd');
+      await fs.writeFile(cmd, shim, { mode: 0o755 });
+      return { cmd, jsEntry };
+    }
+
+    function fakeNodeLauncher(handler: (entrypoint: string, argv: string[], child: FakeChild) => void) {
+      return vi.fn((entrypoint: string, argv: string[], _env: Record<string, string | undefined>, _cwd: string) => {
+        const child = new EventEmitter() as FakeChild;
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = vi.fn(() => true);
+        handler(entrypoint, argv, child);
+        return child as unknown as FeishuLocalNodeLauncherChild;
+      });
+    }
+
+    it('launches a real npm shim through the injected Node launcher and preserves argv boundaries', async () => {
+      const nodeLauncher = fakeNodeLauncher((_entrypoint, _argv, child) => {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('1.0.57\n'));
+          child.emit('close', 0);
+        });
+      });
+      const spawnFn = fakeSpawn(() => {});
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+        nodeLauncher,
+      });
+      const { jsEntry } = await writeNpmShim(homeDir,
+        '"%dp0%\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n');
+      const probe = await port.probeBinary();
+      expect(probe.installed).toBe(true);
+      expect(probe.binary_source).toBe('fixed-path');
+      expect(nodeLauncher).toHaveBeenCalledWith(jsEntry, ['--version'], expect.any(Object), expect.any(String));
+      expect(spawnFn).not.toHaveBeenCalled();
+
+      const argv = ['+cells-get', '--sheet', 'A&B & calc.exe'];
+      const result = await port.runCli({ argv, withCredential: false });
+      expect(result.ok).toBe(true);
+      expect(nodeLauncher).toHaveBeenLastCalledWith(jsEntry, argv, expect.any(Object), expect.any(String));
+      expect(spawnFn).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when a .cmd shim has no resolvable Node entrypoint', async () => {
+      const nodeLauncher = fakeNodeLauncher((_entrypoint, _argv, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const spawnFn = fakeSpawn(() => {});
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+        nodeLauncher,
+      });
+      await writeNpmShim(homeDir, '@echo off\n');
+      const result = await port.runCli({ argv: ['--version'], withCredential: false });
+      expect(result.ok).toBe(false);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      expect(spawnFn).not.toHaveBeenCalled();
+      expect(nodeLauncher).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the platform Node launcher is missing', async () => {
+      const spawnFn = fakeSpawn(() => {});
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+      });
+      await writeNpmShim(homeDir,
+        '"%dp0%\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n');
+      const result = await port.runCli({ argv: ['--version'], withCredential: false });
+      expect(result.ok).toBe(false);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      expect(spawnFn).not.toHaveBeenCalled();
+    });
   });
 
   it('does not probe or project a terminal identity before setup', async () => {

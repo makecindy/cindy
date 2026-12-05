@@ -40,6 +40,60 @@ function fakeSpawn() {
 // - 最小失败输入：createStore 第一次 reject、第二次返回可读档案；修复前第二次仍复用失败 Promise。
 // - tier：unit（注入凭证库和 CLI spawn，不接触真实 keyring、Electron 或用户目录）。
 // - 实测耗时：2.11s（Host `node --test` 单独运行 `src/feishu-local/__tests__/hostPort.test.mjs`）。
+// 测试价值
+// - 生产入口与可观察结果：createFeishuLocalHostPort 的 runCli 解析 npm 生成式 .cmd 后，通过 Node Host 的 process.execPath 启动 JS 入口，保留 argv 且 shell:false。
+// - Bug／规则依据：Windows npm shim 需要真正的 Node 运行时；architecture-invariants.md §5 要求两个启动器都接平台执行器端口。
+// - 现有覆盖缺口：原 Host port 测试只覆盖凭证库恢复，未覆盖 .cmd shim 的 Node launcher 接线。
+// - 最小失败输入：platform=win32 + "%dp0%\...\cli.js" shim + 注入 spawnFn；修复前 nodeLauncher 使用真实 process.execPath 绕过 fake 并执行 fixture 文本。
+// - tier：unit（注入凭证库与 CLI spawn，不接触真实 Windows 或真实 CLI）。
+// - 实测耗时：node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/feishu-local/__tests__/hostPort.test.mjs，1.05s。
+test('launches resolved Windows shim entrypoints with the Node Host runtime', async (t) => {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-host-shim-'));
+  t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
+  const homeDir = path.join(profileDir, 'home');
+  const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
+  const jsEntry = path.join(npmDir, 'node_modules', 'lark-cli', 'bin', 'lark-cli.js');
+  await fs.mkdir(path.dirname(jsEntry), { recursive: true });
+  await fs.writeFile(jsEntry, 'fixture');
+  await fs.writeFile(path.join(npmDir, 'lark-cli.cmd'),
+    '"%dp0%\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n', { mode: 0o755 });
+  const previousHome = process.env.HOME;
+  process.env.HOME = homeDir;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  });
+  const calls = [];
+  const spawnFn = (_binary, argv, options) => {
+    calls.push({ binary: _binary, argv, options });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => true;
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('1.0.57'));
+      child.emit('close', 0);
+    });
+    return child;
+  };
+  const port = createFeishuLocalHostPort({
+    profileDir,
+    ownerId: 'owner-a',
+    platform: 'win32',
+    current: () => true,
+    ownerScope: () => 'owner-a:1',
+    t: key => key,
+    spawnFn,
+    createStore: () => Promise.resolve({ read: () => null, write: () => {}, remove: () => {} }),
+  });
+  const result = await port.runCli({ argv: ['--version'], withCredential: false });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].binary, process.execPath);
+  assert.deepEqual(calls[0].argv, [jsEntry, '--version']);
+  assert.equal(calls[0].options.shell, false);
+});
+
 test('retries a transient credential store failure and reuses a successful store', async (t) => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-host-port-'));
   t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
