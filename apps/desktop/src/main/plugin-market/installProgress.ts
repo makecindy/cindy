@@ -20,6 +20,7 @@ export interface PluginInstallProgress {
   /** The verified package is about to replace or create the installation. */
   installing(): void;
   settle(outcome: 'completed' | 'failed' | 'cancelled'): void;
+  reportDeferredFailure(pluginName: string): void;
 }
 
 export function createPluginInstallProgress(
@@ -27,9 +28,14 @@ export function createPluginInstallProgress(
   emit: (progress: PluginMarketInstallProgress) => void,
 ): PluginInstallProgress {
   let awaitingConsent = false;
-  const send = (download: DownloadProgress) => {
+  const send = (download: DownloadProgress, deferredFailurePluginName?: string) => {
     try {
-      emit({ pluginId, download, ...(awaitingConsent ? { awaitingConsent: true } : {}) });
+      emit({
+        pluginId,
+        download,
+        ...(awaitingConsent ? { awaitingConsent: true } : {}),
+        ...(deferredFailurePluginName !== undefined ? { deferredFailurePluginName } : {}),
+      });
     } catch {
       /* Display only: a listener error must not fail the install. */
     }
@@ -70,5 +76,8 @@ export function createPluginInstallProgress(
     },
     installing: () => reporter.setPhase('installing'),
     settle: (outcome) => reporter.setPhase(outcome),
+    reportDeferredFailure: (pluginName) => send({
+      ...reporter.snapshot(), phase: 'failed', etaSeconds: null, speedBps: 0,
+    }, pluginName),
   };
 }

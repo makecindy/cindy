@@ -9606,7 +9606,8 @@
         "exportFailed": "輸「{{name}}」未成，請再試",
         "projectDisabled": "已於此案停用「{{name}}」",
         "projectEnabled": "「{{name}}」於此案復從全域之設",
-        "updateScheduled": "已排定於目下差事畢後更新「{{name}}」"
+        "updateScheduled": "已排定於目下差事畢後更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能如期更新，宜再試。"
       },
       "panelError": {
         "crashed": "此法器崩矣",

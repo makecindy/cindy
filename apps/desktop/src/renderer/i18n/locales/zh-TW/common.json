@@ -9606,7 +9606,8 @@
         "exportFailed": "匯出「{{name}}」失敗，請重試",
         "projectDisabled": "已在此專案停用「{{name}}」",
         "projectEnabled": "「{{name}}」在此專案恢復跟隨全域設定",
-        "updateScheduled": "已安排在目前任務結束後更新「{{name}}」"
+        "updateScheduled": "已安排在目前任務結束後更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能按計畫更新，請重試。"
       },
       "panelError": {
         "crashed": "這個插件崩潰了",

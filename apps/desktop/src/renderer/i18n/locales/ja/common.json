@@ -9606,7 +9606,8 @@
         "exportFailed": "「{{name}}」を書き出せませんでした。もう一度お試しください",
         "projectDisabled": "「{{name}}」をこのプロジェクトで無効にしました",
         "projectEnabled": "「{{name}}」はこのプロジェクトでグローバル設定に従います",
-        "updateScheduled": "現在のタスク完了後に「{{name}}」を更新するよう予約しました"
+        "updateScheduled": "現在のタスク完了後に「{{name}}」を更新するよう予約しました",
+        "scheduledUpdateFailed": "「{{name}}」を予定どおり更新できませんでした。もう一度更新してください。"
       },
       "panelError": {
         "crashed": "このプラグインはクラッシュしました",

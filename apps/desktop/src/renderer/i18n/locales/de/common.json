@@ -9668,7 +9668,8 @@
         "exportFailed": "„{{name}}“ konnte nicht exportiert werden — versuche es erneut",
         "projectDisabled": "„{{name}}“ für dieses Projekt deaktiviert",
         "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung",
-        "updateScheduled": "Aktualisierung von „{{name}}“ nach Abschluss aktiver Aufgaben geplant"
+        "updateScheduled": "Aktualisierung von „{{name}}“ nach Abschluss aktiver Aufgaben geplant",
+        "scheduledUpdateFailed": "„{{name}}“ konnte nicht wie geplant aktualisiert werden. Versuche es erneut."
       },
       "panelError": {
         "crashed": "Dieses Plugin ist abgestürzt",

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
@@ -9,7 +11,9 @@ import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostIns
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
+
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
@@ -93,6 +97,33 @@ describe('GhostInstallConsentHost', () => {
   afterEach(() => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('shows failure of a scheduled update only for the current desktop owner', () => {
+    type Listener = Parameters<typeof window.electronAPI.pluginMarket.onInstallProgress>[0];
+    let listener: Listener | undefined;
+    const unsubscribe = vi.fn();
+    const onInstallProgress = (callback: Listener) => {
+      listener = callback;
+      return unsubscribe;
+    };
+    Object.assign(window.electronAPI, { pluginMarket: { onInstallProgress } });
+    mocks.toastError.mockClear();
+    setDataOwnerGeneration('owner', 3);
+    try {
+      const view = render(<GhostInstallConsentHost />);
+      const push = { pluginId: 'demo', download: initialDownloadProgress('failed'), deferredFailurePluginName: 'Demo' };
+      listener?.(push);
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 2 });
+      listener?.({ pluginId: 'other', download: push.download }, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('settings.ghosts.toast.scheduledUpdateFailed:{"name":"Demo"}');
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      ownerTesting.reset();
+    }
   });
 
   // Node Host can retract a dialog when its controller disconnects or plugin

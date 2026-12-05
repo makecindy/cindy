@@ -9653,7 +9653,8 @@
         "exportFailed": "Gagal mengekspor “{{name}}”, coba lagi",
         "projectDisabled": "“{{name}}” dinonaktifkan di proyek ini",
         "projectEnabled": "“{{name}}” di proyek ini kembali mengikuti pengaturan global",
-        "updateScheduled": "Menjadwalkan pembaruan “{{name}}” setelah tugas aktif selesai"
+        "updateScheduled": "Menjadwalkan pembaruan “{{name}}” setelah tugas aktif selesai",
+        "scheduledUpdateFailed": "Pembaruan terjadwal untuk “{{name}}” gagal. Coba perbarui lagi."
       },
       "panelError": {
         "crashed": "Plugin ini mengalami crash",

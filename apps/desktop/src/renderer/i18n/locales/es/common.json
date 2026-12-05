@@ -9767,7 +9767,8 @@
         "exportFailed": "No se pudo exportar “{{name}}”; inténtalo de nuevo",
         "projectDisabled": "Se deshabilitó “{{name}}” para este proyecto",
         "projectEnabled": "“{{name}}” ahora sigue la configuración global en este proyecto",
-        "updateScheduled": "Se programó la actualización de “{{name}}” para cuando terminen las tareas activas"
+        "updateScheduled": "Se programó la actualización de “{{name}}” para cuando terminen las tareas activas",
+        "scheduledUpdateFailed": "No se pudo actualizar “{{name}}” según lo programado. Intenta actualizarlo de nuevo."
       },
       "panelError": {
         "crashed": "Este complemento falló",

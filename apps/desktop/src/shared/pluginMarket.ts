@@ -297,6 +297,8 @@ export interface PluginMarketInstallProgress {
   download: DownloadProgress;
   /** The verified package is waiting for the user to confirm its permissions. */
   awaitingConsent?: true;
+  /** A scheduled update failed after the initial install request had already returned. */
+  deferredFailurePluginName?: string;
 }
 
 /* ------------------------------------------------------------------------ */

@@ -9767,7 +9767,8 @@
         "exportFailed": "Impossible d'exporter « {{name}} » : réessayez",
         "projectDisabled": "« {{name}} » désactivé pour ce projet",
         "projectEnabled": "« {{name}} » suit désormais le paramètre global dans ce projet",
-        "updateScheduled": "Mise à jour de « {{name}} » planifiée à la fin des tâches actives"
+        "updateScheduled": "Mise à jour de « {{name}} » planifiée à la fin des tâches actives",
+        "scheduledUpdateFailed": "La mise à jour prévue de « {{name}} » a échoué. Relancez la mise à jour."
       },
       "panelError": {
         "crashed": "Ce plugin a planté",

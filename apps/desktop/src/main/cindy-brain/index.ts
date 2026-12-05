@@ -3110,6 +3110,7 @@ export function hasAdditionalGhostActivity(ghostId: string): boolean {
     fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     isGhostHandoffBusy(ghostId) ||
+    sessionActivityTrackerSingleton?.hasActivityForRuntime(ghostId) === true ||
     nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
     hasActivePluginAppInstance(ghostId) ||
     liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
@@ -3519,8 +3520,8 @@ export function getGhostCardService(): GhostCardService {
       },
       // 重开态(card-action 后台干活)的供片驱动会话呼吸:working/未声明续期,
       // done 熄灭(TTL 兜底在跟踪器内)。
-      onActivity: ({ callId, sessionId, state }) =>
-        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state),
+      onActivity: ({ callId, ghostId, sessionId, state }) =>
+        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
       log,
     });
   }
@@ -3576,7 +3577,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       // 呼吸起点:点击成功投递即把该会话标为"意识活动中"(结束由 card-update
       // state / TTL 收口)。
-      onActivityStart: (key, sessionId) => getGhostSessionActivityTracker().begin(key, sessionId),
+      onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
       ownerScope: ghostOwnerScope,
       log,

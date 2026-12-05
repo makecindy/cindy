@@ -9767,7 +9767,8 @@
         "exportFailed": "Não foi possível exportar «{{name}}» — tente novamente",
         "projectDisabled": "«{{name}}» desativado neste projeto",
         "projectEnabled": "«{{name}}» segue agora a definição global neste projeto",
-        "updateScheduled": "Atualização de «{{name}}» agendada para quando as tarefas ativas terminarem"
+        "updateScheduled": "Atualização de «{{name}}» agendada para quando as tarefas ativas terminarem",
+        "scheduledUpdateFailed": "Não foi possível atualizar «{{name}}» como previsto. Tenta atualizar novamente."
       },
       "panelError": {
         "crashed": "Este plugin falhou",

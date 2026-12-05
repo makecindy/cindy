@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
 import type { GhostPermissionItem } from '../../shared/ghost';
@@ -379,6 +380,11 @@ function isConsentRequest(payload: unknown): payload is GhostInstallConsentReque
 export function GhostInstallConsentHost() {
   const { t } = useTranslation();
   const { confirm, confirmThree } = useConfirmDialog();
+
+  useEffect(() => window.electronAPI?.pluginMarket?.onInstallProgress?.((progress, ownerStamp) => {
+    if (progress.deferredFailurePluginName === undefined || !isDataOwnerPushStampCurrent(ownerStamp)) return;
+    toast.error(t('settings.ghosts.toast.scheduledUpdateFailed', { name: progress.deferredFailurePluginName }));
+  }), [t]);
 
   useEffect(() => {
     const aborts = new Map<string, AbortController>();

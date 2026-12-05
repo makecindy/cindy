@@ -704,20 +704,15 @@ type DeferredManualUpgradeEntry = {
   pluginId: string;
   releaseId: string;
   runtimeId: string;
-  preapprovedConsent: Extract<GhostInstallConsentDecision, { mode: 'confirmed' }>;
-  expectedInstalledApproval?: string;
-} & (
-  | {
-      kind: 'server';
-      detail: VisiblePluginDetail;
-      sourceReplacementMode: ServerSourceReplacementMode;
-    }
-  | {
-      kind: 'custom';
-      ref: { marketName: string; ghostId: string };
-      options: PluginMarketInstallOptions;
-    }
-);
+  kind: 'server' | 'custom';
+  tempPath: string;
+  pluginName: string;
+  progress?: PluginInstallProgress;
+  // Reuse the reviewed bytes and the normal locked install path without another download or pack.
+  commit(assertCurrent: () => void): Promise<unknown>;
+};
+
+class DeferredManualUpgradeBusyError extends Error {}
 
 type PendingIdleUpgradeEntry = PluginIdleUpgradeTarget & {
   owner: ActiveAppSession;
@@ -1524,7 +1519,7 @@ export class PluginMarketService {
   private consentHoldsChangedListener: (() => void) | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
-  private readonly deferredManualUpgradeInFlight = new Set<string>();
+  private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
   private deferredManualUpgradeTimer: ReturnType<typeof setInterval> | null = null;
   /**
    * Renderer 把 customIconKey 当不可变缓存 generation。每次重新投影市场都换代，
@@ -1611,10 +1606,12 @@ export class PluginMarketService {
   }
 
   private scheduleDeferredManualUpgrade(entry: DeferredManualUpgradeEntry): void {
+    const previous = this.deferredManualUpgrades.get(entry.key);
+    if (previous) this.removeDeferredManualUpgrade(previous);
     this.deferredManualUpgrades.set(entry.key, entry);
     const holdKey = this.automaticUpgradeRetryKey(
       entry.owner,
-      entry.kind === 'server' ? 'server' : 'custom',
+      entry.kind,
       entry.pluginId,
     );
     this.automaticUpgradeConsentHolds.delete(holdKey);
@@ -1628,12 +1625,25 @@ export class PluginMarketService {
     });
   }
 
+  private removeDeferredManualUpgrade(entry: DeferredManualUpgradeEntry): boolean {
+    if (this.deferredManualUpgrades.get(entry.key) !== entry) return false;
+    this.deferredManualUpgrades.delete(entry.key);
+    // An in-flight attempt owns the file until the install path has unwound.
+    if (this.deferredManualUpgradeInFlight.get(entry.key) !== entry) {
+      void this.removeDeferredPackage(entry);
+    }
+    return true;
+  }
+
+  private async removeDeferredPackage(entry: DeferredManualUpgradeEntry): Promise<void> {
+    await fs.promises.rm(entry.tempPath, { force: true }).catch(() => undefined);
+  }
+
   private clearDeferredManualUpgradeForPlugin(pluginId: string): void {
     let removed = false;
-    for (const [key, entry] of this.deferredManualUpgrades) {
+    for (const entry of this.deferredManualUpgrades.values()) {
       if (entry.pluginId === pluginId) {
-        this.deferredManualUpgrades.delete(key);
-        removed = true;
+        removed = this.removeDeferredManualUpgrade(entry) || removed;
       }
     }
     if (this.deferredManualUpgrades.size === 0) this.clearDeferredManualUpgradeTimer();
@@ -1642,8 +1652,7 @@ export class PluginMarketService {
 
   private clearAllDeferredManualUpgrades(): void {
     const hadEntries = this.deferredManualUpgrades.size > 0;
-    this.deferredManualUpgrades.clear();
-    this.deferredManualUpgradeInFlight.clear();
+    for (const entry of this.deferredManualUpgrades.values()) this.removeDeferredManualUpgrade(entry);
     this.clearDeferredManualUpgradeTimer();
     if (hadEntries) this.consentHoldsChangedListener?.();
   }
@@ -1671,10 +1680,9 @@ export class PluginMarketService {
       return;
     }
     let droppedStale = false;
-    for (const [key, entry] of this.deferredManualUpgrades) {
+    for (const entry of this.deferredManualUpgrades.values()) {
       if (entry.ownerKey !== activeOwnerKey) {
-        this.deferredManualUpgrades.delete(key);
-        droppedStale = true;
+        droppedStale = this.removeDeferredManualUpgrade(entry) || droppedStale;
       }
     }
     if (droppedStale) this.consentHoldsChangedListener?.();
@@ -1690,69 +1698,35 @@ export class PluginMarketService {
         countRunningPluginEngineTurns(entry.runtimeId) === 0,
     );
     for (const entry of candidates) {
-      if (!this.deferredManualUpgrades.has(entry.key)) continue;
-      if (this.deferredManualUpgradeInFlight.has(entry.key)) continue;
-      this.deferredManualUpgradeInFlight.add(entry.key);
-      try {
+      if (this.deferredManualUpgrades.get(entry.key) !== entry ||
+          this.deferredManualUpgradeInFlight.has(entry.key) ||
+          countRunningPluginEngineTurns(entry.runtimeId) > 0) continue;
+      this.deferredManualUpgradeInFlight.set(entry.key, entry);
+      const assertCurrent = () => {
         requireSameMarketOwner(entry.owner);
-        const ledger = this.ledgerForOwner(entry.owner);
-        if (entry.kind === 'server') {
-          await this.installDetail(
-            entry.detail,
-            {
-              consent: {
-                mode: 'prompt',
-                prompt: async () => false,
-                initiator: 'user',
-                origin: 'market',
-              },
-              preapprovedConsent: entry.preapprovedConsent,
-              expectedInstalled: true,
-              expectedInstalledApproval: entry.expectedInstalledApproval,
-              sourceReplacementMode: entry.sourceReplacementMode,
-              acquireMutation: true,
-            },
-            entry.owner,
-            ledger,
-          );
-        } else {
-          await this.customInstall(
-            entry.ref,
-            entry.options,
-            {
-              mode: 'prompt',
-              prompt: async () => false,
-              initiator: 'user',
-              origin: 'custom-market',
-            },
-            entry.owner,
-            undefined,
-            undefined,
-            undefined,
-            null,
-            entry.preapprovedConsent,
-          );
+        if (this.deferredManualUpgrades.get(entry.key) !== entry) {
+          throwIpcError('PRECONDITION_FAILED', 'Scheduled Plugin update was superseded');
         }
-        if (this.deferredManualUpgrades.get(entry.key) === entry) {
-          this.deferredManualUpgrades.delete(entry.key);
+        if (countRunningPluginEngineTurns(entry.runtimeId) > 0) {
+          throw new DeferredManualUpgradeBusyError();
         }
-        this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
-        this.consentHoldsChangedListener?.();
+      };
+      try {
+        assertCurrent();
+        await entry.commit(assertCurrent);
+        if (this.removeDeferredManualUpgrade(entry)) {
+          this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === entry.pluginId);
+          this.consentHoldsChangedListener?.();
+        }
         log.info('deferred manual Plugin update completed after active engine turns finished', {
           pluginId: entry.pluginId,
           runtimeId: entry.runtimeId,
           releaseId: entry.releaseId,
         });
       } catch (error) {
-        if (countRunningPluginEngineTurns(entry.runtimeId) > 0) {
-          log.info('deferred manual Plugin update waiting for newly started engine turn', {
-            pluginId: entry.pluginId,
-            runtimeId: entry.runtimeId,
-          });
-        } else {
-          if (this.deferredManualUpgrades.get(entry.key) === entry) {
-            this.deferredManualUpgrades.delete(entry.key);
-          }
+        if (error instanceof DeferredManualUpgradeBusyError) continue;
+        if (this.removeDeferredManualUpgrade(entry)) {
+          entry.progress?.reportDeferredFailure(entry.pluginName);
           this.consentHoldsChangedListener?.();
           log.warn('deferred manual Plugin update cancelled due to state change or error', {
             pluginId: entry.pluginId,
@@ -1762,9 +1736,8 @@ export class PluginMarketService {
         }
       } finally {
         this.deferredManualUpgradeInFlight.delete(entry.key);
-        if (this.deferredManualUpgrades.size === 0) {
-          this.clearDeferredManualUpgradeTimer();
-        }
+        if (this.deferredManualUpgrades.get(entry.key) !== entry) await this.removeDeferredPackage(entry);
+        if (this.deferredManualUpgrades.size === 0) this.clearDeferredManualUpgradeTimer();
       }
     }
   }
@@ -3715,7 +3688,6 @@ export class PluginMarketService {
     progress?: PluginInstallProgress,
     /** 远程管理发起时的操作证据（契约 V2.9）；其它路径不传，落位后的记录里就没有。 */
     operationEvidence?: RemoteOperationEvidence | null,
-    preapprovedConsent?: Extract<GhostInstallConsentDecision, { mode: 'confirmed' }>,
   ): Promise<PluginMarketInstallResult> {
     const automatic = consent.mode === 'automatic';
     const automaticTrigger: PluginIdleUpgradeTrigger = options.automaticTrigger ?? 'background';
@@ -3834,6 +3806,7 @@ export class PluginMarketService {
           assertCustomApprovalStateUnchanged,
         };
       });
+    let packageScheduled = false;
     try {
         const {
           packed,
@@ -3860,14 +3833,11 @@ export class PluginMarketService {
         requireSameMarketOwner(owner);
         const consentInstalled = installedGhostMatchingMarketPluginNow(plugin);
         const allowDeferAfterEngineTurns =
-          !preapprovedConsent &&
           consent.mode === 'prompt' &&
           !operationEvidence &&
           Boolean(consentInstalled) &&
           !replacesSource;
-        const consentDecision: GhostInstallConsentDecision = preapprovedConsent
-          ? preapprovedConsent
-          : 'rejection' in packed.inspected
+        const consentDecision: GhostInstallConsentDecision = 'rejection' in packed.inspected
             ? { mode: 'unprompted' }
             : await obtainGhostInstallConsent(
                 consent.mode === 'prompt'
@@ -3885,38 +3855,14 @@ export class PluginMarketService {
                 packed.inspected.manifest,
                 packed.inspected.packageSha256,
               );
-        if (
-          !preapprovedConsent &&
-          consentDecision.mode === 'confirmed' &&
-          consentDecision.deferAfterEngineTurns === true &&
-          consentInstalled
-        ) {
-          const runtimeId = installedGhostStoragePart(consentInstalled);
-          if (countRunningPluginEngineTurns(runtimeId) > 0) {
-            this.scheduleDeferredManualUpgrade({
-              key: this.deferredManualUpgradeKey(owner, pluginId),
-              owner,
-              ownerKey: marketOwnerKey(owner),
-              pluginId,
-              releaseId,
-              runtimeId,
-              preapprovedConsent: consentDecision,
-              expectedInstalledApproval: options.expectedInstalledApproval,
-              kind: 'custom',
-              ref,
-              options,
-            });
-            return { ghost: consentInstalled, deferred: true as const };
-          }
-        }
-        progress?.installing();
-        const installResult = await commitCustomMarketPlugin(packed, {
+        const commit = (assertScheduled?: () => void) => commitCustomMarketPlugin(packed, {
           expectedGhostId: plugin.ghostId,
           expectedVersion: plugin.version,
           consent: consentDecision,
           sourceChanged: () => sourceChanged,
           beforeCommit: async () => {
             requireSameMarketOwner(owner);
+            assertScheduled?.();
             assertCurrent?.();
             if (automatic) {
               this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
@@ -4002,9 +3948,12 @@ export class PluginMarketService {
             }
           },
           expectedInstalledApproval: options.expectedInstalledApproval,
-          assertCurrent: assertScope,
+          assertCurrent: assertScheduled
+            ? () => { assertScheduled(); assertScope?.(); }
+            : assertScope,
           beforePackagePlacement: () => {
             requireSameMarketOwner(owner);
+            assertScheduled?.();
             assertCurrent?.();
             if (automatic) {
               this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
@@ -4060,7 +4009,7 @@ export class PluginMarketService {
             beforeRuntimeStopInLock: () => {
               this.assertIdleUpgradeAllowedSync(plugin, listMarketInstallations(), existing, automaticTrigger);
             },
-          } : {}),
+          } : assertScheduled ? { beforeRuntimeStopInLock: assertScheduled } : {}),
           onPackagePlaced: () => {
             packageLanded = true;
           },
@@ -4140,9 +4089,31 @@ export class PluginMarketService {
           }
           throw error;
         });
-        return installResult;
+        requireSameMarketOwner(owner);
+        if (consentDecision.mode === 'confirmed' && consentDecision.deferAfterEngineTurns && consentInstalled) {
+          const runtimeId = installedGhostStoragePart(consentInstalled);
+          if (countRunningPluginEngineTurns(runtimeId) > 0) {
+            this.scheduleDeferredManualUpgrade({
+              key: this.deferredManualUpgradeKey(owner, pluginId),
+              owner,
+              ownerKey: marketOwnerKey(owner),
+              pluginId,
+              releaseId,
+              runtimeId,
+              kind: 'custom',
+              tempPath: packed.tempPath,
+              pluginName: consentInstalled.manifest.name,
+              progress,
+              commit,
+            });
+            packageScheduled = true;
+            return { ghost: consentInstalled, deferred: true as const };
+          }
+        }
+        progress?.installing();
+        return await commit();
     } finally {
-      await fs.promises.rm(packedAttempt.packed.tempPath, { force: true }).catch(() => undefined);
+      if (!packageScheduled) await fs.promises.rm(packedAttempt.packed.tempPath, { force: true }).catch(() => undefined);
     }
   }
 
@@ -4408,8 +4379,6 @@ export class PluginMarketService {
       progress?: PluginInstallProgress;
       /** 远程管理发起时的操作证据（契约 V2.9）。 */
       remoteOperation?: RemoteOperationEvidence;
-      /** 已由用户在「任务结束后更新」流程确认并绑定包摘要与受体的结论。 */
-      preapprovedConsent?: Extract<GhostInstallConsentDecision, { mode: 'confirmed' }>;
     },
     owner = captureMarketOwner(),
     ledger = this.ledgerForOwner(owner),
@@ -4512,6 +4481,7 @@ export class PluginMarketService {
       app.getPath('temp'),
       `cindy-plugin-${plugin.id}-${crypto.randomUUID()}.cindy`,
     );
+    let packageScheduled = false;
     try {
       await downloadVerifiedPlugin(download.url, download, tempPath, options.progress?.callbacks);
       requireSameMarketOwner(owner);
@@ -4545,15 +4515,12 @@ export class PluginMarketService {
       // 权限以真实包为准:下载检查后、任何安装锁之外求确认。检查失败的包会在装入
       // 出口重新解析时被拒,不为它弹确认。
       const allowDeferAfterEngineTurns =
-        !options.preapprovedConsent &&
         options.consent.mode === 'prompt' &&
         !options.remoteOperation &&
         options.expectedInstalled &&
         Boolean(consentInstalled) &&
         !reviewSourceChanged;
-      const consent: GhostInstallConsentDecision = options.preapprovedConsent
-        ? options.preapprovedConsent
-        : 'rejection' in inspected
+      const consent: GhostInstallConsentDecision = 'rejection' in inspected
           ? { mode: 'unprompted' }
           : await obtainGhostInstallConsent(
               options.consent.mode === 'prompt'
@@ -4569,30 +4536,6 @@ export class PluginMarketService {
               inspected.packageSha256,
             );
       requireSameMarketOwner(owner);
-      if (
-        !options.preapprovedConsent &&
-        consent.mode === 'confirmed' &&
-        consent.deferAfterEngineTurns === true &&
-        consentInstalled
-      ) {
-        const runtimeId = installedGhostStoragePart(consentInstalled);
-        if (countRunningPluginEngineTurns(runtimeId) > 0) {
-          this.scheduleDeferredManualUpgrade({
-            key: this.deferredManualUpgradeKey(owner, plugin.id),
-            owner,
-            ownerKey: marketOwnerKey(owner),
-            pluginId: plugin.id,
-            releaseId: plugin.currentRelease.id,
-            runtimeId,
-            preapprovedConsent: consent,
-            expectedInstalledApproval: options.expectedInstalledApproval,
-            kind: 'server',
-            detail: serverPlugin,
-            sourceReplacementMode,
-          });
-          return { ghost: consentInstalled, deferred: true as const };
-        }
-      }
       // Asked only beside a first-install prompt the user just answered;
       // background and default installs never stop for it.
       const reclaimLegacyBareInstance = consent.mode === 'confirmed' && !options.expectedInstalled &&
@@ -4607,7 +4550,7 @@ export class PluginMarketService {
           return false;
         });
       requireSameMarketOwner(owner);
-      const commit = () =>
+      const commit = (assertScheduled?: () => void) =>
         this.commitDownloadedPackage(
           tempPath,
           plugin,
@@ -4623,15 +4566,16 @@ export class PluginMarketService {
               ? { expectedInstalledApproval: options.expectedInstalledApproval }
               : {}),
             sourceReplacementMode,
-            beforeRuntimeStopInLock: options.beforeRuntimeStopInLock,
+            beforeRuntimeStopInLock: assertScheduled ?? options.beforeRuntimeStopInLock,
             beforeCommitInLock: namespaceFromLogin
               ? () => {
                   assertInstallIdentityCurrent();
                   options.beforeCommitInLock?.();
                 }
               : options.beforeCommitInLock,
-            assertCurrent: options.consent.mode === 'exempt'
+            assertCurrent: assertScheduled || options.consent.mode === 'exempt'
               ? () => {
+                  assertScheduled?.();
                   assertInstallIdentityCurrent();
                   options.assertCurrent?.();
                 }
@@ -4640,16 +4584,37 @@ export class PluginMarketService {
           owner,
           ledger,
         );
-      options.progress?.installing();
-      const ghost = options.acquireMutation
-        ? await this.withMutation(plugin.id, async () => {
+      const apply = (assertScheduled?: () => void) => options.acquireMutation
+        ? this.withMutation(plugin.id, async () => {
             requireSameMarketOwner(owner);
-            return commit();
+            assertScheduled?.();
+            return commit(assertScheduled);
           })
-        : await commit();
-      return { ghost };
+        : commit(assertScheduled);
+      if (consent.mode === 'confirmed' && consent.deferAfterEngineTurns && consentInstalled) {
+        const runtimeId = installedGhostStoragePart(consentInstalled);
+        if (countRunningPluginEngineTurns(runtimeId) > 0) {
+          this.scheduleDeferredManualUpgrade({
+            key: this.deferredManualUpgradeKey(owner, plugin.id),
+            owner,
+            ownerKey: marketOwnerKey(owner),
+            pluginId: plugin.id,
+            releaseId: plugin.currentRelease.id,
+            runtimeId,
+            kind: 'server',
+            tempPath,
+            pluginName: consentInstalled.manifest.name,
+            progress: options.progress,
+            commit: apply,
+          });
+          packageScheduled = true;
+          return { ghost: consentInstalled, deferred: true as const };
+        }
+      }
+      options.progress?.installing();
+      return { ghost: await apply() };
     } finally {
-      await fs.promises.rm(tempPath, { force: true }).catch(() => undefined);
+      if (!packageScheduled) await fs.promises.rm(tempPath, { force: true }).catch(() => undefined);
     }
   }
 

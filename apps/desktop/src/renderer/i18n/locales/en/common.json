@@ -9667,7 +9667,8 @@
         "exportFailed": "Couldn’t export “{{name}}” — try again",
         "projectDisabled": "Turned off “{{name}}” for this project",
         "projectEnabled": "“{{name}}” now follows the global setting in this project",
-        "updateScheduled": "Scheduled “{{name}}” to update once active tasks finish"
+        "updateScheduled": "Scheduled “{{name}}” to update once active tasks finish",
+        "scheduledUpdateFailed": "Couldn’t update “{{name}}” as scheduled. Try updating again."
       },
       "panelError": {
         "crashed": "This plugin crashed",

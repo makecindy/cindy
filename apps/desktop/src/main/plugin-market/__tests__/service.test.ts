@@ -7707,8 +7707,10 @@ describe('PluginMarketService install consent', () => {
       });
 
       // Turn finishes -> notifyPluginEngineIdle drains the scheduled manual update without re-prompting.
+      h.api.download.mockRejectedValueOnce(new Error('offline'));
       turnRunning = false;
       await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.api.download).toHaveBeenCalledTimes(1);
       expect(runtime.install).toHaveBeenCalledTimes(1);
       expect(h.service.pendingManualUpgradeCount()).toBe(0);
       expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
