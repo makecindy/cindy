@@ -219,7 +219,9 @@ export function StartupSplashOverlay({
       releaseSplash,
       splashActive: mounted && !released && !hidden,
       nativeBridgeActive: nativeBridgeMounted || handoff.showNativeBridge,
-      splashStatusBarStyle: customPresentation ? customPresentation.statusBarStyle : null,
+      splashStatusBarStyle: mounted && !released && customPresentation
+        ? customPresentation.statusBarStyle
+        : null,
     }),
     [
       customPresentation,

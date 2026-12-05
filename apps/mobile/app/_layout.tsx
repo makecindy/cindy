@@ -88,6 +88,7 @@ import {
   StartupSplashOverlay,
   useStartupSplash,
 } from '@/components/StartupSplashOverlay';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 import { registerDevCacheMenu } from '@/debug/devCacheMenu';
 import { migrateLegacySessionMessageCache } from '@/session/mobileSessionMessageCache';
 import { startJsStallWatchdog } from '@/debug/jsStallWatchdog';
@@ -574,38 +575,6 @@ function RootAfterEndpoints() {
   return <RootAfterUpdateChannel channel={channelGate.channel} />;
 }
 
-/**
- * 启动期状态栏同步桥（常驻在 StartupSplashOverlay 内）：
- * 端点清单、更新通道与 OTA 闸门期间 NavigationGate 尚未挂载，企业启动图一旦
- * 在 Android 原生红底过渡层淡出后露面，就需要立即按启动图配置切换状态栏图标；
- * 严格限定 Android（iOS 27 走 VC-based screenOptions），splash 释放后自动卸载交棒。
- */
-function StartupSplashStatusBarSync({ style }: { style: ResolvedStatusBarStyle }) {
-  useAndroidStatusBarSync(style);
-  return Platform.OS === 'android' ? (
-    <StatusBar style={style} />
-  ) : null;
-}
-
-function StartupSplashStatusBarBridge() {
-  const { mode } = useTheme();
-  const { splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
-  const firstLaunchGate = useLoginFirstLaunchLight();
-  if (!splashActive || Platform.OS !== 'android') return null;
-  const splashHandoff = resolveStartupSplashHandoff(firstLaunchGate, mode);
-  const stageTheme = splashHandoff.targetTheme ?? mode;
-  const style = resolveStatusBarStyle({
-    platform: Platform.OS,
-    mode,
-    splashActive: true,
-    showNativeBridge: splashHandoff.showNativeBridge || nativeBridgeActive,
-    stageTheme,
-    inAuthGroup: false,
-    customSplashStatusBarStyle: splashStatusBarStyle,
-  });
-  return <StartupSplashStatusBarSync style={style} />;
-}
-
 const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperProvider : Fragment;
 
 function RootLayout() {
@@ -699,7 +668,9 @@ function RootLayout() {
               <StartupSplashOverlay
                 hidden={endpointGate.status === 'error' || forcedUpdate !== null}
               >
-                <StartupSplashStatusBarBridge />
+                <StartupSplashStatusBarBridge
+                  blocked={endpointGate.status === 'error' || forcedUpdate !== null}
+                />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />

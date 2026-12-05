@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthMembership } from '@cindy/auth-client';
+import { createBlobStore } from '../cindy-media/blobStore';
 import { fileSymlinkFixture } from '../cindy-media/__tests__/fileSymlinkFixture';
 import {
   AUTH_GET_ORG_SPLASH_SYNC_CHANNEL,
   clearActiveDesktopOrgSplash,
-  ORG_SPLASH_CACHE_DIR,
   ORG_SPLASH_MANIFEST_FILE,
   ORG_SPLASH_MAX_BYTES,
   parseOrgSplashMediaUrl,
@@ -103,10 +103,23 @@ describe('orgSplashCache (Desktop)', () => {
     expect(active?.lightSrc).toMatch(/^cindy-media:\/\/org-splash\/[a-f0-9]{64}\.png$/);
     expect(active?.darkSrc).toMatch(/^cindy-media:\/\/org-splash\/[a-f0-9]{64}\.webp$/);
 
+    // Bytes live inside unified cindy-media/org-splash scope (no separate org-splash-cache dir)
+    expect(fs.existsSync(path.join(tmpDir, 'org-splash-cache'))).toBe(false);
+    const store = createBlobStore({ getUserDataDir: () => tmpDir });
+    const listing = await store.listBlobFiles('org-splash');
+    expect(listing.entries).toHaveLength(2);
+
     // Media protocol reader returns exact bytes & mime
     const loaded = await readOrgSplashMediaFile(tmpDir, active!.lightSrc!);
     expect(loaded.mimeType).toBe('image/png');
     expect(loaded.buffer.equals(PNG_BYTES)).toBe(true);
+
+    // Account-owned blobs and org-splash scope isolate deletion from each other
+    const accountBlob = await store.writeBlob({ buffer: PNG_BYTES, mimeType: 'image/png' });
+    expect(accountBlob.url).not.toBe(active!.lightSrc);
+    expect(store.parseBlobUrl(active!.lightSrc!)).toBeNull();
+    await store.deleteBlobFile(accountBlob.hash, accountBlob.ext);
+    expect((await readOrgSplashMediaFile(tmpDir, active!.lightSrc!)).buffer.equals(PNG_BYTES)).toBe(true);
 
     // Rejects path traversal
     expect(parseOrgSplashMediaUrl('cindy-media://org-splash/../secret.png')).toBeNull();
@@ -258,8 +271,9 @@ describe('orgSplashCache (Desktop)', () => {
 
     const active = readActiveDesktopOrgSplashSync(tmpDir);
     expect(active?.orgId).toBe('org-2');
-    const cachedFiles = fs.readdirSync(path.join(tmpDir, ORG_SPLASH_CACHE_DIR));
-    expect(cachedFiles.length).toBe(1);
+    const store = createBlobStore({ getUserDataDir: () => tmpDir });
+    const listing = await store.listBlobFiles('org-splash');
+    expect(listing.entries).toHaveLength(1);
     const loaded = await readOrgSplashMediaFile(tmpDir, active!.lightSrc!);
     expect(loaded.buffer.equals(org2Bytes)).toBe(true);
   });
@@ -409,7 +423,14 @@ describe('orgSplashCache (Desktop)', () => {
       fetchImpl: vi.fn(async () => new Response(PNG_BYTES)),
     });
     const url = readActiveDesktopOrgSplashSync(tmpDir)!.lightSrc!;
-    const target = path.join(fs.realpathSync(tmpDir), ORG_SPLASH_CACHE_DIR, parseOrgSplashMediaUrl(url)!.filename);
+    const parsed = parseOrgSplashMediaUrl(url)!;
+    const target = path.join(
+      fs.realpathSync(tmpDir),
+      'cindy-media',
+      'org-splash',
+      parsed.hash.slice(0, 2),
+      parsed.filename,
+    );
     const lstat = fs.promises.lstat.bind(fs.promises);
     const open = fs.promises.open.bind(fs.promises);
     const pathIno = 2n ** 53n;
@@ -439,7 +460,7 @@ describe('orgSplashCache (Desktop)', () => {
     }
   });
 
-  it.each(['dir', 'file'] as const)(
+  it.each(['media', 'scope', 'bucket', 'file'] as const)(
     'rejects internal %s symlink without reading, overwriting, or deleting external bytes',
     async (level) => {
       const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-org-splash-outside-'));
@@ -447,19 +468,20 @@ describe('orgSplashCache (Desktop)', () => {
         const hash = crypto.createHash('sha256').update(PNG_BYTES).digest('hex');
         const filename = `${hash}.png`;
         const externalSecret = Buffer.concat([PNG_BYTES, Buffer.from('EXTERNAL_SECRET')]);
-        const target = level === 'dir'
-          ? path.join(outside, filename)
-          : path.join(outside, 'secret.png');
+        const parts = ['cindy-media', 'org-splash', hash.slice(0, 2), filename];
+        const depth = ['media', 'scope', 'bucket', 'file'].indexOf(level);
+        const target = level === 'file'
+          ? path.join(outside, 'secret.png')
+          : path.join(outside, ...parts.slice(depth + 1));
+        fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, externalSecret);
 
         const physicalUserData = fs.realpathSync(tmpDir);
-        const cacheDir = path.join(physicalUserData, ORG_SPLASH_CACHE_DIR);
-        let fixture: ReturnType<typeof fileSymlinkFixture> | undefined;
-        if (level === 'dir') {
-          fs.symlinkSync(outside, cacheDir, directoryLinkType);
-        } else {
-          fs.mkdirSync(cacheDir, { recursive: true });
-          fixture = fileSymlinkFixture(target, path.join(cacheDir, filename));
+        const link = path.join(physicalUserData, ...parts.slice(0, depth + 1));
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        const fixture = level === 'file' ? fileSymlinkFixture(target, link) : undefined;
+        if (!fixture) {
+          fs.symlinkSync(outside, link, directoryLinkType);
         }
 
         fs.writeFileSync(
@@ -481,11 +503,11 @@ describe('orgSplashCache (Desktop)', () => {
           const url = `cindy-media://org-splash/${filename}`;
           await expect(readOrgSplashMediaFile(tmpDir, url)).rejects.toThrow(/cindy-media:.*symlink/);
 
-          if (level === 'dir') {
+          if (level !== 'file') {
             expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
           }
 
-          // Sync must never overwrite or replace the symlinked cache dir/file or touch external bytes.
+          // Sync must never overwrite or replace the symlinked store path or touch external bytes.
           const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
           await syncDesktopOrgSplashCache({
             userDataPath: tmpDir,
@@ -500,7 +522,7 @@ describe('orgSplashCache (Desktop)', () => {
           });
           fixture?.expectIntact();
 
-          // Disabling splash must never delete external files through the symlinked cache dir/file.
+          // Disabling splash must never delete external files through the symlinked path.
           await syncDesktopOrgSplashCache({
             userDataPath: tmpDir,
             membership: makeOrgMembership({ orgSplash: null }),
@@ -508,7 +530,7 @@ describe('orgSplashCache (Desktop)', () => {
           });
 
           expect(fs.readFileSync(target).equals(externalSecret)).toBe(true);
-          expect(fs.readdirSync(outside)).toEqual([path.basename(target)]);
+          expect(fs.readdirSync(path.dirname(target))).toEqual([path.basename(target)]);
         } finally {
           fixture?.restore();
         }
