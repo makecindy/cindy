@@ -17439,6 +17439,27 @@
         "search_other": "搜索 {{count}} 次",
         "list_one": "列出目录 {{count}} 次",
         "list_other": "列出目录 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "工作节奏",
+        "phase": "第 {{index}} 段，共 {{total}} 段",
+        "running": "正在进行",
+        "steps_one": "共 {{count}} 步",
+        "steps_other": "共 {{count}} 步",
+        "kind": {
+          "thinking": "思考",
+          "looking": "查看",
+          "acting": "执行",
+          "editing": "修改",
+          "failed": "出错"
+        },
+        "edited": "改了 {{files}}",
+        "editedMore_one": "改了 {{files}} 等 {{count}} 个文件",
+        "editedMore_other": "改了 {{files}} 等 {{count}} 个文件",
+        "failedStep": "出错：{{step}}",
+        "openPhase": "点击跳到这一段",
+        "openFailure": "点击查看出错的那一步",
+        "openFirstFailure": "查看第一处出错"
       }
     },
     "agentTask": {

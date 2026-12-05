@@ -17658,6 +17658,29 @@
         "read_many": "Leyó {{count}} archivos",
         "search_many": "Buscó {{count}} veces",
         "list_many": "Listó archivos {{count}} veces"
+      },
+      "rhythm": {
+        "label": "Ritmo de trabajo",
+        "phase": "Fase {{index}} de {{total}}",
+        "running": "En curso",
+        "steps_one": "{{count}} paso",
+        "steps_many": "{{count}} pasos",
+        "steps_other": "{{count}} pasos",
+        "kind": {
+          "thinking": "Reflexión",
+          "looking": "Consulta",
+          "acting": "Ejecución",
+          "editing": "Edición",
+          "failed": "Errores"
+        },
+        "edited": "Cambios en {{files}}",
+        "editedMore_one": "Cambios en {{files}} y otros ({{count}} archivo)",
+        "editedMore_many": "Cambios en {{files}} y otros ({{count}} archivos)",
+        "editedMore_other": "Cambios en {{files}} y otros ({{count}} archivos)",
+        "failedStep": "Error: {{step}}",
+        "openPhase": "Haz clic para abrir esta fase",
+        "openFailure": "Haz clic para ver el paso que falló",
+        "openFirstFailure": "Ver el primer paso que falló"
       }
     },
     "agentTask": {
