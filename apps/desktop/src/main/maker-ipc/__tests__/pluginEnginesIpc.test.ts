@@ -306,12 +306,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
   });
 
   it('gives a phone or another computer the engine as offered, without this computer’s settings details', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostToolsOnly: true })]);
     await ipc.set({ key: KEY, name: 'Work DeepSeek', hidden: true, models: { ids: ['deepseek-lite'], disabled: true } });
     const [remote] = ipc.listFromAnotherDevice();
     // The name and the model list are what that reader offers; the hidden flag lets a controller of
     // this computer keep it out of its picker.
-    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true });
+    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true, hostToolsOnly: true });
     expect(remote!.models.map((model) => model.id)).toEqual(['deepseek-v4']);
     expect(remote).not.toHaveProperty('declaredName');
     expect(remote).not.toHaveProperty('disabledModels');
