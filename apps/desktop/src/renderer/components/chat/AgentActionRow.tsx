@@ -884,7 +884,14 @@ export function AgentActionRow({
           ? findInstalledGhostByInstanceId(installedGhosts, gid)
           : undefined;
     const tool = typeof inp.tool === 'string' ? inp.tool : '';
-    const args = inp.args;
+    let args = inp.args;
+    if (tool === 'call_tool' && typeof args === 'string') {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = undefined;
+      }
+    }
     const dispatchedTool = tool === 'call_tool' && args && typeof args === 'object'
       && 'name' in args && typeof args.name === 'string' ? args.name.trim() : '';
     return {
