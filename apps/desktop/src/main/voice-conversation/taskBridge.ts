@@ -33,7 +33,15 @@ export type VoiceTaskDispatchResult = {
 
 export type VoiceSessionStopResult = {
   ok: boolean;
-  status: 'stopped' | 'no_active_turn' | 'unsupported' | 'failed';
+  status:
+    | 'stopped'
+    | 'waiting_for_safe_point'
+    | 'unconfirmed'
+    | 'no_active_turn'
+    | 'unsupported'
+    | 'failed';
+  /** False when the stop request is pending a safe point or could not be confirmed yet. */
+  confirmed?: boolean;
   reason?: string;
 };
 
