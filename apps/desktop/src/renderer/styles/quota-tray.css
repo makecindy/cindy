@@ -77,7 +77,8 @@ button:disabled { opacity: .3; cursor: default; }
 /* Drawn inside the wall like the Swift strokeBorder, so the recommended tube is no bigger than the rest. */
 .tube[data-best=true] { box-shadow: inset 0 0 0 1px var(--ink2), inset 0 1px 3px var(--wellShade); }
 .well { position: absolute; inset: 3px; overflow: hidden; border-radius: 8px; }
-.tube .cycle-fill { position: absolute; inset: auto 0 0; border-radius: 4px 4px 0 0; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--liquid) 24%, transparent), color-mix(in srgb, var(--liquid) 24%, transparent) 3px, transparent 3px, transparent 6px); border-top: 1px solid color-mix(in srgb, var(--liquid) 32%, transparent); }
+.tube .cycle-fill { position: absolute; inset: auto 0 0; border-radius: 4px 4px 0 0; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--liquid) 14%, transparent), color-mix(in srgb, var(--liquid) 14%, transparent) 3px, transparent 3px, transparent 6px); border-top: 1px dashed color-mix(in srgb, var(--ink3) 75%, transparent); }
+.tube .cycle-fill[data-full=true] { border-radius: 0; border-top: none; }
 .tube i { position: absolute; inset: auto 0 0; }
 .tube svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--liquid); }
 .tube[data-level=error] svg { fill: var(--error); }

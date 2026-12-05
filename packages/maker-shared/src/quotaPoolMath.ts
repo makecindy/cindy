@@ -915,6 +915,65 @@ export function computeWeightedQuotaPool(
   };
 }
 
+/**
+ * Projects the pool's displayed usable remaining percentage (0..100) immediately after `atMs`,
+ * applying the same capacity shares and multi-account `shortThrottled` rule as `computeWeightedQuotaPool`.
+ *
+ * Any member window resetting at or before `atMs + QUOTA_RECOVERY_CLUSTER_MS` is treated as
+ * restored to 100%, so a tube or bar paired with countdown `atMs` always shows:
+ *   - solid fill = immediately usable right now (`usableNowPercent`)
+ *   - upper dashed/hatched recovery layer = projected usable level right after `atMs`
+ */
+export function projectPoolPercentAt(
+  pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'members'>,
+  atMs: number,
+  nowMs: number,
+): number | null {
+  if (pool.usableNowPercent === null || pool.members.length === 0) return null;
+  if (!Number.isFinite(atMs) || atMs <= nowMs) return pool.usableNowPercent;
+
+  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
+  let cycleWeighted = 0;
+  let usableWeighted = 0;
+  let anyRunnable = false;
+  let anyLockedByShort = false;
+
+  for (const m of pool.members) {
+    const mainResets =
+      m.mainWindow !== null &&
+      m.mainWindow.resetsAtMs !== null &&
+      m.mainWindow.resetsAtMs > nowMs &&
+      m.mainWindow.resetsAtMs <= cutoff;
+    const shortResets =
+      m.shortWindow !== null &&
+      m.shortWindow.resetsAtMs !== null &&
+      m.shortWindow.resetsAtMs > nowMs &&
+      m.shortWindow.resetsAtMs <= cutoff;
+
+    const nextCycle = mainResets ? 100 : m.cycleRemainingPercent;
+    const nextShort = m.shortWindow
+      ? (shortResets || mainResets ? 100 : m.shortWindow.remainingPercent)
+      : nextCycle;
+    const nextUsable = Math.min(nextCycle, nextShort);
+
+    cycleWeighted += m.share * nextCycle;
+    usableWeighted += m.share * nextUsable;
+    if (nextUsable > 0.5) anyRunnable = true;
+    if (nextCycle - nextUsable > 0.5) anyLockedByShort = true;
+  }
+
+  const nextShortThrottled =
+    pool.members.length === 1
+      ? anyLockedByShort
+      : !anyRunnable && anyLockedByShort;
+
+  const nextCycleRounded = roundPercent(cycleWeighted);
+  const nextUsableRounded = nextShortThrottled
+    ? Math.min(nextCycleRounded, roundPercent(usableWeighted))
+    : nextCycleRounded;
+  return Math.max(pool.usableNowPercent, nextUsableRounded);
+}
+
 export interface PoolExpiringSummary {
   /** Total expiring quota as a % of full pool capacity (`Σ share_i * remaining_i`), 0..100. */
   poolPercent: number;

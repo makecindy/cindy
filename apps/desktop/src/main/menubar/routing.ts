@@ -19,6 +19,7 @@ import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/make
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
+  projectPoolPercentAt,
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
@@ -422,10 +423,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const pool = groupPoolMembers.length > 0 ? computeWeightedQuotaPool(groupPoolMembers, host.nowMs) : null;
     const value = pool?.usableNowPercent ?? averageRemainingPercent(children.map((child) => child.value));
     const shortThrottled = pool?.shortThrottled === true;
-    const cycleFill =
-      value !== null && shortThrottled && pool.cycleRemainingPercent !== null && pool.lockedByShortPercent > 0
-        ? Math.max(value / 100, Math.min(1, pool.cycleRemainingPercent / 100))
-        : undefined;
     const backed = children.some((child) => child.backed);
     const accountIds = new Set<string>();
     for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
@@ -446,10 +443,21 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           .filter((ms): ms is number => ms !== null && ms > host.nowMs)
       : [];
     const nextUnlockAtMs = unlockTimes.length > 0 ? Math.min(...unlockTimes) : null;
-    const resetTimes = children
+    // Non-throttled pools display weighted cycle capacity, so their bottom countdown follows
+    // cycle recovery/resets (never leaking an unrelated child's 5h reset time).
+    const cycleResetTimes = pool
+      ? pool.members
+          .map((m) => m.mainWindow?.resetsAtMs ?? null)
+          .filter((ms): ms is number => ms !== null && ms > host.nowMs)
+      : [];
+    const earliestCycleResetAtMs = cycleResetTimes.length > 0 ? Math.min(...cycleResetTimes) : null;
+    const nextCycleRecoveryAtMs = !shortThrottled && pool?.recovery.nextWave && pool.recovery.nextWave.atMs > host.nowMs
+      ? pool.recovery.nextWave.atMs
+      : null;
+    const childResetTimes = children
       .map((child) => child.nextResetAtMs)
       .filter((ms): ms is number => ms !== null && ms > host.nowMs);
-    const nextResetAtMs = resetTimes.length > 0 ? Math.min(...resetTimes) : null;
+    const nextResetAtMs = nextCycleRecoveryAtMs ?? earliestCycleResetAtMs ?? (childResetTimes.length > 0 ? Math.min(...childResetTimes) : null);
     const best = children.filter((child) => (child.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const valued = children.filter((child) => child.value !== null).length;
     const count = children.length;
@@ -465,6 +473,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           ? host.shortDuration(nextResetAtMs - host.nowMs)
           : countText;
     const resetsAtMs = showUnlockWhen ? nextUnlockAtMs : (showExpiringOnCell ? earliestExpiringAtMs : nextResetAtMs);
+    const projectedAtT =
+      value !== null && pool && resetsAtMs !== null && resetsAtMs > host.nowMs
+        ? projectPoolPercentAt(pool, resetsAtMs, host.nowMs)
+        : null;
+    const cycleFill =
+      value !== null && projectedAtT !== null && projectedAtT > value + 0.5
+        ? Math.max(value / 100, Math.min(1, projectedAtT / 100))
+        : undefined;
     const accountSummary = accountCount !== undefined && countKey !== 'routing.accounts'
       ? `${countText} · ${t('routing.accounts', { count: accountCount, n: accountCount })}`
       : countText;

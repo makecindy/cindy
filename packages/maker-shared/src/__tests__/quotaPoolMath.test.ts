@@ -23,7 +23,7 @@ import {
   type SubscriptionCapacityEstimate,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
-import { computeWeightedQuotaPool, extractAccountQuotaState, summarizePoolExpiring } from '../quotaPoolMath';
+import { computeWeightedQuotaPool, extractAccountQuotaState, projectPoolPercentAt, summarizePoolExpiring } from '../quotaPoolMath';
 import { willLeaveQuotaUnused } from '../quotaLevel';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 30, 0);
@@ -449,5 +449,101 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(pool.members[1]?.sharePercent).toBe(20);
     // 0.8 * 8% + 0.2 * 76% = 21.6% -> 22%
     expect(pool.usableNowPercent).toBe(22);
+  });
+
+  it('projects post-reset usable percentage accurately for 5h unlocks, weekly refills, and staggered pools', () => {
+    // 1. Single account 5h-throttled: 18% now -> 84% at 5h reset, 100% at weekly reset.
+    const singleThrottled = computeWeightedQuotaPool(
+      [
+        {
+          id: 'grok',
+          name: 'Grok',
+          family: 'grok',
+          windows: [
+            { remainingPercent: 18, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 84, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(projectPoolPercentAt(singleThrottled, NOW + 2 * HOUR, NOW)).toBe(84);
+    expect(projectPoolPercentAt(singleThrottled, NOW + 5 * DAY, NOW)).toBe(100);
+
+    // 2. Multi-account all 5h-blocked: 0% now -> 75% at earliest 5h unlock.
+    const allShortBlocked = computeWeightedQuotaPool(
+      [
+        {
+          id: 'a',
+          name: 'A',
+          family: 'codex',
+          plan: 'Pro',
+          windows: [
+            { remainingPercent: 0, resetsAtMs: NOW + 1 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 82, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+        {
+          id: 'b',
+          name: 'B',
+          family: 'codex',
+          plan: 'Pro',
+          windows: [
+            { remainingPercent: 0, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 68, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(allShortBlocked.usableNowPercent).toBe(0);
+    expect(projectPoolPercentAt(allShortBlocked, NOW + 1 * HOUR, NOW)).toBe(75);
+
+    // 3. Multi-account weekly-exhausted staggered: Max 5× (20% share) resets at 1d -> 20%; Max 20× (80% share) at 5d -> 100%.
+    const weeklyExhausted = computeWeightedQuotaPool(
+      [
+        {
+          id: 'max20',
+          name: 'Max 20×',
+          family: 'claude',
+          plan: 'Max 20×',
+          windows: [{ remainingPercent: 0, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+        {
+          id: 'max5',
+          name: 'Max 5×',
+          family: 'claude',
+          plan: 'Max 5×',
+          windows: [{ remainingPercent: 0, resetsAtMs: NOW + 1 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+      ],
+      NOW,
+    );
+    expect(weeklyExhausted.usableNowPercent).toBe(0);
+    expect(projectPoolPercentAt(weeklyExhausted, NOW + 1 * DAY, NOW)).toBe(20);
+    expect(projectPoolPercentAt(weeklyExhausted, NOW + 5 * DAY, NOW)).toBe(100);
+
+    // 4. Multi-account with expiring account partially used: at 5h expiry reset, pool rises from 77% -> 82%.
+    const expiringPartial = computeWeightedQuotaPool(
+      [
+        {
+          id: 'max20',
+          name: 'Max 20×',
+          family: 'claude',
+          plan: 'Max 20×',
+          windows: [{ remainingPercent: 78, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+        {
+          id: 'max5',
+          name: 'Max 5×',
+          family: 'claude',
+          plan: 'Max 5×',
+          windows: [{ remainingPercent: 75, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080, kind: 'week' }],
+        },
+      ],
+      NOW,
+    );
+    expect(expiringPartial.usableNowPercent).toBe(77);
+    expect(projectPoolPercentAt(expiringPartial, NOW + 5 * HOUR, NOW)).toBe(82);
   });
 });

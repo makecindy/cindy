@@ -2120,20 +2120,26 @@ struct TubeView: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
         }
-        if cycleHeight > 0 {
+        if !reserve && cycleHeight > 0 {
+          let partialCap = cycleFraction < 0.985
           VStack(spacing: 0) {
             Spacer(minLength: 0)
-            ZStack {
-              Rectangle().fill(Palette.fill3)
+            ZStack(alignment: .top) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
               HatchPattern(step: 6)
-                .stroke(Palette.ink4, lineWidth: 1)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if partialCap {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(height: 1)
+              }
             }
             .frame(height: cycleHeight)
             .clipShape(UnevenRoundedRectangle(
-              topLeadingRadius: min(4, cycleHeight / 2),
+              topLeadingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
               bottomLeadingRadius: 0,
               bottomTrailingRadius: 0,
-              topTrailingRadius: min(4, cycleHeight / 2),
+              topTrailingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
               style: .continuous
             ))
           }
@@ -2553,6 +2559,16 @@ struct HatchPattern: Shape {
       path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
       x += step
     }
+    return path
+  }
+}
+
+/// Horizontal dashed target waterline at the top edge of a tube's next-recovery layer.
+struct RecoveryWaterline: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
     return path
   }
 }

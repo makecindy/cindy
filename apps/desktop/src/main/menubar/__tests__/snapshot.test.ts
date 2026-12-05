@@ -1421,8 +1421,16 @@ describe('buildMenubarView routing tree', () => {
     ];
     const partialRouting = routed(partialBlocked, [anthropicRoute]).routing!;
     const partialMerged = partialRouting.nodes['m:auto:anthropic'];
-    expect(partialMerged.cell).toMatchObject({ value: '80', fill: 0.8, level: 'normal' });
-    expect(partialMerged.cell.cycleFill).toBeUndefined();
+    // While any account is runnable, merged tube stays on cycle capacity (80%) and counts down
+    // to the earliest weekly refill (4d, NOT the child's 2h 5h reset), projecting 90% after 4d.
+    expect(partialMerged.cell).toMatchObject({
+      value: '80',
+      fill: 0.8,
+      cycleFill: 0.9,
+      when: '4d',
+      whenLevel: 'normal',
+      level: 'normal',
+    });
     // Individual 5h-blocked child still displays dual-layer 0% + 0.80 cycleFill with neutral 5h countdown.
     expect(partialRouting.nodes[partialMerged.childIds[0]!].cell).toMatchObject({
       value: '0', fill: 0, cycleFill: 0.8, when: '2h', whenLevel: 'normal',
@@ -1456,5 +1464,34 @@ describe('buildMenubarView routing tree', () => {
       whenLevel: 'normal',
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
+  });
+
+  it('shows projected recovery level on cycleFill for weekly-exhausted multi-account pools and single accounts', () => {
+    const staggeredWeekly = [
+      pooled('anthropic', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 1 * DAY, windowMinutes: 10_080 }],
+      }),
+    ];
+    const routing = routed(staggeredWeekly, [anthropicRoute]).routing!;
+    // In 1d, Max 5× (20% share) refills -> pool recovers from 0% to 20%.
+    expect(routing.nodes['m:auto:anthropic'].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.2,
+      when: '1d',
+      whenLevel: 'normal',
+    });
+    // Single weekly-exhausted child recovers to 100% at its own weekly reset.
+    expect(routing.nodes[routing.nodes['m:auto:anthropic'].childIds[0]!].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 1,
+      when: '5d',
+    });
   });
 });

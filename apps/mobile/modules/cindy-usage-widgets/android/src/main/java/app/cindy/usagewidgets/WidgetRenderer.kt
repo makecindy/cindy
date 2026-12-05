@@ -141,11 +141,12 @@ object WidgetRenderer {
         }
         val liquid = if (fraction > 0) max(3f, fraction * well.height()) else 0f
         val cycleFraction = (s.cycleFill ?: 0.0).coerceIn(0.0, 1.0).toFloat()
-        val cycleHeight = if (cycleFraction > fraction + 0.01f) max(liquid + 2f, cycleFraction * well.height()) else 0f
+        val cycleHeight = if (!s.reserve && cycleFraction > fraction + 0.01f) max(liquid + 2f, cycleFraction * well.height()) else 0f
         if (cycleHeight > 0f) {
+          val partialCap = cycleFraction < 0.985f
           p.clipped(well, max(0f, radius - inset)) {
             val cycleRect = RectF(well.left, well.bottom - cycleHeight, well.right, well.bottom)
-            val surface = min(4f, cycleHeight / 2)
+            val surface = if (partialCap) min(4f, cycleHeight / 2) else 0f
             val cycleShape = Path().apply {
               addRoundRect(
                 cycleRect,
@@ -153,7 +154,7 @@ object WidgetRenderer {
                 Path.Direction.CW,
               )
             }
-            p.fillPath(cycleShape, withAlpha(pal.ink4, 0.55f))
+            p.fillPath(cycleShape, withAlpha(pal.ink4, 0.30f))
             val hatch = Path()
             var hx = -cycleHeight
             while (hx < well.width()) {
@@ -161,7 +162,18 @@ object WidgetRenderer {
               hatch.lineTo(well.left + hx + cycleHeight, well.bottom - cycleHeight)
               hx += 6f
             }
-            p.clipped(cycleRect, 0f) { p.strokePath(hatch, 1.2f, withAlpha(pal.ink3, 0.55f)) }
+            p.clipped(cycleRect, 0f) { p.strokePath(hatch, 1.0f, withAlpha(pal.ink3, 0.45f)) }
+            if (partialCap) {
+              val cap = Path()
+              var dx = well.left
+              val y = cycleRect.top + 0.5f
+              while (dx < well.right) {
+                cap.moveTo(dx, y)
+                cap.lineTo(min(well.right, dx + 3f), y)
+                dx += 5.5f
+              }
+              p.strokePath(cap, 1.0f, withAlpha(pal.ink3, 0.72f))
+            }
           }
         }
         if (liquid > 0) {

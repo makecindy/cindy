@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
+  projectPoolPercentAt,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
@@ -238,6 +239,15 @@ export function PoolQuotaSummaryBanner({
     pool.recovery.waves.length > 0
     || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
     || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null);
+  const nextWaveTarget =
+    !hasLockedCycle && pool.recovery.nextWave
+      ? projectPoolPercentAt(pool, pool.recovery.nextWave.atMs, nowMs)
+      : null;
+  const barRecoveryTarget = hasLockedCycle
+    ? pool.cycleRemainingPercent
+    : nextWaveTarget !== null && nextWaveTarget > left + 1
+      ? nextWaveTarget
+      : null;
   const showEstimatedNote = pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full';
 
   return (
@@ -267,7 +277,7 @@ export function PoolQuotaSummaryBanner({
         <QuotaBar
           usedPercent={100 - left}
           showRemaining
-          cycleRemainingPercent={hasLockedCycle ? pool.cycleRemainingPercent : null}
+          cycleRemainingPercent={barRecoveryTarget}
           ariaLabel={t('quotaCard.remainingPercent', { percent: left })}
           className="h-[5px]"
         />

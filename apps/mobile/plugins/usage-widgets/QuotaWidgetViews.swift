@@ -30,15 +30,28 @@ struct TubeView: View {
           .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
           .padding(inset)
       }
-      if cycleHeight > 0 {
+      if !source.reserve && cycleHeight > 0 {
+        let partialCap = cycleFraction < 0.985
         VStack(spacing: 0) {
           Spacer(minLength: 0)
-          ZStack {
-            Rectangle().fill(WidgetPalette.ink4.opacity(0.45))
-            HatchPattern().stroke(WidgetPalette.ink3.opacity(0.55), lineWidth: 1.2)
+          ZStack(alignment: .top) {
+            Rectangle().fill(WidgetPalette.ink4.opacity(0.28))
+            HatchPattern().stroke(WidgetPalette.ink3.opacity(0.45), lineWidth: 1)
+            if partialCap {
+              Path { path in
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: width, y: 0.5))
+              }
+              .stroke(WidgetPalette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+              .frame(height: 1)
+            }
           }
           .frame(height: cycleHeight)
-          .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4, style: .circular))
+          .clipShape(UnevenRoundedRectangle(
+            topLeadingRadius: partialCap ? 4 : 0,
+            topTrailingRadius: partialCap ? 4 : 0,
+            style: .circular
+          ))
         }
         .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
         .padding(inset)

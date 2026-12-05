@@ -168,7 +168,7 @@ export function Tube({ fill, cycleFill = null, index, active, visible, height, e
 
   return <div className="tube" data-best={emphasized} data-level={level}>
     <span className="well" ref={well}>
-      {cycleLiquid > 0 && <em className="cycle-fill" aria-hidden="true" style={{ height: cycleLiquid }} />}
+      {cycleLiquid > 0 && <em className="cycle-fill" data-full={cycleFraction >= 0.985} aria-hidden="true" style={{ height: cycleLiquid }} />}
       <i style={{ height: liquid }}><svg aria-hidden="true"><path ref={path}/></svg></i>
     </span>
   </div>;

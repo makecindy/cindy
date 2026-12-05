@@ -41,8 +41,9 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const corner = Math.min(13, width / 2);
   const fill = Math.min(1, Math.max(0, source.fill));
   const liquid = fill === 0 ? 0 : Math.max(3, innerHeight * fill);
-  const cycleFraction = typeof source.cycleFill === 'number' && Number.isFinite(source.cycleFill) ? Math.min(1, Math.max(0, source.cycleFill)) : 0;
+  const cycleFraction = !source.reserve && typeof source.cycleFill === 'number' && Number.isFinite(source.cycleFill) ? Math.min(1, Math.max(0, source.cycleFill)) : 0;
   const cycleLiquid = cycleFraction > fill + 0.01 ? Math.max(liquid + 2, innerHeight * cycleFraction) : 0;
+  const partialCycleCap = cycleFraction < 0.985;
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
   // With plenty left the widget's liquid is teal. The menu bar panel's is its ink at an
   // opacity, so the well shows through and only a low level brings color.
@@ -68,9 +69,18 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         `M${i * 7 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.borderTranslucent} strokeWidth={iconStroke.regular} />}
       {cycleLiquid > 0 && (
         <G clipPath={'url(#cycle' + id + ')'}>
-          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.18} />
+          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.1} />
           <Path d={Array.from({ length: Math.ceil((height + width) / 6) }, (_, i) =>
-            `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.3} strokeWidth={1.1} />
+            `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.24} strokeWidth={1} />
+          {partialCycleCap && (
+            <Path
+              d={`M${inset},${height - inset - cycleLiquid + 0.5} H${inset + innerWidth}`}
+              stroke={colors.textSecondary}
+              strokeOpacity={0.65}
+              strokeWidth={1}
+              strokeDasharray="3 2.5"
+            />
+          )}
         </G>
       )}
       {liquid > 0 && (opening == null

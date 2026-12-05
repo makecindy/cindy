@@ -40,6 +40,7 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
+  QUOTA_RECOVERY_CLUSTER_MS,
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
@@ -1378,9 +1379,22 @@ class Builder {
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
+    const resetsAtMs = seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    let projectedRemaining: number | null = null;
+    if (!reserve && seenAtMs === null && resetsAtMs !== null && resetsAtMs > this.input.nowMs) {
+      if (limit !== cycleLimit) {
+        const cycleAlsoResets =
+          cycleLimit.window.resetsAtMs !== null
+          && cycleLimit.window.resetsAtMs > this.input.nowMs
+          && cycleLimit.window.resetsAtMs <= resetsAtMs + QUOTA_RECOVERY_CLUSTER_MS;
+        projectedRemaining = cycleAlsoResets ? 100 : cycleRemaining;
+      } else {
+        projectedRemaining = 100;
+      }
+    }
     const cycleFill =
-      cycleRemaining > remaining + 0.5
-        ? clamp(cycleRemaining / 100, clamp(remaining / 100, 0, 1), 1)
+      projectedRemaining !== null && projectedRemaining > remaining + 0.5
+        ? clamp(projectedRemaining / 100, clamp(remaining / 100, 0, 1), 1)
         : undefined;
     return {
       ...base,
@@ -1394,7 +1408,7 @@ class Builder {
       reserve,
       when,
       whenLevel,
-      resetsAtMs: seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs),
+      resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
