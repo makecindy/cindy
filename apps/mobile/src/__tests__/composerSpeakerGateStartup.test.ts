@@ -45,6 +45,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
         getState: () => ({ callActive }),
         isActiveOrVisible: (state: { callActive: boolean }) => state.callActive,
       },
+      stopReplyForRecording: { current: null },
       voicePermissionRequestInFlightRef: { current: false },
       voicePermissionRequestSeqRef: { current: 0 }, voicePermissionRequestAbortRef: { current: null },
       voiceStartupInFlightRef: { current: false }, voiceStartupSeqRef: startupSeq,

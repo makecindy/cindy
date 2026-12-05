@@ -416,6 +416,8 @@ export const MAKER_INVOKE = {
   // 本机原始用量行 (daily_spend + daily_model_usage) — 仅供同账号其它电脑经 device-link
   // 拉取后合并进它们的用量历史; 本机 renderer 不调用。wire 契约见 usage/usageDeviceRows.ts
   USAGE_DEVICE_ROWS: 'maker:usage:device-rows',
+  // 本机订阅套餐容量估算（按 provider/session 返回非敏感本地估算值，只读）。
+  USAGE_SUBSCRIPTION_CAPACITY: 'maker:usage:subscription-capacity',
   // Memory 控制 — 走 Maker.{getAgentMemoryStatus/setAgentMemory/resetAgentMemory},
   // 各 agent 子类落地 (Claude 改 SDK Settings.autoMemoryEnabled, Codex 调 app-server
   // experimentalFeature/enablement/set + memory/reset RPC)。

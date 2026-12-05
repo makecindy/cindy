@@ -36,6 +36,7 @@ export interface RemoteSessionActivity {
   interactionKind?: string;
   attention: boolean;
   completionNotification?: 'pending' | 'teammate' | 'silent';
+  turnInboxPolicy?: 'silent' | 'notify';
 }
 
 /** Active remote turns must win over the persisted "started without ended" heuristic. */
@@ -68,6 +69,7 @@ function isPhase(value: unknown): value is RemoteSessionActivityPhase {
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
   return (
     a.completionToken === b.completionToken &&
+    a.turnInboxPolicy === b.turnInboxPolicy &&
     a.phase === b.phase &&
     a.compactDetail === b.compactDetail &&
     a.summaryFormat === b.summaryFormat &&
@@ -95,6 +97,10 @@ export function getRemoteSessionActivity(
   // Terminal activity is visible only while unread. The retained guest replay
   // tombstone must not revive aggregate lamps, fold exemptions or island cards.
   return activity?.phase === 'completed' && !activity.attention ? undefined : activity;
+}
+
+export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): RemoteSessionActivity['turnInboxPolicy'] {
+  return activityByDevice.get(deviceId)?.get(sessionId)?.turnInboxPolicy;
 }
 
 /** Guests consume their own completion, never the host's notification. Keep the
@@ -181,7 +187,9 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
   if (!deviceId || !sessionId || !isPhase(p.phase)) return;
   const attention = p.attention === true;
-  const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention;
+  const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
+    ? p.turnInboxPolicy : undefined;
+  const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
   if (!keep) {
     removeRemoteSessionActivityEntry(sessionId, deviceId);
     return;
@@ -196,6 +204,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase : undefined,
     interactionKind: typeof p.interactionKind === 'string' ? p.interactionKind : undefined,
     attention,
+    turnInboxPolicy,
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
   let activityMap = activityByDevice.get(deviceId);

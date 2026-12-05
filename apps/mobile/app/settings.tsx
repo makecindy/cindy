@@ -56,6 +56,7 @@ import {
   AUTH_API_BASE_URL,
   AUTH_REGION,
   DESKTOP_PACKAGE_VERSION,
+  ENDPOINT_MANIFEST_BASE_URL,
   IS_OTA_SELFHOST,
   IS_TESTFLIGHT_BUILD,
   REVIEW_MODE,
@@ -96,6 +97,7 @@ import {
   type ManualUpdateCheckOutcome,
 } from '@/update/manualUpdateCheck';
 import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
+import { mobileUpdateNoticeStore } from '@/update/mobileUpdateNoticeStore';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
 import {
   reconcileTestFlightManualOutcome,
@@ -701,6 +703,14 @@ export default function SettingsScreen() {
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
   const showManualUpdateCheck = showUpdateCheck || (!REVIEW_MODE && tfUpdateCheckEnabled);
+  const showReleaseNotes = !REVIEW_MODE && IS_OTA_SELFHOST && Boolean(ENDPOINT_MANIFEST_BASE_URL);
+  const openReleaseNotes = useCallback(() => {
+    if (!showReleaseNotes) return;
+    mobileUpdateNoticeStore.openChangelog({
+      cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL,
+      locale: effectiveLocale,
+    });
+  }, [effectiveLocale, showReleaseNotes]);
   const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
     platform: Platform.OS,
     isReviewMode: REVIEW_MODE,
@@ -856,6 +866,15 @@ export default function SettingsScreen() {
               onPress={() => void checkForUpdate()}
               testID="settings.checkUpdateButton"
               value={updateBusy ? t('settings.version.checking') : ''}
+            />
+          ) : null}
+          {showReleaseNotes ? (
+            <ActionInfoRow
+              accessibilityLabel={t('settings.version.releaseNotesAction')}
+              key="release-notes"
+              label={t('settings.version.releaseNotesAction')}
+              onPress={openReleaseNotes}
+              testID="settings.releaseNotesButton"
             />
           ) : null}
         </SettingsGroup>

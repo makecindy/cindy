@@ -102,6 +102,9 @@ export function createHost(client: DeviceLinkClient) {
       case COMPANION_CLOUD_MERGE_CHANNEL:
         result = { ok: false, code: 'HOME_OUTDATED' };
         break;
+      case "maker:resolve-interaction":
+        result = { accepted: true };
+        break;
       case "fixture:held": {
         const { src, id } = env;
         heldResult = () =>

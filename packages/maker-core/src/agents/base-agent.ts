@@ -3027,6 +3027,8 @@ export interface AgentSessionHandle {
       effort?: Effort;
       remoteRuntimeAxes?: RemoteRuntimeAxes;
       remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限

@@ -451,6 +451,16 @@ describe('超量路径分片', () => {
     const result = await drainPurgeQueue();
     expect(result.pending).toBe(0);
     expect(fs.existsSync(root)).toBe(false);
+
+    // 不变量:一次全部清掉的 drain 之后没有任何待清记录(内存表也不例外)。修复前合并出的
+    // 整根条目只从内存表删掉 `root|` 这一个 key,33 条文件级 key 留在内存里:读路径一直被
+    // 挡到进程重启,之后每次 drain 都把重建好的缓存整根再删一遍。
+    expect(await hasPendingPurgeRecords()).toBe(false);
+    expect(__testing.memoryQueueSize()).toBe(0);
+    await fsp.mkdir(path.join(root, 'messages'), { recursive: true });
+    await fsp.writeFile(path.join(root, 'messages', 'rebuilt.json'), '{}', 'utf8');
+    expect(await drainPurgeQueue()).toEqual({ purged: 0, pending: 0 });
+    expect(fs.existsSync(path.join(root, 'messages', 'rebuilt.json'))).toBe(true);
   });
 });
 

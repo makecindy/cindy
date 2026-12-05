@@ -136,7 +136,7 @@ function mixCue(samples: Int16Array, cue: MobileVoiceCue): void {
   }
 }
 
-function buildWav(samples: Int16Array): Uint8Array {
+export function buildWav(samples: Int16Array, sampleRate = SAMPLE_RATE): Uint8Array {
   const dataBytes = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataBytes);
   const view = new DataView(buffer);
@@ -147,8 +147,8 @@ function buildWav(samples: Int16Array): Uint8Array {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE, true);
-  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeAscii(view, 36, 'data');

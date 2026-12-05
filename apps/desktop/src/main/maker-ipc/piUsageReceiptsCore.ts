@@ -85,6 +85,22 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   context = contexts.get(usage.settlementId) ?? context;
   contexts.set(usage.settlementId, context);
   if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
+  let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
+  const subscriptionCurrencyFor = (model: string) => {
+    if (initialReferencePricing === undefined) {
+      try {
+        initialReferencePricing = getReferenceModelPricing();
+      } catch {
+        initialReferencePricing = null;
+      }
+    }
+    if (!initialReferencePricing) return undefined;
+    return (
+      (context.providerId
+        ? getCodexProviderSubscriptionValuePrice(context.providerId, model, initialReferencePricing, undefined, undefined, 'pi')
+        : undefined) ?? getSubscriptionValuePriceFor('pi', model, initialReferencePricing)
+    )?.currency;
+  };
   const receipts = usage.receipts.flatMap(raw => {
     if (!raw || typeof raw !== 'object') return [];
     const value = raw as Record<string, unknown>;
@@ -95,6 +111,9 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const subscription = route === 'subscription';
     const unpriced = value.unpriced === true;
     const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
+    // Match the native quote currency when writing subscription tokens so token
+    // ingestion and priced settlement land on the same daily_model_usage row.
+    const rowCurrency = (subscription ? subscriptionCurrencyFor(model) : undefined) ?? tokenCurrency;
     const row: PiUsageWrite = {
       attribution: execution === 'local' ? tokenAttribution(billing, context)
         : execution === 'ssh' ? {
@@ -103,7 +122,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
         } : undefined,
       sessionId, settlementId: usage.settlementId, receiptId: segment.id,
       recordedAt: Number(value.recordedAt), day: recovery?.day ?? localDayKey(Number(value.recordedAt)),
-      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: tokenCurrency,
+      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: rowCurrency,
       inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
       cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens,
       amount: needsPricing ? null : 0, approximate: subscription, actualCost: false,

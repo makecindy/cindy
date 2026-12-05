@@ -252,4 +252,50 @@ describe('ProjectSettingsDialog', () => {
       ],
     );
   });
+
+  it('shows and saves project notification mute toggle only when host supports settingsVersion >= 9', async () => {
+    // Old host (settingsVersion: 7): toggle hidden.
+    await seedRemoteSnapshot([]);
+    const oldView = await renderDialog(makeProject(), vi.fn());
+    expect(oldView.queryByRole('switch', { name: 'projectSettings.muteNotifications' })).toBeNull();
+    oldView.unmount();
+
+    // New host (settingsVersion: 9): toggle shown and saved inside profile payload.
+    const snapV9: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: 9,
+      mutedProjects: [],
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV9;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) return { ...snapV9, mutedProjects: ['local:/home/ubuntu/source/smg'] };
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const onClose = vi.fn();
+    const view = await renderDialog(makeProject(), onClose);
+    const muteSwitch = await view.findByRole('switch', { name: 'projectSettings.muteNotifications' });
+    expect(muteSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(muteSwitch);
+    expect(muteSwitch.getAttribute('aria-checked')).toBe('true');
+
+    const saveButton = view.getByRole('button', { name: 'projectSettings.save' });
+    await act(async () => {
+      fireEvent.click(saveButton);
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith(
+      DEVICE_ID,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [
+        expect.objectContaining({
+          create: false,
+          projectKey: 'local:/home/ubuntu/source/smg',
+          field: 'profile',
+          value: { notificationsMuted: true },
+        }),
+      ],
+    );
+  });
 });

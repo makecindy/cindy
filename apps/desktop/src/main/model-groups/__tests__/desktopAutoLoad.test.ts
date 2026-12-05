@@ -80,7 +80,10 @@ vi.mock('../../device-link/sharedTaskDispatch.js', () => ({
 vi.mock('../../goal-host/index.js', () => ({
   getGoalController: () => null,
 }));
-vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../i18n.desktop.js', async () => {
+  const { createMainI18n } = await import('../../i18n.js');
+  return { t: createMainI18n(() => ['en']).t };
+});
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
   getSessionRowSnapshot: async () => host.sessionRow,
 }));
@@ -290,6 +293,7 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
     parent: { id: 'source-route', name: 'OpenAI' },
     candidates: host.accounts.map(({ id: accountId }) => ({
       agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6',
+      ...(accountId === 'paid' ? { tier: 'fallback' as const } : {}),
     })),
   };
   const selection = { type: 'route', id: host.route.id } as const;
@@ -533,7 +537,7 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // Remote PAYG-only pool (subscription exhausted, merged API key ready) is kept in paygReserve under expiring (Auto) mode.
+  // A remote pool explicitly set to fallback reports paygReserve when its API key is the only available account.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -550,7 +554,7 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     name: 'Auto',
     strategy: 'expiring',
     candidates: [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', agentDeviceId: 'mac-mini' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', agentDeviceId: 'mac-mini', tier: 'fallback' },
       { agentKind: 'codex', providerId: 'first-source', model: 'gpt-6' },
     ],
   };
@@ -819,9 +823,11 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     route: { providerId: legacyEngine.providerId },
   });
 
-  // 3. 账号恢复可用(usable: true)：重新优先选中本机 pooledEngine。
+  // 3. #15533: a usable account can have no label. Resolve the same preview
+  // through real main i18n so an interpolation object passed as locale fails.
+  // Named accounts above did not exercise that fallback (unit, no live account).
   host.pluginPoolSources.set(pooledEngine.providerId, [
-    { id: 'default', label: 'hh@example.test', paused: false, usable: true, running: 0 },
+    { id: 'default', label: '', paused: false, usable: true, running: 0 },
   ]);
   const recovered = await resolver.resolve({ selection, dryRun: true });
   expect(recovered).toMatchObject({

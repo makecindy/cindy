@@ -33,12 +33,13 @@ import { useCopyAsImage } from './useCopyAsImage';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 
 interface MarkdownMermaidBlockProps {
   raw: string;
+  streaming?: boolean;
   fullscreen?: boolean;
   fullscreenFallback?: ReactNode;
   onClose?: () => void;
@@ -58,8 +59,38 @@ function isDarkMode(): boolean {
   return document.documentElement.classList.contains('dark');
 }
 
+const MERMAID_SVG_CACHE_MAX = 32;
+const MERMAID_STREAM_DEBOUNCE_MS = 250;
+const mermaidSvgCache = new Map<string, { renderId: string; svg: string }>();
+
+function mermaidCacheKey(trimmed: string, dark: boolean): string {
+  return `${dark ? 'd' : 'l'}\0${trimmed}`;
+}
+
+function getCachedMermaidSvg(raw: string, dark: boolean, targetRenderId: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const key = mermaidCacheKey(trimmed, dark);
+  const hit = mermaidSvgCache.get(key);
+  if (hit === undefined) return null;
+  mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, hit);
+  return hit.renderId === targetRenderId ? hit.svg : hit.svg.replaceAll(hit.renderId, targetRenderId);
+}
+
+function rememberMermaidSvg(trimmed: string, dark: boolean, renderId: string, svg: string): void {
+  const key = mermaidCacheKey(trimmed, dark);
+  mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, { renderId, svg });
+  if (mermaidSvgCache.size > MERMAID_SVG_CACHE_MAX) {
+    const oldest = mermaidSvgCache.keys().next().value;
+    if (oldest !== undefined) mermaidSvgCache.delete(oldest);
+  }
+}
+
 export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   raw,
+  streaming = false,
   fullscreen = false,
   fullscreenFallback,
   onClose,
@@ -70,10 +101,10 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   // chokes on. Strip non-alphanumerics.
   const renderId = `mmd-${reactId.replace(/[^a-zA-Z0-9]/g, '')}`;
 
-  const [svg, setSvg] = useState<string | null>(null);
+  const [dark, setDark] = useState<boolean>(isDarkMode);
+  const [svg, setSvg] = useState<string | null>(() => getCachedMermaidSvg(raw, isDarkMode(), renderId));
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
-  const [dark, setDark] = useState<boolean>(isDarkMode);
   const [copied, setCopied] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -122,73 +153,93 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
       return;
     }
 
-    loadMermaid()
-      .then(async (mermaid) => {
-        if (cancelled) return;
-        // Re-init theme on every render — cheap, keeps dark/light flip clean.
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          fontFamily: 'inherit',
-          theme: dark ? 'dark' : 'default',
-          // useMaxWidth=true (default) makes mermaid stamp width="100%" on the
-          // SVG, so a small 400x600 diagram gets stretched to container width
-          // and the height blows up proportionally — forcing the user to scroll.
-          // Disable it so SVGs render at their intrinsic size; CSS below caps
-          // both axes for the rare oversized diagram, and lightbox handles
-          // fine-grained zoom.
-          flowchart: { useMaxWidth: false },
-          sequence: { useMaxWidth: false },
-          class: { useMaxWidth: false },
-          state: { useMaxWidth: false },
-          er: { useMaxWidth: false },
-          gantt: { useMaxWidth: false },
-          journey: { useMaxWidth: false },
-          pie: { useMaxWidth: false },
-        });
-        try {
-          // parse() throws on invalid syntax — gives us a clean fallback path
-          // before the heavier render() call.
-          await mermaid.parse(trimmed);
-          const { svg: rendered } = await mermaid.render(renderId, trimmed);
-          if (cancelled) return;
-          setSvg(rendered);
-          setError(null);
-        } catch (err) {
-          // Deterministic auto-repair retry: only ever runs on sources that
-          // already failed parse, so a valid diagram is never rewritten. The
-          // repair itself is cheap string work; the extra parse only happens
-          // when the repair actually changed something.
-          const repaired = repairMermaidSource(trimmed);
-          if (repaired !== trimmed) {
-            try {
-              await mermaid.parse(repaired);
-              const { svg: rendered } = await mermaid.render(renderId, repaired);
-              if (cancelled) return;
-              setSvg(rendered);
-              setError(null);
-              return;
-            } catch {
-              // Repair didn't help — fall through to the original error path.
-            }
-          }
-          if (cancelled) return;
-          // Streaming case: source not yet complete. Don't toast; just hold
-          // the previous SVG (if any) and let the next attempt try again.
-          // Permanent failure: surface the message.
-          const msg = err instanceof Error ? err.message : String(err);
-          setError(msg);
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
-      });
+    const cached = getCachedMermaidSvg(trimmed, dark, renderId);
+    if (cached) {
+      setSvg(cached);
+      setError(null);
+      return;
+    }
 
+    const runRender = () => {
+      loadMermaid()
+        .then(async (mermaid) => {
+          if (cancelled) return;
+          // Re-init theme on every render — cheap, keeps dark/light flip clean.
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            fontFamily: 'inherit',
+            theme: dark ? 'dark' : 'default',
+            // useMaxWidth=true (default) makes mermaid stamp width="100%" on the
+            // SVG, so a small 400x600 diagram gets stretched to container width
+            // and the height blows up proportionally — forcing the user to scroll.
+            // Disable it so SVGs render at their intrinsic size; CSS below caps
+            // both axes for the rare oversized diagram, and lightbox handles
+            // fine-grained zoom.
+            flowchart: { useMaxWidth: false },
+            sequence: { useMaxWidth: false },
+            class: { useMaxWidth: false },
+            state: { useMaxWidth: false },
+            er: { useMaxWidth: false },
+            gantt: { useMaxWidth: false },
+            journey: { useMaxWidth: false },
+            pie: { useMaxWidth: false },
+          });
+          try {
+            // parse() throws on invalid syntax — gives us a clean fallback path
+            // before the heavier render() call.
+            await mermaid.parse(trimmed);
+            const { svg: rendered } = await mermaid.render(renderId, trimmed);
+            if (cancelled) return;
+            rememberMermaidSvg(trimmed, dark, renderId, rendered);
+            setSvg(rendered);
+            setError(null);
+          } catch (err) {
+            // Deterministic auto-repair retry: only ever runs on sources that
+            // already failed parse, so a valid diagram is never rewritten. The
+            // repair itself is cheap string work; the extra parse only happens
+            // when the repair actually changed something.
+            const repaired = repairMermaidSource(trimmed);
+            if (repaired !== trimmed) {
+              try {
+                await mermaid.parse(repaired);
+                const { svg: rendered } = await mermaid.render(renderId, repaired);
+                if (cancelled) return;
+                rememberMermaidSvg(trimmed, dark, renderId, rendered);
+                setSvg(rendered);
+                setError(null);
+                return;
+              } catch {
+                // Repair didn't help — fall through to the original error path.
+              }
+            }
+            if (cancelled) return;
+            // Streaming case: source not yet complete. Don't toast; just hold
+            // the previous SVG (if any) and let the next attempt try again.
+            // Permanent failure: surface the message.
+            const msg = err instanceof Error ? err.message : String(err);
+            setError(msg);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    };
+
+    if (streaming) {
+      const timer = window.setTimeout(runRender, MERMAID_STREAM_DEBOUNCE_MS);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
+    runRender();
     return () => {
       cancelled = true;
     };
-  }, [raw, dark, renderId]);
+  }, [raw, dark, renderId, streaming]);
 
   useEffect(() => {
     return () => {
@@ -403,20 +454,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
             if (!open) setMenuPos(null);
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DropdownMenuItem onClick={copyAsImage}>
               <Copy className="mr-2 h-4 w-4" />

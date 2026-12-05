@@ -475,10 +475,11 @@ describe('task info and retained Home behavior', () => {
     let resume!: () => void;
     let foreground!: (state: string) => void;
     const remove = vi.fn(), stopResume = vi.fn(), clearInterval = vi.fn();
-    const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 0);
+    const loadHomeSessionPr = vi.fn();
+    const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
       PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval, clearTimeout: vi.fn(),
       setInterval: (fn: () => void) => { poll = fn; return 1; }, setTimeout: vi.fn(),
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
@@ -493,8 +494,39 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     AppState.currentState = 'active'; foreground('active');
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
+    poll();
+    expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
     expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce();
+  });
+
+  it('preserves eventful=false on delayed refreshKey retries so 60s PR status cache is not bypassed', () => {
+    const file = ts.createSourceFile('meta.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSessionInfoMeta.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
+    let callback: ts.Expression | undefined;
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      ts.forEachChild(node, visit);
+    }
+    if (!hook) throw new Error('Missing PR hook');
+    visit(hook);
+    if (!callback) throw new Error('Missing PR lifecycle effect');
+    let scheduledRetry: (() => void) | undefined;
+    const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
+    const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
+    const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
+      setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      onResume: () => vi.fn() });
+    const cleanup = effect();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
+    expect(refreshHomeSessionPr.mock.calls[0]?.[2]).toMatchObject({ eventful: false });
+    refreshHomeSessionPr.mockReturnValueOnce(0);
+    scheduledRetry?.();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
+    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: false });
+    cleanup();
   });
 });
 
@@ -715,6 +747,41 @@ describe('home PR cache', () => {
     // After the cache window a task update reads statuses again.
     await refresh(106_000, 'd');
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
+  // Unit: the interval reuses confirmed merges only, including in mixed-provider menus.
+  it('keeps merged rows while polling closed, open, draft, failed and new references', async () => {
+    const states = ['merged', 'merged', 'closed', 'open', 'draft', 'failure'];
+    const refs = states.map((_, i) => ({
+      id: String(i), sessionId: 's', owner: 'a', repo: 'r', prNumber: i + 1,
+      url: '', firstSeenAt: 1, lastSeenAt: i, provider: i === 1 ? 'gitlab' : 'github',
+    }));
+    let selected = refs.slice(0, 3);
+    const requested: number[] = [];
+    const invoke = vi.fn(async (_: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return selected;
+      const { queries } = args[0] as { queries: typeof refs };
+      return queries.map(q => {
+        requested.push(q.prNumber);
+        return { ...q, ok: states[q.prNumber - 1] !== 'failure', status: states[q.prNumber - 1] };
+      });
+    });
+    let previous: HomeSessionPrInfo | null = null;
+    const read = async (periodic: boolean) => {
+      requested.length = 0;
+      previous = await loadHomeSessionPr(invoke as never, 'd', 's', previous, true, false, periodic);
+      return [...requested].sort();
+    };
+    expect(await read(false)).toEqual([1, 2, 3]);
+    expect(await read(true)).toEqual([3]);
+    selected = refs.slice(0, 2);
+    expect(await read(true)).toEqual([]);
+    states[0] = 'failure';
+    expect(await read(false)).toEqual([1, 2]);
+    expect(await read(true)).toEqual([1]);
+    selected = refs.slice(3);
+    expect(await read(true)).toEqual([4, 5, 6]);
+    expect(await read(true)).toEqual([4, 5, 6]);
   });
 
   it('keeps the last known status of the same PR when the status lookup fails', async () => {

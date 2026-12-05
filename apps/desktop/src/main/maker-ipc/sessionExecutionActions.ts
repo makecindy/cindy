@@ -13,7 +13,7 @@ export async function runSessionExecutionAction(params: {
     setExecutionPaused(id: string, paused: boolean): void;
     isExecutionPaused(id: string): boolean;
     isQueuePaused(id: string): boolean;
-    getWorkdirBlockedQueueHead(id: string): string | undefined;
+    getQueueBlockAfterResume(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
     resume(id: string): unknown;
     retryLastErrorWithOutcome(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
       guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<{
@@ -73,17 +73,12 @@ export async function runSessionExecutionAction(params: {
   }
   await deps.persist(id);
   await beforeMutation();
-  const blockedHead = action === 'resume' ? coordinator.getWorkdirBlockedQueueHead(id) : undefined;
+  const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
   return { ok: true as const, result: {
     // Recovery has entered the queue; dispatch may still be paused or waiting.
     ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),
     queuePaused: coordinator.isQueuePaused(id),
-    ...(blockedHead ? { queueBlock: {
-      code: 'WORKDIR_MISSING',
-      queuedMessageId: blockedHead,
-      nextAction: 'retry',
-      message: 'Restore the working directory, then retry the queued message.',
-    } } : {}),
+    ...(queueBlock ? { queueBlock } : {}),
   } };
 }

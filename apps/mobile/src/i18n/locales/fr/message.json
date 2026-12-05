@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Lire à voix haute",
+    "stopReadAloud": "Arrêter la lecture",
+    "readAloudFailed": "Impossible de lire cette réponse à voix haute",
     "title": "Appel vocal",
     "saved": "Enregistrement sauvegardé",
     "you": "Vous",
@@ -312,6 +315,7 @@
     "mediaDeviceLinkHint": "Avant l'ouverture, votre téléphone demande à l'appareil distant d'envoyer ce média.",
     "controlDelete": "Supprimer le message",
     "controlEdit": "Modifier",
+    "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
     "controlRewind": "Revenir ici",
     "controlFork": "Démarrer une nouvelle session à partir d'ici",
     "markdownDocAriaLabel": "Corps du message",

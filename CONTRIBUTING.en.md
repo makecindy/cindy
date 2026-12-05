@@ -182,6 +182,8 @@ directory).
 
 ## Security issues
 
-Do not disclose vulnerabilities, credentials, or exploitable details in public
-issues, pull requests, or discussions. Follow the private reporting process in
-[`SECURITY.en.md`](SECURITY.en.md).
+Report unpublicized vulnerabilities that can be exploited externally or across
+users, real credentials, or directly exploitable details privately via
+[`SECURITY.en.md`](SECURITY.en.md). Ordinary bugs, local single-user race
+conditions, routine security hardening, and fixes for already-public issues can
+go directly to public issues or pull requests.

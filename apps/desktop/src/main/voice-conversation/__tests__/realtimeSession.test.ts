@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { IncomingMessage } from 'node:http';
 import { VoiceCallContext } from '@cindy/maker-core';
 import {
   RealtimeVoiceSession,
+  clearOpeningGreetingAudioCache,
   isPromptEchoTranscript,
+  readRealtimeHandshakeRefusal,
   type RealtimeDisconnectInfo,
+  type RealtimeHandshakeRefusal,
 } from '../realtimeSession.js';
 import { RealtimeVoicePreview } from '../realtimePreview.js';
 import { RealtimePcmResampler } from '../realtimeProtocol.js';
@@ -21,6 +25,7 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
 }));
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  clearOpeningGreetingAudioCache();
   await Promise.all(cleanups.splice(0).map((f) => f()));
 });
 
@@ -88,6 +93,7 @@ async function fixture(
     record: context.record,
     events,
     turns,
+    closePeer: (code?: number, reason?: string) => peer.close(code, reason),
     handoff,
     send,
     async drainEvents() {
@@ -608,7 +614,7 @@ it('disables upstream input transcription on openai-realtime so local ASR sideca
   expect(byok.received[0].session.audio.input.transcription).toBeUndefined();
 });
 
-it('configures near_field noise reduction, 850ms VAD, and dispatches handoff_task immediately with realtime request without waiting for transcription', async () => {
+it('configures near_field noise reduction, 1200ms VAD, and dispatches handoff_task immediately with realtime request without waiting for transcription', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -650,7 +656,7 @@ it('configures near_field noise reduction, 850ms VAD, and dispatches handoff_tas
   });
   await session.start();
   expect(received[0].session.audio.input.noise_reduction).toEqual({ type: 'near_field' });
-  expect(received[0].session.audio.input.turn_detection.silence_duration_ms).toBe(850);
+  expect(received[0].session.audio.input.turn_detection.silence_duration_ms).toBe(1200);
   expect(received[0].session.audio.input.transcription).toBeUndefined();
   expect(received[0].session.instructions).toContain('## 通话风格与语言');
 
@@ -2228,4 +2234,443 @@ it('speaks opening greeting once without tools across OpenAI Realtime and Gemini
   );
   expect(geminiTurns.filter(([, role]) => role === 'user')).toHaveLength(0);
   geminiSession.stop();
+});
+
+it('disambiguates manage_queue promote vs handoff steer, uses headline narration for long taskResult, and caches opening greeting PCM in memory', async () => {
+  // 1. Tool schema exposes action="promote" (not "steer") and normalizes both to internal queueAction="steer".
+  const f1 = await fixture('openai-realtime');
+  const manageQueueDef = (
+    f1.received[0].session.tools as Array<{ name: string; parameters: { properties: { action: { enum: string[] } } } }>
+  ).find((t) => t.name === 'manage_queue');
+  expect(manageQueueDef?.parameters.properties.action.enum).toEqual([
+    'promote',
+    'move',
+    'update',
+    'cancel',
+  ]);
+  const manageQueueMock = vi.fn(async (input) => ({
+    ok: true,
+    action: input.action,
+    queuedMessageId: input.queuedMessageId,
+    delivery: 'steered' as const,
+  }));
+  const fQueue = await (async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const received: any[] = [];
+    let peer!: WebSocket;
+    server.on('connection', (socket) => {
+      peer = socket;
+      socket.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString());
+        received.push(ev);
+        if (ev.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated' }));
+      });
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        voice: 'marin',
+      },
+      connection: () => ({
+        url: `ws://127.0.0.1:${port}/v1/realtime?model=cindy/realtime`,
+        headers: { authorization: 'Bearer test' },
+        protocol: 'openai-realtime',
+      }),
+      assertCurrent: () => {},
+      reference: 'Test',
+      emit: () => {},
+      beginTurn: () => {},
+      turn: () => true,
+      handoff: async () => true,
+      manageQueue: manageQueueMock,
+      interrupted: () => {},
+    });
+    cleanups.push(async () => {
+      session.stop();
+      for (const s of server.clients) s.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    await session.start();
+    return { session, peer, received };
+  })();
+
+  fQueue.peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u-promote' }));
+  fQueue.peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-promote' } }));
+  fQueue.peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp-promote',
+      call_id: 'call-promote',
+      name: 'manage_queue',
+      arguments: JSON.stringify({ action: 'promote', message_id: 'qm-1' }),
+    }),
+  );
+  fQueue.peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-promote', status: 'completed' } }));
+  await vi.waitFor(() => expect(manageQueueMock).toHaveBeenCalledTimes(1));
+  expect(manageQueueMock).toHaveBeenCalledWith({ action: 'steer', queuedMessageId: 'qm-1' });
+  await vi.waitFor(() =>
+    expect(
+      fQueue.received.some(
+        (e) => e.type === 'conversation.item.create' && e.item?.call_id === 'call-promote',
+      ),
+    ).toBe(true),
+  );
+  const promoteOut = fQueue.received.find(
+    (e) => e.type === 'conversation.item.create' && e.item?.call_id === 'call-promote',
+  );
+  expect(JSON.parse(promoteOut.item.output).action).toBe('promote');
+  await vi.waitFor(() => expect(fQueue.received.some((e) => e.type === 'response.create')).toBe(true));
+  fQueue.peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-promote-ack' } }));
+  fQueue.peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-promote-ack', status: 'completed' } }));
+
+  // Legacy wire alias action="steer" remains backward-compatible.
+  fQueue.peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u-legacy-steer' }));
+  fQueue.peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-legacy-steer' } }));
+  fQueue.peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp-legacy-steer',
+      call_id: 'call-legacy-steer',
+      name: 'manage_queue',
+      arguments: JSON.stringify({ action: 'steer', message_id: 'qm-2' }),
+    }),
+  );
+  fQueue.peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-legacy-steer', status: 'completed' } }));
+  await vi.waitFor(() => expect(manageQueueMock).toHaveBeenCalledTimes(2));
+  expect(manageQueueMock).toHaveBeenNthCalledWith(2, { action: 'steer', queuedMessageId: 'qm-2' });
+  await vi.waitFor(() =>
+    expect(fQueue.received.filter((e) => e.type === 'response.create').length).toBeGreaterThanOrEqual(2),
+  );
+  fQueue.peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-legacy-ack' } }));
+  fQueue.peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-legacy-ack', status: 'completed' } }));
+
+  // 2. Long taskResult (>600 chars) enforces two-stage headline narration requirement.
+  expect(
+    fQueue.session.deliverResult(
+      'task-long',
+      `核心结论：国内外同步开放。\n${'详细评审数据与背景说明。'.repeat(65)}`,
+    ),
+  ).toBe(true);
+  await vi.waitFor(() =>
+    expect(
+      fQueue.received.some(
+        (e) =>
+          e.type === 'conversation.item.create' &&
+          String(e.item?.content?.[0]?.text ?? '').includes('task-long'),
+      ),
+    ).toBe(true),
+  );
+  const longItem = fQueue.received.find(
+    (e) =>
+      e.type === 'conversation.item.create' &&
+      String(e.item?.content?.[0]?.text ?? '').includes('task-long'),
+  );
+  const parsedLong = JSON.parse(longItem.item.content[0].text);
+  expect(parsedLong.narrationRequirement).toContain('LONG structured report');
+  expect(parsedLong.narrationRequirement).toContain('<=12 seconds');
+
+  // 3 & 4. Greeting cache on a shared endpoint origin:
+  // (a) Aborted greeting capture on speech_started must NOT pollute the cache.
+  // (b) Clean greeting captures PCM on 1st call and serves 2nd/3rd calls locally in <=4,800B frames with 0 wire frames & safe barge-in.
+  // (c) Different origin does NOT hit the cached entry.
+  const greetServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(greetServer, 'listening');
+  const greetPort = (greetServer.address() as { port: number }).port;
+  cleanups.push(async () => {
+    for (const s of greetServer.clients) s.terminate();
+    await new Promise<void>((resolve) => greetServer.close(() => resolve()));
+  });
+
+  const openGreetSession = async () => {
+    const received: any[] = [];
+    const events: any[] = [];
+    let peer!: WebSocket;
+    greetServer.once('connection', (socket) => {
+      peer = socket;
+      socket.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString());
+        received.push(ev);
+        if (ev.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated' }));
+      });
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        voice: 'marin',
+      },
+      connection: () => ({
+        url: `ws://127.0.0.1:${greetPort}/v1/realtime?model=cindy/realtime`,
+        headers: { authorization: 'Bearer test' },
+        protocol: 'openai-realtime',
+      }),
+      assertCurrent: () => {},
+      reference: 'Test',
+      emit: (e) => events.push(e),
+      beginTurn: () => {},
+      turn: () => true,
+      handoff: async () => true,
+      interrupted: () => {},
+    });
+    cleanups.push(async () => session.stop());
+    await session.start();
+    return {
+      session,
+      received,
+      events,
+      send: (ev: Record<string, unknown>) => peer.send(JSON.stringify(ev)),
+    };
+  };
+
+  // (a) Aborted greeting capture when user starts speaking must not cache contaminated audio.
+  const gAbort = await openGreetSession();
+  expect(gAbort.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  await vi.waitFor(() => expect(gAbort.received.some((e) => e.type === 'response.create')).toBe(true));
+  gAbort.send({ type: 'input_audio_buffer.speech_started', item_id: 'u-barge' });
+  gAbort.send({ type: 'response.created', response: { id: 'resp_greet_aborted' } });
+  gAbort.send({
+    type: 'response.audio.delta',
+    response_id: 'resp_greet_aborted',
+    item_id: 'item_greet_aborted',
+    delta: Buffer.alloc(10_000, 0x33).toString('base64'),
+  });
+  gAbort.send({ type: 'response.done', response: { id: 'resp_greet_aborted', status: 'completed' } });
+  await vi.waitFor(() => expect(gAbort.events.some((e) => e.type === 'realtime-audio')).toBe(true));
+  gAbort.session.stop();
+
+  // (b) Clean greeting misses cache (proving aborted capture was ignored), then populates cache on completion.
+  const pcmChunk = Buffer.alloc(10_400, 0x12);
+  const g1 = await openGreetSession();
+  expect(g1.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  await vi.waitFor(() => expect(g1.received.some((e) => e.type === 'response.create')).toBe(true));
+  g1.send({ type: 'response.created', response: { id: 'resp_greet_cache' } });
+  g1.send({
+    type: 'response.audio.delta',
+    response_id: 'resp_greet_cache',
+    item_id: 'item_greet_cache',
+    delta: pcmChunk.toString('base64'),
+  });
+  g1.send({ type: 'response.done', response: { id: 'resp_greet_cache', status: 'completed' } });
+  await vi.waitFor(() => expect(g1.events.some((e) => e.type === 'realtime-audio')).toBe(true));
+  // Drain the completed output to guarantee response.done has run on client before stopping.
+  await vi.waitFor(async () => {
+    const ev = g1.events.find((e) => e.type === 'realtime-audio');
+    const r = await g1.session.read(ev.itemId);
+    expect(r.done).toBe(true);
+  });
+  g1.session.stop();
+
+  // 2nd call on same origin hits cache with 0 remote wire frames and streams <=4,800B frames.
+  const g2 = await openGreetSession();
+  const wireBefore2 = g2.received.length;
+  expect(g2.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  const audioEv2 = g2.events.find((e) => e.type === 'realtime-audio');
+  expect(audioEv2).toBeDefined();
+  expect(g2.received).toHaveLength(wireBefore2);
+  const readSizes: number[] = [];
+  while (true) {
+    const chunk = await g2.session.read(audioEv2.itemId);
+    readSizes.push(chunk.pcm.byteLength);
+    if (chunk.done) break;
+  }
+  expect(readSizes).toEqual([4_800, 4_800, 800]);
+  g2.session.stop();
+
+  // 3rd call on same origin: mid-greeting barge-in cancels remaining chunks without sending conversation.item.truncate.
+  const g3 = await openGreetSession();
+  const wireBefore3 = g3.received.length;
+  expect(g3.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  const audioEv3 = g3.events.find((e) => e.type === 'realtime-audio');
+  const firstFrame = await g3.session.read(audioEv3.itemId);
+  expect(firstFrame.pcm.byteLength).toBe(4_800);
+  expect(firstFrame.done).toBe(false);
+  g3.session.interrupt({ itemId: audioEv3.itemId, playedMs: 20 });
+  expect(g3.received).toHaveLength(wireBefore3);
+  expect((await g3.session.read(audioEv3.itemId)).done).toBe(true);
+
+  // (c) Different endpoint origin (f1 uses its own random port) must NOT hit g1's cached greeting.
+  expect(f1.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  await vi.waitFor(() => expect(f1.received.some((e) => e.type === 'response.create')).toBe(true));
+
+  // 5. Muting appends >=1200ms silence (44,800 B @ 16 kHz -> resampled >57,600 B @ 24 kHz) to close an active VAD turn.
+  g3.session.audio(new ArrayBuffer(640));
+  g3.session.setMuted(true);
+  await vi.waitFor(() =>
+    expect(g3.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBeGreaterThanOrEqual(2),
+  );
+  const muteAppend = g3.received.filter((e) => e.type === 'input_audio_buffer.append').at(-1);
+  const muteSilenceMs = Buffer.from(muteAppend.audio, 'base64').byteLength / 48;
+  expect(muteSilenceMs).toBeGreaterThanOrEqual(1_200);
+});
+
+// Regression (review P1/P2): verify ws handshake timeout / ETIMEDOUT -> dial_timeout,
+// TLS certificate errors -> non-recoverable cert_error, canonical snake_case billing
+// codes -> quota_exceeded, and readRealtimeHandshakeRefusal byte cap / 500ms timeout / cancel.
+it('classifies ws handshake timeout, TLS cert errors, canonical billing codes, and bounded refusal reads', async () => {
+  // 1. ws Opening handshake timeout and TLS cert errors map to dial_timeout / non-recoverable cert_error.
+  for (const [err, expectedReason, expectedRecoverable] of [
+    [new Error('Opening handshake has timed out'), 'dial_timeout', true],
+    [Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), 'dial_timeout', true],
+    [Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }), 'cert_error', false],
+  ] as const) {
+    const fakeSocket = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.CONNECTING,
+      terminate: vi.fn(),
+      send: vi.fn(),
+      ping: vi.fn(),
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: CINDY_REALTIME_MODEL_ID,
+        voice: 'marin',
+      },
+      connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1:1', headers: {} }),
+      connect: async () => fakeSocket as unknown as WebSocket,
+      assertCurrent: () => {},
+      reference: 'Cindy',
+      emit: vi.fn(),
+      beginTurn: vi.fn(),
+      turn: vi.fn(() => true),
+      handoff: vi.fn(async () => true),
+      interrupted: vi.fn(),
+    });
+    const started = session.start();
+    await vi.waitFor(() => expect(fakeSocket.listenerCount('error')).toBeGreaterThan(0));
+    fakeSocket.emit('error', err);
+    await expect(started).rejects.toThrow('realtime_unavailable');
+    expect(session.getLastDisconnect()).toMatchObject({
+      reason: expectedReason,
+      recoverable: expectedRecoverable,
+    });
+  }
+
+  // 2. Canonical snake_case billing error codes on provider error, response.done(failed), and close reason.
+  const checkBilling = async (trigger: (sub: Awaited<ReturnType<typeof fixture>>) => void) => {
+    const sub = await fixture('openai-realtime');
+    trigger(sub);
+    await vi.waitFor(() => expect(sub.events).toContainEqual({ type: 'error', text: 'quota' }));
+    expect(sub.session.getLastDisconnect()).toMatchObject({
+      reason: 'quota_exceeded',
+      quotaExceeded: true,
+      recoverable: false,
+    });
+  };
+  await checkBilling((sub) =>
+    sub.send({
+      type: 'error',
+      error: { code: 'ORGANIZATION_SPEND_LIMIT_EXCEEDED', message: 'Request rejected' },
+    }),
+  );
+  await checkBilling((sub) =>
+    sub.send({
+      type: 'response.done',
+      response: {
+        status: 'failed',
+        status_details: { error: { code: 'billing_hard_limit_reached', message: 'Rejected' } },
+      },
+    }),
+  );
+  await checkBilling((sub) => sub.closePeer(1008, 'quota_exceeded'));
+
+  // 3. readRealtimeHandshakeRefusal enforces 4KB cap, 500ms timeout, and clean cancel().
+  const makeFakeResponse = (statusCode: number, headers: Record<string, string> = {}) => {
+    const res = Object.assign(new EventEmitter(), {
+      statusCode,
+      headers,
+      destroyed: false,
+      readableEnded: false,
+      destroy: vi.fn(function (this: { destroyed: boolean }) {
+        this.destroyed = true;
+      }),
+    });
+    return res as unknown as IncomingMessage & { destroy: ReturnType<typeof vi.fn> };
+  };
+
+  // 3a. >4KB body settles immediately once cap is reached and destroys response.
+  const largeRes = makeFakeResponse(429, { 'x-should-retry': 'false' });
+  let largeRefusal: RealtimeHandshakeRefusal | undefined;
+  readRealtimeHandshakeRefusal(largeRes, (r) => {
+    largeRefusal = r;
+  });
+  largeRes.emit('data', Buffer.from('Quota exceeded ' + 'x'.repeat(5_000)));
+  expect(largeRefusal).toMatchObject({
+    httpStatus: 429,
+    shouldRetry: false,
+    quotaExceeded: true,
+  });
+  expect(largeRes.destroy).toHaveBeenCalledOnce();
+
+  // 3b. Stalled body settles at 500ms under fake timers; cancel() suppresses callback and destroys response.
+  vi.useFakeTimers();
+  try {
+    const stalledRes = makeFakeResponse(429, { 'retry-after': '12' });
+    let stalledRefusal: RealtimeHandshakeRefusal | undefined;
+    readRealtimeHandshakeRefusal(stalledRes, (r) => {
+      stalledRefusal = r;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(stalledRefusal).toMatchObject({
+      httpStatus: 429,
+      retryAfterMs: 12_000,
+      quotaExceeded: false,
+    });
+    expect(stalledRes.destroy).toHaveBeenCalledOnce();
+
+    const cancelledRes = makeFakeResponse(503);
+    const onDone = vi.fn();
+    const cancel = readRealtimeHandshakeRefusal(cancelledRes, onDone);
+    cancel();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(cancelledRes.destroy).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // 3c. Synchronous readableEnded=true refusal inside unexpected-response must NOT hit TDZ ReferenceError.
+  const syncSocket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.CONNECTING,
+    terminate: vi.fn(),
+    send: vi.fn(),
+    ping: vi.fn(),
+  });
+  const syncSession = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1:1', headers: {} }),
+    connect: async () => syncSocket as unknown as WebSocket,
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+  });
+  const syncStarted = syncSession.start();
+  await vi.waitFor(() => expect(syncSocket.listenerCount('unexpected-response')).toBeGreaterThan(0));
+  const syncEndedRes = Object.assign(makeFakeResponse(402), { readableEnded: true });
+  syncSocket.emit('unexpected-response', {}, syncEndedRes);
+  await expect(syncStarted).rejects.toThrow('quota_exceeded');
+  expect(syncSession.getLastDisconnect()).toMatchObject({
+    reason: 'quota_exceeded',
+    httpStatus: 402,
+    quotaExceeded: true,
+    recoverable: false,
+  });
 });
