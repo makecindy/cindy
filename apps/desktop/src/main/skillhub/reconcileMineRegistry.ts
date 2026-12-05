@@ -29,14 +29,19 @@ export interface ReconcileMineRegistryResult {
 
 export async function reconcileMineRegistry(
   items: ReconcileMineRegistryItem[],
+  assertItemCurrent?: (item: ReconcileMineRegistryItem) => void,
 ): Promise<ReconcileMineRegistryResult> {
   let added = 0;
   let flipped = 0;
   const failures: Array<{ name: string; error: string }> = [];
 
   for (const item of items) {
+    const check = assertItemCurrent && (() => assertItemCurrent(item));
+    const options = check ? { strict: true, check } : { strict: true };
+    check?.();
     try {
-      const existing = await registryService.getInstall(item.name, item.absolutePath);
+      const existing = await registryService.getInstall(item.name, item.absolutePath, options);
+      check?.();
       if (existing) {
         const needsAuthorId = existing.authorId !== item.authorId && item.authorId !== '';
         const needsOrigin = !existing.origin; // Only fill missing origin; don't turn installed into published.
@@ -45,7 +50,7 @@ export async function reconcileMineRegistry(
           ...(needsAuthorId ? { authorId: item.authorId } : {}),
           ...(needsOrigin ? { origin: 'published' as const } : {}),
           updatedAt: Math.floor(Date.now() / 1000),
-        });
+        }, options);
         flipped++;
         continue;
       }
@@ -66,9 +71,10 @@ export async function reconcileMineRegistry(
         installedAt: nowSec,
         updatedAt: nowSec,
         origin: 'published',
-      });
+      }, options);
       added++;
     } catch (err) {
+      check?.();
       const message = err instanceof Error ? err.message : String(err);
       log.warn('[skillhub:reconcile-mine-registry] item failed:', item.name, err);
       failures.push({ name: item.name, error: message });

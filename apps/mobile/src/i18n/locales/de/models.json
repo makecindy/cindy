@@ -113,20 +113,29 @@
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaResetIn": "Zurücksetzung in {{duration}}",
-    "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "quotaAverageHint": "Wochenkontingent · Nach Tarifgröße gewichtet",
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen Kontingent übrig – jetzt frei nutzen.",
     "mixed": {
       "current": "In Verwendung",
       "sources": "Alle Quellen",
-      "expiringShort": "Läuft ab",
-      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
-      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringShort": "Frei nutzbar",
+      "expiringTitle_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiringTitle_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
       "expiringMore_one": "{{count}} weitere",
       "expiringMore_other": "{{count}} weitere",
-      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Nicht in Verwendung",
-      "unreadable": "Kontingent nicht lesbar"
+      "unreadable": "Kontingent nicht lesbar",
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "memberShare": "{{percent}}% Anteil",
+      "expiringTotal": "{{percent}}% insgesamt",
+      "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     },
     "brandTabs": "Nach Hersteller filtern"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "Übernimmt Last, da andere Quellen knapp oder ausgelastet sind",
       "autoBalanceQuota": "Nach Kontingent und Auslastung bevorzugt gewählt (noch {{left}} % Kontingent)",
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
-      "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle"
+      "paygFallback": "Primär- und Reservequellen sind nicht verfügbar. Die nutzungsbasierte Notfallquelle übernimmt.",
+      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle"
     },
     "picker": {
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
@@ -186,8 +197,10 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "followRoute": "Route folgen",
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "customEffort": "Benutzerdefiniert"
     },
     "anotherDevice": "Anderer Computer",
     "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",

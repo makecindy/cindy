@@ -3,21 +3,34 @@
 // No prior root-layout test exercised that overlay; lower routing tests cannot.
 // Native window APIs and the heavy Shell are boundaries. Exercise the existing
 // Shell selection callback and native visibility event; tier: unit.
+import { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   selection: undefined as ((id: string | null) => void) | undefined,
   visibility: undefined as ((value: { visible: boolean }) => void) | undefined,
+  onShellUnmount: undefined as (() => void) | undefined,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection }) => {
-  h.selection = props.onActiveTabChange; return <div>Plugin page</div>;
+  h.selection = props.onActiveTabChange;
+  useEffect(() => () => { h.onShellUnmount?.(); }, []);
+  return <div>Plugin page</div>;
 } }));
-vi.mock('@/features/right-sidebar/globalTabs', () => ({ getGlobalTabs: () => [
-  { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
-  { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },
-  { id: 'g_plugin_view_board', kind: 'plugin-view', state: { instanceId: 'board', resourceViewId: 'board' } },
-] }));
+vi.mock('@/features/right-sidebar/globalTabs', () => ({
+  getGlobalTabs: () => [
+    { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
+    { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },
+    { id: 'g_plugin_view_board', kind: 'plugin-view', state: { instanceId: 'board', resourceViewId: 'board' } },
+  ],
+  useGlobalTabs: () => [
+    { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
+  ],
+  findGlobalTab: () => undefined,
+  isGlobalTabId: () => false,
+  removeGlobalTab: vi.fn(),
+  requestRevealSessionTab: vi.fn(),
+}));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { initGlobalListeners() {} } }));
@@ -28,6 +41,7 @@ vi.mock('@/components/ui/toast', () => ({ ToastContainer: () => null }));
 vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
 vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost: () => null }));
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
+import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { importTabSnapshot } from '@/features/right-sidebar/store';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
@@ -99,4 +113,67 @@ it('answers a task-window yield with the detached renderer’s own tab snapshot'
     reveal: true,
     snapshot,
   });
+});
+
+// 测试价值
+// - 生产入口与可观察结果:SidebarTabWindowLayout 收到 main 推送的 onTeardown 后先卸载
+//   RightSidebarShell(触发内部插件面板的 webview.remove() 与单活许可释放),再回执 teardownDone。
+// - Bug / 规则依据:makecindy/cindy#14942(独立窗合并回主窗须先优雅拆卸再关窗)。
+// - 现有覆盖缺口:SidebarTabWindowLayout 此前无优雅拆卸链路测试。
+// - 最小失败输入:指派一个插件页签后触发 onTeardown,断言 shell-unmounted 严格先于 teardown-done。
+// - tier:unit(jsdom,复用本文件轻壳桩)。
+it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async () => {
+  const order: string[] = [];
+  h.onShellUnmount = () => order.push('shell-unmounted');
+  let triggerTeardown: (() => void) | undefined;
+  const subscribe = () => () => {};
+  const teardownDone = vi.fn(async () => {
+    order.push('teardown-done');
+  });
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => ({
+        windowId: 'w1',
+        sessionId: null,
+        tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+        context: { workdir: null, remoteHostId: null, deviceLinkDeviceId: null },
+        handoff: null,
+      }),
+      onAssigned: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      mergeBack: async () => {},
+      adoptTab: async () => true,
+      onCloseRequested: subscribe,
+      onTeardown: (cb: () => void) => {
+        triggerTeardown = cb;
+        return () => {};
+      },
+      teardownDone,
+      onVisibilityChanged: subscribe,
+      onLocaleChanged: subscribe,
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => {
+      render(<SidebarTabWindowLayout />);
+    });
+    expect(screen.queryByText('Plugin page')).not.toBeNull();
+    expect(teardownDone).not.toHaveBeenCalled();
+
+    await act(async () => {
+      triggerTeardown?.();
+    });
+    expect(screen.queryByText('Plugin page')).toBeNull();
+    expect(teardownDone).toHaveBeenCalledOnce();
+    expect(order).toEqual(['shell-unmounted', 'teardown-done']);
+  } finally {
+    h.onShellUnmount = undefined;
+  }
 });

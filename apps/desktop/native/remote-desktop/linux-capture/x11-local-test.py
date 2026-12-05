@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='cindy-x11-local-test-') as temp:
         result = subprocess.run([binary, '--x11-local-check'], capture_output=True, timeout=3)
         assert result.returncode == 0 and result.stdout == b'ready\n', result
         for args in (['exclude:'], ['exclude:0'], ['exclude:1,'], ['exclude:a'], ['exclude:-1'],
-                     ['exclude:1,2,3,4,5'], ['exclude:4294967296'], ['exclude:+1'],
+                     ['exclude:' + ','.join(map(str, range(1, 18)))], ['exclude:4294967296'], ['exclude:+1'],
                      ['exclude: 1'], ['1']):
             bad = subprocess.run([binary, 'cursor-overlay', '1', '65', 'x11:0,0,800,600', *args],
                                  input=b'f', capture_output=True, timeout=3)

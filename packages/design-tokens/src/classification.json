@@ -1,10 +1,10 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
   "generatedBy": "packages/design-tokens/src/classify.ts",
-  "snapshotCount": 586,
+  "snapshotCount": 587,
   "categories": {
     "literal": 292,
-    "alias": 248,
+    "alias": 249,
     "hsl-triplet": 6,
     "runtime-derived-or-protected": 40
   },
@@ -3133,6 +3133,18 @@
       "aliasOf": {
         "light": "error-flat",
         "dark": "error-flat"
+      },
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "quota-bar-spare",
+      "category": "alias",
+      "destination": "semantic-or-component-candidate",
+      "lightKind": "alias",
+      "darkKind": "alias",
+      "aliasOf": {
+        "light": "usage-model-1",
+        "dark": "usage-model-1"
       },
       "modeledAsSemantic": false
     },

@@ -1,3 +1,5 @@
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+
 /**
  * chatTaskFocusIntent —— 「后台任务面板行点击 → 聊天流定位对应任务卡」的模块级通道。
  *
@@ -8,6 +10,27 @@
  */
 
 type ChatTaskFocusListener = (sessionId: string, clientId: string) => void;
+
+export interface ChatTaskFocusSnapshot {
+  messages: readonly { clientId: string }[];
+  pendingQueue?: readonly { clientId: string }[];
+  unsentInputs?: readonly { item: { clientId: string } }[];
+}
+
+/**
+ * 聊天流当前是否已持有目标 clientId（含尚未落库、正在队列或待发区渲染的条目）。
+ * 命中时可直接滚动聚焦，不必再打 `loadAroundMessageClientId` 查库以免队列态误报 NOT_FOUND。
+ */
+export function hasChatTaskFocusTarget(
+  snapshot: ChatTaskFocusSnapshot,
+  clientId: string,
+): boolean {
+  if (snapshot.messages.some((message) => message.clientId === clientId)) return true;
+  if (isHiddenPendingQueueClientId(clientId)) return false;
+  if (snapshot.pendingQueue?.some((entry) => entry.clientId === clientId)) return true;
+  if (snapshot.unsentInputs?.some((entry) => entry.item.clientId === clientId)) return true;
+  return false;
+}
 
 const listeners = new Set<ChatTaskFocusListener>();
 

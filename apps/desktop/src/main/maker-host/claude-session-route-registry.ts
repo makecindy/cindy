@@ -120,6 +120,16 @@ export function forgetClaudeSessionRoute(sessionId: string): void {
   }
 }
 
+/**
+ * Clears all recorded session/request routes on an account/owner boundary while
+ * preserving registered process-wide change listeners.
+ */
+export function clearClaudeSessionRoutes(): void {
+  routes.clear();
+  requestRoutes.clear();
+  latestRequestIds.clear();
+}
+
 /** 测试隔离用。 */
 export function resetClaudeSessionRouteRegistryForTest(): void {
   routes.clear();

@@ -13,11 +13,18 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
+import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
-import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
+  toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
+} from '@cindy/maker-core';
+import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
+import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
+import { channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
@@ -46,7 +53,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   'getSession' | 'captureSharedReconnectRecovery' | 'bootstrapSession' | 'peekPendingHandoff'
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
-    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession'>>) {
+    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     getResolvedMainLocale: () => null,
@@ -99,9 +106,10 @@ const compiledAccountHandoff = compileRegisterPart('    needsNativeSessionHandof
 
 const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);', source =>
   source + '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);\n  }');
+const compiledDirectSend = compileRegisterPart('  async function sendUserMessageWithAwaitedGitBaseline(', '\n  /**\n   * 来源标签用的发送方身份快照', source => source);
 const compiledEnqueueSessionMessage = compileRegisterPart('  async function enqueueSendToSessionMessage(', '  const workerInputs =', source => source);
 const compiledCollabSendToSession = compileRegisterPart('    sendToSession: async (params', ',\n    enableOrca:', source =>
-  `const collab = ({${source}}); return collab;`);
+  `return ({${source}, sendInternal: sendToSessionInternal});`);
 const mcpSource = fs.readFileSync(new URL('../../mcp-integrations/mcp-providers.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 const compiledToolAdapter = transpileModule(`return ({${mcpSource.slice(
   mcpSource.indexOf('      sendToSession: async ({'),
@@ -119,9 +127,10 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
-    AUTO_REVIEW_DELEGATED_CONTINUATION: Symbol(), verifiedOwnerRequestText: noop,
+    AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
+    restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher,
+    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
@@ -131,7 +140,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     handoffProvisioningHolder: null,
     sendToSessionLocks: new Map(), waitForSendToSessionLock: none,
     trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
-    scheduledModelScope: { restore: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
+    scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
     isSessionRunningError: () => false, assertDesktopSendDispatched: (result: { accepted: boolean }) => {
@@ -139,9 +148,19 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     },
     log: { info: noop, warn: noop },
     permissionModeOrAsk: (mode: string) => mode, bindTaskActionInput: noop, UI_ACTION_TRIGGER_PREFIX: '[UI_ACTION_TRIGGER]',
+    toSessionDispatchOutcome, readSessionSource: none, assertCindyMakeSessionAvailable: noop, prepareUpstreamMergeTurn: noop,
+    app: { getPath: () => '/fixture' }, isCindyMakeWorktreePath: () => false, withCindyMakeProjectUse: (_dir: string, _work: string, run: () => unknown) => run(),
+    shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
+    channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
+    beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
+    deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
+    tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
     ...ports,
   };
+  // A declared function would shadow a caller-supplied direct-send port.
+  const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
   const collab = new Function(...Object.keys(bindings), `${compiledSendToSessionInternal}
+    ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
   const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
@@ -150,12 +169,13 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     sendToSession,
     getSessionContext: () => ({ sessionId: dispatcherSessionId, workingDir: '/controller/work', agentKind: 'claude-code' }),
   });
-  return async (targetSessionId: string, message: string) => {
+  const call = async (targetSessionId: string, message: string) => {
     const result = await registry.call('send_to_session', { target_session_id: targetSessionId, message });
     const body = result.content[0];
     if (body?.type !== 'text') throw new Error('Missing send_to_session receipt');
     return JSON.parse(body.text);
   };
+  return Object.assign(call, { sendInternal: collab.sendInternal as GhostAgentTurnRunnerDeps['send'] });
 }
 
 /** Execute Desktop's real pre-send route projection with the in-memory account runtime. */

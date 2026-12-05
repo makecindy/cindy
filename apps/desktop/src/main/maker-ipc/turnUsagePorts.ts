@@ -18,6 +18,7 @@ type DesktopCodexAccountAuth = typeof import('../maker-host/codex-account-auth.d
 type DesktopCodexProxyHost = typeof import('../maker-host/codex-proxy-host.desktop.js');
 type DesktopClaudeAccountUsage = typeof import('../usage/claudeAccountUsage.js');
 type DesktopProviderAccountUsage = typeof import('../maker-host/provider-account-usage.js');
+type DesktopSubscriptionCapacity = typeof import('../usage/subscriptionCapacityRuntime.js');
 type DesktopUsageRefresh = typeof import('./usage.js');
 type DesktopSchedule = typeof import('./schedule.js');
 type DesktopModelPricing = typeof import('../usage/modelPricing.js');
@@ -45,6 +46,7 @@ export interface TurnUsagePorts {
   triggerCodexAccountUsageRefresh: DesktopUsageRefresh['triggerCodexAccountUsageRefresh'];
   triggerXaiSubscriptionUsageRefresh: DesktopUsageRefresh['triggerXaiSubscriptionUsageRefresh'];
   recordProviderAccountActivity: DesktopProviderAccountUsage['recordProviderAccountActivity'];
+  recordSubscriptionCapacityTurn: DesktopSubscriptionCapacity['recordSubscriptionCapacityTurn'];
   rebroadcastTodaySpend: UsageBroadcasterCore['rebroadcastTodaySpend'];
   recordModelTurnUsage: UsageBroadcasterCore['recordModelTurnUsage'];
   recordTurnSpend: UsageBroadcasterCore['recordTurnSpend'];
@@ -90,6 +92,7 @@ export const triggerClaudeSubscriptionUsageRefresh = port('triggerClaudeSubscrip
 export const triggerCodexAccountUsageRefresh = port('triggerCodexAccountUsageRefresh', () => undefined);
 export const triggerXaiSubscriptionUsageRefresh = port('triggerXaiSubscriptionUsageRefresh', () => undefined);
 export const recordProviderAccountActivity = port('recordProviderAccountActivity', () => undefined);
+export const recordSubscriptionCapacityTurn = port('recordSubscriptionCapacityTurn', () => false);
 export const rebroadcastTodaySpend = port('rebroadcastTodaySpend', () => Promise.resolve());
 export const recordModelTurnUsage = port('recordModelTurnUsage', () => Promise.resolve());
 export const recordTurnSpend = port('recordTurnSpend', () => Promise.resolve());

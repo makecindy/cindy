@@ -248,6 +248,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
+分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
+通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
@@ -326,7 +328,7 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-### 标准 SDK 与宿主能力
+## 插件界面扩展：SDK 与宿主能力
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 

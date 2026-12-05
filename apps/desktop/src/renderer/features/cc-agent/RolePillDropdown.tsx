@@ -35,6 +35,17 @@ import { toast } from '@/lib/toast';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { isLocalOrcaWorkerTask, localOrcaWorkerSessionIds, useOrcaWorkerTaskAttentionKinds } from './lib/orcaWorkerTaskAttention';
+import { hasProviderLogo, resolveProviderLogoKind } from '@/components/icons/ProviderLogoMark';
+import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { agentOptionOf } from '@/components/new-chat/agentOptions';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
+import { useProviders } from '@/hooks/useProviders';
+import { useDeviceProviders } from '@/hooks/useDeviceProviders';
+import { getModel } from '@cindy/model-providers';
+import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
@@ -150,6 +161,9 @@ function WorkerMetadata({ worker }: { worker: WorkerInfo }) {
       {modelLine && <WorkerDetailField label={t('orca.rolePill.modelLabel')}>
         {modelLine}
       </WorkerDetailField>}
+      <WorkerDetailField label={t('newChat.agentSelect.label')}>
+        <WorkerEngineMark worker={worker} withName />
+      </WorkerDetailField>
     </>
   );
 }
@@ -163,65 +177,112 @@ function WorkerDetailField({ label, children }: { label: string; children: React
   );
 }
 
-// Worker avatar — 直接复用 sidebar VendorIcon (Claude Code / Codex CLI Agent
-// 身份 glyph),跟侧边栏 Agent icon 视觉 100% 对齐:
-//   - running: VendorIcon 内部自动 status-bar-accent + session-status-breathing
-//   - error:   className override 染 error-flat 红 (twMerge 会让外层 text-* 覆盖
-//              VendorIcon 内置的 sidebar-muted default) —— 错误的显式标记由 WorkerErrorBadge
-//              (ERR 药丸) + tab 整体描红承担, 这里只图标染红, 不再叠红点
-//              (红点在多数 app 里=下级有新消息, 与"出错"语义不符, 故 error 不用点)
-//   - idle / done: 走 VendorIcon 默认 sidebar-muted 灰 (跟 sidebar idle 一致, 不 dim)
+function useWorkerCatalogDeviceId(worker: WorkerInfo): string | undefined {
+  const leadDeviceId = useContext(WorkerEngineDeviceContext);
+  const taskDeviceId = worker.executionDevice?.deviceId ?? leadDeviceId;
+  // A provider id belongs to the computer running the Agent, not necessarily
+  // the task computer. Use the same routed catalogue key as the composer.
+  return modelCatalogKey(worker.agentDeviceId ?? taskDeviceId, taskDeviceId);
+}
+
+function useWorkerEngineIdentity(worker: WorkerInfo) {
+  const catalogDeviceId = useWorkerCatalogDeviceId(worker);
+  return usePluginEngineIdentity(
+    worker.agent === 'acp' ? worker.providerId : undefined,
+    catalogDeviceId,
+    { readRemote: worker.executionDevice?.reachable !== false },
+  );
+}
+
+function WorkerEngineMark({ worker, withName = false }: { worker: WorkerInfo; withName?: boolean }) {
+  const plugin = useWorkerEngineIdentity(worker);
+  const { Mark } = agentOptionOf(agentKindToVendor(worker.agent));
+  const name = worker.agent === 'acp' ? plugin.name : orcaAgentLabel(worker.agent);
+  return (
+    <span data-worker-engine-mark className="inline-flex shrink-0 items-center gap-1 align-middle" role={withName ? undefined : "img"} aria-label={withName ? undefined : name || undefined}>
+      {worker.agent === 'acp'
+        ? <PluginEngineIcon size={11} iconDataUrl={plugin.iconDataUrl} className="text-[var(--composer-pill-icon)]" />
+        : <Mark size={11} className="shrink-0 text-[var(--composer-pill-icon)]" />}
+      {withName && name}
+    </span>
+  );
+}
+
+// Same source artwork and corner marks as the composer model trigger. Only the
+// Worker status changes its colour and breathing; the corner mark wraps the logo
+// itself rather than the fixed-width list column.
 function WorkerAvatar({
   worker,
   isError = false,
   selected = false,
   listRow = false,
+  compact = false,
   statusLabel,
 }: {
   worker: WorkerInfo;
   isError?: boolean;
   selected?: boolean;
   listRow?: boolean;
+  compact?: boolean;
   statusLabel?: string;
 }) {
-  const { agent, providerId, status, executionDevice, agentDeviceId } = worker;
-  // 只有插件引擎 Worker 才读引擎列表；内置 Worker 不订阅。
-  const pluginEngine = usePluginEngineIdentity(
-    agent === 'acp' ? providerId : undefined,
-    useContext(WorkerEngineDeviceContext),
-    { fallbackName: false },
-  );
-  const vendor = agent === 'acp' ? 'acp' : agentKindToVendor(agent);
+  const { agent, providerId, status, executionDevice, agentDeviceId, modelGroupRouteName } = worker;
+  const deviceId = useWorkerCatalogDeviceId(worker);
+  const plugin = useWorkerEngineIdentity(worker);
+  const local = useProviders();
+  const remote = useDeviceProviders(agent !== 'acp' && providerId && executionDevice?.reachable !== false ? deviceId : undefined);
+  const provider = (deviceId ? remote.providers : local.providers).find((item) => item.id === providerId);
   const unreachable = executionDevice?.reachable === false;
   const running = status === 'running' && !unreachable && !isError;
-  const selectedIdleClassName = selected && !running && !isError
-    ? 'text-[var(--surface-on-card)]'
-    : undefined;
-  const agentLabel = statusLabel
-    ? (agent === 'acp' ? pluginEngine.name.trim() : orcaAgentLabel(agent))
-    : '';
+  const color = !unreachable && isError ? 'text-[var(--error-flat)]'
+    : running ? 'text-[var(--warning-accent)]'
+      : selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--model-trigger-text)]';
+  // Match the model selector's dense artwork in the 24px pills only.
+  const markSize = compact ? 12.3 : 13;
+  const routeMarkSize = compact ? markSize : 14;
+  const hasRemoteMark = Boolean(agentDeviceId || executionDevice);
+  const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
+    && (Boolean(provider?.customIcon)
+      || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
+  const icon = agent === 'acp' && providerId ? (
+    <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
+  ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
+    <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
+      providerId={providerId} name={provider?.name} routing={provider?.routing}
+      logoKind={provider?.logoKind} customIcon={provider?.customIcon}
+      colorClass="text-current" withMargin={false} dense={compact} />
+  ) : null;
   return (
     <>
-      <span className={cn(
+      <span ref={mark} data-worker-source-mark className={cn(
         'inline-flex shrink-0 items-center justify-center',
-        statusLabel ? 'size-[15px]' : listRow ? 'h-[18px] w-[15px]' : 'size-[18px]',
-      )}>
-        <VendorIcon
-          vendor={vendor}
-          size={listRow || statusLabel ? 15 : vendor === 'cc' ? 14 : 13}
-          running={running}
-          remote={Boolean(agentDeviceId)}
-          className={isError ? 'text-[var(--error-flat)]' : selectedIdleClassName}
-          iconDataUrl={pluginEngine.iconDataUrl}
-        />
+        // Catalog artwork has a different ink centre than the legacy VendorIcon.
+        // 2× Desktop measurements at both 13px and 12.3px keep the source logo optically aligned; the
+        // legacy engine glyph retains its original geometric centring.
+        icon && 'translate-y-[0.5px]',
+        listRow ? 'h-[18px] w-[15px]' : statusLabel ? 'size-[15px]' : 'size-[18px]',
+        compact && (modelGroupRouteName || hasRemoteMark) && 'mr-0.5',
+        color, running && 'session-status-breathing',
+      )} aria-hidden>
+        {icon ? (
+          modelGroupRouteName ? <RouteSourceMark markSize={routeMarkSize} compact={compact}>{icon}</RouteSourceMark>
+            : hasRemoteMark ? <RemoteSourceMark markSize={markSize}>{icon}</RemoteSourceMark> : icon
+        ) : modelGroupRouteName ? (
+          <RouteSourceMark markSize={routeMarkSize} compact={compact}>
+            <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
+              size={markSize} className={color} iconDataUrl={plugin.iconDataUrl} />
+          </RouteSourceMark>
+        ) : (
+          <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
+            size={markSize} remote={hasRemoteMark}
+            className={color} iconDataUrl={plugin.iconDataUrl} />
+        )}
       </span>
       {statusLabel && (
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-          {agentLabel && `${agentLabel} · `}
-          <span className={cn(
-            unreachable ? 'text-[var(--warning-fg)]' : isError && 'text-[var(--error-fg-strong)]',
-          )}>{statusLabel}</span>
-        </span>
+        <span className={cn(
+          'min-w-0 flex-1 [overflow-wrap:anywhere]',
+          unreachable ? 'text-[var(--warning-fg)]' : isError && 'text-[var(--error-fg-strong)]',
+        )}>{statusLabel}</span>
       )}
     </>
   );
@@ -450,7 +511,13 @@ function WorkerMenuRow({
   const { location, path, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
   const unavailableLabel = offline ? t('orca.rolePill.deviceUnreachable') : null;
-  const summary = unavailableLabel ?? modelLine;
+  const summary = unavailableLabel ?? (model ? (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1 align-bottom">
+      <span data-worker-model-name className="min-w-0 truncate">{model}</span>{' '}
+      <WorkerEngineMark worker={worker} />
+      {effort && <span className="shrink-0 whitespace-nowrap">{` ${effort}`}</span>}
+    </span>
+  ) : modelLine);
   const hasMetadata = Boolean(location || summary);
   const locationSeparator = location && summary ? '\u00a0· ' : '';
   const isError = kind === 'error';
@@ -471,7 +538,7 @@ function WorkerMenuRow({
     : (kind ? 'group-hover/worker:mr-2.5 group-focus-within/worker:mr-2.5' : 'group-hover/worker:mr-[22px] group-focus-within/worker:mr-[22px]');
 
   useLayoutEffect(() => {
-    const fields = [roleRef.current, identifierRef.current, metadataRef.current];
+    const fields = [roleRef.current, identifierRef.current, metadataRef.current, metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]')];
     const measure = () => setClipped(fields.some((field) =>
       field && (field.scrollWidth > field.clientWidth || field.scrollHeight > field.clientHeight),
     ));
@@ -494,7 +561,7 @@ function WorkerMenuRow({
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
           <div>{worker.role}</div>
           {label && <div>#{label}</div>}
-          {hasMetadata && <div>{location}{locationSeparator}{summary}</div>}
+          {hasMetadata && <div>{location}{locationSeparator}{unavailableLabel ?? modelLine}</div>}
           {path && path !== location && <div>{path}</div>}
         </div>}
         controlledOpen={clipped && !actionHovered ? undefined : false}
@@ -1073,6 +1140,7 @@ function WorkerTab({
               worker={worker}
               isError={isError}
               selected={selected}
+              compact
             />
             <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
               {worker.role}
@@ -1652,6 +1720,7 @@ export function RolePillDropdown({
         <WorkerAvatar
           worker={worker}
           isError={currentAttention === 'error'}
+          compact
         />
         <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">{worker.role}</span>
         <WorkerAttentionDot kind={triggerAttention} />

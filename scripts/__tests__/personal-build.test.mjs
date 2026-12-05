@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {mobileBuildNumber, mobileConfig, mobileFollowup, mobileNext, mobileReceipt} from '../personal-build/mobile.mjs';
+import {appendLocalOnnxPodFallback, mobileBuildNumber, mobileConfig, mobileFollowup, mobileNext, mobileReceipt, personalMobileBuildEnv} from '../personal-build/mobile.mjs';
 import { localPluginsIdentity } from '../personal-build/automatic.mjs';
 import { exportBuild, parseManifest, syncPlugins } from '../personal-build/managed.mjs';
 import { auditPlugins, configFrom, copyPlugin, discover, packageHash, prepare, prepareLocalPlugins, run, verifyReport, verifyFreshSelection, verifyUpgradeSnapshot } from '../personal-build.mjs';
@@ -69,6 +69,8 @@ test('distribution is explicit without changing historical delivery identities',
   const profiles = Object.fromEntries(['', '.CindyNotificationService', '.CindyHomeWidgets', '.expo-sharing-extension']
     .map((suffix, i) => [mobileIdentity.bundleId + suffix, `Fixture profile ${i}`]));
   assert.deepEqual(validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:profiles}).exportProvisioningProfiles, profiles);
+  const withContent = {...profiles, [mobileIdentity.bundleId + '.CindyNotificationContent']:'Content fixture'};
+  assert.deepEqual(validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:withContent}).exportProvisioningProfiles, withContent);
   for (const invalid of [null, [], {}, {...profiles, unexpected:'profile'}, {...profiles, [mobileIdentity.bundleId]:''},
     {...profiles, [mobileIdentity.bundleId]:'bad\nprofile'}]) {
     assert.throws(() => validate({...mobileIdentity, distribution:'ad-hoc', exportProvisioningProfiles:invalid}), /exportProvisioningProfiles/);
@@ -76,10 +78,41 @@ test('distribution is explicit without changing historical delivery identities',
   assert.throws(() => validate({...mobileIdentity, exportProvisioningProfiles:profiles}), /exportProvisioningProfiles/);
 });
 
+// Regression: personal mobile builds must carry EXPO_PUBLIC_CINDY_PERSONAL_BUILD=1 without inheriting
+// dev/OTA overrides, and local ONNX fallback pods must only be appended when both podspecs exist.
+test('personalMobileBuildEnv marks personal builds and appendLocalOnnxPodFallback requires both podspecs', t => {
+  const env = personalMobileBuildEnv({
+    EXISTING: 'keep',
+    EXPO_PUBLIC_APP_VARIANT: 'dev',
+    EXPO_PUBLIC_XDT_OTA_SELFHOST: '1',
+    EAS_PROJECT_ID: 'eas',
+  }, '/tmp/regions.json');
+  assert.equal(env.EXISTING, 'keep');
+  assert.equal(env.EXPO_PUBLIC_CINDY_PERSONAL_BUILD, '1');
+  assert.equal(env.CINDY_SELF_HOST_REGIONS_FILE, '/tmp/regions.json');
+  assert.equal(env.NODE_ENV, 'production');
+  assert.equal(Object.hasOwn(env, 'EXPO_PUBLIC_APP_VARIANT'), false);
+  assert.equal(Object.hasOwn(env, 'EXPO_PUBLIC_XDT_OTA_SELFHOST'), false);
+  assert.equal(Object.hasOwn(env, 'EAS_PROJECT_ID'), false);
+
+  const mobileDir = path.join(tmp(t), 'mobile');
+  const podfile = path.join(mobileDir, 'ios', 'Podfile');
+  put(podfile, "target 'Cindy' do\nend\n");
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  put(path.join(mobileDir, 'vendor-pods', 'onnxruntime-c', 'onnxruntime-c.podspec'), 'Pod::Spec.new {}\n');
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  put(path.join(mobileDir, 'vendor-pods', 'onnxruntime-objc', 'onnxruntime-objc.podspec'), 'Pod::Spec.new {}\n');
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), true);
+  assert.equal(appendLocalOnnxPodFallback(mobileDir), false);
+  const updated = fs.readFileSync(podfile, 'utf8');
+  assert.match(updated, /pod 'onnxruntime-c', :path => '\.\.\/vendor-pods\/onnxruntime-c'/);
+  assert.match(updated, /pod 'onnxruntime-objc', :path => '\.\.\/vendor-pods\/onnxruntime-objc'/);
+});
+
 test('Ad Hoc export and verification reject development, enterprise and unsafe archives', () => {
   const script = fileURLToPath(new URL('../personal-build/mobile-ios.py', import.meta.url));
   execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
-import pathlib, runpy, sys, tempfile, zipfile, stat
+import pathlib, runpy, sys, tempfile, zipfile, stat, datetime, hashlib, plistlib
 m = runpy.run_path(sys.argv[1])
 identity = {'distribution': 'ad-hoc', 'teamId': 'ABCDEFGHIJ'}
 assert m['export_options'](identity) == {'method':'release-testing', 'destination':'export',
@@ -90,6 +123,77 @@ manual = {**identity, 'bundleId':'com.example.personal', 'exportProvisioningProf
 options = m['export_options'](manual)
 assert options['signingStyle'] == 'manual' and options['signingCertificate'] == 'Apple Distribution'
 assert options['provisioningProfiles'] == profiles and options['manageAppVersionAndBuildNumber'] is False
+content_profiles = {**profiles, 'com.example.personal.CindyNotificationContent':'Content fixture'}
+assert m['export_options']({**manual, 'exportProvisioningProfiles':content_profiles}, True)['provisioningProfiles'] == content_profiles
+for identity_case, enabled in [(manual, True), ({**manual, 'exportProvisioningProfiles':content_profiles}, False)]:
+    try: m['export_options'](identity_case, enabled)
+    except RuntimeError: pass
+    else: raise AssertionError('accepted profiles inconsistent with generated native targets')
+
+# Regression: the content extension has no App Group, but must pass the same
+# certificate/device/signature checks and may not disappear from a five-target build.
+# Use the real verifier with only native signing commands replaced by public fixtures.
+verify = m['verify']
+native_output = verify.__globals__['output']
+with tempfile.TemporaryDirectory() as tmp:
+    app = pathlib.Path(tmp) / 'Fixture.app'
+    cert = b'fixture public certificate'
+    ident = {**identity, 'bundleId':'com.example.personal', 'appGroupId':'group.com.example.personal',
+             'hardwareUdid':'fixture-device', 'signingCertificateSha256':hashlib.sha256(cert).hexdigest()}
+    request = {'identity':ident, 'build':'1', 'notificationContent':True}
+    entries, signed, provisioned = {}, {}, {}
+    def write_plist(file, value):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(plistlib.dumps(value))
+    for suffix in ['', '.CindyHomeWidgets', '.CindyNotificationService', '.expo-sharing-extension', '.CindyNotificationContent']:
+        bundle = ident['bundleId'] + suffix
+        entry = app if not suffix else app / 'PlugIns' / (suffix[1:] + '.appex')
+        entries[bundle] = entry
+        entitlements = {'get-task-allow':False, 'application-identifier':'ABCDEFGHIJ.' + bundle,
+                        'com.apple.developer.team-identifier':'ABCDEFGHIJ'}
+        info = {'CFBundleIdentifier':bundle, 'CFBundleVersion':'1'}
+        if suffix not in ['.CindyNotificationService', '.CindyNotificationContent']:
+            entitlements['com.apple.security.application-groups'] = [ident['appGroupId']]
+            key = 'ExpoShareIntoAppGroupId' if not suffix else ('CindyAppGroupId' if suffix == '.CindyHomeWidgets' else 'AppGroupId')
+            info[key] = ident['appGroupId']
+        if not suffix:
+            entitlements.update({'aps-environment':'production', 'com.apple.developer.usernotifications.communication':True})
+            info['CFBundleSupportedPlatforms'] = ['iPhoneOS']
+        write_plist(entry / 'Info.plist', info)
+        signed[str(entry)] = entitlements
+        provisioned[str(entry)] = {'Entitlements':dict(entitlements), 'DeveloperCertificates':[cert],
+                                  'ProvisionedDevices':['fixture-device'], 'ExpirationDate':datetime.datetime(2099, 1, 1)}
+    write_plist(app / 'Expo.plist', {'EXUpdatesEnabled':False})
+    (app / 'main.jsbundle').write_text('fixture')
+    def fake_output(*args):
+        if args[0] == 'security':
+            return plistlib.dumps(provisioned[str(pathlib.Path(args[-1]).parent)])
+        if '--entitlements' in args:
+            return plistlib.dumps(signed[args[-1]])
+        for arg in args:
+            if arg.startswith('--extract-certificates='):
+                pathlib.Path(arg.split('=', 1)[1] + '0').write_bytes(cert)
+        return b''
+    verify.__globals__['output'] = fake_output
+    try:
+        proof = verify(request, app)
+        assert len(proof['bundles']) == 5 and proof['pushEnvironment']['signedEnvironment'] == 'production'
+        content = entries[ident['bundleId'] + '.CindyNotificationContent']
+        for field, value in [('ProvisionedDevices', []), ('DeveloperCertificates', [b'another certificate'])]:
+            old = provisioned[str(content)][field]
+            provisioned[str(content)][field] = value
+            try: verify(request, app)
+            except RuntimeError: pass
+            else: raise AssertionError('content extension escaped signing verification')
+            provisioned[str(content)][field] = old
+        # A source that expects the content extension cannot silently export an older package.
+        content.rename(app.parent / 'removed-content.appex')
+        try: verify(request, app)
+        except RuntimeError as error: assert 'Missing or duplicate extension' in str(error)
+        else: raise AssertionError('accepted missing content extension')
+        assert len(verify({**request, 'notificationContent':False}, app)['bundles']) == 4
+    finally:
+        verify.__globals__['output'] = native_output
 for invalid in [None, {}, {**profiles, 'unexpected':'profile'}, {**profiles, 'com.example.personal':''}]:
     try: m['export_options']({**manual, 'exportProvisioningProfiles':invalid})
     except RuntimeError: pass

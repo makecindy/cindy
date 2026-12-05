@@ -30,7 +30,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import fc from 'fast-check';
 import { formatBytes } from '../components/chat/formatBytes';
+import { formatBytes as formatWorkdirFileBytes } from '../features/cc-agent/workdir-browse/lib/fileMeta';
 import { detectRenderable, buildFence, isTextPreviewSupported, EXT_TO_LANG } from '../lib/textPreview';
 import { languageFromPath } from '../features/right-sidebar/plugins/review/DiffViewer/highlight';
 import { classHighlighter, highlightTree } from '@lezer/highlight';
@@ -251,6 +253,47 @@ describe('TextLightbox — formatBytes', () => {
   it('handles negative / NaN gracefully', () => {
     expect(formatBytes(-1)).toBe('0 B');
     expect(formatBytes(Number.NaN)).toBe('0 B');
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：附件卡片／文本预览工具栏的 `formatBytes` 与工作目录预览的
+   *   `fileMeta.formatBytes`；用户看到的大小标签。
+   * - Bug／规则依据：maker-shared 同一 bug 修过两次（874d9d7028f「pick the byte unit from the
+   *   rounded label」、d57c4de8f97）：档位按未取整的值选，约 1 MiB 显示成 "1024 KB"。
+   *   bug-history 性质测试在这里发现桌面端两个格式化函数仍有同一 bug，随本提交修复。
+   * - 现有覆盖缺口：上面的样例都落在档位中间，没有档位边界前一个字节的输入。
+   * - 最小失败输入：1048575（旧输出 "1024 KB"／"1024.0 KB"）。
+   * - tier：unit（纯函数）；实测耗时：整文件约 1 s。
+   */
+  const boundaryBytes = fc.oneof(
+    fc.integer({ min: 0, max: 2 ** 42 }),
+    fc
+      .tuple(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 1023 }), fc.integer({ min: 0, max: 600 }))
+      .map(([power, multiple, below]) => Math.max(0, multiple * 1024 ** power - below)),
+  );
+  const UNIT_SCALE: Record<string, number> = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
+
+  it.each([
+    { name: 'chat formatBytes', format: formatBytes },
+    { name: 'workdir fileMeta.formatBytes', format: formatWorkdirFileBytes },
+  ])('property: $name never shows 1024 of a unit, stays within 5%, and never decreases', ({ format }) => {
+    fc.assert(
+      fc.property(boundaryBytes, boundaryBytes, (a, b) => {
+        const [small, large] = a <= b ? [a, b] : [b, a];
+        const read = (bytes: number) => {
+          const match = /^(\d+(?:\.\d+)?) (B|KB|MB|GB)$/.exec(format(bytes));
+          expect(match, format(bytes)).not.toBeNull();
+          const [, value, unit] = match!;
+          if (unit !== 'GB') expect(Number(value), format(bytes)).toBeLessThan(1024);
+          return Number(value) * UNIT_SCALE[unit];
+        };
+        const shown = read(small);
+        expect(Math.abs(shown - small)).toBeLessThanOrEqual(Math.max(0.5, small * 0.05));
+        expect(read(large)).toBeGreaterThanOrEqual(shown);
+      }),
+      { seed: 0x8b01, numRuns: 400 },
+    );
   });
 });
 

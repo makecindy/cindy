@@ -1023,6 +1023,82 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('modelGroup');
   });
 
+  // 测试价值：验证脚本 sessions.dispatch 支持可选 silent 布尔参数，新建静默会话透传 silent:true、
+  // 唤醒原本已归档的自由目标时保留原 archivedAt 以在静默完成后自动重新归档、唤醒活跃目标不附带自动归档，
+  // 且对非布尔 silent 显式拒绝（INVALID_ARGS）；依据 PR #15532 轮次静默机制与 2026-12-05 实机问题
+  // （脚本派发收尾会话无法走宿主静默而落入收件箱待处理）；生产入口 SchedulerScriptCapabilityBroker.call；
+  // 最小失败输入为 { method:'sessions.dispatch', params:{ message:'x', silent:true } }；tier: unit。
+  it('forwards silent dispatch and preserves priorArchivedAt when waking archived targets', async () => {
+    sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-silent', agentKind: 'codex', wakeKind: 'created' });
+    const broker = new SchedulerScriptCapabilityBroker();
+
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'finalize PR #819', title: 'XDT PR #819 合入收尾', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'finalize PR #819',
+      title: 'XDT PR #819 合入收尾',
+      silent: true,
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    // Waking an archived unbound target silently must preserve priorArchivedAt so quiet completion re-archives it.
+    sendToSessionMock.mockClear();
+    restoreArchivedSessionForSend.mockClear();
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', source: 'desktop', archivedAt: 1700000123456 });
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'archived-1', message: 'retry finalize', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledWith('archived-1');
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'archived-1',
+      silent: true,
+      quietArchiveOnSilentComplete: expect.objectContaining({
+        createdForSilentDispatch: false,
+        priorArchivedAt: 1700000123456,
+      }),
+    }));
+
+    // Waking an active unbound target silently keeps the turn quiet without auto-archiving an active task.
+    sendToSessionMock.mockClear();
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'active', source: 'desktop', archivedAt: null });
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'active-1', message: 'quiet follow-up', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'active-1',
+      silent: true,
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    // Explicit silent: false omits silent, and non-boolean silent fails fast with INVALID_ARGS.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'normal dispatch', silent: false } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('silent');
+
+    sendToSessionMock.mockClear();
+    for (const badSilent of ['true', 1, null, {}]) {
+      await expect(
+        broker.call(
+          { method: 'sessions.dispatch', params: { message: 'bad', silent: badSilent } },
+          new Set(['sessions.dispatch']),
+          { schedule: schedule() },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    }
+    expect(sendToSessionMock).not.toHaveBeenCalled();
+  });
+
   it('rejects host-owned session dispatch fields from scripts', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
     for (const spoofed of [

@@ -50,7 +50,7 @@ cindy.onHostMessage(async function (msg) {
   收集文字(textarea,回车发送/Esc 取消),card-action 事件多带 `prompt` 字段
   (≤2000 字)——输入交互由主机代管;
 - **App 图标**:`span` / `div` 加 `data-ghost-icon="settings"`,主机换成 App 里同一个设置图标(Lucide,
-  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings`、`copy` 和 `rotate-ccw`;位置里写一个兜底图形,
+  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings`、`copy`、`rotate-ccw`、`refresh-cw`、`bell`、`file-text` 和 `external-link`;位置里写一个兜底图形,
   旧版客户端会照常显示它;
 - **模型下拉框**(如「用哪个模型跟进」):按钮上再加 `data-ghost-model-select="当前模型 JSON"`
   (`{agentKind,providerId,model,effort,fastMode}`,与 `cindy.pickModel` 返回的 route 同形,经 HTML
@@ -59,9 +59,10 @@ cindy.onHostMessage(async function (msg) {
   可选配对 `data-ghost-model-clear-action="<动作id>"` 与 `data-ghost-model-clear-label="跟随当前任务"`(≤64 字),
   新版电脑端会在下拉框顶部加一项恢复默认选项,点选后派发 `clearAction`(不带 `modelSelection`),新版手机端也同步透出;旧版忽略这两条属性。
   选的是远程模型时它多一个 `agentDeviceId`(运行位置),请原样存下并放回下拉框的值;要显示名字可用
-  `GET /agent-models?agent_device_id=…` 读那个位置的模型目录。`cindy.pickModel` 只认本机模型,
-  兜底时别把带 `agentDeviceId` 的值当 `initial` 传给它。手机和旧版客户端照常派发不带
-  `modelSelection` 的动作,这时请自己调用 `cindy.pickModel({ initial, mobilePageId })` 兜底;
+  `GET /agent-models?agent_device_id=…` 读那个位置的模型目录。兜底调用 `cindy.pickModel` 时，
+  如需选择或回显带 `agentDeviceId` 的远程模型，须传 `allowRemote: true`（详见 `plugin-agent-models.md`）；
+  未传 `allowRemote: true` 时勿把带 `agentDeviceId` 的值当 `initial` 传入。手机和旧版客户端照常派发不带
+  `modelSelection` 的动作,这时请自己调用 `cindy.pickModel({ initial, allowRemote: true, mobilePageId })` 兜底;
 - **分段/设置区呈现提示**:按钮可加空值属性 `data-ghost-selected` 声明当前选中态(供手机端原生地渲染分段控件选中项);
   PR/MR 设置面板容器 `div` 可加 `data-ghost-pr-settings="PR 设置"`(≤64 字或空串),标题栏弹窗与手机端据此定位设置区并取标题,旧版自动忽略;
 - **可编辑文本表单**:一张卡至多声明一个 div，其 `data-ghost-form` 属性为经 HTML 属性转义的
@@ -95,15 +96,12 @@ cindy.onHostMessage(async function (msg) {
   原生导航仍要求 `card.externalLinks`。禁用按钮不可导航。
   有已验证的降级路径时不必为此增强抬高最低版本；没有降级时需等支持它的实际宿主 release。
 
-- **可放外部链接**(外链 v3,经宿主确认):写 `<a href="https://…">官网</a>`,或在
+- **可放外部链接**(外链 v3):写 `<a href="https://…">官网</a>`,或在
   任意可用标签上挂 `data-ghost-link="https://…"`(整块可点)。仅收**整串**
   http/https URL(≤2048 字,不合法只丢属性——文字保留、点不动)。用户点击时主机
-  先弹确认框亮出真实域名与完整链接,用户确认才在系统浏览器打开(唯一例外:
-  `https://github.com` 的页面直接打开,不弹确认)——跳转链路由
-  主机独占,href 不会真的落进卡片(主机转写成声明属性),你写不了跳转、也
-  骗不了确认框上显示的去向。与 `data-ghost-action` 同挂时动作优先、链接被忽略,
-  一个元素只有一种点击行为;别拿链接文案冒充按钮语义,去向和文案不符只会让
-  用户在确认框里看穿;
+  校验协议后直接在系统浏览器打开——跳转链路由主机独占,href 不会真的落进卡片
+  (主机转写成声明属性),你写不了脚本跳转。与 `data-ghost-action` 同挂时动作优先、
+  链接被忽略,一个元素只有一种点击行为;别拿链接文案冒充按钮语义;
 - 不带 `data-ghost-action` 的图片仍是"点开看大图":用户点卡内图片主机自动弹 lightbox
   (大图/标注/另存),零代码;超出上述文本字段的复杂交互仍去你的面板做;
 - **3D 预览图**:img 再加 `data-ghost-model="cindy-media://blobs/<指纹>.glb"`(你名下
@@ -163,6 +161,21 @@ cindy.onHostMessage(async function (msg) {
     正文里不再插入链接地址。
   - `data-ghost-pr-status` 位在手机上同样用电脑端的 PR 状态填写,查不到时显示你写的快照。
   - 声明了 `data-ghost-placement="turn-end"` 的卡,手机端也排到本轮回复之后。
+  - **通用结构提示**(新版手机画成原生的状态图标、分段进度条、提示块和展开区;电脑端照常按你的样式显示,
+    旧版主机丢弃这些属性):
+    - 卡片自己的状态:`span` / `div` 加 `data-ghost-status="running|queued|success|failure|waiting|cancelled|skipped"`;
+    - 分段进度:`div` 加 `data-ghost-progress="success,running,queued"`(1–60 段,每段一个上面的状态),
+      里面的文字是进度说明,说明右侧的文字(如耗时)放进 `data-ghost-row-end` 位;
+    - 需要用户注意的说明(如失败位置):`div` 加 `data-ghost-callout`;
+    - 展开区:`div` 加 `data-ghost-details`,里面的行、文字和按钮按顺序成为展开内容;行用
+      `div` / `button` 加 `data-ghost-row`(次级行写 `data-ghost-row="2"`),里面放一个状态位,行尾文字放进
+      `data-ghost-row-end`;展开/收起某个区域的按钮加 `data-ghost-disclosure="open|closed"`;行里不要再套按钮
+      (手机把这类按钮单独画在展开区末尾);进度说明最多读 4 行;
+    - 只有图标的按钮在 `aria-label` 写按钮名,里面只放 `data-ghost-icon` 位;同组几个选项中已选那个加
+      `data-ghost-selected`,手机画成分段选择。
+    - 旧版手机仍只收文字,所以每个区块的文字要能单独成行读通(标题独占一行,用「 · 」分隔短信息)。
+      想让旧读者把行尾文字读在同一行(「Lint · 1 分」),在 `data-ghost-row-end` 位开头放一个视觉隐藏的
+      「 · 」;新版主机会去掉行尾文字开头的分隔符。
 - **卡内音频播放器**:`<div data-ghost-audio="cindy-media://blobs/<指纹>.mp3">`
   (仅挂 div;mp3/wav/m4a,你名下已落库的地址,整串精确匹配)。主机会**清空该
   div 的子树**、注入与基座音频卡同款的标准播放器行(播放/暂停 + 进度 scrub +

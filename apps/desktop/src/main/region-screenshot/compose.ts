@@ -7,15 +7,17 @@ import { ingestChatImageBuffer } from '../cindy-media/chatAttachments';
 import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../deepLink';
 import { createLogger } from '../logger';
 import {
+  parseRegionScreenshotComposeTarget,
   REGION_SCREENSHOT_COMPOSE_CHANNEL,
   type RegionScreenshotAiAction,
   type RegionScreenshotComposeRequest,
+  type RegionScreenshotComposeTarget,
 } from '../../shared/regionScreenshot';
 
 const log = createLogger('region-screenshot:compose');
 
 /**
- * 截图交给新任务 (问 Cindy / 翻译 / 解释 / 提取文字)。
+ * 截图交给主窗口: 新任务 (问 Cindy / 翻译 / 解释 / 提取文字), 或添加到输入框。
  *
  * main 只做两件事: 把图按粘贴图片同一条草稿入仓链路写入媒体仓 (blob + 账本行,
  * 不挂引用, 用户发送时随消息挂引用), 然后唤醒主窗口。草稿写入、提示词与是否
@@ -34,6 +36,7 @@ export async function handOffScreenshotToTask(
   action: RegionScreenshotAiAction,
   ownerScope = activeOwnerScopeKey(),
   translationLanguage?: import('../../shared/screenshotTranslation').ScreenshotTranslationLanguage,
+  target?: RegionScreenshotComposeTarget | null,
 ): Promise<void> {
   if (isAppSessionBoundaryPending() || ownerScope !== activeOwnerScopeKey()) return;
   const ownerStamp = getActiveDataOwnerPushStamp();
@@ -51,6 +54,7 @@ export async function handOffScreenshotToTask(
     ownerStamp,
     action,
     ...(action === 'translate' && translationLanguage ? { translationLanguage } : {}),
+    ...(target ? { target } : {}),
     url,
     filename,
     bytes: png.byteLength,
@@ -75,7 +79,18 @@ function isMainWindowEvent(event: IpcMainInvokeEvent): boolean {
   );
 }
 
-export function registerScreenshotComposeIpc(): void {
+/**
+ * @param start 从输入框发起截图; 已在截图中或当前平台不支持时返回 false。
+ *   只接受主窗口顶层 frame 与合法的目标输入框。
+ */
+export function registerScreenshotComposeIpc(
+  start: (target: RegionScreenshotComposeTarget) => boolean,
+): void {
+  ipcMain.handle(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, (event, raw: unknown) => {
+    if (!isMainWindowEvent(event)) return false;
+    const target = parseRegionScreenshotComposeTarget(raw);
+    return target ? start(target) : false;
+  });
   ipcMain.handle(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE, (event) => {
     if (!isMainWindowEvent(event)) return null;
     const request = Date.now() < pendingExpiresAt && !isAppSessionBoundaryPending()

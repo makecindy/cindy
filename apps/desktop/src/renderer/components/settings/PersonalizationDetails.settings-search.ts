@@ -11,11 +11,23 @@ export const personalizationDetailsSettings = defineSettings({
     titleKey: 'settings.composer.sendShortcut.label',
     sectionKey: 'settings.sections.composer',
     descriptionKey: 'settings.composer.sendShortcut.hint',
+    keywordKeys: [
+      'settings.composer.sendShortcut.hintSmart',
+      'settings.composer.sendShortcut.hintModifierEnter',
+      'settings.composer.sendShortcut.ariaLabel',
+    ],
+    options: [
+      { value: 'enter', labelKey: 'settings.composer.sendShortcut.options.enter' },
+      { value: 'smart', labelKey: 'settings.composer.sendShortcut.options.smart' },
+      { value: 'modifier-enter', labelKey: 'settings.composer.sendShortcut.options.modifierEnter' },
+    ],
     textValues: (context) => ({ shortcut: getComposerModifierShortcutLabel(context?.platform) }),
     aliases: [
       'send shortcut',
       'enter to send',
+      'smart send',
       '发送快捷键',
+      '智能发送',
       'Ctrl+Enter',
       'Ctrl Enter',
       'Cmd+Enter',
@@ -111,7 +123,7 @@ export const personalizationDetailsSettings = defineSettings({
     sectionKey: 'settings.sections.auxiliaryModels',
     descriptionKey: 'settings.auxiliaryModels.description',
     aliases: ['auxiliary model', '辅助模型'],
-    keywordKeys: ['settings.auxiliaryModels.testingHint'],
+    keywordKeys: ['settings.auxiliaryModels.testingHint', 'settings.auxiliaryModels.claudeSubscriptionHint'],
   },
   auxiliaryModelsPreferredLabel: {
     id: 'settings.auxiliaryModels.preferred.label',

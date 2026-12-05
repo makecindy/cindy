@@ -237,11 +237,13 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     const state = new Map(list.map((target) => [remoteAccountPoolKey(target), { target, reading: false, again: false, timer: 0, online: null as boolean | null }]));
+    const offline = new Set<string>();
     const sharedKey = (target: RemoteAccountPoolTarget) => JSON.stringify([owner, target.deviceId, target.providerId]);
     /** changed：那边变了(推来「账号变了」、从离线回到在线)，手头共用的那份作废，必须重新读。 */
     const read = async (entry: NonNullable<ReturnType<typeof state.get>>, changed = false) => {
       if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
       const key = sharedKey(entry.target);
+      if (offline.has(key)) return;
       let shared = sharedRemotePoolReads.get(key);
       if (shared && changed) shared.dirty = true;
       if (entry.reading) { entry.again = true; return; }
@@ -264,7 +266,7 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
       let next: SubscriptionPoolView | null = null;
       try {
         next = await shared.flight;
-        entry.online = true;
+        if (!shared.dirty) entry.online = true;
       } catch (error) {
         // 离线、旧版本或那里不是账号池：只画到那台电脑，等它重新上线或账号变了再读。
         entry.online = false;
@@ -273,8 +275,9 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
         entry.reading = false;
       }
       if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      if (offline.has(key)) return;
       const id = remoteAccountPoolKey(entry.target);
-      setPools((previous) => {
+      if (!shared.dirty) setPools((previous) => {
         const merged = new Map(previous);
         if (next) merged.set(id, next);
         else merged.delete(id);
@@ -300,8 +303,21 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
         if (entry.target.deviceId !== snapshot.deviceId) continue;
         // 只在它从读不到变回在线时补读；在线期间的忙闲、改名不触发。
         const was = entry.online;
-        if (!snapshot.online) entry.online = false;
-        else if (was === false) {
+        const key = sharedKey(entry.target);
+        if (!snapshot.online) {
+          entry.online = false;
+          offline.add(key);
+          const shared = sharedRemotePoolReads.get(key);
+          if (shared) shared.dirty = true;
+          const id = remoteAccountPoolKey(entry.target);
+          setPools((previous) => {
+            if (!previous.has(id)) return previous;
+            const next = new Map(previous);
+            next.delete(id);
+            return next;
+          });
+        } else if (was === false || offline.has(key)) {
+          offline.delete(key);
           const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
           if (shared) shared.dirty = true;
           if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
@@ -379,15 +395,21 @@ export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<
  * 分享带过来的一个不记名账号还剩多少：没过期的窗口里最紧的那个；没有可读的窗口(未开放、不限量、读不到)时为 null。
  * 给了 `model` 时，只管某几个模型的窗口(`kind === 'scoped'`)只算命中的那一份，其它模型的分模型周限不拖低当前模型。
  */
+export function shareAccountQuotaWindows(
+  account: ProviderShareQuotaAccount, nowMs: number, models: readonly PluginQuotaModelRef[] = [],
+): ProviderShareQuotaAccount['windows'] {
+  if (account.state !== 'ready') return [];
+  return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
+    && (window.resetsAt === null || window.resetsAt > nowMs)
+    && (models.length === 0
+      || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+      || models.some((model) => scopedLabelAppliesToModel(window.label, model))));
+}
+
 export function shareAccountLeftPercent(
   account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
 ): number | null {
-  if (account.state !== 'ready') return null;
-  return tightestRemainingPercent(account.windows
-    .filter((window) => !(window.resetsAt != null && window.resetsAt <= nowMs)
-      && (!model
-        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-        || scopedLabelAppliesToModel(window.label, model)))
+  return tightestRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : [])
     .map((window) => window.remainingPercent));
 }
 

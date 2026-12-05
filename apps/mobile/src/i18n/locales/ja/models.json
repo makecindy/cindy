@@ -113,20 +113,29 @@
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
     "quotaResetIn": "{{duration}}後にリセット",
-    "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "quotaAverageHint": "週間クォータ · プラン容量で加重平均",
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。思いきり使えます。",
     "mixed": {
       "current": "使用中",
       "sources": "すべてのソース",
-      "expiringShort": "まもなく失効",
-      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
-      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "思いきり使える",
+      "expiringTitle_one": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
+      "expiringTitle_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
       "expiringMore_one": "ほか {{count}} 件",
       "expiringMore_other": "ほか {{count}} 件",
-      "expiringHint": "リセット後は残りません。今のうちに使いましょう。",
       "memberNote": "{{name}}：{{note}}",
       "off": "使用していません",
-      "unreadable": "クォータを読み取れません"
+      "unreadable": "クォータを読み取れません",
+      "cycleRemaining": "周期残り {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
+      "recoveryTitle": "次の回復予定",
+      "recoveryKindUnlock": "解除",
+      "recoveryKindRefill": "リセット",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "配分 {{percent}}%",
+      "expiringTotal": "全体の {{percent}}%",
+      "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     },
     "brandTabs": "メーカーで絞り込む"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック"
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
+      "tierFallback": "主力と予備ソースが利用できないため、フォールバックを使用"
     },
     "picker": {
       "switched": "「{{name}}」でこのタスクを {{model}} に切り替えました",
@@ -186,8 +197,10 @@
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "followRoute": "ルートに従う",
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "customEffort": "カスタム"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

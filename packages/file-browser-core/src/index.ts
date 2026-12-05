@@ -76,3 +76,18 @@ export {
   COMPOUND_EXTS,
   KNOWN_TEXT_FILENAMES,
 } from './textFileExts.js';
+
+export {
+  buildWin32SystemBlocklist,
+  buildSystemPathBlocklist,
+  buildSystemPathBlocklistWithRealpaths,
+  getSystemPathBlocklistWithRealpaths,
+  stripWinNamespace,
+  isPathAllowedAgainst,
+  buildSensitiveMediaBlocklist,
+  getSensitiveMediaBlocklist,
+  isDirectoryArchiveAllowed,
+  type SystemBlocklistOptions,
+  type SystemPathBlocklistRealpathOptions,
+  type SensitiveMediaBlocklistOptions,
+} from './filePathPolicy.js';

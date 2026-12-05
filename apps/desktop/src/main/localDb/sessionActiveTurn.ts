@@ -51,10 +51,12 @@
 
 import type { AgentEvent } from '@cindy/maker-core';
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
+import { undismissedSidebarError } from './sessionTerminal.js';
 import {
   getSessionInterruptionBootAt,
   setSessionInterruptionBootAtForTests,
@@ -226,8 +228,19 @@ export function drainSessionActiveTurnWrites(sessionId: string): Promise<void> {
 
 /** Serialize writes; default callers swallow failures, durable callers receive their own rejection. */
 function chainWrite(sessionId: string, op: () => Promise<void>, propagateFailure = false): Promise<void> {
+  // Turn start / end / silent continuation mutations change activeTurnStartedAt /
+  // lastTurnEndedAt / turnElapsedMs returned by sessions:get. Fence both at queue
+  // admission and around the actual DB write so post-write reads never join pre-write flights.
+  invalidateSessionGetFlight(sessionId);
   const prev = _writeChains.get(sessionId) ?? Promise.resolve();
-  const pending = prev.then(op);
+  const pending = prev.then(async () => {
+    invalidateSessionGetFlight(sessionId);
+    try {
+      await op();
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
+  });
   const next = pending.catch(() => undefined);
   _writeChains.set(sessionId, next);
   return propagateFailure ? pending : next;
@@ -626,7 +639,7 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
   const db = getDbClient().drizzle;
   // 只统计桌面 sidebar 可见来源(含 feishu/slack 等 IM 渠道)——
@@ -655,12 +668,12 @@ export async function listInterruptedPendingRows(
     .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(
       and(
+        options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
         eq(sessions.status, 'active'),
+        isNull(sessions.hiddenAt),
         options.includeBotTasks
           ? or(listedSource, and(eq(sessions.source, 'bot'), visibleBotRole))
           : listedSource,
-        // 插件后台隐藏任务不在侧栏展示，红点无处展示也无法清除。
-        isNull(sessions.hiddenAt),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.clearedAt}, 0)`),
         // 只认「开始于本进程启动之前」的 turn —— 排除正在跑的(见 _bootAtMs 注释)。
@@ -743,8 +756,7 @@ export async function listErrorTailPendingRows(): Promise<
         // 先取可见尾行,再判 role/dismissed;不能回退到更早的未处理 error。
         eq(messages.role, 'error'),
         // 顶层 dismissed:true = 用户点过「忽略」(mergeDismissedIntoErrorContent 写入)。
-        sql`(json_valid(${messages.content}) = 0
-          OR json_extract(${messages.content}, '$.dismissed') IS NOT 1)`,
+        undismissedSidebarError(),
       ),
     );
   // 尾行判定保证每会话最多一行(同毫秒同 rowid 不可能并存)。

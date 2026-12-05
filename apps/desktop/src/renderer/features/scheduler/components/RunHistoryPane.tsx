@@ -93,6 +93,35 @@ export function RunHistoryPane({
   const [expandedSessionIds, setExpandedSessionIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [feishu, setFeishu] = useState<{ id: string; token?: string; name?: string; state: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const deliveryApi = window.electronAPI?.maker?.schedule?.feishuDelivery;
+  useEffect(() => {
+    if (!s.targetSessionId || !deliveryApi) { setFeishu(null); return; }
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void deliveryApi(s.id).then(view => { if (request === generation) setFeishu(view && { ...view, id: s.id }); })
+        .catch(() => { if (request === generation) setFeishu(null); });
+    };
+    refresh();
+    let lastBinding: string | undefined;
+    const off = window.electronAPI.hookControl?.onStatusChanged?.(({ feishu: lane }) => {
+      const binding = JSON.stringify([lane?.status, lane?.bindings, lane?.binding, lane?.companionBotId]);
+      if (binding !== lastBinding) { lastBinding = binding; refresh(); }
+    });
+    return () => { generation++; off?.(); };
+  }, [s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
+  const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
+    <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
+      setConfirming(true);
+      try {
+        const updated = await deliveryApi(s.id, feishu.token);
+        setFeishu(updated && { ...updated, id: s.id });
+      } catch { toast.error(t('scheduler.feishuConfirmChanged')); }
+      finally { setConfirming(false); }
+    }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</Button>
+  ) : null;
   const { confirm } = useConfirmDialog();
 
   // 历史 cell 上的 agent icon 应反映"这次 run 实际用的 agent"，而不是 schedule 当前选的。
@@ -267,6 +296,11 @@ export function RunHistoryPane({
           <h2 className="truncate text-lg font-medium text-[var(--msg-assistant-text)]">
             {s.name}
           </h2>
+          {feishu?.id === s.id && feishu.state !== 'authorized' && (
+            <div className="text-sm text-[var(--text-secondary)]">
+              {grantButton ?? t('scheduler.feishuUnavailable')}
+            </div>
+          )}
           {s.expireAt != null && (
             <p className="text-xs text-[var(--text-secondary)]">
               {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
@@ -402,6 +436,7 @@ export function RunHistoryPane({
                     <li key={entry.key}>
                       <RunHistoryCard
                         run={r}
+                        scheduleName={s.name}
                         agentKind={resolveRunAgent(r)}
                         sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                         onDelete={handleDeleteRun}
@@ -465,6 +500,7 @@ export function RunHistoryPane({
                             <li key={r.id}>
                               <RunHistoryCard
                                 run={r}
+                                scheduleName={s.name}
                                 agentKind={resolveRunAgent(r)}
                                 sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                                 onDelete={handleDeleteRun}
