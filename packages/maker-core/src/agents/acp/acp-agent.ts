@@ -357,8 +357,13 @@ export class AcpAgent extends BaseAgent {
     const initialOrcaRole = liveVendorOptions.orcaRole;
     const requiredRoleServers = requiredOrcaMcpServers(reviewMode || application ? undefined : liveVendorOptions.orcaRole);
     const memoryEnabled = (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = memoryEnabled && !hosted
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
+          opts.workingDir,
+          opts.remoteHostId,
+          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+        )))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     let extra: PiExtraSpawnConfig | null = null;
     // Hosted for another computer: Cindy tools are that computer's and arrive through the tunnel,

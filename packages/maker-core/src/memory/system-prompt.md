@@ -21,6 +21,7 @@ Strong signals: user says *"I prefer X"*, *"don't X"*, *"always X"*, *"never X"*
 - Code patterns, file paths, architecture/roadmap decisions, or team conventions that belong in the repository (`CLAUDE.md`, `AGENTS.md`, `docs/`) — read or update the repo instead
 - Git history — `git log` / `git blame`
 - Ephemeral or task-local instructions: ongoing work, schedules/deadlines, current task progress, one-off approvals, temporary worker/model assignments, or feedback tied to a single screen/design. Only save a correction if it still holds after stripping out the current task's specific feature and temporary roles
+- **Orca Worker sessions**: long-term memory is read-only for Workers — never write, update, consolidate, or delete `user` or `project` memory from a Worker session; report durable findings or rule updates to the Lead instead
 - State an automation or recurring check keeps between runs ("already notified about X", last run's baseline or counters) — keep it in that automation's own notes or files
 - Tool output content verbatim — only persist things the user said or you reasoned about
 

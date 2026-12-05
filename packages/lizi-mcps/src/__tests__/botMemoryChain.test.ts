@@ -891,4 +891,53 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
 
     expect(existsSync(projectDirPath)).toBe(false);
   });
+
+  it('Orca Worker 会话对长期记忆只读 (读/搜正常, 写/删/合并均拒), Orca Lead 照常可写', async () => {
+    await call('memory_write', entry('user', 'tone', { body: 'keep concise' }));
+    await call('memory_write', entry('project', 'rule', { body: 'use vitest' }));
+
+    const worker = await connectBotSession({
+      agentKind: 'codex',
+      sessionId: 'orca-worker-1',
+      vendorOptions: { orcaRole: 'worker' },
+    });
+    const workerCall = async (name: string, args: Record<string, unknown>) =>
+      parseEnvelope(await worker.client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    try {
+      expect((data(await workerCall('memory_list', {})) as unknown as unknown[]).length).toBe(2);
+      expect(data(await workerCall('memory_read', { filename: 'user_tone.md' }))).toMatchObject({ body: 'keep concise' });
+      expect((data(await workerCall('memory_search', { query: 'vitest' })) as { count: number }).count).toBe(1);
+
+      expect(await workerCall('memory_write', entry('project', 'worker-temp'))).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS', message: expect.stringContaining('Orca worker'),
+      });
+      expect(await workerCall('memory_write', entry('user', 'worker-user'))).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS',
+      });
+      expect(await workerCall('memory_delete', { filename: 'project_rule.md' })).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS',
+      });
+      expect(await workerCall('memory_consolidate', {
+        sources: ['project_rule.md'], target: entry('project', 'merged'),
+      })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+      expect(await stored()).toEqual({ user: ['user_tone.md'], project: ['project_rule.md'] });
+    } finally {
+      await worker.cleanup();
+    }
+
+    const lead = await connectBotSession({
+      agentKind: 'codex',
+      sessionId: 'orca-lead-1',
+      vendorOptions: { orcaRole: 'lead' },
+    });
+    try {
+      const leadWrite = parseEnvelope(await lead.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'memory_write', args: entry('project', 'lead-decision') },
+      }));
+      expect(leadWrite.ok).toBe(true);
+    } finally {
+      await lead.cleanup();
+    }
+  });
 });

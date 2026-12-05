@@ -68,7 +68,7 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         // 合并进另一个项目时回执不带 scope (理由见 memory_write)。
         if (ctx.scopes.user && !(project && dest.scope === 'project')) writtenScope = dest.scope;
         return { ...merged, scope: dest.scope };
-      }, { project: project as string | undefined, createIfMissing: false });
+      }, { project: project as string | undefined, createIfMissing: false, mutating: true });
       if (!result.isError && written) saved?.({ key: written.filename, title: target.title, action: 'updated',
         ...(writtenScope ? { scope: writtenScope } : {}) });
       return result;

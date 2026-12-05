@@ -523,4 +523,22 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
     // 去掉结尾分隔符改成了逐字符回退 (原来的正则被 CodeQL 判为多项式时间); 行为必须不变。
     expect(await resolveMemoryScopeKey(`${repoRoot}${path.sep.repeat(20_000)}`)).toBe(repoRoot);
   });
+
+  it('非 Git workingDir 归属于 Git projectDir 时回落到 projectDir 的主仓库根; Git workingDir 绝不被覆盖', async () => {
+    const externalWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'external-automation-ws-'));
+    const plainProject = await fs.mkdtemp(path.join(os.tmpdir(), 'plain-project-dir-'));
+    try {
+      // 外部工作目录无 .git, 但任务归属于 Git 仓库子目录 -> 对齐到主仓库根
+      expect(await resolveMemoryScopeKey(externalWorkspace, null, { projectDir: sub })).toBe(repoRoot);
+      // 同一外部工作目录切换不同非 Git projectDir -> 无缓存串味, 各自回落到对应 projectDir
+      expect(await resolveMemoryScopeKey(externalWorkspace, null, { projectDir: plainProject })).toBe(plainProject);
+      // 不带 projectDir 时仍原样回落为 workingDir
+      expect(await resolveMemoryScopeKey(externalWorkspace)).toBe(externalWorkspace);
+      // workingDir 本身在 Git 仓库内 -> 绝不被外层 projectDir 覆盖
+      expect(await resolveMemoryScopeKey(sub, null, { projectDir: plainProject })).toBe(repoRoot);
+    } finally {
+      await fs.rm(externalWorkspace, { recursive: true, force: true });
+      await fs.rm(plainProject, { recursive: true, force: true });
+    }
+  });
 });

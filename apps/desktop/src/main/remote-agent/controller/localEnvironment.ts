@@ -49,7 +49,13 @@ export async function prepareRemoteMemorySnapshot(
 ): Promise<void> {
   // 记忆在本机：对方只用这里给的索引快照，工具读写也回到本机记忆库。
   if (opts.makerMemoryEnabled === true) {
-    const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
+    const scopeKey = opts.makerMemoryScopeKey
+      ?? await resolveMemoryScopeKey(
+        opts.workingDir,
+        undefined,
+        memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+      );
     requireCurrent();
     opts.makerMemoryScopeKey = scopeKey;
     try {

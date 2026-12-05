@@ -247,18 +247,18 @@ export async function storeHolding(
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>,
-  options?: { project?: string; accountWide?: boolean; createIfMissing?: true },
+  options?: { project?: string; accountWide?: boolean; createIfMissing?: true; mutating?: boolean },
 ): Promise<MemoryToolResult>;
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>,
-  options: { project?: string; accountWide?: boolean; createIfMissing: false },
+  options: { project?: string; accountWide?: boolean; createIfMissing: false; mutating?: boolean },
 ): Promise<MemoryToolResult>;
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>,
   /** `accountWide`: 这次调用要看账号下的全部范围 (memory_scopes), 与 `project` 一样只对有账号级记忆的任务开放。 */
-  options: { project?: string; accountWide?: boolean; createIfMissing?: boolean } = {},
+  options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean } = {},
 ): Promise<MemoryToolResult> {
   let store: MakerMemoryStore | null;
   let manager: MakerMemoryManager;
@@ -268,6 +268,18 @@ export async function withStore(
   try {
     manager = deps.getManager();
     const ctx = deps.getSessionContext?.();
+    // Orca Worker 会话是临时协作子任务, 长期记忆对其只读: 防止把 Lead 的临时派单、
+    // 一次性审批或分支级约束写进长期 user/project 记忆 (需沉淀的结论回传 Lead 决定)。
+    if (options.mutating && ctx?.vendorOptions?.orcaRole === 'worker') {
+      return buildJsonResult(
+        {
+          ok: false,
+          code: 'INVALID_PARAMS',
+          message: 'Orca worker sessions cannot modify long-term memory (read-only); report durable preferences or project rules to the Lead instead.',
+        },
+        true,
+      );
+    }
     // Bot scope comes from the host-bound session, never tool arguments. Use
     // the manager's independent-scope policy, just like its getStore path.
     if (!manager.isEnabled(ctx?.memoryScopeKey)) {
