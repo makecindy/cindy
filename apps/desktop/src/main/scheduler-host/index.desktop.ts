@@ -188,7 +188,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       broker: new SchedulerScriptCapabilityBroker({
         projectForNewTask,
         resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-        residentStateStore: new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
+        residentStateStoreFactory: () => new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
       }),
       logger: deps.logger,
       notifier,

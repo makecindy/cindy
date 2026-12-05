@@ -32,7 +32,7 @@ export interface SchedulerScriptRuntime {
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   /** 自动化自身状态文件存储（state.get/state.set）；未装配时两项能力不可用。 */
-  residentStateStore?: ResidentStateStoreShape;
+  residentStateStore?: ResidentStateStoreShape | (() => ResidentStateStoreShape | undefined);
   settings?: {
     captureScope(): () => void;
     deviceId(): string;
@@ -54,6 +54,14 @@ function fail(code: string, message: string): never {
   const error = new Error(message) as BrokerError;
   error.code = code;
   throw error;
+}
+
+/** 惰性解析状态存储（可为实例或工厂；工厂结果不缓存，每态调用独立求值）。 */
+function resolveResidentStateStore(
+  runtime: Pick<SchedulerScriptRuntime, 'residentStateStore'>,
+): ResidentStateStoreShape | undefined {
+  const raw = runtime.residentStateStore;
+  return typeof raw === 'function' ? raw() : raw;
 }
 
 function requireCapability(
@@ -327,7 +335,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
               && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
-              && (!entry.capability.startsWith('state.') || !!this.runtime.residentStateStore)),
+              && (!entry.capability.startsWith('state.') || !!resolveResidentStateStore(this.runtime))),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -600,7 +608,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       }
       case 'state.get': {
         requireCapability(granted, 'state.get');
-        const store = this.runtime.residentStateStore;
+        const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
         const key = requireString(params, 'key');
         const state = store.read(context.schedule.id);
@@ -609,7 +617,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       }
       case 'state.set': {
         requireCapability(granted, 'state.set');
-        const store = this.runtime.residentStateStore;
+        const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
         const key = requireString(params, 'key');
         if (!('value' in params)) fail('INVALID_ARGS', 'value is required');

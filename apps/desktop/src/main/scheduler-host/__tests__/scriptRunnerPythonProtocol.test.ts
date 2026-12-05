@@ -397,17 +397,18 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     const send = (frame: Record<string, unknown>) => {
       child.stdin?.write(`${JSON.stringify({ protocol: 'cindy-script/1', ...frame })}\n`);
     };
-    const stateFile: { cursor?: unknown } = {};
+    const stateFile: Record<string, unknown> = {};
     const answerCalls = (frame: Record<string, unknown>) => {
       if (frame.type !== 'call') return;
       const params = frame.params as Record<string, unknown>;
       if (frame.method === 'state.get') {
-        const found = Object.prototype.hasOwnProperty.call(stateFile, params.key);
+        const key = params.key as string;
+        const found = Object.prototype.hasOwnProperty.call(stateFile, key);
         send({
           type: 'call_result',
           id: frame.id,
           ok: true,
-          result: { found, value: found ? stateFile[params.key as string] : null },
+          result: { found, value: found ? (stateFile[key] ?? null) : null },
         });
       } else if (frame.method === 'state.set') {
         stateFile[params.key as string] = params.value;

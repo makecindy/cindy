@@ -26,6 +26,7 @@
 先调用免授权的 `host.capabilities` 查询方法及 `available`，再处理原 `call_result` 帧。
 状态两项能力不读宿主业务数据：状态文件按自动化编号隔离存放，超限写入整体拒绝
 且原状态保持不变（返回 `STATE_TOO_LARGE`），编号非法返回 `INVALID_SCHEDULE_ID`。
+脚本协议按加法演进：新帧与状态能力对已部署的一次性脚本零影响，不需要迁移。
 成功帧的 `result` 是同一宿主处理器的业务结果，不额外套 MCP `content`，不重新聚合或估算。
 两种读取声明均不允许成员暂停／恢复、模型修改、账号登录、配置或其它相邻写操作；
 原始供应商目录与 `subscriptionAccounts/read` 不在脚本白名单内。

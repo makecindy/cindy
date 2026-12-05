@@ -124,7 +124,7 @@ stdin/stdout 各一路 JSONL,每行一帧。新脚本的出站帧使用
 {"protocol":"cindy-script/1","type":"complete","resultText":"处理了 3 条","primarySessionId":null}
 ```
 
-常驻模式追加以下帧（一次性脚本忽略即可，host 在一次性模式下不发送也不接受）:
+常驻模式追加以下帧（一次性脚本忽略即可，host 在一次性模式下不发送也不接受）。协议按加法演进：新帧只增不改，旧一次性脚本与旧客户端拷贝行为不变；持续运行需新版客户端（旧拷贝无 `run_events`）。
 
 ```jsonc
 // host → script

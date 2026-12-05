@@ -14,9 +14,19 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts
 
 export class SchedulerScriptCapabilityBroker extends SharedBroker {
   constructor(
-    deps: ConstructorParameters<typeof SharedBroker>[0] & { residentStateStore?: ResidentStateStoreShape } = {},
+    deps: ConstructorParameters<typeof SharedBroker>[0] & {
+      residentStateStore?: ResidentStateStoreShape;
+      /** 惰性工厂：首次状态调用才构造（装配点不必在测试环境触达 app.getPath）。 */
+      residentStateStoreFactory?: () => ResidentStateStoreShape;
+    } = {},
   ) {
-    const { residentStateStore, ...rest } = deps;
+    const { residentStateStore, residentStateStoreFactory, ...rest } = deps;
+    let lazyStore: ResidentStateStoreShape | undefined;
+    const resolveStore = (): ResidentStateStoreShape | undefined => {
+      if (residentStateStore !== undefined) return residentStateStore;
+      if (lazyStore === undefined && residentStateStoreFactory) lazyStore = residentStateStoreFactory();
+      return lazyStore;
+    };
     super(rest, {
       findTrustedXdGhostForScript: (...args) => findTrustedXdGhostForScript(...args),
       getGhostCardService: () => getGhostCardService(),
@@ -36,7 +46,7 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
           (target, channel, args, options) => remoteInvoke(target, channel, args, { ...options,
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
-      residentStateStore,
+      residentStateStore: resolveStore,
     });
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -15,6 +15,7 @@ import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost.js
 import { installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
+import { ResidentStateStore } from '../resident-state-store';
 import { ScriptScheduleRunner } from '../script-runner';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -720,8 +721,11 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_chats')).toBe(false);
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
+    // state 两项能力:未装配 store 时不可用(桌面装配在 index.desktop 注入)
+    expect(byMethod.get('state.get')).toBe(false);
+    expect(byMethod.get('state.set')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(15);
+    expect(result.methods).toHaveLength(17);
     expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
     expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
@@ -1552,4 +1556,54 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(a).toMatchObject({ delivery_id: expect.stringMatching(/^schedule-delivery:/) });
   expect(b).toEqual(a); expect(c).not.toEqual(a);
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
+});
+
+// state.get / state.set:授权与其余脚本能力同路径;store 未装配时报 UNSUPPORTED_CAPABILITY,
+// 装配后走真实 ResidentStateStore(临时目录)。
+describe("SchedulerScriptCapabilityBroker state capabilities", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "broker-state-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  function stateBroker(): SharedBroker {
+    return new SharedBroker({} as never, { residentStateStore: new ResidentStateStore(dir) } as never);
+  }
+
+  it("state.set/state.get round-trips through the per-schedule state file", async () => {
+    const broker = stateBroker();
+    await broker.call({ method: "state.set", params: { key: "cursor", value: 7 } }, new Set(["state.set"]), { schedule: schedule() });
+    const got = (await broker.call({ method: "state.get", params: { key: "cursor" } }, new Set(["state.get"]), { schedule: schedule() })) as { key: string; found: boolean; value: unknown };
+    expect(got).toEqual({ key: "cursor", found: true, value: 7 });
+  });
+
+  it("missing keys report found=false; null-valued keys report found=true", async () => {
+    const broker = stateBroker();
+    const missing = (await broker.call({ method: "state.get", params: { key: "nope" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean };
+    expect(missing.found).toBe(false);
+    await broker.call({ method: "state.set", params: { key: "n", value: null } }, new Set(["state.set"]), { schedule: schedule() });
+    const nulled = (await broker.call({ method: "state.get", params: { key: "n" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean; value: unknown };
+    expect(nulled.found).toBe(true);
+    expect(nulled.value).toBeNull();
+  });
+
+  it("one automation cannot read another automation state (file-per-schedule isolation)", async () => {
+    const broker = stateBroker();
+    await broker.call({ method: "state.set", params: { key: "k", value: "mine" } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-a" }) });
+    const other = (await broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-b" }) })) as { found: boolean };
+    expect(other.found).toBe(false);
+  });
+
+  it("state writes without the state.set grant are denied; unavailable store reports UNSUPPORTED_CAPABILITY", async () => {
+    const broker = stateBroker();
+    await expect(broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set([]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const bare = new SchedulerScriptCapabilityBroker();
+    await expect(bare.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+    await expect(bare.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+  });
 });
