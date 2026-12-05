@@ -9,6 +9,9 @@ sources:
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
+  - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/renderer/i18n/locales/en/common.json"
+  - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
 verified: 2026-12-05
@@ -26,14 +29,14 @@ verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 
 ## 复用已有的 Codex 登录
 
-如果这台电脑的 Codex 已经登录，可以在 **设置 → 模型供应商** 中打开订阅账号添加按钮旁的 **更多添加方式**，选择 **连接已有登录…**。核对弹窗中的账号和目录，再点 **连接**；需要指定其他配置目录时，点 **选择其他目录…**。
+如果这台电脑的 Codex 已经登录，可以在 **设置 → 模型供应商** 中打开订阅账号添加按钮旁的 **更多添加方式**，选择 **连接已有登录…**。连接前先核对弹窗中的账号和目录。若要使用其他配置目录，先点 **选择其他目录…**，再核对选出的账号和目录；确认是目标账号后才点 **连接**，连接后弹窗会关闭。
 
 这会让 Cindy 与终端共用所选账号的配置，不是只复制一次登录凭据。在没有单独历史目录的执行路径中，Cindy 创建的任务可能写入同一个 Codex 历史目录，并出现在原生 Codex 的最近会话（Recents）中。任务的工作目录与历史存储目录不同；使用远程工作区或换一个项目目录，并不保证历史隔离。
 
 如果发现任务出现在原生 Recents 中：
 
 1. 先核对订阅账号的接入方式，区分手动连接已有登录与升级后沿用的账号；无法确认时如实说明，不仅凭账号名判断。
-2. 用一条不含敏感内容的新任务，区分仍在写入的新增历史与之前留下的记录。
+2. 用一条不含敏感内容的新任务检查新增写入。若该任务出现在原生 Codex Recents 中，可以确认新增历史仍在共用；未出现则不能证明已隔离：存在多个订阅账号时，Cindy 可能按账号池策略将任务分配给其他账号。连接已有登录只是将其加入账号池，不会强制新任务使用该账号。
 3. 若希望复用登录但隔离历史，请在反馈中说明这一需求。不要为清除 Recents 手动删除或搬移 Codex 状态库、会话文件或整个配置目录，以免影响原生任务和旧会话恢复。
 
 反馈只需包含 Cindy 版本、接入经过和新任务是否可见；无需提交凭据、完整目录或会话正文。
