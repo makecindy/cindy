@@ -944,6 +944,15 @@ for (const boundary of ['hold', 'owner']) {
     assert.deepEqual(f.pluginEvents, []);
     assert.equal((await gitExec(['rev-parse', '--is-inside-work-tree'], f.workdir)).stdout.trim(), 'true');
     await assert.rejects(gitExec(['rev-parse', '--verify', 'HEAD'], f.workdir), { exitCode: 128 });
+
+    if (boundary === 'hold') {
+      assert.equal(await f.queue.releaseDesktopHold(), true);
+      const retried = await f.call(COMMIT_CHANNEL, 'draft');
+      assert.equal(retried.status, 200);
+      assert.equal(isProvisionalSession('draft'), false);
+      assert.deepEqual(f.created, ['draft']);
+      assert.match((await gitExec(['log', '-1', '--format=%s'], f.workdir)).stdout, /Initialize project snapshot/);
+    }
   });
 }
 
