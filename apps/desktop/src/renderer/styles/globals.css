@@ -4090,26 +4090,37 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 
 /* Emphasize the outline without changing the fill behind status icons. */
 :where(.pinned-project-card) [data-sidebar-session-row][aria-current='page'] {
-  outline: 1px solid color-mix(in srgb, var(--text-primary) 44%, transparent);
-  outline-offset: -1px;
+  --sidebar-item-active-border: color-mix(in srgb, var(--text-primary) 44%, transparent);
 }
 
-/* The inline worktree control stays in the visible line when text wraps. */
-:where(.pinned-project-card) [data-task-info-piece='worktree']:has([data-worktree-reveal]) {
-  order: -1;
+/* Allow text to shrink around the worktree control without changing field order. */
+:where(.pinned-project-card) [data-task-info-revealable-worktree] {
+  flex-wrap: nowrap;
+  column-gap: calc(var(--spacing) * 0.5);
 }
-:where(.pinned-project-card) [data-task-info-piece='worktree']:has([data-worktree-reveal]) > [aria-hidden] {
-  display: none;
+:where(.pinned-project-card) [data-task-info-revealable-worktree] > [data-task-info-text] {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
-/* Keep keyboard focus on the visible control while it owns the slot. */
-:where(.pinned-project-card) [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) {
-  width: auto;
-  opacity: 1;
+:where(.pinned-project-card) [data-task-info-revealable-worktree] :is([data-task-info-pr], [data-task-info-value]) {
+  flex-shrink: 1;
+  min-width: 0;
 }
-:where(.pinned-project-card) [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) ~ [data-task-actions-layer] {
-  opacity: 0;
-  pointer-events: none;
+:where(.pinned-project-card) [data-task-info-revealable-worktree] [data-task-info-value] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Focus on the worktree button takes precedence over the hover actions. */
+.pinned-project-card [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) {
+  width: auto !important;
+  opacity: 1 !important;
+}
+.pinned-project-card [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) ~ [data-task-actions-layer] {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
