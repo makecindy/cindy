@@ -1,5 +1,7 @@
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 /**
  * GeneratedFilesCard — 每个 user turn 结尾的「本轮产出文件」卡。
  * ---------------------------------------------------------------------------
@@ -39,7 +41,7 @@ import { GeneratedPluginPackage } from './GeneratedPluginPackage';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS } from './chatChrome';
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Globe2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, FolderOpen, Globe2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -355,6 +357,7 @@ function GeneratedFileChip({
 
   return (
     <>
+      <span className={cn('inline-flex min-w-0 items-center gap-1', presentation === 'bot-primary' && 'flex-1 basis-[220px]')}>
       <button
         data-chat-copy-content
         type="button"
@@ -379,7 +382,7 @@ function GeneratedFileChip({
                 artifact ? 'w-full max-w-[420px]' : 'min-w-0 flex-1 basis-[220px]',
               ]
             : cn(
-                'inline-flex h-7 max-w-[280px] items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 py-1.5 text-13 font-medium text-[var(--msg-assistant-text)]',
+                'inline-flex h-7 min-w-0 max-w-[280px] items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 py-1.5 text-13 font-medium text-[var(--msg-assistant-text)]',
                 pending ? undefined : 'hover:bg-[var(--cmd-palette-item-hover)]',
               ),
         )}
@@ -474,6 +477,20 @@ function GeneratedFileChip({
           </>
         )}
       </button>
+      <Tip text={t(remoteOrigin ? 'chat.remoteFile.downloadToLocal' : 'chat.markdownRenderer.revealFile')}>
+        <Button
+          variant="secondary"
+          tone="quiet"
+          size="sm"
+          className="w-7 shrink-0 px-0"
+          disabled={pending}
+          aria-label={`${t(remoteOrigin ? 'chat.remoteFile.downloadToLocal' : 'chat.markdownRenderer.revealFile')}: ${file.name}`}
+          onClick={ctxMenu.reveal}
+        >
+          {remoteOrigin ? <Download size={14} aria-hidden="true" /> : <FolderOpen size={14} aria-hidden="true" />}
+        </Button>
+      </Tip>
+      </span>
       {ctxMenu.menu}
       {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
       {textLightboxOpen && (

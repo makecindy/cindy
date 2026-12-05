@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import {
@@ -9,11 +9,6 @@ import {
 } from '../GeneratedFilesCard';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 
-vi.mock('../useFileChipContextMenu', () => ({
-  useFileChipContextMenu: () => ({ menu: null, onContextMenu: vi.fn(),
-    onActivate: (_event: unknown, openDefault: () => void) => openDefault(),
-  }),
-}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -80,10 +75,17 @@ describe('local generated files remount', () => {
     const statPath = vi
       .fn()
       .mockResolvedValue({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
-    stubStat(statPath);
+    const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true, value: { fsBrowse: { statPath }, showItemInFolder },
+    });
     renderCard({ renderItemKey: 'genfiles-a', turnStartMs: START });
     expect(screen.queryByText('report.md')).toBeNull();
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
+    // #14085: a confirmed local file exposes direct reveal; the seed tests only
+    // checked visibility, not the action (smallest input: one file; unit tier).
+    fireEvent.click(screen.getByRole('button', { name: 'chat.markdownRenderer.revealFile: report.md' }));
+    await waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith({ filePath: report.path }));
   });
 
   it('renders a remounted card immediately when an earlier history page moves the turn start', async () => {
