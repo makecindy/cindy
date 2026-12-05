@@ -20179,7 +20179,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       hostContinuation: true,
       dispatchMeta: { source: 'maker-ipc/startup-auto-continue', context: 'worker interrupted by app exit' },
     }, assertCurrent);
-    return result.dispatched || (result.queued === true && result.queueHeld !== true);
+    return result.dispatched || result.queued === true;
   };
   orcaWorkerReportQueueForBridge = createOrcaWorkerReportQueue({
     getSessionQueueSnapshot: orcaQueueHostDeps.getSessionQueueSnapshot,

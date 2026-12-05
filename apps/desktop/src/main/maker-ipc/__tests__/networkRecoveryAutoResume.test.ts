@@ -660,8 +660,15 @@ function loadStartupInterruptedEntry(bindings: Record<string, unknown>): Startup
   const start = source.indexOf('function buildStartupContinueQueuedItem(');
   const end = source.indexOf('export function cancelStartupInterruptedAutoResume(', start);
   if (start < 0 || end < 0) throw new Error('Startup interrupted recovery wiring not found');
+  const workerStart = source.indexOf('  startupOrcaWorkerContinuationHolder = async (');
+  const workerEnd = source.indexOf('  orcaWorkerReportQueueForBridge = ', workerStart);
+  if (workerStart < 0 || workerEnd < 0) throw new Error('Startup Worker continuation wiring not found');
+  const workerBinding = 'orcaTeamService' in bindings
+    ? 'let startupOrcaWorkerContinuationHolder;\n' + source.slice(workerStart, workerEnd)
+    : '';
   const program = transpileModule(
-    source.slice(start, end) + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
+    source.slice(start, end) + workerBinding
+      + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;
@@ -759,7 +766,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
 
   // Before this, every interrupted Worker stayed red after a restart (and lit its Lead's row) until
   // someone continued it by hand. Workers continue only through their Lead's dispatch lifecycle.
-  it.each(['local', 'other computer', 'ended team', 'queued input'] as const)('continues a %s Worker after restart only through its Lead', async (placement) => {
+  it.each(['local', 'held after enqueue', 'rejected', 'other computer', 'ended team', 'queued input'] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
     const sessionId = 'interrupted-worker';
     const dispatched = vi.fn();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
@@ -777,10 +784,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const worker = { sessionId, executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null, session: { agentDeviceId: null } };
     const noteDispatchStarting = vi.fn();
     let assertWorkerCurrent: (() => Promise<void>) | undefined;
-    const continueWorker = vi.fn(async (_id: string, assertCurrent: () => Promise<void>) => {
+    const dispatchWorkerTask = vi.fn(async (_params: unknown, assertCurrent: () => Promise<void>) => {
       assertWorkerCurrent = assertCurrent;
       await assertCurrent();
-      return true;
+      if (placement === 'held after enqueue') return { dispatched: false, queued: true, queueHeld: true };
+      return { dispatched: placement !== 'rejected' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
     const entry = loadStartupInterruptedEntry({
@@ -792,7 +800,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
       listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
-      startupOrcaWorkerContinuationHolder: continueWorker,
+      orcaTeamService: { dispatchWorkerTask },
       randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
       NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
       networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait) => { saved.set(sessionId, record); return true; } },
@@ -803,15 +811,17 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     // The network wait would replay a plain continuation without the Worker's identity.
     expect(await entry.offline(sessionId)).toBe(false);
     expect(saved.size).toBe(0);
-    expect(await entry.online(sessionId)).toBe(placement === 'local');
+    expect(await entry.online(sessionId)).toBe(placement === 'local' || placement === 'held after enqueue');
     expect(dispatched).not.toHaveBeenCalled();
-    if (placement === 'local') {
-      expect(continueWorker).toHaveBeenCalledExactlyOnceWith(sessionId, expect.any(Function));
+    if (placement === 'local' || placement === 'held after enqueue' || placement === 'rejected') {
+      expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targetSessionId: sessionId, message: CONTINUE_AFTER_APP_EXIT_PROMPT, hostContinuation: true,
+      }), expect.any(Function));
       expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);
       owner = 'other-account';
       await expect(assertWorkerCurrent!()).rejects.toThrow('superseded');
     } else {
-      expect(continueWorker).not.toHaveBeenCalled();
+      expect(dispatchWorkerTask).not.toHaveBeenCalled();
       expect(noteDispatchStarting).not.toHaveBeenCalled();
     }
   });
