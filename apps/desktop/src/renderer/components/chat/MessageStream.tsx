@@ -1,5 +1,6 @@
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
+import { PreviewHostScope, WorkGroupPreviewAncestors } from './AttachmentCollectionContext';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
@@ -40,6 +41,7 @@ import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/make
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -3532,6 +3534,11 @@ export function MessageStream({
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
   const streamInstanceId = useId();
+  const parentPreviewAncestors = useContext(WorkGroupPreviewAncestors);
+  const sessionPreviewAncestors = useMemo(
+    () => sessionId ? [...parentPreviewAncestors, sessionId] : parentPreviewAncestors,
+    [parentPreviewAncestors, sessionId],
+  );
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
@@ -7387,7 +7394,9 @@ export function MessageStream({
   const ghostCallsByUserTurn = ghostCallsCacheRef.current;
 
   return (
-    <ChatSessionFileProvider value={sessionFileValue}>
+    <WorkGroupPreviewAncestors.Provider value={sessionPreviewAncestors}>
+      <PreviewHostScope.Provider value={sessionId ?? null}>
+        <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
       <FilePreviewLightboxProvider key={sessionId} messageStreamId={streamInstanceId}>
@@ -7892,7 +7901,9 @@ export function MessageStream({
         </>
       </GhostFulfillmentContext.Provider>
       </FilePreviewLightboxProvider>
-    </ChatSessionFileProvider>
+        </ChatSessionFileProvider>
+      </PreviewHostScope.Provider>
+    </WorkGroupPreviewAncestors.Provider>
   );
 }
 

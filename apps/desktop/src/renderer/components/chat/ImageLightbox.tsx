@@ -1245,13 +1245,27 @@ function ImageLightboxContent({
       const removed = previousLocalStrokes.filter(
         (stroke) => !next.some((entry) => sameStrokePoints(entry, stroke)),
       );
-      const base = currentParentStrokes.filter(
+      const parentBase = currentParentStrokes.filter(
         (stroke) => !removed.some((entry) => sameStrokePoints(entry, stroke)),
       );
-      reconciled = [...base, ...added];
-      // The baseline must exclude strokes this discard/undo removed from the
-      // parent snapshot; otherwise a later discard republishes them.
-      baselineStrokesRef.current = base;
+      const externalAdded = currentParentStrokes.filter(
+        (stroke) =>
+          !previousPublished.some((published) => sameStrokePoints(published, stroke)),
+      );
+      const savedBaseline = [
+        ...baselineStrokesRef.current.filter(
+          (stroke) =>
+            currentParentStrokes.some((parent) => sameStrokePoints(parent, stroke)) &&
+            !removed.some((entry) => sameStrokePoints(entry, stroke)),
+        ),
+        ...externalAdded.filter(
+          (stroke) => !removed.some((entry) => sameStrokePoints(entry, stroke)),
+        ),
+      ];
+      reconciled = [...parentBase, ...added];
+      // Only external additions rebase the saved baseline; local unsaved
+      // strokes stay in the published draft but are never promoted to saved.
+      baselineStrokesRef.current = savedBaseline;
       setRedoStack([]);
     }
     strokesRef.current = reconciled;

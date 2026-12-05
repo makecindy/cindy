@@ -75,6 +75,16 @@ const rightSidebarShellSource = readFileSync(
   'utf8',
 );
 
+const sidebarUpperSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
+  'utf8',
+);
+
+const messageStreamSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'MessageStream.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -397,6 +407,30 @@ describe('workdir browse remote safety', () => {
     );
     expect(rightSidebarShellSource).toContain(
       '<PreviewHostScope.Provider value={tab.id}>',
+    );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：单 pane 任务切换时，侧栏所有 navigate 路径先守住当前会话的
+  //   viewer-local 未保存图片标注；MessageStream 把 sessionId 发布为直接宿主与祖先宿主。
+  // - Bug／规则依据：#11952 round 68 review PRRT_kwDOTgdRUs7AKw3J。
+  // - 现有覆盖缺口：分屏与右侧栏守卫只覆盖各自卸载路径，单 pane 左栏 navigate 没有会话级守卫。
+  // - 最小失败输入：当前会话有未保存预览标记 -> 点另一个任务；修复前直接 navigate 卸载 MessageStream。
+  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
+  it('guards single-pane session navigation with one session-scoped predicate', () => {
+    expect(sidebarUpperSource).toContain(
+      'const guardedNavigate = useStableCallback(',
+    );
+    expect(sidebarUpperSource).toContain(
+      'focusAnnotationPreviewForHost(activeSessionId ?? null)',
+    );
+    expect(sidebarUpperSource.match(/guardedNavigate\(/g)?.length).toBeGreaterThanOrEqual(15);
+    expect(sidebarUpperSource.match(/navigate=\{guardedNavigate\}/g)?.length).toBeGreaterThanOrEqual(4);
+    expect(messageStreamSource).toContain(
+      '<WorkGroupPreviewAncestors.Provider value={sessionPreviewAncestors}>',
+    );
+    expect(messageStreamSource).toContain(
+      '<PreviewHostScope.Provider value={sessionId ?? null}>',
     );
   });
 

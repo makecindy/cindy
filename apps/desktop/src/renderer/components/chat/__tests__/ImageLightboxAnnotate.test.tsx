@@ -1491,6 +1491,90 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：两个兄弟编辑器共享父草稿；较旧编辑器在外部新增笔迹后又落笔，
+  //   Discard 只能保留外部笔迹，不能把较旧编辑器的本地未保存笔迹提升为基线。
+  // - Bug／规则依据：#11952 round 68 review PRRT_kwDOTgdRUs7AKw3M。
+  // - 现有覆盖缺口：上一轮 repeated-discard 用例没有覆盖「removed 为空但本地仍有未保存笔迹」的附加落笔路径。
+  // - 最小失败输入：A 画 X -> B 画 Y -> A 再画 Z -> A Discard；修复前最后草稿留下 [X, Y]。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps only sibling strokes after an older editor draws again and discards', async () => {
+    const onDraftChange = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave: vi.fn(),
+      };
+      return (
+        <ConfirmDialogProvider>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    drawStrokeAt(images[0], { x: 10, y: 10 }, { x: 40, y: 40 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(1),
+    );
+    const olderStroke = onDraftChange.mock.calls.at(-1)?.[0].strokes[0] as Stroke;
+    drawStrokeAt(images[1], { x: 60, y: 60 }, { x: 90, y: 90 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(2),
+    );
+    const siblingStroke = onDraftChange.mock.calls.at(-1)?.[0].strokes[1] as Stroke;
+
+    drawStrokeAt(images[0], { x: 20, y: 80 }, { x: 80, y: 20 });
+    await waitFor(() => {
+      const latest = onDraftChange.mock.calls.at(-1)?.[0].strokes;
+      expect(latest).toHaveLength(3);
+      expect(latest).toContainEqual(olderStroke);
+      expect(latest).toContainEqual(siblingStroke);
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.media.annotateDiscard') }),
+      );
+    });
+    const discardDialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(discardDialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmAction'),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([siblingStroke]),
+    );
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：ImageLightbox 的集合实时元数据与独立离开结算；清空草稿后返回
   //   不复活旧笔迹；独立关闭保存期间的新宿主请求在保存完成后仍被应用。
   // - Bug／规则依据：#11952 round 14 review PRRT_kwDOTgdRUs66r4HB、
