@@ -1177,8 +1177,15 @@ const PluginBodyHost = memo(function PluginBodyHost({
   const hydratedState = useMemo(() => hydrateTabState(plugin, tab.state), [plugin, tab.state]);
   const parentPreviewAncestors = useContext(WorkGroupPreviewAncestors);
   const previewAncestorHosts = useMemo(
-    () => [...parentPreviewAncestors, tab.id],
-    [parentPreviewAncestors, tab.id],
+    () =>
+      Array.from(
+        new Set(
+          [...parentPreviewAncestors, sessionId, tab.id].filter(
+            (id): id is string => typeof id === 'string',
+          ),
+        ),
+      ),
+    [parentPreviewAncestors, sessionId, tab.id],
   );
 
   return (

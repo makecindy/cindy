@@ -85,6 +85,23 @@ const messageStreamSource = readFileSync(
   'utf8',
 );
 
+const retainedTabHostsSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'right-sidebar',
+    'hooks',
+    'useRetainedBrowserTabHosts.ts',
+  ),
+  'utf8',
+);
+
+const annotationGuardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'messageStreamAnnotationGuard.ts'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -407,6 +424,32 @@ describe('workdir browse remote safety', () => {
     );
     expect(rightSidebarShellSource).toContain(
       '<PreviewHostScope.Provider value={tab.id}>',
+    );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：右侧栏普通图片预览页签即使没有 pooled webview guest，也会把
+  //   owning session 发布到 preview ancestors；任务切换前会话守卫和后台 body 保留用同一宿主谓词。
+  // - Bug／规则依据：#11952 round 70 review PRRT_kwDOTgdRUs7ALjVs。
+  // - 现有覆盖缺口：上一轮只覆盖 tab.id 宿主与批量关闭，未覆盖 session-only ancestry 和
+  //   无 pooled guest 的后台 body 卸载。
+  // - 最小失败输入：file-browser 图片预览 -> 点另一个任务；修复前 ancestry 无 sessionId 且 body 被 drop。
+  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
+  it('publishes the owning session to sidebar preview guards', () => {
+    expect(rightSidebarShellSource).toContain(
+      '[...parentPreviewAncestors, sessionId, tab.id]',
+    );
+    expect(retainedTabHostsSource).toContain(
+      'hasUnsavedAnnotationPreviewForHosts([host.sessionId, host.tab.id])',
+    );
+    expect(retainedTabHostsSource).toContain(
+      'hasUnsavedAnnotationPreviewForHosts([sessionId, tab.id])',
+    );
+    expect(annotationGuardSource).toContain(
+      'export function hasUnsavedAnnotationPreviewForHosts(',
+    );
+    expect(annotationGuardSource).toContain(
+      'matchesUnsavedPreviewHosts(candidate, ids)',
     );
   });
 

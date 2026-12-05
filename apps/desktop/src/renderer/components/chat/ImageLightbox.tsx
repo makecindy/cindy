@@ -1269,19 +1269,26 @@ function ImageLightboxContent({
         (stroke) =>
           !previousPublished.some((published) => sameStrokePoints(published, stroke)),
       );
+      const externalRemoved = baselineStrokesRef.current.filter(
+        (stroke) =>
+          !currentParentStrokes.some((parent) => sameStrokePoints(parent, stroke)) &&
+          !removed.some((entry) => sameStrokePoints(entry, stroke)),
+      );
+      // Only another editor's parent-draft changes rebase the discard baseline.
+      // A local undo can remove a saved stroke from `next` and from the parent
+      // draft, but discarding that undo must still restore the saved stroke.
       const savedBaseline = [
         ...baselineStrokesRef.current.filter(
           (stroke) =>
-            currentParentStrokes.some((parent) => sameStrokePoints(parent, stroke)) &&
-            !removed.some((entry) => sameStrokePoints(entry, stroke)),
+            !externalRemoved.some((entry) => sameStrokePoints(entry, stroke)),
         ),
         ...externalAdded.filter(
-          (stroke) => !removed.some((entry) => sameStrokePoints(entry, stroke)),
+          (stroke) =>
+            !externalRemoved.some((entry) => sameStrokePoints(entry, stroke)) &&
+            !baselineStrokesRef.current.some((saved) => sameStrokePoints(saved, stroke)),
         ),
       ];
       reconciled = [...parentBase, ...added];
-      // Only external additions rebase the saved baseline; local unsaved
-      // strokes stay in the published draft but are never promoted to saved.
       baselineStrokesRef.current = savedBaseline;
       setRedoStack([]);
     }

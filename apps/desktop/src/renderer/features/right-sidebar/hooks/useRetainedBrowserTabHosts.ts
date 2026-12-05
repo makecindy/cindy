@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { hasUnsavedAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
 import { isTabHostedHere } from '../lib/tabHosting';
 import { getBucket, subscribe } from '../store';
@@ -44,6 +45,10 @@ export function useRetainedBrowserTabHosts(
     };
   }, []);
 
+  function ownsUnsavedPreview(host: TabBodyHostDescriptor): boolean {
+    return hasUnsavedAnnotationPreviewForHosts([host.sessionId, host.tab.id]);
+  }
+
   const hosts: TabBodyHostDescriptor[] = [];
   const remaining = new Map(current.map((host) => [host.tab.id, host]));
   for (const host of previous.current) {
@@ -55,12 +60,14 @@ export function useRetainedBrowserTabHosts(
     }
     // 页签已不由本 renderer 承载(弹出到别的窗口 / 从多页签窗口合并回去):不再保留它的后台 body。
     if (!host.sessionId || !isTabHostedHere(host.tab.id)) continue;
-    if (!browserWebviewPool.peek(host.tab.id)) continue;
+    const hasPooledGuest = Boolean(browserWebviewPool.peek(host.tab.id));
+    const hasUnsavedPreview = ownsUnsavedPreview(host);
+    if (!hasPooledGuest && !hasUnsavedPreview) continue;
     // Background navigation/close updates belong to the original task. Never
     // reuse the foreground task's context or revive a tab missing from its bucket.
     const bucket = getBucket(host.sessionId);
     const tab = bucket.hydrated && bucket.tabs.find((candidate) => candidate.id === host.tab.id);
-    if (tab && canHostGuest(tab)) hosts.push({ ...host, tab });
+    if (tab && (hasUnsavedPreview || canHostGuest(tab))) hosts.push({ ...host, tab });
   }
   // Stable browser order matters too: React moving an ancestor of a webview
   // within this list disconnects the guest just like reparenting its wrapper.
@@ -68,8 +75,11 @@ export function useRetainedBrowserTabHosts(
 
   useLayoutEffect(() => {
     // Capture current candidates too: their child effects may materialize the
-    // guest later in this commit, before the user can switch tasks.
-    previous.current = hosts.filter(({ tab }) => canHostGuest(tab));
+    // guest or open an unsaved annotation preview later in this commit.
+    previous.current = hosts.filter(
+      ({ tab, sessionId }) =>
+        canHostGuest(tab) || hasUnsavedAnnotationPreviewForHosts([sessionId, tab.id]),
+    );
   });
 
   return hosts;
