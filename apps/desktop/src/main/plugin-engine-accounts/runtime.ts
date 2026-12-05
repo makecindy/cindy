@@ -1741,7 +1741,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
   const remembered = snapshot?.failed && !account.reloginIdentity ? snapshot.confirmedPlan : undefined;
   const plan = mismatch ? undefined : snapshot?.status?.plan
-    ?? (remembered && remembered.email === identity ? remembered.plan : undefined);
+    ?? (remembered && remembered.email.toLowerCase() === identity?.toLowerCase() ? remembered.plan : undefined);
   const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
     ? pluginAccountKey(ref, snapshot.status.fingerprint)
     : undefined;

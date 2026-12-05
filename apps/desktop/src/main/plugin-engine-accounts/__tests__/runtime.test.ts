@@ -171,8 +171,13 @@ describe('plugin engine account pool', () => {
       return accounts.find(row => row.id === B);
     };
     expect((await read())?.plan).toBe('Pro');
+    // The settings row may still have the previous spelling while the identity write settles.
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(row => row.id === B ? { ...row, lastConfirmedIdentity: 'B@example.com' } : row),
+    }));
     h.status.delete(B);
-    expect(await read()).toMatchObject({ identity: 'b@example.com', plan: 'Pro', status: 'unavailable' });
+    expect(await read()).toMatchObject({ identity: 'B@example.com', plan: 'Pro', status: 'unavailable' });
     h.status.set(B, { ...b, plan: 'Ultra' });
     expect((await read())?.plan).toBe('Ultra');
     h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
