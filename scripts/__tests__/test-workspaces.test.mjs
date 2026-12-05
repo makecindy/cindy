@@ -7,7 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import manifest, {
   desktopUnitWorkerCount,
   desktopUnitPool,
@@ -502,13 +502,14 @@ test("database CI compares each event base to the checked-out head and preserves
 	]) {
 		const result = detectDatabaseChanges({ eventName, event, head, git(command, args) {
 			assert.equal(command, "git");
+			if (args[0] === "cat-file") return "commit";
 			assert.deepEqual(args, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]);
 			return "apps/desktop/src/main/localDb/removed.ts\0docs/moved file\nname.ts\0";
 		} });
 		assert.equal(result.required, true);
 		assert.deepEqual(result.files, ["apps/desktop/src/main/localDb/removed.ts", "docs/moved file\nname.ts"]);
 	}
-	assert.equal(detectDatabaseChanges({ eventName: "push", event: { before: base }, head, git: () => "README.md\0" }).required, false);
+	assert.equal(detectDatabaseChanges({ eventName: "push", event: { before: base }, head, git: (_, args) => args[0] === "cat-file" ? "commit" : "README.md\0" }).required, false);
 });
 
 test("database CI runs conservatively without a base and fails on unusable Git evidence", () => {
@@ -534,7 +535,25 @@ test("database CI detects a real rename out of the DB tree and writes the Action
 		fs.renameSync(oldFile, path.join(root, "renamed.ts"));
 		git("add", "--all");
 		commit();
-		const result = detectDatabaseChanges({ root, eventName: "push", event: { before: base }, head: git("rev-parse", "HEAD") });
+		fs.writeFileSync(path.join(root, "README.md"), "unrelated");
+		git("add", "README.md");
+		commit();
+		const head = git("rev-parse", "HEAD");
+		for (const [eventName, event] of [
+			["pull_request", { pull_request: { base: { sha: base } } }],
+			["merge_group", { merge_group: { base_sha: base } }],
+			["push", { before: base }],
+		]) {
+			const checkout = path.join(root, eventName);
+			git("clone", "--quiet", "--depth=1", pathToFileURL(root).href, checkout);
+			const detect = () => detectDatabaseChanges({ root: checkout, eventName, event, head });
+			assert.ok(detect().files.includes("apps/desktop/src/main/localDb/example.ts"));
+			git("-C", checkout, "remote", "remove", "origin");
+			assert.equal(detect().required, true);
+			assert.throws(() => detectDatabaseChanges({ root: checkout, eventName, event, head: "1".repeat(40) }));
+			assert.throws(() => detectDatabaseChanges({ root: checkout, eventName: "push", event: { before: "2".repeat(40) }, head }));
+		}
+		const result = detectDatabaseChanges({ root, eventName: "push", event: { before: base }, head });
 		assert.equal(result.required, true);
 		assert.ok(result.files.includes("apps/desktop/src/main/localDb/example.ts"));
 		assert.ok(result.files.includes("renamed.ts"));

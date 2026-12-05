@@ -65,9 +65,21 @@ export function detectDatabaseChanges({ eventName, event = {}, head, root = ROOT
     : eventName === 'merge_group' ? event.merge_group?.base_sha
       : eventName === 'push' ? event.before : undefined;
   // Manual runs and new branches have no trustworthy comparison; never skip their DB gate.
-  if (!base || /^0+$/.test(base)) return { required: true, reason: 'No event base; run all database regressions' };
+  if (base == null || base === '' || base === '0'.repeat(40)) return { required: true, reason: 'No event base; run all database regressions' };
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Database CI requires complete event base/head commit SHAs');
+  }
+  const options = { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+  const commitType = sha => git('git', ['cat-file', '-t', sha], options).trim();
+  if (commitType(head) !== 'commit') throw new Error('Database CI head must be a commit');
+  const localBase = git('git', ['cat-file', '--batch-check=%(objecttype)'], {
+    cwd: root, encoding: 'utf8', input: base + '\n',
+  }).trim();
+  if (localBase === base + ' missing') {
+    git('git', ['fetch', '--no-tags', '--depth=1', '--no-recurse-submodules', 'origin', base], options);
+    if (commitType(base) !== 'commit') throw new Error('Fetched database CI base must be a commit');
+  } else if (localBase !== 'commit') {
+    throw new Error('Database CI base must be a commit');
   }
   // No rename detection: a move out of localDb must still report the deleted DB path.
   // NUL separators also preserve spaces/newlines instead of silently splitting filenames.
