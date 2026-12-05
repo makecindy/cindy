@@ -762,8 +762,21 @@ it('lists the account devices from the directory the overview already reads', as
   await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
   expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
   expect(published.at(-1)?.devices).toEqual([]);
+  // Review (2026-12-05): the remainder is what is left when the read returns; counting it from the
+  // request start hid a directory whose read took longer than its remaining window.
+  let slowReadPublish = -1;
+  mocks.listDevices.mockImplementation(() => new Promise(resolve => {
+    setTimeout(() => {
+      if (slowReadPublish < 0) slowReadPublish = published.length;
+      resolve({ devices, partial: true, displayBudget: { remainingMs: 30_000 } });
+    }, 40_000);
+  }));
+  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  expect(slowReadPublish).toBeGreaterThan(0);
+  expect(published[slowReadPublish]?.devices).toHaveLength(5);
+  // The slow read moved the overview's next read to its next 5-minute build past the interval.
   mocks.listDevices.mockResolvedValue({ devices });
-  await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+  await vi.advanceTimersByTimeAsync(15 * 60_000);
   expect(published.at(-1)?.devices).toHaveLength(5);
   // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
   // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.

@@ -874,13 +874,15 @@ export class QuotaOverviewService {
         nowMs,
         listDevices: async () => {
           requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
-          const requestedAtMs = Date.now();
           const directory = await handleListDevices(deviceDirectoryDeps());
           if (getActiveAppSession().dataOwnerId === ownerId) {
             // A cached or retained directory carries what is left of its source window (0 once it has
-            // ended); re-reading it must not restart the clock. Old endpoints send no budget.
+            // ended); re-reading it must not restart the clock. The remainder is taken as the read
+            // completes, so it counts from now: anchoring it at the request start would charge a slow
+            // read's round trip twice. Old endpoints send no budget.
+            const readAtMs = Date.now();
             const budgetMs = Math.min(directory.displayBudget?.remainingMs ?? DEVICE_DIRECTORY_MAX_AGE_MS, DEVICE_DIRECTORY_MAX_AGE_MS);
-            this.deviceDirectory = { ownerId, value: directory.devices, readAtMs: Date.now(), expiresAtMs: requestedAtMs + budgetMs };
+            this.deviceDirectory = { ownerId, value: directory.devices, readAtMs, expiresAtMs: readAtMs + budgetMs };
           }
           return directory;
         },
