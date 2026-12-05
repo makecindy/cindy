@@ -17749,6 +17749,7 @@
       "failed": "Couldn't generate the image — try again"
     },
     "errorBanner": {
+      "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",

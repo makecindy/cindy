@@ -108,6 +108,22 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 describe('ErrorBanner OpenAI connection recovery', () => {
+  // #15423, unit/jsdom: empty companion admission never reaches switch
+  // preparation. The ordinary precondition fallback used to show raw codes and
+  // offer only an ineffective retry; exercise the actual banner recovery action.
+  it('offers model selection for an empty companion chain without leaking the refusal code', () => {
+    const select = vi.fn();
+    const retry = vi.fn();
+    render(<ErrorBanner error="[PRECONDITION_FAILED] 请先选择已开启的伙伴模型"
+      retryText="original queued input" onRetry={retry} onReselectFailedModel={select} />);
+    expect(screen.getByText('chat.errorBanner.companionModelRequired')).toBeTruthy();
+    expect(screen.queryByText(/PRECONDITION_FAILED/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.forkRecovery.selectModel' }));
+    expect(select).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   // #10187: both live and restored tail errors keep the existing recovery action
   // and hide unchanged retry, even when the failed input has a retryText (unit).
   it.each(['live', 'tail'] as const)('offers a route change for %s rejected shared history', surface => {

@@ -101,6 +101,7 @@ import {
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
 import type { DesktopMakerSendResult } from '../../maker-host/send-outcome';
 import { setSessionRuntimeHarness } from '../sessionRuntimeHarnessSelection';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { runSessionExecutionAction } from '../sessionExecutionActions';
 import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
 import * as sessionBindings from '../../model-groups/sessionBindings';
@@ -6212,6 +6213,150 @@ describe('session-agent-switch handoff injection', () => {
       expect(pending.get(id)).toBeUndefined();
     } finally {
       clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  // #15423, unit: real picker catalog validation, deferred landing, companion
+  // admission and send transaction. Earlier empty-chain cases supplied a fake
+  // apply port and never validated a selection. Storage/catalog/engine I/O remain
+  // fixtures; this does not claim native takeover or vendor acceptance.
+  it('validates a task choice and sends the same companion input despite an empty default chain', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'empty-chain-task-choice';
+    const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
+      model: 'old', providerId: 'source', contextTokens: 0, fastMode: false, effort: 'high' };
+    const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
+      models: { pi: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: 128000, contextWindowVerified: true }] } };
+    const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
+      getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 128000 }),
+      previewModelSwitch: vi.fn(async () => ({ action: 'hot' })),
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(),
+    };
+    const pending = createPendingAgentSwitchRegistry();
+    const saved = new Map<string, string>();
+    const botState = () => ({ chain: [], current: { agentKind: 'pi' as const, model: row.model,
+      providerId: row.providerId, effort: row.effort, fastMode: false },
+      hasRuntimeOverride: !!pending.get(id), hasTaskChoice: !!pending.get(id), followsCindyDefault: true });
+    const botDeps = { ownerEpoch: () => 'fixture-owner', read: async () => botState(),
+      apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
+      applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
+    const reconcile = createBotModelRouteReconciler(botDeps);
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => 128000,
+      getDesktopProviderService: () => ({ listProviders: async () => [target] }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}), reconcileBotModelRoute: reconcile,
+    } as unknown as Ports));
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => runtime, getSessionRow: async () => row, log,
+      selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
+        selector(id, model, provider, undefined, selection, options) }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const pick = () => performSessionAgentSwitch(switchDeps, {
+      sessionId: id, model: 'next', providerId: 'target', targetAgentKind: 'pi', effort: 'high', fastMode: false,
+    });
+    const { deps } = createDeps({ getSession: () => runtime,
+      applyPendingAgentSwitch: async (id, opts) => {
+        await reconcile(id, true);
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, opts);
+      } });
+    const tx = createMakerSendTransaction(deps);
+    const send = () => tx.sendToAgentAccepted(id, 'original queued input', undefined,
+      { persistUserMessage: { clientId: 'original-client', content: 'original queued input' } });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      target.connected = false;
+      await expect(pick()).rejects.toThrow('unavailable');
+      expect(pending.get(id)).toBeUndefined();
+      expect(row.model).toBe('old');
+      target.connected = true;
+      await expect(pick()).resolves.toMatchObject({ deferred: true });
+      expect(row.model).toBe('old');
+      target.connected = false;
+      await expect(send()).rejects.toThrow('unavailable');
+      expect(pending.get(id)).toBeDefined();
+      expect(saved.size).toBe(0);
+      expect(runtime.send).not.toHaveBeenCalled();
+      expect(deps.createDbMessage).not.toHaveBeenCalled();
+      target.connected = true;
+      await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
+      expect(pending.get(id)).toBeUndefined();
+      expect(runtime.send).toHaveBeenCalledOnce();
+      expect(deps.createDbMessage).toHaveBeenCalledOnce();
+      expect(botDeps.apply).not.toHaveBeenCalled();
+      await createBotModelRouteReconciler(botDeps)(id, true);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  // #15423: ACP same-engine selection lands immediately instead of creating a
+  // pending built-in pick. Real plugin admission + SET_MODEL + send (unit).
+  it('keeps a validated ACP task choice when the companion default is empty', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { admitPluginEngineSwitchTarget } = await import('../pluginEngineSessionAdmission');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'empty-acp-task-choice';
+    const engine: Parameters<typeof admitPluginEngineSwitchTarget>[1][number] = {
+      key: '_root__fixture:engine', providerId: 'acp-plugin:_root__fixture:engine',
+      ghostId: '_root__fixture', harnessId: 'engine', name: 'Fixture', availability: { state: 'available' as const },
+      models: [{ id: 'chosen', displayName: 'Chosen', efforts: ['high'] }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
+    const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
+      providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
+    const pending = createPendingAgentSwitchRegistry();
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',
+      read: async () => ({ chain: [], current: { agentKind: 'acp', model: row.model, providerId: row.providerId,
+        effort: row.effort, fastMode: false }, hasRuntimeOverride: false }),
+      apply: async () => { throw new Error('must not change companion defaults'); } });
+    const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => runtime, getSessionMeta: async () => row },
+      agentSwitchPending: pending, agentSwitchDeps: {
+        admitPluginEngineTarget: (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) => admitPluginEngineSwitchTarget(target, [engine]),
+      },
+      log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      assertReviewSettingsUnlocked: vi.fn(), persistSessionFields: persist,
+      updateScheduledPreference: vi.fn(), reconcileBotModelRoute: reconcile,
+      broadcastSessionPatched: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(),
+    } as unknown as Ports));
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    try {
+      engine.availability = { state: 'unavailable' };
+      await expect(selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' })).rejects.toThrow('不可用');
+      expect(persist).not.toHaveBeenCalled();
+      engine.availability = { state: 'available' };
+      await selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' });
+      const { deps } = createDeps({ getSession: () => runtime, applyPendingAgentSwitch: id => reconcile(id, true) });
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(id, 'original input')).resolves.toMatchObject({ accepted: true });
+      expect(row).toMatchObject({ model: 'chosen', providerId: engine.providerId, sdkSessionId: 'plugin-history' });
+      expect(runtime.send).toHaveBeenCalledOnce();
+    } finally {
       clearCurrentDbClient();
     }
   });
