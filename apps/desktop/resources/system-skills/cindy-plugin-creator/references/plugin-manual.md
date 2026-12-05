@@ -31,6 +31,11 @@ UTF-8、符号链接和其它扩展名都会在打包与装入两侧拒绝。
 工具说明或 RULES 可指向 `ghost_manual`。两者并行且可以反复交叉,不是固定读取顺序;
 信息够用时即可执行。
 
+只查手册不必先取 info：用 `ghost_manual({query})` 搜索当前可见且已批准的插件，传
+`ghost_id` 可缩小范围。命中是片段，不是完整条款；保留返回的安装身份和逻辑 `path`，
+用 `section` 读整节（含子节），或用 `toc:true` 看目录。正文的 `offset/limit` 按 UTF-16
+码元，查询按命中条数；截断时传 `offset:nextOffset` 续读。
+
 导航尽量浅:默认让 `MANUAL.md` 一层直达完整任务;内容确需分层展开时再拆深层文件,入口
 直接列出下一步完整调用,例如
 `ghost_manual({ ghost_id: "my-ghost", path: "getting-started/references/deploy.md" })`。

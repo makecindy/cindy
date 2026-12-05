@@ -185,17 +185,44 @@ export interface CindyGhostManualIndexItem {
 
 export type CindyGhostManualErrorCode =
   | CindyGhostInfoErrorCode
+  | "MANUAL_INVALID_ARGUMENT"
   | "MANUAL_PATH_NOT_FOUND"
   | "MANUAL_UNAVAILABLE"
   | "INTERNAL";
 
-/** ghost_manual 固定信封；失败态额外携带稳定 errorCode/message。 */
+export interface CindyGhostManualRequest {
+  ghostId?: string;
+  namespace?: string | null;
+  path?: string;
+  query?: string;
+  section?: string;
+  toc?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
+export interface CindyGhostManualHit {
+  ghost_id: string;
+  namespace?: string | null;
+  path: string;
+  section: string | null;
+  line: number;
+  snippet: string;
+}
+
 export interface CindyGhostManualResult {
   ok: boolean;
   manual: CindyGhostManualIndexItem[];
   content: string;
   errorCode?: CindyGhostManualErrorCode;
   message?: string;
+  toc?: Array<{ section: string; line: number; depth: number }>;
+  hits?: CindyGhostManualHit[];
+  totalHits?: number;
+  truncated?: boolean;
+  totalChars?: number;
+  remainingChars?: number;
+  nextOffset?: number;
 }
 
 export type CindyGhostCallResult =
@@ -456,11 +483,7 @@ export interface CindyGhostsMcpDeps {
   /**
    * 读取已声明的随包手册；Host 每次调用都重新执行插件可见性判定，且不启动沙箱。
    */
-  readGhostManual(request: {
-    ghostId: string;
-    namespace?: string | null;
-    path?: string;
-  }): Promise<CindyGhostManualResult>;
+  readGhostManual(request: CindyGhostManualRequest): Promise<CindyGhostManualResult>;
   /**
    * 把工具调用派进目标意识的电子脑并等待结果(按需拉起沙箱、超时、
    * 崩溃分类全在 host 侧处理)。
