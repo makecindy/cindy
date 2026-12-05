@@ -153,6 +153,7 @@ import { clearMobileChatHistoryStore } from '@/chat/chatHistoryStore';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -954,6 +955,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearCachedSessionMessages(),
       clearMobileChatHistoryStore(),
       clearHistoryDisk(),
+      clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
@@ -3337,6 +3339,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearCachedSessionMessages().catch(() => undefined);
     await clearMobileChatHistoryStore().catch(() => undefined);
     await clearHistoryDisk();
+    await clearPersistedMessageReadingPositions().catch(() => undefined);
     // 首页设备+会话快照与消息缓存一样属于账号数据,登出必须清掉。
     await clearRemoteResourceCache().catch(() => undefined);
     await clearCachedHomeListSnapshot().catch(() => undefined);

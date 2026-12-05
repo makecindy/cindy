@@ -2,7 +2,7 @@ import { isTeammateTask } from './teammateTaskSource';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
-import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { historyTurnEnded, isHistoryViewUnavailable, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import {
   answeredAsyncQuestionRequestId,
   isAnsweredAsyncQuestionClientId,
@@ -80,7 +80,8 @@ import {
   type SessionMessageWorkLease,
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
-import { clearRemoteHistoryViews, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
@@ -3836,7 +3837,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   return changed;
 }
 
-function cleanupRemovedSession(deviceId: string, sessionId: string, deleted: boolean): void {
+function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -3847,7 +3848,9 @@ function cleanupRemovedSession(deviceId: string, sessionId: string, deleted: boo
   messageStateChanged = releaseSessionDetailProjections(sessionId) || messageStateChanged;
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
-  if (deleted) clearSessionMessageCache(sessionId, deviceId);
+  // Clear legacy raw cache on both archive and delete so reopening an archived
+  // task after history-views-v1 is cleared never falls back to stale raw rows.
+  clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
 }
 
@@ -4312,7 +4315,7 @@ export const remoteSessionStore = {
     const turnEnded = historyTurnEnded(shard.sessions[idx], patch);
     if (patch.status === 'deleted' || patch.status === 'archived') {
       shard.sessions = shard.sessions.filter((s) => s.id !== sessionId);
-      cleanupRemovedSession(deviceId, sessionId, patch.status === 'deleted');
+      cleanupRemovedSession(deviceId, sessionId);
     } else {
       const wasPinned = shard.sessions[idx].pinnedAt != null;
       const unpinned = Object.prototype.hasOwnProperty.call(patch, 'pinnedAt') && patch.pinnedAt == null;
@@ -7277,6 +7280,14 @@ export function useSessionMessages(sessionId: string, deviceId?: string): Remote
   return messages;
 }
 
+let sessionMessageFlusherSeq = 0;
+
+function isHistoryViewOwned(deviceId: string | undefined, sessionId: string): boolean {
+  if (!deviceId || !sessionId) return false;
+  const snapshot = findRemoteHistoryView(deviceId, sessionId)?.getSnapshot();
+  return snapshot?.ready === true && !isHistoryViewUnavailable(snapshot.error);
+}
+
 // 数据层接线:首次访问某 (deviceId, sessionId) 时从本地缓存乐观 hydrate;消息更新后去抖持久化。
 // 写在 store 层(非 render 层),屏幕只管把已有的 deviceId 传进来。
 function useSessionMessageCacheSync(
@@ -7349,6 +7360,9 @@ function useSessionMessageCacheSync(
     persistTimerRef.current = null;
     persistDeferredWhileStreamingRef.current = false;
     if (!deviceId || !sessionId || retention !== 'regular') return;
+    // Once history-views-v1 owns this task, raw messages only carry sparse live
+    // overlays and must not write stale snapshots into legacy session-messages-v1.
+    if (isHistoryViewOwned(deviceId, sessionId)) return;
     const key = `${deviceId}::${sessionId}`;
     // 空内存可能只是 regular LRU 淘汰，绝不能据此删除磁盘缓存。真正的远端
     // 删除由 removeMessages / 权威空窗显式处理。
@@ -7368,26 +7382,38 @@ function useSessionMessageCacheSync(
       if (!ctx.deviceId || !ctx.sessionId || ctx.messages.length === 0) return;
       if (`${ctx.deviceId}::${ctx.sessionId}` !== key) return;
       if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
+      if (isHistoryViewOwned(ctx.deviceId, ctx.sessionId)) return;
       void cacheSessionMessagesIfCurrent(cacheAuthority, ctx.messages).catch(() => undefined);
     }, SESSION_MESSAGE_CACHE_PERSIST_DEBOUNCE_MS);
   }, [deviceId, messages, retention, sessionId]);
 
-  // 卸载时把尚未落盘的最新快照立即 flush(防止快速返回导致最后一次更新丢失)。
-  useEffect(() => () => {
-    if (!persistTimerRef.current && !persistDeferredWhileStreamingRef.current) return;
-    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
-    persistTimerRef.current = null;
-    persistDeferredWhileStreamingRef.current = false;
-    const ctx = ctxRef.current;
-    if (!ctx.deviceId || !ctx.sessionId) return;
-    if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
-    // Store ingress can precede the last React render. A fresh write authority
-    // must use fresh rows, never the render snapshot from before an outbox handoff.
-    const latestMessages = remoteSessionStore.getMessages(ctx.sessionId);
-    if (latestMessages.length === 0) return;
-    const cacheAuthority = captureSessionMessageCacheWriteAuthority(ctx.deviceId, ctx.sessionId);
-    void cacheSessionMessagesIfCurrent(cacheAuthority, latestMessages).catch(() => undefined);
-  }, []);
+  // 卸载或退后台时把尚未落盘的最新快照立即 flush(防止快速返回或锁屏杀进程导致最后一次更新丢失)。
+  useEffect(() => {
+    const flushPending = () => {
+      if (!persistTimerRef.current && !persistDeferredWhileStreamingRef.current) return;
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+      persistDeferredWhileStreamingRef.current = false;
+      const ctx = ctxRef.current;
+      if (!ctx.deviceId || !ctx.sessionId) return;
+      if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
+      if (isHistoryViewOwned(ctx.deviceId, ctx.sessionId)) return;
+      // Store ingress can precede the last React render. A fresh write authority
+      // must use fresh rows, never the render snapshot from before an outbox handoff.
+      const latestMessages = remoteSessionStore.getMessages(ctx.sessionId);
+      if (latestMessages.length === 0) return;
+      const cacheAuthority = captureSessionMessageCacheWriteAuthority(ctx.deviceId, ctx.sessionId);
+      return cacheSessionMessagesIfCurrent(cacheAuthority, latestMessages).catch(() => undefined);
+    };
+    const unregister = registerBackgroundCacheFlusher(
+      `session-messages:${deviceId ?? ''}:${sessionId ?? ''}:${++sessionMessageFlusherSeq}`,
+      flushPending,
+    );
+    return () => {
+      unregister();
+      void flushPending();
+    };
+  }, [deviceId, sessionId]);
 }
 
 export function useRemoteMessageVersion(enabled = true): number {

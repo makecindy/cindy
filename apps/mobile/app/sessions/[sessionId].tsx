@@ -223,6 +223,7 @@ import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
+import { replaceCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
@@ -1419,6 +1420,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ), [historyView.view]);
   const handoff = useMemo(() => historyHandoff.reconcile(historyView.snapshot, rawMessages),
     [historyHandoff, rawMessages, historyView.snapshot]);
+  const retiredRawCacheKeyRef = useRef('');
+  const rawFallbackLoggedKeyRef = useRef('');
+  useEffect(() => {
+    if (!deviceId || !sessionId) return;
+    const taskKey = `${deviceId}:${sessionId}`;
+    if (historyView.snapshot.ready && !isHistoryViewUnavailable(historyView.snapshot.error)) {
+      if (retiredRawCacheKeyRef.current === taskKey) return;
+      retiredRawCacheKeyRef.current = taskKey;
+      // History views now own this task's cold cache; retire legacy session-messages-v1
+      // so later cache clears or eviction cannot resurface stale raw rows.
+      void replaceCachedSessionMessages(deviceId, sessionId, []).catch(() => undefined);
+      return;
+    }
+    if (
+      !historyView.cacheRestoring
+      && !historyView.snapshot.ready
+      && !isHistoryViewUnavailable(historyView.snapshot.error)
+      && rawMessages.length > 0
+      && rawFallbackLoggedKeyRef.current !== taskKey
+    ) {
+      rawFallbackLoggedKeyRef.current = taskKey;
+      const newestCreatedAtMs = Date.parse(rawMessages[rawMessages.length - 1]?.createdAt ?? '');
+      mobileDebugLog('info', 'recovery', 'history raw fallback shown', {
+        hostRef: deviceId.slice(0, 8),
+        sessionRef: sessionId.slice(0, 8),
+        rawCount: rawMessages.length,
+        newestAgeMs: Number.isFinite(newestCreatedAtMs) ? Math.max(0, Date.now() - newestCreatedAtMs) : null,
+      });
+    }
+  }, [deviceId, sessionId, historyView.cacheRestoring, historyView.snapshot.ready, historyView.snapshot.error, rawMessages]);
   const messages = handoff.messages;
   const messageStructureToken = remoteSessionStore.getSessionMessageStructureToken(sessionId);
   const filteredMessageIndexes = useMemo(() => new Set(sideChatBoundary === undefined ? [] : messages.keys()), [messages, sideChatBoundary]);

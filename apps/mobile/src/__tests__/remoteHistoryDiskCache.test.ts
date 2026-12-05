@@ -1,31 +1,43 @@
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, parkHistoryDiskWrite, readHistoryDisk,
   writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { registerBackgroundCacheFlusher, startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import type { RemoteMessage } from '@/session/types';
-import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
-  mountRemoteHistoryView } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, detachedRemoteHistorySnapshot, findRemoteHistoryView, getRemoteHistoryView,
+  HISTORY_PERSIST_MAX_WAIT_MS, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 
 const files = vi.hoisted(() => new Map<string, string>());
 // Holds the next disk write open so a test can act while it is in flight.
-const gate = vi.hoisted(() => ({ holdNext: false, release: null as null | (() => void) }));
+const gate = vi.hoisted(() => ({
+  holdNext: false,
+  release: null as null | (() => void),
+  writeCount: 0,
+  ioCalls: [] as Array<{ dir?: string; options?: unknown }>,
+}));
 const appState = vi.hoisted(() => new Set<(state: string) => void>());
 vi.mock('react-native', () => ({ AppState: { addEventListener: (_event: string, listener: (state: string) => void) => {
   appState.add(listener);
   return { remove: () => { appState.delete(listener); } };
 } } }));
-vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
-  read: async (name: string) => files.get(name) ?? null,
-  write: async (name: string, value: string) => {
-    if (gate.holdNext) { gate.holdNext = false; await new Promise<void>(resolve => { gate.release = resolve; }); }
-    files.set(name, value);
-  },
-  remove: async (name: string) => { files.delete(name); },
-  files: async () => [...files.keys()],
-}) }));
+vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: (dir?: string, options?: unknown) => {
+  gate.ioCalls.push({ dir, options });
+  return {
+    read: async (name: string) => files.get(name) ?? null,
+    write: async (name: string, value: string) => {
+      gate.writeCount += 1;
+      if (gate.holdNext) { gate.holdNext = false; await new Promise<void>(resolve => { gate.release = resolve; }); }
+      files.set(name, value);
+    },
+    remove: async (name: string) => { files.delete(name); },
+    files: async () => [...files.keys()],
+  };
+} }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));
 const snapshot = (text: string): HistoryViewSnapshot<RemoteMessage> => ({
   items: projectHistoryView([{ id: 'a', clientId: 'a', role: 'assistant', content: text,
@@ -47,7 +59,7 @@ function transport() {
     setHistoryExpanded: vi.fn(async () => {}),
   };
 }
-afterEach(async () => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); });
+afterEach(async () => { vi.useRealTimers(); releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); });
 describe('persistent history integration', () => {
   // Android back-navigation stall (v0.1.150 emulator, 300-800 messages: 2-8 s on the way back,
   // GC 0.45-1.96 s): blur wrote the snapshot synchronously and unmount wrote it again. Entry:
@@ -216,16 +228,113 @@ describe('persistent history integration', () => {
     expect(auth.current()).toBe(true);
     expect(JSON.stringify(await readHistoryDisk(auth))).toContain('new owner');
   });
-  it('skips oversized snapshots before serializing complete details', async () => {
+  it('shrinks oversized details and item windows before serializing, and skips irreducibly oversized items', async () => {
     setMobileAuthOwner('a');
     const auth = historyDiskAuthority('d', 's');
     const value = snapshot('small');
     const toJSON = vi.fn(() => { throw new Error('must not serialize'); });
-    value.details = new Map([['huge', { messages: [{ content: 'x'.repeat(2 * 1024 * 1024), toJSON }],
+    value.details = new Map([['huge', { messages: [{ content: 'x'.repeat(9 * 1024 * 1024), toJSON }],
       complete: true, loading: false, error: null, revision: 'r', lastMessageId: 'a' }]]) as unknown as typeof value.details;
-    await writeHistoryDisk(auth, value);
+    expect(await writeHistoryDisk(auth, value)).toBe(true);
     expect(toJSON).not.toHaveBeenCalled();
-    expect(await readHistoryDisk(auth)).toBeNull();
+    const saved = await readHistoryDisk(auth);
+    expect(saved?.details.size).toBe(0);
+    expect(JSON.stringify(saved?.items)).toContain('small');
+
+    // When visible items exceed 8 MiB together, trim older items while keeping the latest window and nextCursor.
+    const olderBig = { id: 'old-1', clientId: 'old-1', role: 'assistant' as const, content: 'o'.repeat(5 * 1024 * 1024),
+      createdAt: '2026-09-08T00:00:00Z', sessionId: 's', toolUseId: null, agentMeta: null };
+    const newerBig = { id: 'new-1', clientId: 'new-1', role: 'assistant' as const, content: 'n'.repeat(4 * 1024 * 1024),
+      createdAt: '2026-09-08T00:01:00Z', sessionId: 's', toolUseId: null, agentMeta: null };
+    const multi: HistoryViewSnapshot<RemoteMessage> = {
+      items: [
+        { type: 'messages', key: 'old-1', messages: [olderBig] },
+        { type: 'messages', key: 'new-1', messages: [newerBig] },
+      ],
+      details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null, ready: true, loading: false, error: null,
+    };
+    const authTrim = historyDiskAuthority('d', 'trimmed');
+    expect(await writeHistoryDisk(authTrim, multi)).toBe(true);
+    const trimmed = await readHistoryDisk(authTrim);
+    expect(trimmed?.items.map(item => item.key)).toEqual(['new-1']);
+    expect(trimmed?.hasMore).toBe(true);
+    expect(trimmed?.nextCursor).toBe('new-1');
+
+    // A single item exceeding the 8 MiB ceiling still skips before calling toJSON.
+    const authHuge = historyDiskAuthority('d', 'irreducible');
+    const hugeItem = snapshot('x'.repeat(9 * 1024 * 1024));
+    if (hugeItem.items[0]?.type === 'messages') {
+      (hugeItem.items[0].messages[0] as unknown as { toJSON?: unknown }).toJSON = toJSON;
+    }
+    expect(await writeHistoryDisk(authHuge, hugeItem)).toBe(false);
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(await readHistoryDisk(authHuge)).toBeNull();
+  });
+
+  it('flushes on inactive with a background-work grant and invokes registered cache flushers', async () => {
+    setMobileAuthOwner('inactive-flush');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'inactive-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    const end = vi.fn();
+    const beginWork = vi.fn(async () => ({ budgetMs: 10_000, end }));
+    const extraFlushed = vi.fn();
+    const unregisterExtra = registerBackgroundCacheFlusher('test-extra', extraFlushed);
+    const stop = startHistoryDiskBackgroundFlush({ beginWork });
+    const page = (state: string) => { if (state !== 'active') findRemoteHistoryView('d', 'inactive-task')?.setActive(false); };
+    appState.add(page);
+    try {
+      for (const listener of [...appState]) listener('inactive');
+      await vi.waitFor(async () => expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'inactive-task')))).toContain('network'), { timeout: 500 });
+      expect(beginWork).toHaveBeenCalledWith(10_000);
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(end).toHaveBeenCalledTimes(1));
+    } finally {
+      appState.delete(page);
+      unregisterExtra();
+      stop();
+    }
+  });
+
+  it('persists active snapshots on the max-wait ceiling even when continuous loading refreshes reset debounce', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('streaming-max-wait');
+      const deferred: { resolve?: (page: { version: 1; items: HistoryViewSnapshot<RemoteMessage>['items'][number][]; hasMore: boolean; nextCursor: null }) => void } = {};
+      const source = transport();
+      source.readHistoryView
+        .mockResolvedValueOnce({ version: 1, items: [...snapshot('turn-1').items], hasMore: false, nextCursor: null })
+        .mockResolvedValueOnce({ version: 1, items: [...snapshot('turn-2').items], hasMore: false, nextCursor: null })
+        .mockImplementationOnce(() => new Promise(resolve => { deferred.resolve = resolve; }));
+      const entry = getRemoteHistoryView('d', 'stream-task', source);
+      mount(entry, source);
+      await entry.view.refresh();
+      // Continuously refresh every 1s (shorter than 1.2s debounce) and leave the 3rd refresh in loading=true.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await entry.view.refresh();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const inFlight = entry.view.refresh();
+      expect(entry.view.getSnapshot().loading).toBe(true);
+      await vi.advanceTimersByTimeAsync(HISTORY_PERSIST_MAX_WAIT_MS);
+      const saved = await readHistoryDisk(historyDiskAuthority('d', 'stream-task'));
+      expect(JSON.stringify(saved?.items)).toContain('turn-2');
+      deferred.resolve?.({ version: 1, items: [...snapshot('turn-3').items], hasMore: false, nextCursor: null });
+      await inFlight;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asynchronously persists overflowed parked tasks instead of dropping them silently', async () => {
+    setMobileAuthOwner('park-overflow');
+    for (let i = 0; i < 18; i += 1) {
+      parkHistoryDiskWrite(historyDiskAuthority('d', `parked-${i}`), snapshot(`body-${i}`));
+    }
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'parked-0')))).toContain('body-0');
+      expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'parked-1')))).toContain('body-1');
+    }, { timeout: 500 });
   });
   it('restores items, pagination and expansion while separating account ownership', async () => {
     setMobileAuthOwner('a');
@@ -372,5 +481,330 @@ describe('persistent history integration', () => {
     await vi.waitFor(() => expect(settled).toBe(true));
     expect(entry.view.getSnapshot().ready).toBe(hit);
     if (hit) expect(JSON.stringify(entry.view.getSnapshot().items)).toContain('disk copy');
+  });
+  it('skips redundant serialization on setActive(false) wrapper snapshots once persisted', async () => {
+    setMobileAuthOwner('inactive-dedup');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'dedup-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    // Initial flush writes the snapshot once.
+    entry.view.setActive(false);
+    await flushParkedHistoryDiskWrites();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'dedup-task')))).toContain('network');
+    const writesAfterFirst = gate.writeCount;
+    // Toggling active/inactive without content changes produces a new wrapper object with identical persistable refs.
+    entry.view.setActive(true);
+    entry.view.setActive(false);
+    await flushParkedHistoryDiskWrites();
+    expect(gate.writeCount).toBe(writesAfterFirst);
+  });
+  it('retains the maximal fitting tail in a single pass, skips history-live leading items, and emits shrink/skip diagnostics', async () => {
+    setMobileAuthOwner('tail-trim');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+    try {
+      const msg = (id: string, bytes: number): RemoteMessage => ({
+        id, clientId: id, role: 'assistant', content: 'x'.repeat(bytes),
+        createdAt: '2026-09-08T00:00:00Z', sessionId: 's', toolUseId: null, agentMeta: null,
+      });
+      // Three 3 MiB items (9 MiB total > 8 MiB): single-pass tail scan keeps the newest TWO (6 MiB), not just 1.
+      const threeItems: HistoryViewSnapshot<RemoteMessage> = {
+        items: [
+          { type: 'messages', key: 'm-1', messages: [msg('m-1', 3 * 1024 * 1024)] },
+          { type: 'messages', key: 'm-2', messages: [msg('m-2', 3 * 1024 * 1024)] },
+          { type: 'messages', key: 'm-3', messages: [msg('m-3', 3 * 1024 * 1024)] },
+        ],
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null, ready: true, loading: false, error: null,
+      };
+      const auth = historyDiskAuthority('d', 'three-tail');
+      expect(await writeHistoryDisk(auth, threeItems)).toBe(true);
+      const restored = await readHistoryDisk(auth);
+      expect(restored?.items.map(i => i.key)).toEqual(['m-2', 'm-3']);
+      expect(restored?.hasMore).toBe(true);
+      expect(restored?.nextCursor).toBe('m-2');
+      expect(logs.some(l => l.args[0] === 'history disk write shrunk')).toBe(true);
+
+      // Leading history-live: boundary is skipped in favor of the next valid non-live cursor item.
+      const withLiveBoundary: HistoryViewSnapshot<RemoteMessage> = {
+        items: [
+          { type: 'messages', key: 'm-old', messages: [msg('m-old', 4 * 1024 * 1024)] },
+          { type: 'messages', key: 'history-live:1', messages: [msg('history-live:1', 2 * 1024 * 1024)] },
+          { type: 'messages', key: 'm-real', messages: [msg('m-real', 3 * 1024 * 1024)] },
+        ],
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null, ready: true, loading: false, error: null,
+      };
+      const authLive = historyDiskAuthority('d', 'live-boundary');
+      expect(await writeHistoryDisk(authLive, withLiveBoundary)).toBe(true);
+      const restoredLive = await readHistoryDisk(authLive);
+      expect(restoredLive?.items.map(i => i.key)).toEqual(['m-real']);
+      expect(restoredLive?.nextCursor).toBe('m-real');
+
+      // Irreducible >8 MiB item logs a skip warning.
+      const authHuge = historyDiskAuthority('d', 'huge-skip-log');
+      expect(await writeHistoryDisk(authHuge, snapshot('z'.repeat(9 * 1024 * 1024)))).toBe(false);
+      expect(logs.some(l => l.level === 'warn' && l.args[0] === 'history disk write skipped')).toBe(true);
+
+      // Exact byte accounting during tail trimming fills the ~8 MiB ceiling for both ASCII and CJK
+      // instead of stopping prematurely at 1.6 MiB / 4.0 MiB under a 6x fast-path estimate.
+      const ascii100: HistoryViewSnapshot<RemoteMessage> = {
+        items: Array.from({ length: 100 }, (_, i) => ({
+          type: 'messages' as const,
+          key: `ascii-${i}`,
+          messages: [msg(`ascii-${i}`, 100 * 1024)],
+        })),
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null, ready: true, loading: false, error: null,
+      };
+      const authAscii = historyDiskAuthority('d', 'exact-ascii-trim');
+      expect(await writeHistoryDisk(authAscii, ascii100)).toBe(true);
+      const restoredAscii = await readHistoryDisk(authAscii);
+      expect(restoredAscii!.items.length).toBeGreaterThanOrEqual(75);
+      expect(restoredAscii!.items.at(-1)?.key).toBe('ascii-99');
+
+      const cjk100: HistoryViewSnapshot<RemoteMessage> = {
+        items: Array.from({ length: 100 }, (_, i) => ({
+          type: 'messages' as const,
+          key: `cjk-${i}`,
+          messages: [{
+            id: `cjk-${i}`, clientId: `cjk-${i}`, role: 'assistant' as const,
+            content: '中'.repeat(34 * 1024), // ~102 KiB UTF-8 per item
+            createdAt: '2026-09-08T00:00:00Z', sessionId: 's', toolUseId: null, agentMeta: null,
+          }],
+        })),
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null, ready: true, loading: false, error: null,
+      };
+      const authCjk = historyDiskAuthority('d', 'exact-cjk-trim');
+      expect(await writeHistoryDisk(authCjk, cjk100)).toBe(true);
+      const restoredCjk = await readHistoryDisk(authCjk);
+      expect(restoredCjk!.items.length).toBeGreaterThanOrEqual(75);
+      expect(restoredCjk!.items.at(-1)?.key).toBe('cjk-99');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+  it('enables two-phase latest-first gap bridging on getRemoteHistoryView and preserves prior disk cache across debounce and unmount until stitched', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('two-phase-prod');
+      const makeRows = (start: number, count: number): RemoteMessage[] =>
+        Array.from({ length: count }, (_, idx) => {
+          const n = start + idx;
+          return {
+            id: `m-${n}`, clientId: `m-${n}`, sessionId: 's-gap', role: 'user' as const,
+            content: `msg-${n}`, toolUseId: null, agentMeta: null,
+            createdAt: new Date(Date.parse('2026-10-11T00:00:00Z') + n * 1000).toISOString(),
+          };
+        });
+      const auth = historyDiskAuthority('host-gap', 's-gap');
+      const priorRows = makeRows(1, 40);
+      await writeHistoryDisk(auth, {
+        items: projectHistoryView(priorRows, false),
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null,
+        ready: true, loading: false, error: null,
+      });
+
+      const latestRows = makeRows(46, 20);
+      const bridgeRows = makeRows(40, 6);
+      let gapCall = 0;
+      let releaseFirstGap!: (page: { version: 1; items: ReturnType<typeof projectHistoryView<RemoteMessage>>; hasMore: boolean; nextCursor: string | null }) => void;
+      const reader = {
+        readHistoryView: vi.fn(async (_sid: string, before?: string) => {
+          if (!before) {
+            return {
+              version: 1 as const,
+              items: projectHistoryView(latestRows, false),
+              hasMore: true,
+              nextCursor: 'm-46',
+            };
+          }
+          gapCall += 1;
+          if (gapCall === 1) {
+            return new Promise<{ version: 1; items: ReturnType<typeof projectHistoryView<RemoteMessage>>; hasMore: boolean; nextCursor: string | null }>(
+              resolve => { releaseFirstGap = resolve; },
+            );
+          }
+          return {
+            version: 1 as const,
+            items: projectHistoryView(bridgeRows, false),
+            hasMore: true,
+            nextCursor: 'm-40',
+          };
+        }),
+        readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        setHistoryExpanded: vi.fn(async () => undefined),
+      };
+
+      rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'host-gap', deviceName: 'Mac', sessionId: 's-gap' } });
+      const entry = getRemoteHistoryView('host-gap', 's-gap', reader);
+      let settled = false;
+      const release1 = mountRemoteHistoryView(entry, reader, true, () => { settled = true; });
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(entry.view.getSnapshot().items).toHaveLength(40);
+
+      // Phase 1 publishes latest 46..65 IMMEDIATELY while the gap page is still pending.
+      await entry.view.refresh();
+      expect(entry.view.getSnapshot().loading).toBe(false);
+      expect(entry.view.getSnapshot().items).toHaveLength(20);
+      expect(entry.view.getSnapshot().items.at(-1)?.key).toBe('m-65');
+      expect(entry.view.isBridgingGap()).toBe(true);
+
+      // Slow network (>1.2s debounce) AND leaving/unmounting mid-Phase-2 must NOT overwrite the 40-item disk cache,
+      // and detachedRemoteHistorySnapshot must return null while bridging so prefetch starts from disk's 40 items.
+      await vi.advanceTimersByTimeAsync(2_000);
+      release1();
+      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')).toBeNull();
+      await flushParkedHistoryDiskWrites();
+      const diskMidGap = await readHistoryDisk(auth);
+      expect(diskMidGap?.items).toHaveLength(40);
+      expect(diskMidGap?.items[0]?.key).toBe('m-1');
+      releaseFirstGap({ version: 1, items: projectHistoryView(bridgeRows, false), hasMore: true, nextCursor: 'm-40' });
+
+      // Re-entering refreshes latest first (rewind-safe), resumes Phase 2, stitches 1..65, and persists 1..65 to disk.
+      const release2 = mountRemoteHistoryView(entry, reader, true);
+      await entry.view.refresh();
+      await vi.waitFor(() => expect(entry.view.isBridgingGap()).toBe(false));
+      expect(entry.view.getSnapshot().items).toHaveLength(65);
+      expect(entry.view.getSnapshot().items[0]?.key).toBe('m-1');
+      expect(entry.view.getSnapshot().items.at(-1)?.key).toBe('m-65');
+      await vi.advanceTimersByTimeAsync(1_500);
+      const diskStitched = await readHistoryDisk(auth);
+      expect(diskStitched?.items).toHaveLength(65);
+      expect(diskStitched?.items[0]?.key).toBe('m-1');
+      expect(diskStitched?.items.at(-1)?.key).toBe('m-65');
+      release2();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('commits the fresh latest page to disk once bounded gap-bridge retries exhaust on a quiet task', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('two-phase-exhaust');
+      const makeRows = (start: number, count: number): RemoteMessage[] =>
+        Array.from({ length: count }, (_, idx) => {
+          const n = start + idx;
+          return {
+            id: `ex-${n}`, clientId: `ex-${n}`, sessionId: 's-exhaust', role: 'user' as const,
+            content: `msg-${n}`, toolUseId: null, agentMeta: null,
+            createdAt: new Date(Date.parse('2026-10-12T00:00:00Z') + n * 1000).toISOString(),
+          };
+        });
+      const auth = historyDiskAuthority('host-ex', 's-exhaust');
+      await writeHistoryDisk(auth, {
+        items: projectHistoryView(makeRows(1, 20), false),
+        details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null,
+        ready: true, loading: false, error: null,
+      });
+
+      const latestRows = makeRows(26, 15);
+      let gapAttempts = 0;
+      const reader = {
+        readHistoryView: vi.fn(async (_sid: string, before?: string) => {
+          if (!before) {
+            return {
+              version: 1 as const,
+              items: projectHistoryView(latestRows, false),
+              hasMore: true,
+              nextCursor: 'ex-26',
+            };
+          }
+          gapAttempts += 1;
+          throw new Error(`gap offline ${gapAttempts}`);
+        }),
+        readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        setHistoryExpanded: vi.fn(async () => undefined),
+      };
+
+      rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'host-ex', deviceName: 'Mac', sessionId: 's-exhaust' } });
+      const entry = getRemoteHistoryView('host-ex', 's-exhaust', reader);
+      let settled = false;
+      const release = mountRemoteHistoryView(entry, reader, true, () => { settled = true; });
+      await vi.waitFor(() => expect(settled).toBe(true));
+
+      await entry.view.refresh();
+      expect(entry.view.isBridgingGap()).toBe(true);
+      expect(entry.view.getSnapshot().items.at(-1)?.key).toBe('ex-40');
+
+      // While retries 1 and 2 are still pending, disk retains the fuller 20-item prior cache.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(entry.view.isBridgingGap()).toBe(true);
+      const diskMidRetry = await readHistoryDisk(auth);
+      expect(diskMidRetry?.items[0]?.key).toBe('ex-1');
+
+      // After bounded retries exhaust (800ms + 1600ms) and the 1.2s disk debounce fires,
+      // isBridgingGap() drops to false and the fresh latest page commits to disk without any extra refresh.
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(gapAttempts).toBe(3);
+      expect(entry.view.isBridgingGap()).toBe(false);
+      const diskAfterExhaust = await readHistoryDisk(auth);
+      expect(diskAfterExhaust?.items).toHaveLength(15);
+      expect(diskAfterExhaust?.items[0]?.key).toBe('ex-26');
+      expect(diskAfterExhaust?.items.at(-1)?.key).toBe('ex-40');
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('wires production history disk cache to document storage with a 512 MiB LRU quota and does not pin evicted items in memory', async () => {
+    setMobileAuthOwner('prod-wiring');
+
+    // Expanding a work detail while reusing the same items ref must still re-write.
+    // Triggering a write first keeps this test independent of earlier test execution order.
+    const stable = snapshot('expand-test');
+    const authExpand = historyDiskAuthority('d', 'expand-test');
+    expect(await writeHistoryDisk(authExpand, stable)).toBe(true);
+    expect(gate.ioCalls[0]).toEqual({ dir: 'history-views-v1', options: { storage: 'document' } });
+    const writesBeforeExpand = gate.writeCount;
+    const expandedSnap: HistoryViewSnapshot<RemoteMessage> = {
+      ...stable,
+      expanded: new Set(['work-1']),
+    };
+    expect(await writeHistoryDisk(authExpand, expandedSnap)).toBe(true);
+    expect(gate.writeCount).toBeGreaterThan(writesBeforeExpand);
+
+    // Writing many tasks and dropping references must not pin items arrays in writtenHistoryStamps.
+    // Run inside a separate async frame so V8 does not retain the final loop iteration's stack slot.
+    const writeBatch = async () => {
+      const batch: Array<WeakRef<readonly unknown[]>> = [];
+      for (let i = 0; i < 30; i += 1) {
+        const snap = snapshot(`gc-task-${i}`);
+        batch.push(new WeakRef(snap.items));
+        await writeHistoryDisk(historyDiskAuthority('d', `gc-${i}`), snap);
+      }
+      return batch;
+    };
+    const refs = await writeBatch();
+    let forceGc = (globalThis as { gc?: () => void }).gc;
+    if (!forceGc) {
+      v8.setFlagsFromString('--expose-gc');
+      forceGc = vm.runInNewContext('gc') as () => void;
+    }
+    expect(forceGc).toBeTypeOf('function');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    forceGc!();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    forceGc!();
+    expect(refs.filter(ref => ref.deref() !== undefined).length).toBe(0);
+
+    // Verify a freshly initialized production remoteHistoryDiskCache enforces the 512 MiB LRU quota
+    // (64 × 8 MiB = 512 MiB; writing one more entry evicts seed-0 while retaining seed-63).
+    files.clear();
+    const index: Record<string, { file: string; bytes: number; accessed: number }> = {};
+    for (let i = 0; i < 64; i += 1) {
+      const file = `view-seed-${i}.json`;
+      files.set(file, '{}');
+      index[`seed-${i}`] = { file, bytes: 8 * 1024 * 1024, accessed: i + 1 };
+    }
+    files.set('index.json', JSON.stringify(index));
+    vi.resetModules();
+    const freshAuth = await import('@/auth/authOwnerGeneration');
+    const freshCache = await import('@/session/remoteHistoryDiskCache');
+    freshAuth.setMobileAuthOwner('quota-check');
+    expect(await freshCache.writeHistoryDisk(freshCache.historyDiskAuthority('d', 'over-512'), snapshot('newest'))).toBe(true);
+    const updatedIndex = JSON.parse(files.get('index.json')!);
+    expect(updatedIndex).not.toHaveProperty('seed-0');
+    expect(files.has('view-seed-0.json')).toBe(false);
+    expect(updatedIndex).toHaveProperty('seed-63');
+    freshAuth.setMobileAuthOwner(null);
   });
 });
