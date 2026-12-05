@@ -244,13 +244,17 @@ it('delivers a queued image expiry through its own context before the accepted t
   await store.commitPollBatch({ bindingEpoch, now, expectedCursor: '', nextCursor: '1',
     messages: [payload('first', 1), payload('image', 2)] });
   const transport = blockingLiveTransport();
-  const send = vi.fn<WechatTransport['sendMessage']>()
-    .mockRejectedValueOnce(new WechatIlinkError('NETWORK_ERROR', 'synthetic lost acknowledgement', true))
-    .mockImplementation(async input => ({ clientId: input.clientId }));
+  const send = vi.fn<WechatTransport['sendMessage']>(async input => {
+    if (input.contextToken === 'image-context') {
+      throw new WechatIlinkError('NETWORK_ERROR', 'synthetic stale context', true);
+    }
+    return { clientId: input.clientId };
+  });
+  const publishExpiry = vi.fn();
   transport.sendMessage = send;
   const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
     baseUrl: 'https://example.invalid', boundAt: now };
-  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+  const im = new WechatIM(deps({ publishExpiry, getDbClient: () => db, createTransport: () => transport, now: () => now,
     host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
       : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
   let finish!: () => void;
@@ -267,18 +271,25 @@ it('delivers a queued image expiry through its own context before the accepted t
     expect(send).not.toHaveBeenCalled();
     now += 30 * 60_000;
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(send.mock.calls.map(([input]) => [input.contextToken, input.text])).toEqual([
-      ['image-context', expect.stringContaining('请重新发送')], ['image-context', expect.stringContaining('请重新发送')],
+    expect(send).toHaveBeenCalledTimes(3);
+    const receipt = send.mock.calls[0]![0];
+    expect(publishExpiry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
+    }));
+    await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual([
+      ...Array(3).fill(['image-context', receipt.clientId]), ['new-context', receipt.clientId],
     ]);
-    expect(send.mock.calls[0]![0].clientId).toBe(send.mock.calls[1]![0].clientId);
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='image'").pluck().get()).toBe('expired');
     expect(sql.prepare('SELECT task_id, status FROM wechat_outbox').all()).toEqual([{ task_id: 'image', status: 'delivered' }]);
     expect(send.mock.calls[0]![0].text).toContain(
       new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(100),
     );
     await im.commitFinal({ userId: 'owner', terminal: 'error', text: 'First turn failed' });
     finish();
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
-    expect(send.mock.calls[2]![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(5));
+    expect(send.mock.calls[4]![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
     expect(dispatchAgentTurn).toHaveBeenCalledOnce();
   } finally {
     finish();

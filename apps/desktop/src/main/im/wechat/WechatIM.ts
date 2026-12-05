@@ -55,6 +55,7 @@ import { modernLocaleOf } from '../../../shared/locale';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { ui } from './uiText';
 import { countQueuedWechatTasks, WechatTaskStore, type WechatActiveBinding, type WechatTask } from './taskStore';
+import type { WechatExpiryHistoryRow } from '../../localDb/client/tx/types';
 import type { DbClient } from '../../localDb/client/DbClient';
 import {
   removeUncommittedWechatFiles,
@@ -146,6 +147,7 @@ interface TurnRuntime {
 export interface WechatIMDeps {
   host: IMHost;
   getDbClient(): DbClient;
+  publishExpiry(row: WechatExpiryHistoryRow): void;
   createTransport(args: {
     credentials: StoredWechatCredentials | null;
     onAuthorizationEvent?: (event: WechatAuthorizationEvent) => void;
@@ -219,6 +221,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         throw new Error('WECHAT_CONNECTION_BUSY');
       }
       const epoch = this.#epoch;
+      const generation = this.#deps.captureAccountGeneration();
       const db = this.#deps.getDbClient();
       const binding = epoch?.binding ?? await this.#readActiveBindingWithoutKey(db);
       if (!cancelPending && binding && await countQueuedWechatTasks(db, binding.bindingEpoch)) {
@@ -233,11 +236,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           if (!options.cancelPendingIf?.()) throw new Error('WECHAT_BINDING_CHANGED');
           // Deletion must also settle a disabled/offline connection's durable inbox.
           if (binding) {
-            await db.tx('wechatStopAll', {
+            const stopped = await db.tx('wechatStopAll', {
               expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
               bindingEpoch: binding.bindingEpoch, now: this.#now(),
               errorCode: 'COMPANION_DELETED', cancelPending: true,
             });
+            this.#publishExpiryHistory(stopped?.history, generation);
             // Retaining task history must not retain cancelled inbox files.
             // Promoted attachments belong to that history and stay untouched.
             const released = await db.query<{ absPath: string }>(
@@ -309,6 +313,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   }
 
   async #resumeStoredBinding(revision: number): Promise<void> {
+    const generation = this.#deps.captureAccountGeneration();
     const active = await this.#readActiveBindingWithoutKey();
     if (!this.#isCompatibilityRevisionCurrent(revision)) return;
     if (!active) {
@@ -336,12 +341,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     if (!this.#store) {
       this.#store = new WechatTaskStore(this.#deps.getDbClient(), key);
-      await this.#store.stopAll({
+      const stopped = await this.#store.stopAll({
         expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: active.bindingEpoch,
         now: this.#now(),
         errorCode: 'PROCESS_RESTARTED',
       });
+      this.#publishExpiryHistory(stopped?.history, generation);
     }
     if (!this.#isCompatibilityRevisionAllowed(revision)) return;
     await this.#stopEpoch();
@@ -1126,7 +1132,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       await this.#pollBarrier;
       if (signal.aborted) break;
       const task = await this.#requireStore().leaseNextTask({
-        expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: binding.bindingEpoch,
         now: this.#now(),
       });
@@ -1607,6 +1612,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     await this.#flushCurrentOutbox(task.bindingEpoch);
   }
 
+  #publishExpiryHistory(history: WechatExpiryHistoryRow[] | undefined, generation: number | null): void {
+    if (generation === null || !this.#isGenerationCurrent(generation)) return;
+    for (const row of history ?? []) this.#deps.publishExpiry(row);
+  }
+
   async #outboxLoop(
     binding: WechatActiveBinding,
     transport: WechatTransport,
@@ -1614,18 +1624,19 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
   ): Promise<void> {
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
-      // The task pump waits for the accepted turn's terminal event. Its lease
-      // sweep cannot settle queued messages while that turn is still running.
+      // The task pump can wait indefinitely for an accepted turn. Sweep from
+      // the independent delivery loop, even when the channel is idle.
       const now = this.#now();
-      if (this.#activeTasks.size > 0 && now >= this.#nextExpiryCheckAt) {
+      if (now >= this.#nextExpiryCheckAt) {
         this.#nextExpiryCheckAt = Infinity;
-        const next = await this.#deps.getDbClient().tx('wechatExpirePendingTasks', {
+        const scan = await this.#deps.getDbClient().tx('wechatExpirePendingTasks', {
           bindingEpoch: binding.bindingEpoch,
           now,
           expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         });
+        this.#publishExpiryHistory(scan?.history, generation);
         // A poll that inserted another message during the scan invalidated the deadline.
-        this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, next ?? Infinity);
+        this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
       }
       await this.#flushOutbox(transport, binding.bindingEpoch, signal);
       await delay(1_000, signal);

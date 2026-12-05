@@ -40,7 +40,7 @@ describe('WeChat reliable worker transactions', () => {
     expect(count(db, 'media_refs')).toBe(1);
     const restart = { bindingEpoch, now, errorCode: 'PROCESS_RESTARTED', expiryNotice: 'Please resend.' };
     if (sweep === 'restart') runTx(db, 'wechatStopAll', restart);
-    else expect(runTx(db, 'wechatExpirePendingTasks', restart)).toBeNull();
+    else expect(runTx(db, 'wechatExpirePendingTasks', restart)).toMatchObject({ nextExpiryAt: null });
     expect(lease(db, bindingEpoch, now)).toBeNull();
     expect(readTaskStatus(db, 'queued')).toBe('expired');
     expect(count(db, 'media_refs')).toBe(0);

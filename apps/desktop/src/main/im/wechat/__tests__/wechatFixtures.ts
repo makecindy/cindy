@@ -7,6 +7,7 @@ import type { WechatIMDeps } from '../WechatIM';
 export function deps(overrides: Partial<WechatIMDeps> & { host?: IMHost } = {}): WechatIMDeps {
   return {
     host: overrides.host ?? host(),
+    publishExpiry: overrides.publishExpiry ?? vi.fn(),
     getDbClient: overrides.getDbClient ?? (() => fakeDb()),
     createTransport:
       overrides.createTransport ??
