@@ -1,4 +1,9 @@
-import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewButton, PreviewScrim } from './PreviewChrome';
+import { PreviewHeader, PreviewButton } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import {
+  claimPreviewWindowEscape,
+  previewWindowOwnsShortcut,
+} from './previewWindowKeyOwnership';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 /**
@@ -11,10 +16,9 @@ import { Button } from '@/components/ui/button';
  *   - mode: 'text' → renders a single plain-text block (in-memory content,
  *     e.g. ChatInput 长文本粘贴 chip 的预览 — 无文件路径可给 TextLightbox)
  *
- * Pattern intentionally mirrors TextLightbox: portal to body, 80vw/80vh
- * doc card, Esc / backdrop close, scroll-lock on the message stream
- * container. Kept as a SEPARATE component (rather than overloading
- * TextLightbox) because:
+ * Pattern intentionally mirrors TextLightbox: shared non-modal PreviewWindow,
+ * Esc / bare-panel close, no background scroll lock or Tab trap. Kept as a
+ * SEPARATE component (rather than overloading TextLightbox) because:
  *   - TextLightbox loads file content via IPC + Web Worker syntax-highlight,
  *     none of which is needed here.
  *   - textLightbox.test.ts contains tight source-scan invariants; adding a
@@ -30,11 +34,10 @@ import {
   CHAT_CODE_SURFACE_CLASS,
 } from './chatChrome';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Copy, Download, FileText, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { cn, basename } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -47,7 +50,6 @@ import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { resolveToolFilePath } from '@/lib/localPathResolver';
 import { downloadRemoteChatEntry } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
-import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type ToolDiffSegment =
   | {
@@ -123,8 +125,8 @@ export function ToolPayloadLightbox({
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
-  const overlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useLightboxLayerPresence();
   const isEditingText = payload.kind === 'text' && textEdit !== undefined;
   const diffFiles = payload.kind === 'diff' ? payload.files : [];
@@ -171,7 +173,8 @@ export function ToolPayloadLightbox({
       const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
       const secondaryModifier = isMac ? event.ctrlKey : event.metaKey;
       if (!primaryModifier || secondaryModifier || event.isComposing) return;
-
+      // A non-modal preview must not pull focus back from the conversation.
+      if (!previewWindowOwnsShortcut(event, panelRef.current)) return;
       const textarea = textareaRef.current;
       if (!textarea) return;
       event.preventDefault();
@@ -189,28 +192,17 @@ export function ToolPayloadLightbox({
     handleClose();
   }, [draftText, handleClose, payload.kind, textEdit]);
 
-  // Esc key
+  // Esc key — only the foreground preview may consume it, and it marks the
+  // event so an older preview with unsaved edits stays open.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
-      const overlay = overlayRef.current;
-      if (overlay && isLightboxCovered(overlay)) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (e.key !== 'Escape') return;
+      if (!claimPreviewWindowEscape(e, panelRef.current)) return;
       handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
-
-  // Scroll lock — same selector as TextLightbox / ImageLightbox
-  useEffect(() => {
-    const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
-    if (container) container.style.overflowY = 'hidden';
-    return () => {
-      if (container) container.style.overflowY = '';
-    };
-  }, []);
 
   // ── Toolbar bits ────────────────────────────────────────────────────────
   const displayName =
@@ -290,30 +282,15 @@ export function ToolPayloadLightbox({
   }
 
   const overlay = (
-    <div
-      ref={overlayRef}
-      data-tool-payload-lightbox-overlay
-      data-lightbox-layer
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        transition: 'opacity 200ms ease',
-        opacity: isVisible ? 1 : 0,
-        cursor: 'default',
-      }}
+    <PreviewWindow
+      ariaLabel={displayName}
+      panelRef={panelRef}
+      onBackgroundClick={handleClose}
+      layerAttrs={{ 'data-tool-payload-lightbox-overlay': '' }}
+      panelAttrs={{ 'data-tool-payload-lightbox-card': '' }}
+      className="cursor-auto flex flex-col pt-16"
+      style={{ transition: 'opacity 200ms ease', opacity: isVisible ? 1 : 0, cursor: 'default' }}
     >
-      {/* 遮罩在根节点的层叠上下文里,压在预览窗(zIndex 1)之下。 */}
-      <PreviewScrim onClose={handleClose} zIndex={0} />
-      <div
-        data-tool-payload-lightbox-card
-        className={cn('cursor-auto flex flex-col pt-16', PREVIEW_PANEL_CLASS)}
-        style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
-      >
         <PreviewHeader
           name={displayName}
           onClose={handleClose}
@@ -478,9 +455,8 @@ export function ToolPayloadLightbox({
             </Button>
           </div>
         )}
-      </div>
-    </div>
+    </PreviewWindow>
   );
 
-  return createPortal(overlay, document.body);
+  return overlay;
 }
