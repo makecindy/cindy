@@ -94,8 +94,6 @@ interface Action extends StructuredAction {
   toggle?: { on: boolean; title: string; hint?: string };
   /** Visible text parts inside a labelled button (e.g. model name + effort) from rich hosts. */
   displayParts?: string[];
-  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
-  clearAction?: { id: string; label: string; selected: boolean };
   /** The linked PR's current state (desktop hosts that know the task's PRs). */
   prState?: PrStatusKind;
 }

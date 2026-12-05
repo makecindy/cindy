@@ -700,12 +700,17 @@ describe("rich plugin card hints", () => {
       { id: 'x:scope:repo', label: 'o/r', disabled: false, selected: true, zone: 'details' },
       { id: 'x:scope:all', label: '所有仓库', disabled: false, zone: 'details' },
       { id: 'x:notify', label: '发版时自动开通知', disabled: false, zone: 'details', toggle: { on: false, title: '发版时自动开通知' } },
+      { id: 'x:model', label: '选择模型', disabled: false, zone: 'details', modelSelect: true,
+        clearAction: { id: 'x:model:clear', label: '跟随当前任务', selected: false } },
+      { id: 'x:model-default', label: '选择总结模型', disabled: false, zone: 'details', modelSelect: true,
+        clearAction: { id: 'x:model-default:clear', label: '跟随默认模型', selected: true } },
       { id: 'x:poll', label: '刷新运行', disabled: false, icon: 'refresh-cw', iconOnly: true },
       { id: 'link:9', label: '查看失败日志', url: 'https://github.com/o/r/actions/runs/1/job/2', disabled: false, icon: 'file-text', primary: true },
       { id: 'x:follow', label: '开启通知', disabled: false, icon: 'bell', bogus: true, zone: 'elsewhere' },
       // A details control no block places (e.g. one inside a row) still shows; an in-app link has no "opens elsewhere" mark.
       { id: 'x:rerun', label: '重新运行', disabled: false, zone: 'details' },
       { id: 'link:11', label: '打开任务', url: 'cindy://sessions/abc', disabled: false },
+      { id: 'link:12', label: '打开构建产物', url: 'https://example.com/artifact', disabled: false, zone: 'details', displayParts: ['构建产物'] },
     ];
     const structured = {
       status: 'failure',
@@ -715,10 +720,14 @@ describe("rich plugin card hints", () => {
         { row: { status: 'failure', lines: ['build', '第 2/3 步 · Compile'], end: '2 分', level: 1, action: 'x:job:1', open: true } },
         { row: { status: 'success', lines: ['Checkout'], end: '18 秒', level: 2 } },
         { text: '#1 · 16:05 检查' },
+        { action: 'link:12' },
+        { text: '下次更新前保留' },
         { action: 'x:refresh' },
         { action: 'x:scope:repo' },
         { action: 'x:scope:all' },
         { action: 'x:notify' },
+        { action: 'x:model' },
+        { action: 'x:model-default' },
       ],
     };
     const container = document.createElement('div'), root = createRoot(container);
@@ -742,9 +751,14 @@ describe("rich plugin card hints", () => {
     expect(byLabel('重新运行')).not.toBeNull();
     expect(byLabel('打开任务').querySelector('[data-icon="ExternalLink"]')).toBeNull();
     expect(byLabel('查看失败日志').querySelector('[data-icon="FileText"]')).not.toBeNull();
+    expect(byLabel('打开构建产物').textContent).toBe('构建产物');
+    expect(text.indexOf('构建产物')).toBeLessThan(text.indexOf('下次更新前保留'));
     expect(byLabel('build').getAttribute('aria-expanded')).toBe('true');
     expect(byLabel('o/r').getAttribute('aria-checked')).toBe('true');
     expect(container.querySelector('input[aria-label="发版时自动开通知"]')).not.toBeNull();
+    expect(byLabel('跟随当前任务')).not.toBeNull();
+    expect(byLabel('选择模型').compareDocumentPosition(byLabel('跟随当前任务')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(byLabel('跟随默认模型')).toBeNull();
     // Icon-only controls keep their label as their accessible name; unknown hints are dropped.
     expect(byLabel('刷新运行').textContent).toBe('');
     expect(byLabel('开启通知').textContent).toBe('开启通知');
@@ -754,12 +768,16 @@ describe("rich plugin card hints", () => {
 
     await act(async () => byLabel('build').click());
     expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'x:job:1' })], expect.anything());
+    await render({ structured, revision: 'after-job' });
+    await act(async () => byLabel('跟随当前任务').click());
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'x:model:clear' })], expect.anything());
 
     // While the desktop is away card actions wait, but links still open.
     h.status = 'offline';
     await render({ structured, revision: '2' });
     expect(byLabel('build').disabled).toBe(true);
     expect(byLabel('设置').disabled).toBe(true);
+    expect(byLabel('跟随当前任务').disabled).toBe(true);
     expect(byLabel('查看失败日志').disabled).toBe(false);
     // The progress stays readable: only its press waits.
     expect(byLabel('失败 · 3 个作业中 1 个失败, 用时 8 分').disabled).toBe(true);

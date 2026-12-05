@@ -554,6 +554,26 @@ describe('plugin-card-rich projection', () => {
     expect(projectGhostCardActions(html, false, rich, false, true)).toHaveLength(64);
   });
 
+  it.each([false, true])('preserves link labels and detail order (native task links: %s)', sessionLinks => {
+    const html = '<div data-ghost-progress="success">状态 <a data-ghost-link="https://example.com/log" aria-label="打开日志">日志</a></div>'
+      + '<div data-ghost-details=""><div>开始</div><a data-ghost-link="https://example.com/docs" aria-label="访问文档"><span>使用</span><span>说明</span></a>'
+      + '<div>中间</div><button data-ghost-action="x:session" data-ghost-session-link="cindy://session/target" aria-label="打开任务"><span>原</span><span>任务</span></button><div>末尾</div></div>'
+      + '<button data-ghost-action="link:1">插件按钮</button>';
+    const rich = projectRichCardParts(html, { structured: true, externalLinks: true, sessionLinks });
+    const items = projectGhostCardActions(html, true, rich, sessionLinks, true);
+    expect(rich.structured?.progress?.lines).toEqual(['状态']);
+    expect(rich.structured?.details).toEqual([
+      { text: '开始' }, { action: 'link:1:1' }, { text: '中间' },
+      { action: sessionLinks ? 'link:2' : 'x:session' }, { text: '末尾' },
+    ]);
+    expect(items).toMatchObject([
+      { id: 'link:0', label: '打开日志', displayParts: ['日志'] },
+      { id: 'link:1:1', label: '访问文档', displayParts: ['使用说明'] },
+      { id: sessionLinks ? 'link:2' : 'x:session', label: '打开任务', displayParts: sessionLinks ? ['原任务'] : ['原', '任务'] },
+      { id: 'link:1', label: '插件按钮' },
+    ]);
+  });
+
   // Rule (2026-11-06): parts that only hold while the PR is open leave the phone card once the title
   // bar's status says merged, for older phones too. Minimal input: the same card, open vs merged.
   it('drops open-only parts from every projection once the PR was merged', async () => {

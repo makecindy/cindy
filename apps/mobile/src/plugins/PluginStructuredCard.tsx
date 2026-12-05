@@ -81,6 +81,7 @@ export interface StructuredAction {
   selected?: boolean;
   toggle?: { on: boolean; title: string; hint?: string };
   displayParts?: string[];
+  clearAction?: { id: string; label: string; selected: boolean };
   icon?: StructuredIcon;
   iconOnly?: boolean;
   disclosure?: 'open' | 'closed';
@@ -301,7 +302,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
   busyAction?: string;
   /** No action can be sent right now (one is in flight, unconfirmed, or the desktop is away). */
   locked: boolean;
-  choose: (action: A) => void;
+  choose: (action: StructuredAction) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -312,25 +313,26 @@ export function PluginStructuredCard<A extends StructuredAction>({
     if ('action' in block) placed.add(block.action);
     if ('row' in block && block.row.action) placed.add(block.row.action);
   }
-  const titleLink = lines.length ? items.find(action => action.url && !action.disabled && action.label === lines[0]) : undefined;
+  const titleLink = lines.length ? items.find(action => action.url && !action.disabled && action.zone !== 'details'
+    && !placed.has(action.id) && (action.displayParts?.[0] ?? action.label) === lines[0]) : undefined;
   const outside = items.filter(action => action !== titleLink && action.zone !== 'details' && !placed.has(action.id));
   const settings = outside.find(action => action.iconOnly && action.icon === 'settings');
   const disclosure = outside.find(action => action.disclosure && !action.iconOnly);
   const loose = outside.filter(action => action !== settings && action !== disclosure);
-  const iconButtons = loose.filter(action => action.iconOnly && !action.toggle);
-  const looseToggles = loose.filter(action => action.toggle);
+  const iconButtons = loose.filter(action => action.iconOnly && !action.toggle && !action.modelSelect);
+  const looseSettings = loose.filter(action => action.toggle || action.modelSelect);
   const buttons = loose
-    .filter(action => !action.iconOnly && !action.toggle)
+    .filter(action => !action.iconOnly && !action.toggle && !action.modelSelect)
     .sort((a, b) => Number(!!a.primary) - Number(!!b.primary));
   const units = structured.details ? detailUnits(structured.details, byId) : [];
   // Controls of the details that no block places (e.g. a button inside a row) still show, after the details.
   const unplaced = items.filter(action => action.zone === 'details' && action !== titleLink && !placed.has(action.id));
   if (unplaced.length) units.push(...controlUnits(unplaced));
-  const isDisabled = (action: A) => action.disabled || (!action.url && locked);
+  const isDisabled = (action: StructuredAction) => action.disabled || (!action.url && locked);
   const statusLabel = (status: StructuredStatus) => t(`plugins.structuredStatus${status.charAt(0).toUpperCase()}${status.slice(1)}`);
   const busyMark = (action: A, color: string) => busyAction === action.id ? <ActivityIndicator size="small" color={color} /> : null;
 
-  const actionIcon = (action: A, color: string, size: number = iconSize.md) => {
+  const actionIcon = (action: StructuredAction, color: string, size: number = iconSize.md) => {
     if (busyAction === action.id) return <ActivityIndicator size="small" color={color} />;
     const Icon = action.icon ? iconComponent(action.icon) : undefined;
     return Icon ? <Icon size={size} strokeWidth={iconStroke.regular} color={color} /> : null;
@@ -360,7 +362,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
     );
   };
 
-  const quietButton = (action: A) => {
+  const quietButton = (action: StructuredAction) => {
     const disabled = isDisabled(action);
     if (action.iconOnly) return accessoryButton(action);
     return (
@@ -380,7 +382,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
     );
   };
 
-  const accessoryButton = (action: A) => {
+  const accessoryButton = (action: StructuredAction) => {
     const disabled = isDisabled(action);
     return (
       <Pressable
@@ -475,12 +477,17 @@ export function PluginStructuredCard<A extends StructuredAction>({
           : <ChevronRight size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
       </Pressable>
     );
-    return unit.accessory ? (
-      <View key={action.id} style={styles.pickerLine}>
-        <View style={styles.pickerMain}>{picker}</View>
-        <View style={styles.pickerAccessory}>{accessoryButton(unit.accessory)}</View>
+    const clear = action.clearAction;
+    const showClear = clear && !clear.selected && !byId.has(clear.id);
+    return (
+      <View key={action.id}>
+        {unit.accessory ? <View style={styles.pickerLine}>
+          <View style={styles.pickerMain}>{picker}</View>
+          <View style={styles.pickerAccessory}>{accessoryButton(unit.accessory)}</View>
+        </View> : picker}
+        {showClear ? quietButton({ id: clear.id, label: clear.label, disabled: false }) : null}
       </View>
-    ) : picker;
+    );
   };
 
   const row = (item: StructuredRow, key: string) => {
@@ -681,8 +688,8 @@ export function PluginStructuredCard<A extends StructuredAction>({
           {structured.callout.slice(1).map((line, index) => <Text key={index} style={styles.note}>{line}</Text>)}
         </View>
       ) : null}
-      {looseToggles.length ? <View style={styles.settingGroup}>{looseToggles.map((action, index) => (
-        <View key={action.id} style={index > 0 && styles.settingDivider}>{toggleRow(action)}</View>
+      {looseSettings.length ? <View style={styles.settingGroup}>{looseSettings.map((action, index) => (
+        <View key={action.id} style={index > 0 && styles.settingDivider}>{action.toggle ? toggleRow(action) : pickerRow({ kind: 'picker', action })}</View>
       ))}</View> : null}
       {detailNodes.length ? <View style={styles.details}>{detailNodes}</View> : null}
       {hasFooter ? (

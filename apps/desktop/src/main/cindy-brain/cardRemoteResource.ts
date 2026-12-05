@@ -284,7 +284,7 @@ const DETAILS_MARK = /(?:^|\s)data-ghost-details(?:=|\s|$)/;
 const ROW_MARK = /(?:^|\s)data-ghost-row(?:=|\s|$)/;
 const CONTROL_MARK = /(?:^|\s)data-ghost-(?:action|link|session-link)="[^"]+"/;
 const DETAIL_ITEM_MARK = /(?:^|\s)data-ghost-(?:row(?:=|\s|$)|(?:action|link|session-link)="[^"]+")/;
-type ProjectedControls = ReadonlyMap<number, string | undefined>;
+type ProjectedControls = ReadonlyMap<number, string>;
 
 function structuredLines(fragment: string, max: number): string[] {
   return cardLines(fragment).slice(0, max).map(line => line.slice(0, STRUCTURED_MAX_TEXT));
@@ -433,7 +433,7 @@ export function projectRichCardParts(html: string, options: { structured?: boole
   const regularOnly = markedElements(source, /(?:^|\s)data-ghost-(?:pr-status|task-archive)="[^"]*"/).length > 0;
   const structured = options.structured && !regularOnly
     ? projectStructuredCardParts(source, new Map(cardActionElements(source, options.externalLinks ?? false, options.sessionLinks ?? false)
-      .map(({ tag, action }) => [tag.index!, action])))
+      .map(({ tag, id }) => [tag.index!, id])))
     : undefined;
   if (structured) cuts.push(...structured.cuts);
   const toggles = new Map<string, { title: string; hint?: string }>();
@@ -571,7 +571,7 @@ function findDeclaredModelClearAction(html: string, actionId: string): RemotePlu
 }
 
 /** Input is already sanitizer-owned HTML. Only declared inert controls are projected. */
-function cardActionElements(source: string, externalLinks: boolean, sessionLinks: boolean): Array<{ tag: RegExpMatchArray; action?: string; url?: string }> {
+function cardActionElements(source: string, externalLinks: boolean, sessionLinks: boolean): Array<{ id: string; tag: RegExpMatchArray; action?: string; url?: string }> {
   const elements: Array<{ tag: RegExpMatchArray; action?: string; url?: string }> = [];
   for (const tag of source.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)) {
     const attrs = tag[2];
@@ -583,7 +583,14 @@ function cardActionElements(source: string, externalLinks: boolean, sessionLinks
     elements.push({ tag, action, url });
     if (elements.length >= 64) break;
   }
-  return elements;
+  const actionIds = new Set(elements.flatMap(({ action }) => action ? [action] : []));
+  return elements.map((element, index) => {
+    if (element.action) return { ...element, id: element.action };
+    const prefix = `link:${index}`;
+    let id = prefix;
+    for (let suffix = 1; actionIds.has(id); suffix += 1) id = `${prefix}:${suffix}`;
+    return { ...element, id };
+  });
 }
 
 export function projectGhostCardActions(
@@ -596,7 +603,7 @@ export function projectGhostCardActions(
   const source = stripStyleAndScript(html);
   const items: RemotePluginCardAction[] = [];
   const details = structured && rich ? markedElements(source, DETAILS_MARK) : [];
-  for (const { tag: match, action, url } of cardActionElements(source, externalLinks, sessionLinks)) {
+  for (const { id, tag: match, action, url } of cardActionElements(source, externalLinks, sessionLinks)) {
     const attrs = match[2];
     const read = (name: string) => readAttr(attrs, name);
     const after = source.slice(match.index! + match[0].length);
@@ -614,13 +621,14 @@ export function projectGhostCardActions(
     } : {};
     const toggleState = read('data-ghost-toggle');
     const toggle = rich && action && (toggleState === 'on' || toggleState === 'off') ? rich.toggles.get(action) : undefined;
-    const parts = rich && action && !toggle ? rich.displayParts?.get(action) : undefined;
+    const linkText = structured && !action && url ? cardText(inner, true).replace(/\s+/g, ' ').slice(0, 200) : undefined;
+    const parts = rich && action && !toggle ? rich.displayParts?.get(action) : linkText && linkText !== label ? [linkText] : undefined;
     const clearId = rich && action && read('data-ghost-model-select') !== undefined ? read('data-ghost-model-clear-action') : undefined;
     const clearLabel = clearId ? read('data-ghost-model-clear-label') : undefined;
     const clearAction = clearId && GHOST_CARD_ACTION_ID_RE.test(clearId) && clearLabel
       ? { id: clearId, label: clearLabel, selected: (read('data-ghost-model-select') ?? '') === '' }
       : undefined;
-    items.push({ id: action ?? `link:${items.length}`, label: label || action || url!,
+    items.push({ id, label: label || action || url!,
       ...(read('data-ghost-submit') === 'true' ? { submit: true } : {}),
       ...(action && read('data-ghost-prompt') !== undefined ? { prompt: read('data-ghost-prompt') } : {}),
       ...(!action && url ? { url } : {}), disabled: /(?:^|\s)disabled(?:\s|$|=)/.test(attrs),
