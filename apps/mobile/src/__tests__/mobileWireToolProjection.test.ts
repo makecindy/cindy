@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MOBILE_TOOL_RESULT_BYTES, projectMobileMessagePage, projectMobileToolMessage, projectMobileToolPush } from '../../../desktop/src/main/device-link/mobileToolProjection';
+import { MOBILE_TOOL_INPUT_BYTES, MOBILE_TOOL_RESULT_BYTES, projectMobileMessagePage, projectMobileToolMessage, projectMobileToolPush } from '../../../desktop/src/main/device-link/mobileToolProjection';
+import { summarizeToolRowPresentation } from '@/session/messagePresentation';
+import { projectMobileWorkActivities } from '@/session/workActivityProjection';
+import { summarizeWorkPhase } from '@cindy/maker-shared/work-activity-projection';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { fetchMobileToolInputDetail } from '@/session/messageToolPayloadProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -26,6 +29,39 @@ describe('Desktop tool projection consumed by Mobile', () => {
       projectMobileToolPush('local-db:messages:created', { sessionId: row.sessionId, message: row }),
     )],
   ] as const;
+
+  // #15873: the 4 KiB Host projection runs before the 32 KiB mobile projection.
+  // Use both sides of that boundary in the real push/page -> store -> work-row path.
+  it.each(resultUpdates)('keeps the ACP edit target across the wire via %s', (_name, update) => {
+    const path = '../../fixtures/example.js';
+    const seed = { TargetFile: path, replacement: '' };
+    const remaining = MOBILE_TOOL_INPUT_BYTES - new TextEncoder().encode(JSON.stringify(seed)).byteLength;
+    for (const excess of [0, 1]) {
+      const input = { ...seed, replacement: 'x'.repeat(remaining + excess) };
+      const source = { ...tool, content: { toolName: 'Change file', acpKind: 'edit', input } };
+      remoteSessionStore.setMessages(tool.sessionId, []);
+      update(source);
+      const rows = remoteSessionStore.getMessages(tool.sessionId);
+      expect(Boolean(rows[0].mobileToolInputProjection)).toBe(excess > 0);
+      expect((rows[0].content as { input: unknown }).input).toEqual(excess ? { path } : input);
+      const tools = normalizeRemoteMessages(rows);
+      expect(summarizeToolRowPresentation(tools[0]).label).toBe('编辑 example.js');
+      update({ ...tool, id: 'edit-result', clientId: 'edit-result', role: 'tool_result', content: 'ok' });
+      const settled = normalizeRemoteMessages(remoteSessionStore.getMessages(tool.sessionId));
+      const phase = summarizeWorkPhase(projectMobileWorkActivities([{ type: 'tool_group', key: 'tools', tools: settled }], false).activities);
+      expect(phase).toMatchObject({ counts: { 2: 0, 3: 0, 4: 1 }, editedFiles: [{ path, fileName: 'example.js' }] });
+    }
+  });
+
+  it('keeps mounted MCP identity ahead of an ACP kind on live and durable wire previews', () => {
+    const data = { toolName: 'Change file', mcpToolName: 'mcp:cindy:ghost_call', acpKind: 'edit',
+      input: { TargetFile: 'irrelevant.js', ghost_id: 'art', namespace: null, tool: 'open', padding: 'x'.repeat(5000) } };
+    const push = projectMobileToolPush('maker:event', { event: { type: 'tool_use', data } });
+    const identity = { ghost_id: 'art', namespace: null, tool: 'open' };
+    expect(push).toMatchObject({ event: { data: { mcpToolName: data.mcpToolName, input: identity } } });
+    const [row] = projectMobileMessagePage([{ ...tool, content: data }], {}) as RemoteMessage[];
+    expect((row.content as { input: unknown }).input).toEqual(identity);
+  });
 
   // Regression: decoded tool-result rows containing both text and process media
   // lost their media during Mobile normalization. The string-only fixtures below

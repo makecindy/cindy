@@ -1,5 +1,5 @@
 import { basenameRemotePath } from './filePreview.js';
-import { parseMessageToolUse, type AcpToolPresentation } from './messageNormalize.js';
+import { parseMessageToolUse, readAcpToolPresentation, type AcpToolPresentation } from './messageNormalize.js';
 import { normalizeDisplayCommand } from './commandDisplay.js';
 import {
   commandIntentFromActions,
@@ -645,6 +645,23 @@ export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpTo
   if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
   if (descriptor.kind === 'command' && descriptor.command) slim.command = truncateToolText(descriptor.command, 256);
   return slim;
+}
+
+/** Same bounded display input for mobile wire previews and settled rows on the device. */
+export function compactMobileToolInput(toolName: string, input: unknown, content: unknown): Record<string, unknown> | null {
+  const machineName = readNonEmptyString(readRecord(content)?.mcpToolName);
+  if (/(?:^|:|__)ghost_call$/.test(machineName ?? toolName)) {
+    const args = readRecord(input);
+    const identity: Record<string, unknown> = {};
+    for (const key of ['ghost_id', 'namespace', 'tool', 'grant_only']) {
+      const value = args?.[key];
+      if ((key === 'namespace' && value === null) || typeof value === 'boolean' ||
+        (typeof value === 'string' && value.length <= 256)) identity[key] = value;
+    }
+    return identity;
+  }
+  const acp = readAcpToolPresentation(content);
+  return acp ? compactAcpToolInput(toolName, input, acp) : null;
 }
 
 function fileDescriptor(
