@@ -12,9 +12,9 @@ let bootAtMs = Date.now();
  * Node Host and host client mode register none, so their presentation is unchanged.
  */
 export interface HostAutoContinuePendingRegistry {
-  isPending(sessionId: string, startedAt?: number): boolean;
-  /** `lastTurnEndedAt` advanced; true when the outgoing patch must also clear the flag. */
-  noteTurnEnded(sessionId: string): boolean;
+  isPending(sessionId: string, startedAt: number): boolean;
+  /** True when the outgoing patch must also clear the flag. */
+  noteTurnEnded(sessionId: string, resolvedThrough?: number, retainScheduled?: boolean): boolean;
 }
 
 let autoContinueRegistry: HostAutoContinuePendingRegistry | null = null;
@@ -23,12 +23,20 @@ export function setHostAutoContinuePendingRegistry(registry: HostAutoContinuePen
   autoContinueRegistry = registry;
 }
 
-export function isHostAutoContinuePending(sessionId: string, startedAt?: number): boolean {
+export function isHostAutoContinuePending(sessionId: string, startedAt: number): boolean {
   return autoContinueRegistry?.isPending(sessionId, startedAt) === true;
 }
 
-export function noteHostAutoContinueTurnEnded(sessionId: string): boolean {
-  return autoContinueRegistry?.noteTurnEnded(sessionId) === true;
+export function noteHostAutoContinueSessionPatch(sessionId: string, patch: Record<string, unknown>): boolean {
+  if (!autoContinueRegistry) return false;
+  if (patch.status === 'deleted') return autoContinueRegistry.noteTurnEnded(sessionId);
+  const endedAt = typeof patch.lastTurnEndedAt === 'number' && Number.isFinite(patch.lastTurnEndedAt)
+    ? patch.lastTurnEndedAt : 0;
+  const clearedAt = typeof patch.clearedAt === 'string' ? Date.parse(patch.clearedAt) || 0 : 0;
+  const resolvedThrough = Math.max(endedAt, clearedAt);
+  if (resolvedThrough > 0 && autoContinueRegistry.noteTurnEnded(sessionId, resolvedThrough)) return true;
+  return (typeof patch.hiddenAt === 'string' || patch.status === 'archived')
+    && autoContinueRegistry.noteTurnEnded(sessionId, undefined, true);
 }
 
 export function getSessionInterruptionBootAt(): number {
@@ -46,7 +54,7 @@ export function getHostInterruptedTurnStartedAt(
 ): number | null {
   const started = readBootInterruption(source, session);
   return started !== null && sessionId !== undefined && isAutoContinuePresentationRow(source, session)
-    && isHostAutoContinuePending(sessionId) ? null : started;
+    && isHostAutoContinuePending(sessionId, started) ? null : started;
 }
 
 /** True when this session's pre-boot interruption is being continued automatically. */

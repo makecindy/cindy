@@ -23,7 +23,7 @@ import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js'
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
-import { isHostAutoContinuePending, noteHostAutoContinueTurnEnded } from '../sessionInterruptionBoot.js';
+import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
 import { ensureOpenedProjectGit, openSession } from '../sessionOpening.js';
 import {
@@ -612,10 +612,7 @@ export function broadcastSessionPatched(
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
       : rawPatch;
-  // A durable turn end resolves the interruption, ending any "waiting to continue" presentation.
-  const patch = ('lastTurnEndedAt' in normalizedPatch || typeof normalizedPatch.clearedAt === 'string'
-    || typeof normalizedPatch.hiddenAt === 'string' || normalizedPatch.status === 'archived' || normalizedPatch.status === 'deleted')
-    && noteHostAutoContinueTurnEnded(sessionId)
+  const patch = noteHostAutoContinueSessionPatch(sessionId, normalizedPatch)
     ? { ...normalizedPatch, autoContinuePending: false }
     : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {

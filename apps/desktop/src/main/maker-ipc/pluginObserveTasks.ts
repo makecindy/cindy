@@ -31,6 +31,7 @@ const activityFacts = {
   startedAt: sessions.activeTurnStartedAt,
   endedAt: sessions.lastTurnEndedAt,
   clearedAt: sessions.clearedAt,
+  hiddenAt: sessions.hiddenAt,
 };
 
 async function registeredProjectKey(snapshot: CurrentDbClientSnapshot, project: string): Promise<string> {

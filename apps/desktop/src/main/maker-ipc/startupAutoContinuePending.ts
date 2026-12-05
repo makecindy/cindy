@@ -50,15 +50,15 @@ export class StartupAutoContinuePending {
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
 
   /** Whether this session's pre-boot interruption is presented as "waiting to continue". */
-  isPending(sessionId: string, startedAt?: number): boolean {
+  isPending(sessionId: string, startedAt: number): boolean {
     this.ensureScope();
     if (this.deciding && this.provisional.get(sessionId) !== null) {
-      if (startedAt !== undefined) this.provisional.set(sessionId, startedAt);
+      this.provisional.set(sessionId, startedAt);
       return true;
     }
     const entry = this.batch.get(sessionId);
     if (!entry?.waiting) return false;
-    if (startedAt !== undefined) entry.interruption = startedAt;
+    entry.interruption = startedAt;
     return true;
   }
 
@@ -82,7 +82,7 @@ export class StartupAutoContinuePending {
     this.clearDecisionTimer();
     for (const sessionId of sessionIds) {
       const observed = this.provisional.get(sessionId);
-      if (observed !== null) this.batch.set(sessionId, { waiting: true, interruption: observed ?? null });
+      this.batch.set(sessionId, { waiting: observed !== null, interruption: observed ?? null });
     }
     for (const [sessionId, startedAt] of this.provisional) {
       if (startedAt !== null && !this.batch.has(sessionId)) this.restoreInterruption(sessionId, startedAt);
@@ -105,7 +105,7 @@ export class StartupAutoContinuePending {
   noteDispatched(sessionId: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
-    if (!entry) return;
+    if (!entry?.waiting) return;
     this.deps.clearTimer(entry.timer);
     entry.timer = this.deps.setTimer(() => {
       this.deps.log('startup auto-continue not accepted in time', { sessionId });
@@ -124,19 +124,29 @@ export class StartupAutoContinuePending {
   }
 
   /**
-   * `lastTurnEndedAt` advanced (provider accepted the continuation, the user took over, or the
-   * turn ended): the interruption is resolved. True when the patch must also clear the flag.
+   * A boundary covers the recorded interruption, or the row stops being visible. True when
+   * the outgoing patch must clear waiting. Reversible visibility changes leave unissued work
+   * eligible for the runner's dispatch-time recheck, without hiding its error in the meantime.
    */
-  noteTurnEnded(sessionId: string): boolean {
+  noteTurnEnded(sessionId: string, resolvedThrough?: number, retainScheduled = false): boolean {
     if (this.scope !== this.deps.currentScope()) return false;
+    const entry = this.batch.get(sessionId);
+    const observed = this.provisional.get(sessionId);
+    const startedAt = entry?.interruption ?? this.releases.get(sessionId)?.interruption ?? observed;
+    if (resolvedThrough !== undefined && (startedAt == null || resolvedThrough < startedAt)) return false;
     if (this.deciding) this.provisional.set(sessionId, null);
     const releasing = this.releases.delete(sessionId);
-    const entry = this.batch.get(sessionId);
+    const wasWaiting = entry?.waiting === true || releasing || observed != null;
     if (entry) {
       this.deps.clearTimer(entry.timer);
-      this.batch.delete(sessionId);
+      if (retainScheduled && entry.timer === undefined) {
+        entry.waiting = false;
+        entry.interruption = null;
+      } else {
+        this.batch.delete(sessionId);
+      }
     }
-    return !!entry?.waiting || releasing || this.deciding;
+    return wasWaiting;
   }
 
   /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
