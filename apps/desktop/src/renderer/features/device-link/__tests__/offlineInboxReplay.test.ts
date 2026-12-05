@@ -248,20 +248,33 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'new-activity');
   });
 
-  it('marks read instead of archiving when task is bound to an active automation', async () => {
-    const hostSession = makeSession({ imAttached: false });
+  // 2026-12-05 user decision: reading never settles a task, so an offline Done on a bound task must
+  // also record the handled time on a host that keeps it (inboxHandledAt present, even null);
+  // otherwise the task returns to Pending after reconnecting. A host without the field settles on read.
+  it.each([
+    { name: 'records Done on a host that keeps the handled time', host: { inboxHandledAt: null }, records: true },
+    { name: 'only marks read on a host without the field', host: {}, records: false },
+  ])('keeps a task bound to an active automation open on replay: $name', async ({ host, records }) => {
+    const hostSession = makeSession({ imAttached: false, ...host });
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
 
-    const patchMeta = vi.fn();
+    const handledAt = '2026-11-26T11:00:00.000Z';
+    const patchMeta = vi.fn(async () => makeSession({ inboxHandledAt: handledAt }));
     const markAutomationTaskRead = vi.fn(async () => true);
     await replayOfflineInboxIntentsForDevice(
       'dev-1',
       makeDeps({ checkActiveBoundAutomation: async () => 'active', patchMeta, markAutomationTaskRead }),
     );
 
-    expect(patchMeta).not.toHaveBeenCalled();
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', 'sess-1');
+    if (records) {
+      expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { inboxHandled: true });
+      expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.inboxHandledAt).toBe(handledAt);
+    } else {
+      expect(patchMeta).not.toHaveBeenCalled();
+    }
+    expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.status).toBe('active');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
   });
 

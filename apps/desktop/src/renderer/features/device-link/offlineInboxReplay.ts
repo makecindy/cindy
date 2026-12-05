@@ -424,7 +424,14 @@ export function replayOfflineInboxIntentsForDevice(
       }
       if (automationStatus === 'active') {
         try {
-          const ok = await deps.markAutomationTaskRead(deviceId, intent.sessionId);
+          let ok = await deps.markAutomationTaskRead(deviceId, intent.sessionId);
+          // Reading never settles a task: record the Done on a host that keeps the handled time
+          // (an older host reports no field and still settles on read).
+          if (ok && freshSession?.inboxHandledAt !== undefined && isStillCurrent(intent)) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, { inboxHandled: true });
+            ok = updated?.inboxHandledAt != null;
+            if (ok) deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
+          }
           if (ok && isStillCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           } else if (!ok && isStillCurrent(intent)) {

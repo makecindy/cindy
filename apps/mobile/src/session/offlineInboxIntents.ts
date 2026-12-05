@@ -431,6 +431,13 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (automationStatus === 'active') {
         try {
           await deps.markAutomationTaskRead(deviceId, freshSession);
+          // Reading never settles a task: record the Done on a host that keeps the handled time
+          // (an older host reports no field and still settles on read).
+          if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, { inboxHandled: true });
+            if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
+            deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
+          }
           if (isIntentCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           }

@@ -225,6 +225,8 @@ export async function update(
     providerId?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    /** Inbox Done on a task that stays open; the host stamps `inboxHandledAt`. */
+    inboxHandled?: true;
   },
 ): Promise<Session> {
   invalidateLocalSessionReadFlight(id);
@@ -251,6 +253,7 @@ export async function patchMeta(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    inboxHandled?: true;
   },
   target?: SessionStatusWriteTarget,
 ): Promise<Session> {

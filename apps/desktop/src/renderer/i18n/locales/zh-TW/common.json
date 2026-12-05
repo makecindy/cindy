@@ -19710,6 +19710,7 @@
           }
         },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "completeFailed": "無法儲存「完成」，請檢查連線後重試。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
         "hours_other": "{{count}} 小時後",

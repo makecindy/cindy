@@ -19812,6 +19812,7 @@
           }
         },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
+        "completeFailed": "Could not save “Done”. Check the connection and try again.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
         "hours_other": "In {{count}} hours",

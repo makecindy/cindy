@@ -19710,6 +19710,7 @@
           }
         },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
+        "completeFailed": "未能保存「完成」，请检查连接后重试。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
         "hours_other": "{{count}} 小时后",

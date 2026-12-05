@@ -20028,6 +20028,7 @@
           }
         },
         "snoozeFailed": "Impossible de conserver l’heure du report. Vérifiez la connexion et mettez à jour l’ordinateur hébergeant cette tâche.",
+        "completeFailed": "Impossible d’enregistrer « Terminé ». Vérifiez la connexion et réessayez.",
         "hours": "Dans {{count}} heures",
         "hours_one": "Dans {{count}} heure",
         "hours_many": "Dans {{count}} heures",

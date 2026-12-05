@@ -43,7 +43,7 @@ function logDeleteCleanupFailure(sessionId: string, error: unknown): void {
 
 /** The fields this entry writes; anything else is INVALID_PARAMS, naming the fields. */
 const UPDATABLE_FIELDS = new Set(['title', 'status', 'pinnedAt', 'notificationsMuted', 'model', 'providerId', 'contextWindowBudget',
-  'workingDir', 'workspaceKind', 'snoozedUntil']);
+  'workingDir', 'workspaceKind', 'snoozedUntil', 'inboxHandled']);
 /**
  * Runtime settings with their own entry, which runs the desktop's handler (runtime-selection.ts). This
  * entry refuses them, as the desktop's updateSessionInDb refuses directory grants (UNSUPPORTED_CAPABILITY
@@ -167,6 +167,7 @@ export function createHostSessionUpdate(deps: {
       workingDir: patch.workingDir,
       workspaceKind: patch.workspaceKind,
       snoozedUntil: patch.status !== undefined ? undefined : patch.snoozedUntil,
+      inboxHandled: patch.inboxHandled === true ? true : undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
@@ -223,14 +224,17 @@ export function createHostSessionUpdate(deps: {
       touchRecentWorkdir,
       broadcastRecentWorkdirsChanged: path => deps.move.broadcastRecentWorkdirsChanged(path),
     });
-    const published = setObj.projectDir !== undefined ? { ...patch, projectDir: row.projectDir } : patch;
+    // The Done flag is a request, not a session field: mirrors receive the stamped time instead.
+    const { inboxHandled, ...fieldPatch } = patch;
+    const published = setObj.projectDir !== undefined ? { ...fieldPatch, projectDir: row.projectDir } : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
+    const handled = inboxHandled === true ? { inboxHandledAt: result.inboxHandledAt } : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
     const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { archivedAt: result.archivedAt } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
-    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive }, status: row.status });
+    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
     if (hasBudget) {
       // A mixed update keeps its other fields when the budget cannot be saved (updateSessionInDb).
       try {
@@ -254,6 +258,9 @@ export function createHostSessionUpdate(deps: {
     if (dedicated.length > 0) {
       throwIpcError('UNSUPPORTED_CAPABILITY', dedicated
         .map(key => `${key} must be changed through ${DEDICATED_ENTRIES[key]}`).join('; '));
+    }
+    if (patch.inboxHandled !== undefined && patch.inboxHandled !== true) {
+      throwIpcError('INVALID_PARAMS', 'inboxHandled must be true');
     }
     // The same date validation as desktop updateSessionInDb, before any row or other setting changes.
     const snoozedUntil = patch.snoozedUntil;

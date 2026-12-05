@@ -185,7 +185,7 @@ import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 export { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
 
 const log = createLogger('sessions');
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 let finishSideChatArchive: ((sessionId: string, assertCurrent: () => Promise<void>) => Promise<void>) | undefined;
 
 export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive): void {
@@ -634,7 +634,7 @@ export function broadcastSessionPatched(
       // Teammate roster refresh never blocks the task patch itself.
     }
   }
-  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch || 'inboxHandledAt' in patch) && !isProvisionalSession(sessionId)) {
     notifyAgentIslandInboxFactsChanged(sessionId);
   }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
@@ -1965,6 +1965,7 @@ export async function updateSessionInDb(
 ): Promise<ReturnType<typeof sessionToCamel>> {
   moveGuard?.assertCurrent();
   validateSnoozeTime(p.snoozedUntil);
+  validateInboxHandled(p.inboxHandled);
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, p.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, p.status);
   if (discardWorktreeChanges && p.workingDir !== undefined) {
@@ -2183,11 +2184,13 @@ export async function updateSessionInDb(
             : null;
       }
     }
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = p;
     const broadcastPatch =
-      p.pinnedAt === undefined && p.status === undefined && setObj.projectDir === undefined
-        ? p
+      fieldPatch.pinnedAt === undefined && fieldPatch.status === undefined && setObj.projectDir === undefined
+        ? fieldPatch
         : {
-            ...p,
+            ...fieldPatch,
             // Include mapper-derived changes so every mounted mirror drops the
             // old explicit membership after a move, just as SQLite does.
             ...(setObj.projectDir !== undefined ? { projectDir: updated.projectDir } : {}),
@@ -2206,12 +2209,14 @@ export async function updateSessionInDb(
       statusChanged ||
       p.pinnedAt !== undefined ||
       p.notificationsMuted !== undefined ||
-      p.snoozedUntil !== undefined
+      p.snoozedUntil !== undefined ||
+      inboxHandled === true
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
+          ...(inboxHandled === true ? { inboxHandledAt: updated.inboxHandledAt } : {}),
         }, ownerScope);
       }
     }
@@ -2367,6 +2372,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
+    inboxHandled?: true;
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -2375,6 +2381,7 @@ export async function patchSessionMetaInDb(
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, patch.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, patch.status);
   validateSnoozeTime(patch.snoozedUntil);
+  validateInboxHandled(patch.inboxHandled);
   for (const k of Object.keys(rawPatch)) {
     if (!REMOTE_EDITABLE_META.has(k)) {
       throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${k}`);
@@ -2552,12 +2559,15 @@ export async function patchSessionMetaInDb(
     const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
       ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
     const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = patch;
+    const handledPatch = inboxHandled ? { inboxHandledAt: updated.inboxHandledAt } : {};
     const broadcastPatch =
-      patch.pinnedAt === undefined ? patch : {
-        ...patch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
+      fieldPatch.pinnedAt === undefined ? fieldPatch : {
+        ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
       };
     if (isOwnerScopeCurrent(ownerScope)) {
-      broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
+      broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
     }
     if (patch.pinnedAt !== undefined && updated.pinnedAt != null) {
       void import('../../sessionTaskSummary.js').then((m) =>
@@ -3524,6 +3534,13 @@ export async function persistPluginSessionImChannelInDb(
     return false;
   } finally {
     invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/** Done is the only inbox handling event; the host stamps its own clock, so callers send just `true`. */
+function validateInboxHandled(value: unknown): void {
+  if (value !== undefined && value !== true) {
+    throwIpcError('INVALID_PARAMS', 'inboxHandled must be true');
   }
 }
 

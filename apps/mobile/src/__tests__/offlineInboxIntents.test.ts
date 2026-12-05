@@ -126,13 +126,18 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
   });
 
+  // 2026-12-05 user decision: reading never settles a task. sess-5 is on a host without the handled
+  // time (read only, legacy); sess-6's host keeps it (inboxHandledAt: null), so its offline Done must
+  // also record the handled time or the task returns to Pending after reconnecting.
   it('replays snooze and enforces fail-closed host checks on reconnect complete', async () => {
     const raw1 = makeSession({ id: 'sess-1' });
     const raw2 = makeSession({ id: 'sess-2', title: 'Dirty task' });
     const raw3 = makeSession({ id: 'sess-3', title: 'Shared task' });
     const raw4 = makeSession({ id: 'sess-4', title: 'Unknown preflight task' });
     const raw5 = makeSession({ id: 'sess-5', title: 'Automation task' });
-    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw1, raw2, raw3, raw4, raw5]);
+    const raw6 = makeSession({ id: 'sess-6', title: 'Automation task, current host', inboxHandledAt: null });
+    const raws = [raw1, raw2, raw3, raw4, raw5, raw6];
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', raws);
 
     const until = '2026-11-27T09:00:00.000Z';
     await queueMobileOfflineInboxSnooze('user-a', 'dev-1', 'sess-1', raw1, until);
@@ -140,9 +145,11 @@ describe('mobile offlineInboxIntents', () => {
     await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-3', raw3);
     await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-4', raw4);
     await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-5', raw5);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-6', raw6);
 
+    const handledAt = '2026-11-26T11:00:00.000Z';
     const patchMeta = vi.fn(async (_dev: string, id: string, patch: Record<string, unknown>) =>
-      makeSession({ id, ...(patch as Partial<RemoteSession>) }),
+      makeSession({ id, ...(patch.inboxHandled ? { inboxHandledAt: handledAt } : patch as Partial<RemoteSession>) }),
     );
     const markAutomationTaskRead = vi.fn(async () => undefined);
     const notifyRejected = vi.fn();
@@ -154,10 +161,10 @@ describe('mobile offlineInboxIntents', () => {
       getCurrentIntent: getMobileOfflineInboxIntent,
       removeIntent: removeMobileOfflineInboxIntent,
       isStillCurrent: () => true,
-      getCachedFreshSession: (_dev, id) => [raw1, raw2, raw3, raw4, raw5].find((s) => s.id === id),
-      fetchFreshSession: async (_dev, id) => [raw1, raw2, raw3, raw4, raw5].find((s) => s.id === id) ?? null,
+      getCachedFreshSession: (_dev, id) => raws.find((s) => s.id === id),
+      fetchFreshSession: async (_dev, id) => raws.find((s) => s.id === id) ?? null,
       isRunning: () => false,
-      checkActiveBoundAutomation: async (_dev, session) => (session.id === 'sess-5' ? 'active' : 'none'),
+      checkActiveBoundAutomation: async (_dev, session) => (session.id === 'sess-5' || session.id === 'sess-6' ? 'active' : 'none'),
       checkActiveOwnedSharedTask: async (_dev, id) => (id === 'sess-3' ? 'active' : 'inactive'),
       preflightWorktree: async (_dev, id) => (id === 'sess-2' ? 'dirty' : 'unknown'),
       patchMeta,
@@ -168,9 +175,14 @@ describe('mobile offlineInboxIntents', () => {
       nowMs: () => Date.parse('2026-11-26T11:00:00.000Z'),
     });
 
-    expect(patchMeta).toHaveBeenCalledTimes(1);
+    expect(patchMeta).toHaveBeenCalledTimes(2);
     expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { snoozedUntil: until });
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', raw5);
+    expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', raw6);
+    expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-6', { inboxHandled: true });
+    const home = remoteSessionStore.getHomeSessions();
+    expect(home.find((s) => s.id === 'sess-6')).toMatchObject({ status: 'active', inboxHandledAt: handledAt });
+    expect(home.find((s) => s.id === 'sess-5')?.inboxHandledAt).toBeUndefined();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-2' }), 'dirty-worktree');
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-3' }), 'attached');
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-4' }), 'preflight-unknown');
