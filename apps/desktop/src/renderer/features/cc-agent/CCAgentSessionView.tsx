@@ -449,6 +449,7 @@ import {
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
+import { sessionBrowseHistory } from './sessionBrowseHistory';
 import { splitGroupStore } from './splitGroupStore';
 import {
   attachGhostMediaToSession,
@@ -1725,6 +1726,9 @@ function CCAgentSessionContent({
       // 分屏树同步收敛：已删任务的 pane 立即塌缩，持久化布局不再保留死节点；
       // 嵌入 pane 靠这一步退出（下方 return 不导航），owner 导航后也不会恢复它。
       splitGroupStore.removeSession(sessionId);
+      // 同步从任务浏览栈摘掉已删会话：经深链或历史进入早已软删除的任务时不会收到
+      // 实时删除广播；不摘掉会留在栈中导致「后退 → 已删任务 → 重定向回当前任务」死循环。
+      sessionBrowseHistory.forget(sessionId);
       if (!ownsWindowRoute) {
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
         return;

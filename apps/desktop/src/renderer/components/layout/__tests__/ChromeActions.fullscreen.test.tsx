@@ -361,4 +361,23 @@ describe('session browse history buttons', () => {
     press(defaultCombo('session-history-back').combo);
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a'));
   });
+
+  it('returns to the prior live task after forgetting a deleted session and redirecting to a fallback task', async () => {
+    const user = userEvent.setup();
+    const history = renderAt('/cc-agent/a');
+
+    // Simulate landing on a pre-deleted task 'b' via deep link, then CCAgentSessionView
+    // forgetting 'b' and redirecting to fallback task 'c' via /cc-agent.
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
+
+    act(() => {
+      history.forget('b');
+    });
+    await user.click(screen.getByRole('button', { name: 'open c' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/c');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
+  });
 });
