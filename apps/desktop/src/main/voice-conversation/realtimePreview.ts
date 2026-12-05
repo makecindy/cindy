@@ -1,6 +1,10 @@
 import { RealtimeProtocolAdapter } from './realtimeProtocol.js';
 import type WebSocket from 'ws';
 import type { RealtimeConnection } from './realtimeModels.js';
+import {
+  isRealtimeQuotaErrorPayload,
+  readRealtimeHandshakeRefusal,
+} from './realtimeSession.js';
 import { connectRealtimeSocket } from './realtimeSocket.js';
 import { SpeechError } from './speechError.js';
 import { DEFAULT_OPENAI_REALTIME_SPEED } from '../../shared/realtimeVoice.js';
@@ -27,6 +31,8 @@ export class RealtimeVoicePreview {
     let received = 0;
     let requested = false;
     let ended = false;
+    let handshakeRefused = false;
+    let cancelHandshakeRead: (() => void) | undefined;
     let retriedWithoutSpeed = false;
     const requestedSpeed =
       this.binding.protocol === 'openai-realtime' ? (speed ?? DEFAULT_OPENAI_REALTIME_SPEED) : undefined;
@@ -35,6 +41,8 @@ export class RealtimeVoicePreview {
         const finish = (error?: SpeechError) => {
           if (ended) return;
           ended = true;
+          cancelHandshakeRead?.();
+          cancelHandshakeRead = undefined;
           if (error) controller.error(error);
           else controller.close();
           socket.terminate();
@@ -44,8 +52,39 @@ export class RealtimeVoicePreview {
           const encoded = adapter.encode(event);
           if (encoded !== null) socket.send(encoded);
         };
-        socket.on('error', () => finish(new SpeechError('request')));
-        socket.on('close', () => finish(new SpeechError('request')));
+        socket.on('error', () => {
+          if (!handshakeRefused) finish(new SpeechError('request'));
+        });
+        socket.once('unexpected-response', (_request, response) => {
+          handshakeRefused = true;
+          if (ended) {
+            if (!response.destroyed) response.destroy();
+            return;
+          }
+          let settled = false;
+          let cancel: (() => void) | undefined;
+          cancel = readRealtimeHandshakeRefusal(response, (refusal) => {
+            settled = true;
+            if (cancel && cancelHandshakeRead === cancel) cancelHandshakeRead = undefined;
+            finish(new SpeechError(refusal.quotaExceeded ? 'quota' : 'request'));
+          });
+          if (!settled && !ended) {
+            cancelHandshakeRead = cancel;
+          }
+        });
+        socket.on('close', (_code, reasonBuffer) => {
+          if (handshakeRefused) return;
+          const rawReason = Buffer.isBuffer(reasonBuffer)
+            ? reasonBuffer.toString('utf8')
+            : typeof reasonBuffer === 'string'
+              ? reasonBuffer
+              : '';
+          finish(
+            new SpeechError(
+              isRealtimeQuotaErrorPayload(rawReason, rawReason, undefined) ? 'quota' : 'request',
+            ),
+          );
+        });
         socket.once('open', () => {
           try {
             send(
@@ -94,10 +133,21 @@ export class RealtimeVoicePreview {
                   throw new Error('invalid_audio');
                 controller.enqueue(Uint8Array.from(pcm).buffer);
               } else if (event.type === 'response.done') {
+                const failedError =
+                  event.response?.status === 'failed'
+                    ? event.response?.status_details?.error
+                    : undefined;
+                const quotaExceeded = failedError
+                  ? isRealtimeQuotaErrorPayload(
+                      failedError.message,
+                      failedError.code,
+                      failedError.type,
+                    )
+                  : false;
                 finish(
                   received && event.response?.status === 'completed'
                     ? undefined
-                    : new SpeechError('request'),
+                    : new SpeechError(quotaExceeded ? 'quota' : 'request'),
                 );
               } else if (event.type === 'error') {
                 if (
@@ -111,7 +161,12 @@ export class RealtimeVoicePreview {
                   send(adapter.start({ kind: 'preview', model: this.model, voice }));
                   return;
                 }
-                finish(new SpeechError('request'));
+                const quotaExceeded = isRealtimeQuotaErrorPayload(
+                  event.error?.message,
+                  event.error?.code,
+                  event.error?.type,
+                );
+                finish(new SpeechError(quotaExceeded ? 'quota' : 'request'));
               }
             }
           } catch {
@@ -121,6 +176,8 @@ export class RealtimeVoicePreview {
       },
       cancel: () => {
         ended = true;
+        cancelHandshakeRead?.();
+        cancelHandshakeRead = undefined;
         socket.terminate();
       },
     });

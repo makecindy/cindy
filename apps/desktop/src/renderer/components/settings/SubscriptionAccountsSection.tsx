@@ -17,6 +17,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -88,6 +89,7 @@ import { usePluginEngines } from '@/hooks/usePluginEngines';
 import { ExistingSubscriptionLogins } from './ExistingSubscriptionLogins';
 import { usePluginEngineSignIn } from './PluginEngineSignIn';
 import { SettingsTextInput } from './SettingsTextInput';
+import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
 
 function SubscriptionAccountNameInput({
   initialName,
@@ -240,6 +242,7 @@ export function SubscriptionAccountsSection({
   openAiAccounts?: readonly OpenAiGroupAccount[];
 }) {
   const { t, i18n } = useTranslation();
+  const directoryHintId = useId();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const accountSetting = useSettingDefinition(providersSettings.subscriptionAccounts);
   const { confirm } = useConfirmDialog();
@@ -700,9 +703,14 @@ export function SubscriptionAccountsSection({
                 const resetNode = !plugin && kind === 'openai' && connected && !account.apiKey ? (
                   <AccountResetCredits key={`${resetScope}:${account.identity ?? ''}`} scope={resetScope} />
                 ) : null;
+                const capacityNode =
+                  connected && !account.apiKey && account.capacity?.length ? (
+                    <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
+                  ) : null;
                 const usageNode =
                   usage ? (
                     <QuotaHoverCard variant="embedded" hideIdentity account={usage}>
+                      {capacityNode}
                       {resetNode}
                     </QuotaHoverCard>
                   ) : resetNode;
@@ -949,10 +957,19 @@ export function SubscriptionAccountsSection({
                             )}
                             <DropdownMenuItem
                               title={account.directory}
+                              aria-label={t('subscriptionAccounts.openDirectory')}
+                              aria-describedby={!plugin && kind === 'anthropic' ? `${directoryHintId}-${account.id}` : undefined}
                               onSelect={() => void openDirectory(account.directory)}
                             >
-                              <FolderOpen size={18} className="mr-2.5" />
-                              {t('subscriptionAccounts.openDirectory')}
+                              <FolderOpen size={18} className="mr-2.5 shrink-0" />
+                              <div className="min-w-0">
+                                <div>{t('subscriptionAccounts.openDirectory')}</div>
+                                {!plugin && kind === 'anthropic' && (
+                                  <p id={`${directoryHintId}-${account.id}`} className="mt-1 max-w-64 whitespace-normal text-12 font-normal text-[var(--text-secondary)]">
+                                    {t('subscriptionAccounts.claudeSettingsDirectoryHint')}
+                                  </p>
+                                )}
+                              </div>
                             </DropdownMenuItem>
                             <MoveAccountMenu
                               targets={placementTargets}

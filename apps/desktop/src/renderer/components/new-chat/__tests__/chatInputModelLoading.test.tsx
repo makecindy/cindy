@@ -265,6 +265,10 @@ it('shows opt-in composer actions only for established local drafts', async () =
   const view = render(scene({}));
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
+  // A local task whose Agent executes on a remote computer still owns its local draft editor.
+  await act(async () => { view.rerender(scene({ agentDeviceId: 'another-agent-computer' })); });
+  expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
+  await screen.findByRole('button', { name: 'Quick action' });
   for (const excluded of [
     { sessionId: undefined, draftKey: 'transient-draft' },
     { draftKey: 'queued-edit' },
@@ -272,7 +276,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
     { deviceLinkDeviceId: 'another-computer' },
     { deviceLinkDeviceId: sharedTaskHostPeer('shared', 'host') },
     { remoteHostId: 'ssh' },
-    { agentDeviceId: 'another-agent-computer' },
   ]) {
     await act(async () => { view.rerender(scene(excluded)); });
     expect(screen.queryByRole('button', { name: 'AI Polish' })).toBeNull();
@@ -1801,4 +1804,91 @@ it('skips local plugin-engine skill scanning when a remote plugin engine catalog
     roster.onLoad = null;
     roster.commands = null;
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在任务空闲且队列暂停（Stop 暂停或队首停点 held）时，按 Cmd+Enter 以 deliveryMode='steer' 发出插队消息，普通 Enter 仍以 'queue' 排队。
+// - Bug／规则依据：此前 ChatInput 仅在 showStopButton(任务运行中) 时启用 steer 快捷键与发送模式提示，空闲暂停队列下按 Mac ⌘+Enter 只会排进暂停队列而不发出。
+// - 现有覆盖缺口：相邻测试仅覆盖 isStreaming=true 时的跟进快捷键，未覆盖 isStreaming=false + queuePaused/held 队列。
+// - 最小失败输入：isStreaming=false + queuePaused=true（或队首 held=true）+ 待发队列非空，在输入框按 Cmd+Enter。
+// - tier：unit/jsdom。
+it('routes Cmd+Enter through steer when idle with a paused or held queue while keeping Enter queued', async () => {
+  localStorage.clear();
+  _resetComposerFollowUpPreferenceForTests();
+  _resetComposerSendShortcutPreferenceForTests();
+  h.platform = 'darwin';
+  const makeQueued = (clientId: string, held?: true) => ({
+    clientId,
+    text: 'Queued item',
+    persistedContent: 'Queued item',
+    model: 'claude-sonnet-4-6',
+    effort: 'medium',
+    permissionMode: 'default',
+    workingDir: '/tmp/project',
+    createOpts: { agentKind: 'claude-code' as const, workingDir: '/tmp/project', model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'default' },
+    chatMessage: { clientId, role: 'user' as const, content: 'Queued item', createdAt: '2026-12-05T00:00:00.000Z' },
+    ...(held ? { held } : {}),
+  });
+  const modeOf = (onSend: ReturnType<typeof vi.fn>) => onSend.mock.calls.at(-1)?.[6]?.deliveryMode;
+
+  // 1) Whole-queue pause (e.g. after Stop), even on engines without same-turn steer (`onQueueSteer={undefined}`).
+  const onSendPaused = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="paused-queue-steer"
+      isStreaming={false}
+      queuePaused
+      pendingQueue={[makeQueued('q-1')]}
+      onQueueSteer={undefined}
+      onSend={onSendPaused}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Stay queued</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' }); });
+  await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendPaused)).toBe('queue');
+
+  await act(async () => { h.editor!.commands.setContent('<p>Jump paused queue</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(2));
+  expect(modeOf(onSendPaused)).toBe('steer');
+
+  // 2) Stop-point pause (queuePaused=false, queue head has held=true).
+  cleanup();
+  const onSendHeld = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="held-queue-steer"
+      isStreaming={false}
+      queuePaused={false}
+      pendingQueue={[makeQueued('remote-exec-bg:wakeup'), makeQueued('q-held', true)]}
+      onQueueSteer={vi.fn()}
+      onSend={onSendHeld}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Jump held queue</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendHeld).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendHeld)).toBe('steer');
+
+  // 3) Empty queue stays ordinary send even if queuePaused is stale-true.
+  cleanup();
+  const onSendEmpty = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="empty-paused-queue"
+      isStreaming={false}
+      queuePaused
+      pendingQueue={[]}
+      onQueueSteer={vi.fn()}
+      onSend={onSendEmpty}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Ordinary send</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendEmpty).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendEmpty)).toBe('queue');
 });

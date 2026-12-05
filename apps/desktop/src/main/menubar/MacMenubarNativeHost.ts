@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import {
+  MENUBAR_ROUTING_SCOPES,
   MENUBAR_STATUS_TEXT_MODES,
   MENUBAR_USAGE_SCOPES,
   type MenubarHelperMessage,
@@ -353,7 +354,7 @@ export function parseHelperMessage(input: unknown): MenubarHelperMessage | null 
     case 'refresh':
     case 'open-app':
     case 'open-provider-settings':
-    case 'open-remote-control-settings':
+    case 'open-device-management':
       return { type: value.type };
     case 'error':
       return { type: 'error', message: typeof value.message === 'string' ? value.message.slice(0, 500) : '' };
@@ -383,6 +384,7 @@ function pickSettingsPatch(raw: Record<string, unknown>): MenubarSettingsPatch {
   if (MENUBAR_STATUS_TEXT_MODES.includes(raw.statusText as never)) patch.statusText = raw.statusText as MenubarSettingsPatch['statusText'];
   if (raw.currency === 'USD' || raw.currency === 'CNY' || raw.currency === 'auto') patch.currency = raw.currency;
   if (MENUBAR_USAGE_SCOPES.includes(raw.scope as never)) patch.scope = raw.scope as MenubarSettingsPatch['scope'];
+  if (MENUBAR_ROUTING_SCOPES.includes(raw.routingScope as never)) patch.routingScope = raw.routingScope as MenubarSettingsPatch['routingScope'];
   return patch;
 }
 

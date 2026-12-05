@@ -15,11 +15,13 @@
  * through IPC because the bot needs them on every incoming message.
  */
 
+import { randomUUID } from 'node:crypto';
 import { getHost, getLog, getScope } from './moduleScope.js';
 import type { BotCredentials, FeishuService } from './internal-types.js';
 
 const KEY_APP_ID = 'feishu_bot_app_id';
 const KEY_APP_SECRET = 'feishu_bot_app_secret';
+const KEY_CARD_BINDING = 'feishu_bot_card_binding';
 const KEY_SERVICE = 'feishu_bot_service';
 const KEY_OWNER_OPEN_ID = 'feishu_bot_owner_open_id';
 const KEY_LIFECYCLE_ANNOUNCEMENT = 'feishu_bot_lifecycle_announcement';
@@ -69,14 +71,27 @@ export function writeCredentials(creds: BotCredentials): boolean {
     restoreSecret(K(KEY_APP_SECRET), previous.appSecret);
     return false;
   }
+  if (previous.appId !== creds.appId || normalizeService(previous.service) !== creds.service) secrets.remove(K(KEY_CARD_BINDING));
   log.info(
     `[feishu/storage] wrote credentials service=${creds.service} appId=${maskTail(creds.appId)} appSecret=${maskTail(creds.appSecret)}`,
   );
   return true;
 }
 
+// Persist only a random binding generation. A process restart keeps the grant;
+ // clearing/replacing the account invalidates its old task cards even if it is bound again.
+export function cardBindingGeneration(create: boolean): string | null {
+  const secrets = getHost().secrets;
+  const key = K(KEY_CARD_BINDING);
+  const current = secrets.read(key);
+  if (current || !create) return current;
+  const id = randomUUID();
+  return secrets.write(key, id) ? id : null;
+}
+
 export function clearAll(): void {
   const secrets = getHost().secrets;
+  secrets.remove(K(KEY_CARD_BINDING));
   secrets.remove(K(KEY_APP_ID));
   secrets.remove(K(KEY_APP_SECRET));
   secrets.remove(K(KEY_SERVICE));
@@ -100,12 +115,14 @@ export function writeOwnerOpenId(openId: string): boolean {
     log.warn('[feishu/storage] secrets unavailable; refuse to write owner');
     return false;
   }
+  if (secrets.read(K(KEY_OWNER_OPEN_ID)) !== openId) secrets.remove(K(KEY_CARD_BINDING));
   const ok = secrets.write(K(KEY_OWNER_OPEN_ID), openId);
   if (ok) log.info(`[feishu/storage] wrote owner ...${openId.slice(-8)}`);
   return ok;
 }
 
 export function clearOwnerOpenId(): void {
+  getHost().secrets.remove(K(KEY_CARD_BINDING));
   getHost().secrets.remove(K(KEY_OWNER_OPEN_ID));
 }
 

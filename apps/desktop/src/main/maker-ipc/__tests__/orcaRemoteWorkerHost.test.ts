@@ -160,34 +160,45 @@ describe('orca remote worker host', () => {
     expect(deps.withSessionLock).toHaveBeenCalledWith('w_remote_1', expect.any(Function));
   });
 
-  it('replays the execution computer’s group route without resolving the group again', async () => {
+  it.each(['pi', 'acp'] as const)('admits and replays a routed %s Worker without resolving twice', async (agentKind) => {
     const { deps, sessions } = setup();
-    const row = { id: request.sessionId, agentKind: 'pi', model: 'worker-model', providerId: 'worker-provider',
+    const row = { id: request.sessionId, agentKind, model: 'worker-model',
+      providerId: agentKind === 'acp' ? 'acp-plugin:fixture:engine' : 'worker-provider',
       agentDeviceId: null, workingDir: '/worker/project', effort: 'low', fastMode: false };
     const bootstrapSession = vi.fn();
     const prepare = vi.fn(async () => ({
       token: 'group-receipt',
-      route: { agentKind: 'pi' as const, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' },
+      route: { agentKind, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' },
     }));
+    const resolveAgentSelection: NonNullable<Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['resolveAgentSelection']> = async request => {
+      expect(request).not.toHaveProperty('modelGroup');
+      expect(request).toMatchObject({ agentKind: 'acp', model: row.model, effort: 'low' });
+      return request;
+    };
+    const admit = vi.fn(resolveAgentSelection);
     const openSession = vi.fn(async (input, commit) => {
-      expect(input.body).toMatchObject({ agentKind: 'pi', model: row.model, providerId: row.providerId, effort: 'low' });
+      expect(input.body).toMatchObject({ agentKind, model: row.model, providerId: row.providerId, effort: 'low' });
       return { row, value: await commit({ ...row, orcaRemoteLead: input.body.orcaRemoteLead }, () => {}) };
     });
     const host = createOrcaRemoteWorkerHost({
       ...deps,
       supportsModelGroup: true,
+      supportsPluginEngines: true,
       openSession: createOrcaRemoteWorkerSessionOpener({
+        resolveAgentSelection: admit,
         openSession: openSession as unknown as Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['openSession'],
         modelGroupStart: { prepare }, bootstrapSession, broadcastSessionCreated: vi.fn(),
         insertSession: vi.fn(async (opened) => {
-          sessions.set(opened.id, { ...row, status: 'active', agentKind: 'pi', orcaRemoteLead: opened.orcaRemoteLead ?? null });
+          sessions.set(opened.id, { ...row, status: 'active', agentKind, orcaRemoteLead: opened.orcaRemoteLead ?? null });
         }),
       }),
     });
 
     expect(host.caps()).toMatchObject({ modelGroup: true });
-    const first = await host.open({ ...request, model: 'fallback', modelGroup: 'coding' });
-    expect(first).toMatchObject({ agentKind: 'pi', model: row.model, providerId: row.providerId, agentDeviceId: null });
+    const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high' });
+    expect(first).toMatchObject({ agentKind, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' });
+    expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'high', taskEffort: true } }));
+    expect(admit).toHaveBeenCalledTimes(agentKind === 'acp' ? 1 : 0);
     expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), expect.any(Function), 'group-receipt');
     await expect(host.open({ ...request, modelGroup: 'coding' })).resolves.toEqual(first);
     expect(prepare).toHaveBeenCalledOnce();

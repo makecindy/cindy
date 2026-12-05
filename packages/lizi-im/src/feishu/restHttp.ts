@@ -13,6 +13,15 @@ function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
+type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
+
+/** Keep just the known CardKit scope, never the rest of a platform diagnostic. */
+export function missingCardWritePermission(body?: FeishuFailureBody): boolean {
+  const violations = body?.error?.permission_violations;
+  return body?.code === 99991672 && Array.isArray(violations) &&
+    violations.some(item => item?.subject === 'cardkit:card:write');
+}
+
 async function redactFailure<R>(request: Promise<R>): Promise<R> {
   let result: R;
   try {
@@ -22,7 +31,7 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     const failure = error as {
       code?: unknown;
       name?: unknown;
-      response?: { status?: unknown; data?: { code?: unknown } };
+      response?: { status?: unknown; data?: FeishuFailureBody };
     } | null;
     const response = failure?.response;
     const safeError = new Error(platformFailure);
@@ -38,7 +47,10 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),
-        data: { code: safeCode(response?.data?.code), msg: platformFailure },
+        data: {
+          code: safeCode(response.data?.code), msg: platformFailure,
+          ...(missingCardWritePermission(response.data) && { error: { permission_violations: [{ subject: 'cardkit:card:write' }] } }),
+        },
       },
     });
   }

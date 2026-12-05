@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "诵",
+    "stopReadAloud": "止朗读",
+    "readAloudFailed": "朗读未成",
     "title": "声通",
     "saved": "录已存",
     "you": "君",
@@ -312,6 +315,7 @@
     "mediaDeviceLinkHint": "启之前，手机将先请远程设备上呈此媒体。",
     "controlDelete": "删讯",
     "controlEdit": "修",
+    "editQueuedBatchFollower": "此讯与前诸讯同轮发出，请退此轮而重发。",
     "controlRewind": "归于此",
     "controlFork": "自此新开差事",
     "markdownDocAriaLabel": "讯之正文",

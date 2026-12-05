@@ -38,7 +38,7 @@ export async function revealOrcaWorkersWithRetry({
  * optimistic reveal through enable/rollback, and across the restore read and close. */
 export async function withOrcaTabLifecycle(
   sessionId: string,
-  operation: 'enable' | 'reconcile',
+  operation: 'enable' | 'reconcile' | 'close',
   run: () => Promise<void>,
 ): Promise<void> {
   const locks = navigator.locks;
