@@ -183,22 +183,22 @@ describe('plugin entries in the message More menu', () => {
   });
 });
 
-describe('companion message read-aloud', () => {
-  const identity = { sessionId: 'companion-task', messageId: 'reply' };
+describe('message read-aloud', () => {
+  const identity = { sessionId: 'companion-task', messageId: 'reply', text: 'Saved reply' };
   const capability = (patch: Partial<MessageReadAloud> = {}): MessageReadAloud => ({
     sessionId: identity.sessionId, available: true, disabled: false,
     messageId: null, phase: 'idle', canRead: () => true, toggle: vi.fn(), ...patch,
   });
   const bar = (value: MessageReadAloud | null, companion = true, eligible = true, compact = false) => (
     <MessageReadAloudContext.Provider value={value}>
-      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="Saved reply" align="left" hovered={false}
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText={'Saved reply\n{"goal_status":"complete","reason":"ok"}'} align="left" hovered={false}
         simplifiedBotConversation={companion}
         compact={compact}
         readAloudMessage={eligible ? identity : undefined} />
     </MessageReadAloudContext.Provider>
   );
 
-  it.each([false, true])('shows an accessible action only for eligible configured companion replies (compact=%s)', (compact) => {
+  it.each([false, true])('shows an accessible action only for eligible configured replies (compact=%s)', (compact) => {
     const value = capability();
     const { rerender } = render(bar(value, true, true, compact));
     fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
@@ -208,7 +208,8 @@ describe('companion message read-aloud', () => {
       expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
     }
     rerender(bar(value, false, true, compact));
-    expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
+    expect(value.toggle).toHaveBeenCalledTimes(2);
     rerender(bar(value, true, false, compact));
     expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
   });

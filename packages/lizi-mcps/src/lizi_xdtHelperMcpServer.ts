@@ -1,3 +1,4 @@
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
 import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
 import { registerSessionToolCatalogTools, type SessionToolCatalogCallbacks } from './xdt-helper/session_tool_catalog.js';
@@ -681,7 +682,7 @@ function createXdtHelperCore(
   discoverySurface: () => Promise<HelperSurfaceAllow>;
   call: HostToolRuntime['call'];
 } {
-  const registry = new XdtHelperToolRegistry();
+  const registry = new XdtHelperToolRegistry(new InvalidArgsFeedback(() => resolveLiziMcpSessionContext(sessionCtx)));
   const allowedSurface = async (): Promise<HelperSurfaceAllow> => {
     const context = resolveLiziMcpSessionContext(sessionCtx);
     const sessionId = context.sessionId;
