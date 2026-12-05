@@ -7,6 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResidentScriptExecutor, type ResidentExecutorOptions } from '../resident-script-runner.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.js';
 
+// 生产进程树扫描走 worker 的 .js 入口（构建后才存在）。测试里换成同步扫描，
+// 让后代清理用例验证真实进程表而不是被 MODULE_NOT_FOUND 静默降级。
+vi.mock('../../process-monitor/agent-scan.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../process-monitor/agent-scan.js')>();
+  return { ...original, scanOsProcesses: async () => original.scanOsProcessesSync() };
+});
+
 const fixture = `
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin });
@@ -117,7 +124,7 @@ rl.on('line', line => {
   const frame = JSON.parse(line);
   if (frame.type === 'start') {
     process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
-    setTimeout(() => process.exit(0), 200);
+    setTimeout(() => process.exit(0), 1_500);
   }
 });
 `;

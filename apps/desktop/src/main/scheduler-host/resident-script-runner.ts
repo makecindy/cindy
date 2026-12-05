@@ -96,6 +96,9 @@ export class ResidentScriptExecutor {
   private stderrWindowCount = 0;
   private stderrDropped = 0;
   private killFallbackTimer: NodeJS.Timeout | null = null;
+  /** 观察到的后代身份（pid → 出生标识）：根退出后中间父进程消失，仍需按血缘回收。 */
+  private readonly knownDescendants = new Map<number, string>();
+  private descendantScanTimer: NodeJS.Timeout | null = null;
   /** 宿主主动杀过进程树；此时退出清理已由 taskkill/组杀负责，避免重复扫描。 */
   private hostTerminating = false;
   /** 已请求 stop/收尾，根进程退出属于预期路径；只对意外退出做后代清扫。 */
@@ -197,6 +200,12 @@ export class ResidentScriptExecutor {
         undefined,
         this.options.schedule.name,
       );
+      // 尽早记下 shell → 解释器的血缘；脚本随后再起的后台进程靠这层父 pid 找回。
+      this.descendantScanTimer = setTimeout(() => {
+        this.descendantScanTimer = null;
+        this.snapshotDescendants();
+      }, 250);
+      this.descendantScanTimer.unref?.();
     }
     child.stdin?.on('error', () => {
       // 脚本可能已退出；退出由 close 统一收口。
@@ -378,6 +387,7 @@ export class ResidentScriptExecutor {
     switch (frame.type) {
       case 'ready':
         this.readyFrame = frame;
+        this.snapshotDescendants();
         for (const waiter of [...this.readyWaiters]) waiter(frame);
         this.readyWaiters.clear();
         this.options.onReady(frame);
@@ -474,25 +484,41 @@ export class ResidentScriptExecutor {
       }
       return;
     }
+    const known = [...this.knownDescendants];
     const collect = async () => {
       const snapshot = await scanOsProcesses();
       const rows = new Map(snapshot.rows.map(row => [row.pid, row]));
-      return {
-        rows,
-        pids: collectDescendantPids(pid, snapshot.childrenByParent).filter(candidate => candidate !== pid),
-      };
+      // 用已记录的后代作额外树根：shell 与脚本解释器都可能先退出，只剩孙进程。
+      // 已被复用（出生标识变了）的 pid 不能当树根，否则会误伤别人的子进程。
+      const roots = [
+        pid,
+        ...known.filter(([knownPid, identity]) => {
+          const row = rows.get(knownPid);
+          return !row || row.startIdentity === identity;
+        }).map(([knownPid]) => knownPid),
+      ];
+      const candidates = new Set<number>();
+      for (const root of roots) {
+        for (const candidate of collectDescendantPids(root, snapshot.childrenByParent)) {
+          if (candidate !== pid) candidates.add(candidate);
+        }
+      }
+      return { rows, pids: [...candidates] };
     };
     try {
       const first = await collect();
       if (first.pids.length === 0) return;
       // 根进程退出后 PID 可能被复用：终止前再扫一次，只杀出生身份仍一致的后代。
       const second = await collect();
-      for (const candidate of first.pids) {
-        const before = first.rows.get(candidate);
+      const candidates = new Set([...first.pids, ...second.pids]);
+      for (const candidate of candidates) {
+        const before = first.rows.get(candidate) ?? second.rows.get(candidate);
         const current = second.rows.get(candidate);
         if (!before || !current || before.startIdentity === null || current.startIdentity !== before.startIdentity) {
           continue;
         }
+        const knownIdentity = this.knownDescendants.get(candidate);
+        if (knownIdentity && current.startIdentity !== knownIdentity) continue;
         try {
           process.kill(candidate, 'SIGKILL');
         } catch {
@@ -504,9 +530,31 @@ export class ResidentScriptExecutor {
     }
   }
 
+  /** 记下当前后代及其出生标识；只在执行体仍存活时调用。 */
+  private snapshotDescendants(): void {
+    const pid = this.child?.pid;
+    if (pid == null || this.exited) return;
+    void scanOsProcesses()
+      .then(snapshot => {
+        const rows = new Map(snapshot.rows.map(row => [row.pid, row]));
+        for (const candidate of collectDescendantPids(pid, snapshot.childrenByParent)) {
+          if (candidate === pid) continue;
+          const identity = rows.get(candidate)?.startIdentity;
+          if (identity) this.knownDescendants.set(candidate, identity);
+        }
+      })
+      .catch(() => {
+        // 快照失败不影响监督；退出时会再试一次完整清扫。
+      });
+  }
+
   private handleExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): void {
     if (this.exited) return;
     this.exited = true;
+    if (this.descendantScanTimer) {
+      clearTimeout(this.descendantScanTimer);
+      this.descendantScanTimer = null;
+    }
     if (this.killFallbackTimer) {
       clearTimeout(this.killFallbackTimer);
       this.killFallbackTimer = null;
