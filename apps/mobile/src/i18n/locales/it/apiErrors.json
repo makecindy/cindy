@@ -1,0 +1,6 @@
+{
+  "requestTimeout": "La richiesta è scaduta. Riprova più tardi.",
+  "networkUnavailable": "Connessione di rete non disponibile. Controlla la connessione e riprova.{{webHint}}",
+  "networkUnavailableWebHint": " L'anteprima web potrebbe essere bloccata dai criteri CORS del browser; prova con Expo Go o un simulatore.",
+  "requestFailed": "La richiesta non è stata completata. Riprova tra poco."
+}

@@ -145,6 +145,31 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
     },
   },
   {
+    meaning: 'it: a remote machine reached over SSH or another device',
+    entries: {
+      'it': [
+        'newChat.addRemoteProject.host',
+        'newChat.addRemoteProject.sourceGroupSsh',
+        'projectSettings.sshHost',
+        'settings.remote.detail.agentProxyWaiting',
+        'settings.remoteControl.sections.ssh',
+        'settings.remoteControl.v2.providers.popover.relayHost',
+        'settings.ghosts.forgeOidcInstallConfirm.hostsLabel',
+        'scheduler.runs.automationHost.selectedDevice',
+        'remoteDevice.iconEditor.presets.bot',
+      ],
+    },
+  },
+  {
+    meaning: 'it: the person who hosts a shared task or a group chat',
+    entries: {
+      'it': [
+        'sharedTask.host',
+        'sharedTask.roleHost',
+      ],
+    },
+  },
+  {
     meaning: 'id: a remote machine reached over SSH or another device',
     entries: {
       'id': [

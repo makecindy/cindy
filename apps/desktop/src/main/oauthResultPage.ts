@@ -18,6 +18,7 @@ export function getRemoteOAuthCallbackCopy(lang: OAuthResultPageLang): { title: 
     en: { title: 'Authorization callback received', body: 'Return to Cindy to check the authorization result on the remote device.' },
     ja: { title: '認証コールバックを受信しました', body: 'Cindy に戻り、リモートデバイスの認証結果を確認してください。' },
     ko: { title: '인증 콜백을 받았습니다', body: 'Cindy로 돌아가 원격 기기의 인증 결과를 확인하세요.' },
+    it: { title: 'Callback di autorizzazione ricevuto', body: "Torna a Cindy per vedere l'esito dell'autorizzazione sul dispositivo remoto." },
 
   "es": {
     "title": "Respuesta de autorización recibida",
@@ -105,6 +106,7 @@ export const OAUTH_RESULT_HTML_LANG: Record<OAuthResultPageLang, string> = {
   "pt-PT": "pt-PT",
   "pt-BR": "pt-BR",
   "id": "id",
+  "it": "it",
   'zh-Hant-x-lzh': 'zh-Hant-x-lzh',
   'zh-Hans-x-lzh': 'zh-Hans-x-lzh',
 };
@@ -129,7 +131,7 @@ export function pickOAuthResultPageLang(acceptLanguage: string | undefined): OAu
     if (primary.startsWith('ja')) return 'ja';
     if (primary.startsWith('ko')) return 'ko';
     if (primary.startsWith('en')) return 'en';
-    if (['es', 'fr', 'de', 'pt'].includes(primary.split('-')[0])) {
+    if (['es', 'fr', 'de', 'pt', 'it'].includes(primary.split('-')[0])) {
       return resolveSystemLocale(primary) as Exclude<SupportedLocale, 'zh-CN'>;
     }
   }
@@ -150,6 +152,8 @@ function returnLabel(lang: OAuthResultPageLang, brandName: string): string {
       return `Voltar para ${brandName}`;
     case 'id':
       return `Kembali ke ${brandName}`;
+    case 'it':
+      return `Torna a ${brandName}`;
     case 'zh':
       return `返回 ${brandName}`;
     case 'zh-TW':
@@ -248,6 +252,15 @@ export function getProviderOAuthResultCopy(
         missingCodeBody: `Tidak ada kode otorisasi yang diterima dari ${providerName}. Kembali ke ${brandName} lalu coba lagi.`,
         invalidStateBody: `Validasi otorisasi gagal. Kembali ke ${brandName} lalu mulai koneksi lagi.`,
         exchangeFailedBody: `Terjadi kesalahan saat menghubungkan ${providerName}. Kembali ke ${brandName} lalu coba lagi.`,
+      };
+    case 'it':
+      return {
+        successTitle: `Autorizzazione completata`,
+        successBody: `${providerName} è ora collegato a ${brandName}. Puoi tornare all'app per continuare.`,
+        errorTitle: `Autorizzazione non completata`,
+        missingCodeBody: `Nessun codice di autorizzazione ricevuto da ${providerName}. Torna a ${brandName} e riprova.`,
+        invalidStateBody: `La verifica dell'autorizzazione non è riuscita. Torna a ${brandName} e avvia di nuovo il collegamento.`,
+        exchangeFailedBody: `Si è verificato un errore durante il collegamento di ${providerName}. Torna a ${brandName} e riprova.`,
       };
     case 'zh':
       return {
@@ -448,6 +461,18 @@ const GHOST_OAUTH_PAGE_STRINGS: Record<OAuthResultPageLang, GhostOAuthResultCopy
       "internal": "Terjadi kesalahan saat memproses respons otorisasi. Kembali ke {brand} lalu coba lagi."
     }
   },
+  it: {
+    successTitle: 'Autorizzazione riuscita',
+    successBody: 'Puoi chiudere questa pagina e tornare a {brand}.',
+    errorTitle: 'Autorizzazione non riuscita',
+    errors: {
+      'provider-error': 'Il server di autorizzazione ha restituito un errore: {detail}',
+      'invalid-callback':
+        'Il callback è incompleto o non ha superato la convalida. Torna a {brand} e riprova.',
+      internal:
+        'Si è verificato un errore durante la gestione del callback. Torna a {brand} e riprova.',
+    },
+  },
   'zh-Hant-x-lzh': {
     successTitle: '授權已成',
     successBody: '君可闔此頁，歸 {brand} 續之。',
@@ -503,6 +528,8 @@ export function getOAuthNeutralResultCopy(
       return { title: "Ação necessária", body: `Volte para ${brandName} e conclua a instalação no espaço de trabalho atual.` };
     case 'id':
       return { title: "Perlu tindakan", body: `Kembali ke ${brandName} dan selesaikan pemasangan di ruang kerja saat ini.` };
+    case 'it':
+      return { title: "Azione richiesta", body: `Torna a ${brandName} e completa l'installazione nello spazio di lavoro corrente.` };
     case 'zh':
       return {
         title: '需要继续操作',

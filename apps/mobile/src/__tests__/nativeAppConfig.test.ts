@@ -60,7 +60,7 @@ describe('mobile native app config', () => {
     const { getResolvedLocalesAsync } = require(join(dirname(require.resolve('@expo/config-plugins')), 'utils/locales.js'));
     const config = buildConfig();
     const ios = await getResolvedLocalesAsync(process.cwd(), config.locales, 'ios');
-    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'id', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
+    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'id', 'it', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
     expect(ios.localesMap.fr.NSCameraUsageDescription).toContain('Cindy');
     expect(ios.localesMap['pt-PT'].NSPhotoLibraryUsageDescription).not.toBe(ios.localesMap.en.NSPhotoLibraryUsageDescription);
     for (const copy of Object.values(ios.localesMap) as Record<string, string>[]) {
@@ -758,9 +758,9 @@ end
     expect(plugin.injectPostInstallHooks(upgradedPodfile)).toBe(upgradedPodfile);
   });
 
-  // Contract: with-shortcuts ships all 11 iOS localizations, injects CindyURLScheme,
+  // Contract: with-shortcuts ships all 12 iOS localizations, injects CindyURLScheme,
   // patches SceneDelegate idempotently, and composes cleanly with CarPlay (no duplicate scene override).
-  it('configures iOS Shortcuts plugin, SceneDelegate adoption, and 11-locale strings cleanly', () => {
+  it('configures iOS Shortcuts plugin, SceneDelegate adoption, and 12-locale strings cleanly', () => {
     const shortcutsPlugin = require(
       resolve(process.cwd(), 'plugins/with-shortcuts.js'),
     ) as {
@@ -818,7 +818,7 @@ class SceneDelegate: ExpoAppSceneDelegate {
     expect(merged).toContain('"Voice New Task" = "语音新建任务";');
 
     expect(shortcutsPlugin.LOCALIZATIONS).toEqual([
-      'en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id',
+      'en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id', 'it',
     ]);
     for (const lang of shortcutsPlugin.LOCALIZATIONS) {
       expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${lang}.lproj/Localizable.strings`))).toBe(true);
@@ -828,7 +828,7 @@ class SceneDelegate: ExpoAppSceneDelegate {
       expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${source}`))).toBe(true);
     }
 
-    // Android static shortcuts XML, MainActivity meta-data idempotency, and 11-locale string resources.
+    // Android static shortcuts XML, MainActivity meta-data idempotency, and 12-locale string resources.
     const cnXml = shortcutsPlugin.buildAndroidShortcutsXml('com.xd.cindycn');
     expect(cnXml).toContain('android:targetPackage="com.xd.cindycn"');
     expect(cnXml).toContain('android:targetClass="app.cindy.shortcuts.ShortcutLaunchActivity"');
@@ -867,7 +867,7 @@ class SceneDelegate: ExpoAppSceneDelegate {
 
     for (const valuesDir of [
       'values', 'values-zh-rCN', 'values-zh-rTW', 'values-ja', 'values-ko',
-      'values-de', 'values-es', 'values-fr', 'values-pt-rBR', 'values-pt-rPT', 'values-in',
+      'values-de', 'values-es', 'values-fr', 'values-pt-rBR', 'values-pt-rPT', 'values-in', 'values-it',
     ]) {
       expect(
         existsSync(resolve(process.cwd(), `modules/cindy-shortcuts/android/src/main/res/${valuesDir}/cindy_shortcuts_strings.xml`)),

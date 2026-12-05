@@ -60,6 +60,7 @@ it('keeps every language and the classical entry without a limit', () => {
     'pt-PT',
     'pt-BR',
     'id',
+    'it',
     'classical',
   ]);
 });

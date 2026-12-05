@@ -34,6 +34,9 @@ describe("getFullAccessConfirmationCopy", () => {
       "Activer l'accès complet ?",
     );
     expect(getFullAccessConfirmationCopy("it").title).toBe(
+      "Abilitare l'accesso completo?",
+    );
+    expect(getFullAccessConfirmationCopy("nl").title).toBe(
       "Enable Full access?",
     );
   });

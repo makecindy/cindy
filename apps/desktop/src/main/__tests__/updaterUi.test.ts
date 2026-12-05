@@ -136,7 +136,8 @@ describe('updater failure retry UI', () => {
       ['pt-Latn-BR', 'Tentar novamente'],
       ['pt-AO', 'Repetir'],
       ['pt', 'Repetir'],
-      ['it-IT', 'Retry'],
+      ['it-IT', 'Riprova'],
+      ['nl-NL', 'Retry'],
     ]) {
       const copy = context.retryCopy(locale);
       expect(copy.retry).toBe(label);

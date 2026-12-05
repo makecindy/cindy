@@ -199,6 +199,43 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "installCliNotInApplicationsDetail": "Cindy berjalan dari lokasi sementara (bukan folder Applications). Perintah yang dipasang sekarang akan menunjuk ke path sementara itu dan langsung rusak begitu aplikasi ditutup atau volume dilepas. Pindahkan Cindy ke folder Applications, lalu pasang perintahnya.",
     "installCliMoveToApplications": "Pindahkan ke Applications"
   },
+  it: {
+    about: 'Informazioni su {{appName}}',
+    hide: 'Nascondi {{appName}}',
+    quit: 'Esci da {{appName}}',
+    settings: 'Impostazioni…',
+    checkForUpdates: 'Verifica aggiornamenti…',
+    fileMenu: 'File',
+    newMaker: 'Nuova sessione',
+    viewMenu: 'Vista',
+    toggleSidebar: 'Mostra/nascondi barra laterale',
+    windowMenu: 'Finestra',
+    helpMenu: 'Aiuto',
+    performanceTrace: 'Traccia delle prestazioni…',
+    help: 'Aiuto',
+    releaseNotes: "Novità",
+    issues: 'Issue',
+    installCli: "Installa il comando “{{cmd}}” nel PATH",
+    installCliConfirmTitle: "Vuoi installare il comando “{{cmd}}” nel tuo PATH?",
+    installCliConfirmDetail:
+      'Verrà creato un collegamento simbolico a Cindy in {{path}}; se esiste già un file in quella posizione, verrà sostituito. Potrai quindi eseguire `{{cmd}} .` in un terminale per aprire la cartella corrente come cartella di lavoro in Cindy. Ti verrà richiesta la password di amministratore per scrivere in quella posizione.',
+    installCliConfirmOk: 'Installa',
+    installCliCancel: 'Annulla',
+    installCliSuccessTitle: "Comando “{{cmd}}” installato",
+    installCliSuccessDetail:
+      'Installato in {{path}}. Apri una nuova finestra del terminale ed esegui `{{cmd}} .`. Se il comando non viene trovato, assicurati che la cartella sia inclusa nel tuo PATH.',
+    installCliErrorTitle: 'Installazione non riuscita',
+    installCliErrorDetail: "Impossibile installare il comando “{{cmd}}”.",
+    installCliDevOnlyTitle: 'Solo per la versione distribuita',
+    installCliDevOnlyDetail:
+      'Lo strumento da riga di comando non può essere installato in modalità di sviluppo: l\'eseguibile punta al runtime di Electron anziché all\'app Cindy. Usa questa funzione da una versione installata di Cindy.',
+    installCliUnsupportedTitle: 'Non supportato su questo sistema',
+    installCliUnsupportedDetail: "L'installazione del comando “{{cmd}}” è attualmente supportata solo su macOS.",
+    installCliNotInApplicationsTitle: 'Sposta prima Cindy nella cartella Applicazioni',
+    installCliNotInApplicationsDetail:
+      'Cindy è in esecuzione da una posizione temporanea (non dalla cartella Applicazioni). Un comando installato ora punterebbe a quel percorso temporaneo e smetterebbe di funzionare non appena l\'app viene chiusa o il volume viene espulso. Sposta Cindy nella cartella Applicazioni, poi installa il comando.',
+    installCliMoveToApplications: 'Sposta in Applicazioni',
+  },
   ja: {
     about: '{{appName}} について',
     hide: '{{appName}}を隠す',

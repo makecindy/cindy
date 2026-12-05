@@ -100,7 +100,17 @@ const RETRY_COPY = {
     "archive_unavailable": "File pembaruan tidak ditemukan atau tidak dapat dibaca. Silakan periksa pembaruan lagi",
     "spawn_failed": "Tidak dapat memulai ulang program pembaruan. Tutup jendela ini dan periksa pembaruan lagi",
   },
-
+  it: {
+    retry: 'Riprova',
+    processes_running:
+      'Chiudi Cindy e tutti i processi in esecuzione dalla sua cartella di installazione, poi riprova',
+    updater_busy:
+      'Un altro aggiornamento è già in corso. Chiudi questa finestra e verifica di nuovo la disponibilità di aggiornamenti',
+    in_progress: 'È già in corso un nuovo tentativo di aggiornamento',
+    unavailable: 'Non è possibile riprovare questo aggiornamento non riuscito',
+    archive_unavailable: 'Il file di aggiornamento è mancante o illeggibile. Verifica di nuovo la disponibilità di aggiornamenti',
+    spawn_failed: 'Impossibile riavviare il programma di aggiornamento. Chiudi questa finestra e verifica di nuovo la disponibilità di aggiornamenti',
+  },
   ja: {
     retry: '再試行',
     processes_running:

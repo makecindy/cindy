@@ -124,6 +124,7 @@ describe("incoming share native file ownership", () => {
       "es",
       "fr",
       "id",
+      "it",
       "ja",
       "ko",
       "pt-BR",

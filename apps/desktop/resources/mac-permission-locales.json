@@ -108,5 +108,15 @@
     "NSAppleEventsUsageDescription": "Cindy menggunakan Apple Events untuk membaca Kontak yang kamu impor serta menambahkan atau memperbarui Kontak yang kamu ekspor secara eksplisit.",
     "NSContactsUsageDescription": "Cindy mengakses Kontak hanya saat kamu mengimpornya atau secara eksplisit mengekspor penambahan atau pembaruan.",
     "NSLocalNetworkUsageDescription": "Cindy menggunakan jaringan lokal kamu untuk terhubung secara langsung dan terenkripsi ke perangkat kamu yang lain yang masuk dengan akun yang sama."
+  },
+  "it": {
+    "NSMicrophoneUsageDescription": "Cindy usa il microfono per l'input vocale e le registrazioni dello schermo.",
+    "NSAudioCaptureUsageDescription": "Cindy acquisisce l'audio del computer per le registrazioni dello schermo e per il desktop remoto a cui sei connesso.",
+    "NSDesktopFolderUsageDescription": "L'Agent AI di Cindy ha bisogno dell'accesso per leggere e scrivere file sulla tua Scrivania.",
+    "NSDocumentsFolderUsageDescription": "L'Agent AI di Cindy ha bisogno dell'accesso per leggere e scrivere file nella tua cartella Documenti.",
+    "NSDownloadsFolderUsageDescription": "L'Agent AI di Cindy ha bisogno dell'accesso per leggere e scrivere file nella tua cartella Download.",
+    "NSAppleEventsUsageDescription": "Cindy usa gli eventi Apple per leggere i contatti che importi e per aggiungere o aggiornare i contatti che esporti esplicitamente.",
+    "NSContactsUsageDescription": "Cindy accede ai contatti solo quando li importi o esporti esplicitamente aggiunte o aggiornamenti.",
+    "NSLocalNetworkUsageDescription": "Cindy usa la tua rete locale per connettersi direttamente, tramite crittografia, agli altri tuoi dispositivi su cui hai effettuato l'accesso con lo stesso account."
   }
 }

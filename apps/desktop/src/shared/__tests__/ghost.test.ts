@@ -545,7 +545,7 @@ describe('ghost · 清单校验', () => {
     expect(validateGhostManifest({ ...goodManifest(), author: 42 }).ok).toBe(false);
   });
 
-  it('locales 接受十种语言、安全 JSON 路径且必须提供英文', () => {
+  it('locales 接受受支持语言、安全 JSON 路径且必须提供英文', () => {
     const valid = validateGhostManifest({
       ...goodManifest(),
       locales: {
@@ -573,7 +573,7 @@ describe('ghost · 清单校验', () => {
     expect(
       validateGhostManifest({
         ...goodManifest(),
-        locales: { en: 'locales/en.json', it: 'locales/it.json' },
+        locales: { en: 'locales/en.json', nl: 'locales/nl.json' },
       }).ok,
     ).toBe(false);
     expect(
@@ -5828,7 +5828,7 @@ describe('ghost · readme 详细介绍声明', () => {
     ['按语言指向包内 Markdown', { en: 'README.md', 'zh-CN': 'docs/README.zh-CN.md' }, true],
     ['多个语言共用一份文件', { en: 'README.md', ja: 'README.md' }, true],
     ['缺少英文回退', { 'zh-CN': 'README.zh-CN.md' }, false],
-    ['宿主不支持的语言', { en: 'README.md', it: 'README.it.md' }, false],
+    ['宿主不支持的语言', { en: 'README.md', nl: 'README.nl.md' }, false],
     ['不是 .md 文件', { en: 'README.txt' }, false],
     ['越出安装目录', { en: '../README.md' }, false],
     ['大小写不同的同一路径', { en: 'README.md', ja: 'readme.md' }, false],

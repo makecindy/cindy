@@ -5,6 +5,7 @@ import type { AgentKind, Maker, OneShotOptions } from '@cindy/maker-core';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
+import { SUPPORTED_LOCALES } from '../../shared/locale.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isAgentOneShotRouteDisabled } from '../maker-host/model-route-guard-live.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -80,6 +81,7 @@ const LOCALE_NAME: Record<HelpLocale, string> = {
   "pt-PT": "European Portuguese",
   "pt-BR": "Brazilian Portuguese",
   "id": "Indonesian",
+  "it": "Italian",
   "zh-Hant-x-lzh": "Classical Chinese (文言) in Traditional characters, keeping UI names exactly as shown in the app",
   "zh-Hans-x-lzh": "Classical Chinese (文言) in Simplified characters, keeping UI names exactly as shown in the app",
 };
@@ -118,8 +120,8 @@ async function isHelpSessionAgentDispatchAllowed(
 }
 
 function normalizeLocale(locale: unknown): HelpLocale {
-  return locale === 'zh-CN' || locale === 'zh-TW' || locale === 'en' || locale === 'ja' || locale === 'ko' || locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR' || locale === 'zh-Hant-x-lzh' || locale === 'zh-Hans-x-lzh'
-    ? locale
+  return typeof locale === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(locale)
+    ? (locale as HelpLocale)
     : 'en';
 }
 

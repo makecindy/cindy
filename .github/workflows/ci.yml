@@ -190,6 +190,10 @@ jobs:
       - name: Check i18n glossary
         run: pnpm check:i18n-glossary
 
+      # 新增语种时把「还要改哪些地方」变成清单，避免靠评审兜底。
+      - name: Check locale wiring
+        run: pnpm check:i18n-wiring
+
       - name: Validate SQLite migrations
         if: needs.changes.outputs.db_validate == 'true'
         env:
