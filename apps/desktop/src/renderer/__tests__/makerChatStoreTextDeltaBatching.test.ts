@@ -9126,6 +9126,24 @@ describe('makerChatStore text delta batching', () => {
       row = merge(row, incoming);
       expect(row.acp?.path).toBe('/repo/first.js');
     }
+    const late = map('/repo/late.js', true);
+    for (const cached of [{ ...row, acp: undefined }, map(undefined, false)]) {
+      const filled = merge(cached, late);
+      expect(filled.acp).toEqual(late.acp);
+      expect(filled.toolInput).toBe(cached.toolInput);
+      expect(merge(filled, late).acp).toEqual(late.acp);
+    }
+    const edit = { ...row, acp: { kind: 'edit' } };
+    expect(merge(edit, late).acp).toEqual(edit.acp);
+    const mcp = { ...row, acp: undefined, mcpToolName: 'mcp:server:original' };
+    expect(merge(mcp, late).acp).toBeUndefined();
+    expect(merge(mcp, { ...late, mcpToolName: 'mcp:server:stale' }).mcpToolName).toBe(mcp.mcpToolName);
+    const excerpt = { ...late, toolInput: { argument: 'x'.repeat(4096) } };
+    const detail = merge({ ...mcp, payloadCompacted: true }, excerpt, { explicitDetail: true });
+    expect(detail.mcpToolName).toBe(mcp.mcpToolName);
+    expect(detail.toolInput).toBe(excerpt.toolInput);
+    expect(detail.payloadCompacted).toBeUndefined();
+    expect(merge(mcp, map(undefined, false)).mcpToolName).toBeUndefined();
     const slim = merge({ ...row, payloadCompacted: true }, oldPage);
     expect(slim.payloadCompacted).toBe(true);
     expect(slim.acp?.path).toBe('/repo/first.js');

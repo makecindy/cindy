@@ -1709,7 +1709,7 @@ describe('makerChatStore active view tracking', () => {
   // (<= 8KB) tool_results are slimmed in memory while >8KB live tool_results (only copy of the
   // tail beyond SQLite's 8KB cap), recent rows, in-flight tools, and plan tools stay intact, and
   // expanding rehydrates both adjacent and non-adjacent (parallel tool) rows from SQLite.
-  it('slims heavy historical tool payloads during a long single turn and rehydrates them on demand', async () => {
+  it.each([false, true])('slims heavy historical tool payloads and rehydrates them on demand (remote excerpt: %s)', async excerpt => {
     const sessionId = sid('long-single-turn-compact');
     enter(sessionId);
     const bigFileBody = 'line\n'.repeat(3000);
@@ -1762,7 +1762,7 @@ describe('makerChatStore active view tracking', () => {
       { TargetFile: '/repo/src/parallel.ts', content: bigFileBody },
       new Date(BASE_TIME.getTime() + 1800).toISOString(),
     );
-    Object.assign(parallelTool.content as object, { acpKind: 'edit' });
+    Object.assign(parallelTool.content as object, { acpKind: 'edit', ...(excerpt ? { acpLocations: [{ path: '/repo/src/parallel.ts' }] } : {}) });
     const intervening = Array.from({ length: 5 }, (_, i) =>
       dbMessage(
         sessionId,
@@ -1845,7 +1845,9 @@ describe('makerChatStore active view tracking', () => {
       .mockResolvedValueOnce([oldWrite, oldWriteResult])
       // First aroundClientId(radius=2) around parallelTool misses non-adjacent parallelResult;
       // second aroundClientId(radius=0) fetches parallelResult directly by its own clientId.
-      .mockResolvedValueOnce([parallelTool, intervening[0], intervening[1]])
+      .mockResolvedValueOnce([excerpt ? { ...parallelTool, agentMeta: { remoteContentTruncated: true },
+        content: { ...(parallelTool.content as object), acpLocations: [],
+          input: { TargetFile: '/stale.ts', content: bigFileBody.slice(0, 4096) } } } : parallelTool, intervening[0], intervening[1]])
       .mockResolvedValueOnce([parallelResult]);
 
     const leave = enter(sessionId);
@@ -1881,8 +1883,8 @@ describe('makerChatStore active view tracking', () => {
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
     expect(compactedParallel?.payloadCompacted).toBe(true);
-    expect(compactedParallel?.acp).toEqual({ kind: 'edit' });
-    expect(compactedParallel?.toolInput).toEqual({ path: '/repo/src/parallel.ts' });
+    expect(compactedParallel?.acp).toEqual(excerpt ? { kind: 'edit', path: '/repo/src/parallel.ts' } : { kind: 'edit' });
+    expect(compactedParallel?.toolInput).toEqual(excerpt ? undefined : { path: '/repo/src/parallel.ts' });
     expect(compactedParallelRes?.payloadCompacted).toBe(true);
 
     // Oversized live (>8KB) tool_result stays uncompacted so active-turn tail beyond SQLite's 8KB cap is never lost.
@@ -1920,7 +1922,11 @@ describe('makerChatStore active view tracking', () => {
       'tool-parallel-write',
     );
     expect(hydratedParallel.toolUse?.payloadCompacted).toBeUndefined();
-    expect((hydratedParallel.toolUse?.toolInput as { content?: string })?.content).toBe(bigFileBody);
+    expect((hydratedParallel.toolUse?.toolInput as { content?: string })?.content).toBe(excerpt ? bigFileBody.slice(0, 4096) : bigFileBody);
+    expect(hydratedParallel.toolUse?.acp).toEqual(compactedParallel?.acp);
+    const calls = vi.mocked(messageService.aroundClientId).mock.calls.length;
+    await makerChatStore.hydrateCompactedMessage(sessionId, 'client-parallel-write', 'tool-parallel-write');
+    expect(messageService.aroundClientId).toHaveBeenCalledTimes(calls);
     expect(hydratedParallel.toolResult?.payloadCompacted).toBeUndefined();
     expect(hydratedParallel.toolResult?.content).toBe(recoverableStdout);
     expect(messageService.aroundClientId).toHaveBeenCalledWith(

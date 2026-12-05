@@ -4601,37 +4601,19 @@ async function hydrateCompactedMessage(
     setState(sessionId, (s) => {
       let updated = false;
       const next = s.messages.map((row) => {
-        if (row.clientId === clientId) {
-          const fresh = mappedByClientId.get(clientId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolUse = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolUse = row;
-          return row;
+        const isRequested = row.clientId === clientId;
+        if (!isRequested && !(toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId)) return row;
+        const fresh = mappedByClientId.get(row.clientId)
+          ?? (!isRequested && toolUseId ? mappedResultByToolUseId.get(toolUseId) : undefined);
+        let merged = row;
+        if (fresh && row.payloadCompacted) {
+          merged = hydratePersistedMessage(row, fresh, { explicitDetail: true, preserveExistingCodexPlanContent: true });
+          durableToolRows.add(merged);
+          updated = true;
         }
-        if (toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId) {
-          const fresh = mappedByClientId.get(row.clientId) ?? mappedResultByToolUseId.get(toolUseId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolResult = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolResult = row;
-          return row;
-        }
-        return row;
+        if (isRequested) hydratedToolUse = merged;
+        else hydratedToolResult = merged;
+        return merged;
       });
       return updated ? { ...s, messages: next } : s;
     });
@@ -6295,6 +6277,7 @@ function replaceMessage(
 }
 
 type HydratePersistedMessageOptions = {
+  explicitDetail?: boolean;
   preserveExistingToolResultContent?: boolean;
   preserveExistingCodexPlanContent?: boolean;
 };
@@ -6319,11 +6302,6 @@ function hydratePersistedMessage(
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
-  }
-  // A full tool row supersedes the previous card identity, including absence.
-  // Truncated remote rows can omit it alongside the rest of the tool payload.
-  if (persisted.role === 'tool_use' && persisted.remoteContentTruncated !== true && persisted.mcpToolName === undefined) {
-    delete hydrated.mcpToolName;
   }
   if (
     options.preserveExistingCodexPlanContent === true &&
@@ -6370,18 +6348,25 @@ function hydratePersistedMessage(
     hydrated.planReviewFilePath = existing.planReviewFilePath;
   }
   const preservedExistingContent = shouldPreserveExistingContent(existing, persisted, options);
-  if (preservedExistingContent) {
-    hydrated.content = existing.content;
-    if (
-      existing.role === 'tool_use' &&
-      persisted.role === 'tool_use' &&
-      persisted.remoteContentTruncated === true
-    ) {
-      hydrated.toolInput = existing.toolInput;
-      hydrated.acp = existing.acp;
-      hydrated.mcpToolName = existing.mcpToolName;
-      hydrated.toolName = existing.toolName;
-      hydrated.toolUseId = existing.toolUseId;
+  if (preservedExistingContent) hydrated.content = existing.content;
+  if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
+    if (persisted.remoteContentTruncated) {
+      hydrated.mcpToolName = existing.mcpToolName ?? persisted.mcpToolName;
+      const cached = existing.acp;
+      const incoming = persisted.acp;
+      hydrated.acp = cached ?? incoming;
+      if (hydrated.mcpToolName) delete hydrated.acp;
+      else if (cached && !cached.path && incoming?.kind === cached.kind && incoming.path) {
+        hydrated.acp = { ...cached, path: incoming.path };
+      }
+      if (preservedExistingContent) {
+        hydrated.toolInput = existing.toolInput;
+        hydrated.toolName = existing.toolName;
+        hydrated.toolUseId = existing.toolUseId;
+      }
+    } else {
+      hydrated.acp = persisted.acp;
+      if (persisted.mcpToolName === undefined) delete hydrated.mcpToolName;
     }
   }
   if (
@@ -6405,7 +6390,8 @@ function shouldPreserveExistingContent(
     // A locally compacted ACP row still owns its location and on-demand full input.
     return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
       !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
-      persisted.remoteContentTruncated === true;
+      persisted.remoteContentTruncated === true &&
+      !(options.explicitDetail && valueReadableSize(persisted.toolInput) > valueReadableSize(existing.toolInput));
   }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
