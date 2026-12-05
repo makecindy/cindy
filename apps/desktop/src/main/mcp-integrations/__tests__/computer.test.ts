@@ -5061,7 +5061,10 @@ describe('foreground input while the person is using this computer', () => {
       vi.stubEnv('XDG_RUNTIME_DIR', dir);
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
       vi.stubEnv('WAYLAND_SOCKET', '');
-      lock.mockReturnValue('(false,)');
+      lock.mockImplementation((executable) => {
+        if (executable === '/run/current-system/sw/bin/gdbus') return '(false,)';
+        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+      });
       powerMonitorState.idleSeconds = 0;
       mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
         name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },

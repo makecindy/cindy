@@ -26,6 +26,23 @@ function compositorSocket(): string | undefined {
   return path.join(runtime, display);
 }
 
+// Probe only system-managed locations. Only a missing executable permits
+// trying the next location; a failed or ambiguous lock query must deny input.
+function plasmaUnlocked(): boolean {
+  for (const executable of ['/usr/bin/gdbus', '/run/current-system/sw/bin/gdbus', '/nix/var/nix/profiles/default/bin/gdbus']) {
+    try {
+      const active = execFileSync(executable, [
+        'call', '--session', '--dest', 'org.kde.screensaver', '--object-path', '/ScreenSaver',
+        '--method', 'org.freedesktop.ScreenSaver.GetActive',
+      ], { encoding: 'utf8', timeout: 250, killSignal: 'SIGKILL', maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+      return active.trim() === '(false,)';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    }
+  }
+  return false;
+}
+
 /** The Wayland seat owns input activity even when Electron or the target uses X11. */
 export function createComputerIdleReader(
   electronIdle: () => number,
@@ -62,11 +79,7 @@ export function createComputerIdleReader(
         // A locked seat can be idle. Require a positive answer from Plasma's
         // locker, then drain the compositor queue before returning an idle time.
         if (screenLocked()) return unknown();
-        const active = execFileSync('/usr/bin/gdbus', [
-          'call', '--session', '--dest', 'org.kde.screensaver', '--object-path', '/ScreenSaver',
-          '--method', 'org.freedesktop.ScreenSaver.GetActive',
-        ], { encoding: 'utf8', timeout: 250, killSignal: 'SIGKILL', maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-        if (active.trim() !== '(false,)') return unknown();
+        if (!plasmaUnlocked()) return unknown();
         return currentMonitor()?.sample() ?? NaN;
       } catch {
         return unknown();
