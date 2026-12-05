@@ -1479,10 +1479,10 @@ test('Host acknowledge_queued_message rechecks task-action authority across awai
     await fs.rm(profile, { recursive: true, force: true });
   });
 
-  // Seed an ACP Lead's persisted queued Worker report across restart.
-  const leadSession = await maker.createSession({ id: 'acp-lead', agentKind: 'acp', model: 'acp-model', workingDir: profile });
-  runtime.input.startPorts().bindSession('acp-lead', leadSession);
-  leadSession.running = true;
+  // Start a real Host turn so the executor, not just the fake runtime,
+  // keeps the ACP Lead's Worker report queued for the restore test.
+  await runtime.input.enqueue('acp-lead', { clientId: 'active-lead-turn', text: 'Review in progress', attachmentSlots: [] });
+  await until(() => runtime.input.isTurnRunning('acp-lead') && maker.getSession('acp-lead')?.isTurnRunning());
   const sent = await runtime.mcp.bridge.invokeTool({
     sessionId: 'acp-worker-session', agentKind: 'codex', mcpCallerAttested: true, mcpCallerKind: 'root',
     vendorOptions: { orcaRole: 'worker', orcaLeadSessionId: 'acp-lead', orcaWorkerId: 'worker-acp', orcaTeamId: 'team-acp' },
@@ -1525,7 +1525,12 @@ test('Host acknowledge_queued_message rechecks task-action authority across awai
   assert.equal(listed.ok, true, JSON.stringify(listed));
   assert.equal(listed.queue.length, 1);
   const token = listed.queue[0].acknowledgement_token;
-  assert.ok(token);
+  assert.equal(listed.queue[0].consuming, false, JSON.stringify(listed));
+  assert.ok(token, JSON.stringify(listed));
+
+  // Stop preserves the queued report and keeps restoration from dispatching it.
+  await runtime.input.stop('acp-lead', { keepQueue: true, pauseQueue: true });
+  assert.equal((await loadAgentInputQueueSnapshotState('acp-lead')).queuePausedByUser, true);
 
   // Restart runtime with an unrestored queue, then revoke task-action authority
   // while acknowledge_queued_message awaits queue restoration.
