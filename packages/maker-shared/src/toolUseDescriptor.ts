@@ -539,7 +539,8 @@ export function describeToolUse(
     const preview = readNonEmptyString(inp?.acpCommandPreview)
       ?? (acp.legacyCommandPreview ? readNonEmptyString(inp?.command) : undefined);
     if (preview && (acp.kind === 'execute' || toolName === 'Bash' || toolName === 'bash' || toolName === 'exec')) {
-      return { kind: 'command', toolName, command: preview, ...withCwd(inp) };
+      const description = toolName === 'Bash' || toolName === 'bash' ? readNonEmptyString(inp?.description) : undefined;
+      return { kind: 'command', toolName, command: preview, ...(description ? { description } : {}), ...withCwd(inp) };
     }
     const path = acp.path ?? acpArgumentPath(inp);
     if (acp.kind === 'read' || acp.kind === 'edit') {

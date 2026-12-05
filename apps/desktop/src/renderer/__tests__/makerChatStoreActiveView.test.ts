@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { compactAcpToolInput, describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { summarizeWorkPhase } from '@cindy/maker-shared/work-activity-projection';
+import { extractDisplayParam } from '@/lib/agent-actions/actionPresentation';
 import { collectLastTurnPaths } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
 import { collectGeneratedFiles } from '@/lib/generatedFiles';
 import type { Message } from '@/lib/ccAgent.types';
@@ -1705,6 +1707,54 @@ describe('makerChatStore active view tracking', () => {
 
     // isLoadingMore must have been released despite the invalidation path.
     expect(makerChatStore.getSnapshot(sessionId).isLoadingMore).toBe(false);
+  });
+
+  it('keeps ACP Bash step labels and counts across long-turn command compaction', async () => {
+    const sessionId = sid('long-turn-bash-labels');
+    const at = (ms: number) => new Date(BASE_TIME.getTime() + ms).toISOString();
+    const readCommand = 'cat '.padEnd(256, 'a');
+    const compound = readCommand + ' && build-report';
+    const cases = [
+      { tool: 'Bash', command: compound, description: 'Build the report' },
+      { tool: 'bash', command: compound, description: 'Build the report' },
+      { tool: 'bash', command: compound },
+      { tool: 'Bash', command: readCommand },
+    ];
+    const tools = cases.flatMap(({ tool, command, description }, i) => {
+      const id = String(i);
+      const row = dbToolUseMessage(sessionId, id, tool, { command, description, padding: 'x'.repeat(5000) }, at(2 * i + 1));
+      Object.assign(row.content as object, { acpKind: 'execute' });
+      return [row, dbToolResultMessage(sessionId, id + '-result', 'tool-' + id, 'ok', at(2 * i + 2))];
+    });
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      { ...dbMessage(sessionId, 'user', 'Test step labels', at(0)), role: 'user' },
+      ...tools,
+      ...Array.from({ length: 310 }, (_, i) => dbMessage(sessionId, 'step-' + i, 'step', at(100 + i))),
+    ]);
+    enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+    makerChatStore.__activeViewTest.setStreamingForTest(sessionId, true);
+    for (const compacted of [false, true]) {
+      if (compacted) vi.advanceTimersByTime(31_000);
+      const messages = makerChatStore.getSnapshot(sessionId).messages;
+      const steps = cases.map(({ tool, command, description }, i) => {
+        const row = messages.find(message => message.clientId === 'client-' + i)!;
+        expect(Boolean(row.payloadCompacted)).toBe(compacted);
+        const descriptor = describeToolUse(tool, row.toolInput, row);
+        if (descriptor.kind !== 'command') throw new Error('Expected a command descriptor');
+        if (description) expect(extractDisplayParam(descriptor)?.text).toBe(description);
+        if (compacted && command.length > 256) {
+          expect(row.toolInput).toMatchObject({ acpCommandPreview: descriptor.command });
+          expect(descriptor.command).toHaveLength(256);
+          expect(descriptor.intent).toBeUndefined();
+        } else {
+          expect(descriptor.command).toBe(command);
+        }
+        return { kind: 'tool' as const, status: 'done' as const, toolName: tool, key: row.clientId, descriptor };
+      });
+      expect(summarizeWorkPhase(steps).counts).toEqual({ 1: 0, 2: 1, 3: 3, 4: 0 });
+    }
   });
 
   // Regression (P0-3.2 & PR #13388 review): during a long single autonomous turn, turnStart pins
