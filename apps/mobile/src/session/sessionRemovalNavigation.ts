@@ -15,6 +15,7 @@ export interface SessionRemovalAdvanceOptions {
   preferInboxPending?: boolean;
   /** Allow selecting archived rows (e.g. deleting inside an archived-only list). */
   includeArchived?: boolean;
+  returnToParent?: () => void;
   onNoNext?: () => void;
 }
 

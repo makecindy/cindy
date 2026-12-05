@@ -7,11 +7,16 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 // 与真实 i18next 一样，t 与 i18n 在多次渲染之间保持同一个引用。
-const i18nValue = { t: (key: string) => key, i18n: { language: 'en' } };
+const i18nValue = {
+  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  i18n: { language: 'en' },
+};
 vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 const pickerSelections = new Map<string, Parameters<NonNullable<ModelSelectorProps['onUnifiedSelect']>>[0]>();
@@ -31,8 +36,15 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({}) }));
 // 与真实 hook 一样返回稳定的函数(真实实现经 useCallback)。
 // 别的电脑上的来源：目录里那台电脑的供应商带着账号池(自己的电脑才有)，位置写它的 id。
-const namesOf = (candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
-  provider: candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+const namesOf = (candidate: { agentKind?: string; model: string; providerId: string; agentDeviceId?: string }) => ({
+  provider: candidate.agentKind !== 'acp' && candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+  pluginEngine: candidate.agentKind === 'acp'
+    ? {
+        providerId: candidate.providerId,
+        name: candidate.providerId,
+        ...(candidate.providerId.includes('antigravity') ? { accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] } } : {}),
+      }
+    : undefined,
   modelName: candidate.model, sourceName: candidate.providerId,
   sourceLabel: candidate.providerId, known: true, connected: true,
   ...(candidate.agentDeviceId ? { location: candidate.agentDeviceId } : {}),
@@ -52,7 +64,7 @@ import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 
 const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
-const config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
+let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
 const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
 
 describe('ModelGroupsOverview source quota', () => {
@@ -201,6 +213,23 @@ describe('ModelGroupsOverview providers split by account', () => {
     view.unmount();
   });
 
+  // Tier: unit. A configured source without an expanded model belongs in the editor only.
+  it('draws only expanded members of a combined provider in Settings', async () => {
+    const previous = config;
+    const merged = mapConfig(['a']);
+    const [route] = merged.sourceRoutes!;
+    config = { ...merged, sourceRoutes: [{ ...route!, sources: [...route!.sources, { providerId: 'offline-key', off: true }] }] };
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: async () => null, decisions: async () => [] } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    try {
+      render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      await waitFor(() => expect(providerCells().length).toBeGreaterThan(0));
+      expect(providerCells().some(cell => cell.getAttribute('data-model-group-node')?.includes('offline-key'))).toBe(false);
+    } finally {
+      config = previous;
+    }
+  });
+
   // 两条路由点名同一组账号，但开关不同：共用供应商格会把各自可用的账号合成并集，错画连线和余额。
   // 真实入口为关系图；最小输入是 A、B 两个账号，一条路由关 A，另一条全开。Tier: unit。
   it('separates provider cells when the same accounts have different route switches', async () => {
@@ -285,6 +314,166 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
   });
+
+  // 2026-12-04 用户要求(model-groups.md §3.5)：自己另一台电脑上声明了账号的插件引擎(如 Antigravity · Cindy's Mac mini)
+  // 也要把读得到的账号画在最右侧、与同指纹登录去重；未声明账号的插件引擎和别人分享来的不发账号池读取。
+  it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
+    const SHARE = 'share:22222222-2222-4222-8222-222222222222';
+    const AGY = 'acp-plugin:antigravity:agy';
+    const GROK = 'acp-plugin:grok:harness';
+    const agy = (agentDeviceId?: string) => ({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const grok = (agentDeviceId: string) => ({ agentKind: 'acp', providerId: GROK, model: 'grok-4', agentDeviceId }) as const;
+    const routed = {
+      routes: [{
+        id: 'r-acp',
+        name: 'Plugin',
+        strategy: 'order',
+        candidates: [agy('cindy-mini'), agy('studio'), agy(SHARE), grok('cindy-mini')],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const pluginUsage = (remaining: number) => ({
+      plugin: {
+        windows: [{ label: 'Gemini', remainingPercent: remaining, resetsAt: Date.now() + 3_600_000, models: ['gemini-4-neon'] }],
+      },
+    });
+    const pluginAccount = (id: string, identity: string, accountKey: string, remaining: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: pluginUsage(remaining),
+    });
+    const remotePools: Record<string, unknown[]> = {
+      'cindy-mini': [
+        pluginAccount('acc-1', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+        pluginAccount('acc-2', 'mini-only@huang.co', 'plugin:antigravity:agy:fp-mini', 84),
+      ],
+      studio: [
+        pluginAccount('acc-studio', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+      ],
+    };
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args: unknown[]) => {
+      const cmd = args[0] as { providerId?: string };
+      return remotePools[deviceId] && cmd?.providerId === AGY
+        ? { providerId: AGY, configured: true, strategy: 'expiring', accounts: remotePools[deviceId] }
+        : Promise.reject(new Error('not readable'));
+    });
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    await waitFor(() => expect(accountCells()).toEqual([
+      `account:cindy-mini\u0000${AGY}\u0000acc-1`,
+      `account:cindy-mini\u0000${AGY}\u0000acc-2`,
+    ]));
+    const miniOnly = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === `account:cindy-mini\u0000${AGY}\u0000acc-2`);
+    expect(miniOnly?.textContent).toMatch(/mini-only@huang\.co.*84%.*cindy-mini/);
+    // 只读了两台同账号电脑上声明了账号的 Antigravity；未声明账号的 Grok 与别人分享来的都不请求。
+    expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
+      .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
+  });
+});
+
+// Tier: unit, #15304. A key's 429 can appear as unavailable, and the deadline of a
+// cooled subscription can look like a quota reset. Only a measured exhausted window proves it.
+it('keeps throttled keys and cooldown-only rows normal across the graph and details without repeating probes', async () => {
+  const previous = config;
+  const cooled = { ...TERRA, providerId: 'subscription' };
+  const spent = { ...cooled, model: 'spent' };
+  const tight = { ...cooled, model: 'tight' };
+  const resetAtMs = Date.now() + 3_600_000;
+  config = { routes: [{ ...previous.routes[0]!, candidates: [SOL, cooled, spent, tight] }] };
+  const token = beginProvidersRefresh();
+  const providers = [
+    { id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} },
+    { id: 'subscription', name: 'Subscription', connected: true, models: {} },
+  ] as ProviderView[];
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers, providerOrder: [] });
+  const resolve = vi.fn().mockResolvedValue({ trace: [
+    { ...SOL, why: 'unavailable', state: 'skipped' },
+    { ...cooled, why: 'soonest', state: 'picked', limitedUntilMs: resetAtMs },
+    { ...tight, why: 'tight', state: 'skipped' },
+    { ...spent, why: 'limited', state: 'skipped', limitedUntilMs: resetAtMs + 300_000,
+      quota: { usedPercent: 100, resetAtMs, windowMs: 3_600_000 } },
+  ] });
+  const command = vi.fn().mockResolvedValue({ providerId: 'openai', configured: true, accounts: [
+    { id: 'key', status: 'unavailable', apiKey: { connectionId: 'demo-key', checks: [
+      { agent: 'codex', blocked: true, result: { ok: false, code: 'RATE_LIMITED' } },
+    ] } },
+  ] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  try {
+    const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+    await screen.findByRole('button', { name: /spent.*quotaResetTime/ });
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
+    const graph = screen.getByTestId('model-groups-map');
+    expect(graph.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(1);
+    for (const model of ['sol', 'terra', 'tight']) {
+      const cell = graph.querySelector(`[data-model-group-node*="${model}"]`)!;
+      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    for (const i of [0, 1, 3]) {
+      const row = detail.querySelector(`[data-model-group-candidate="${i}"]`)!;
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+    }
+    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaResetTime');
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    view.unmount();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  } finally {
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
+});
+
+// Tier: unit. Opening an off model used to keep its disabled trace until Settings reopened.
+// Save through the row switch, then deliver the updated config to the still-mounted detail.
+it('updates the source reason on switch changes without a new probe', async () => {
+  const original = config;
+  config = { routes: [{ ...config.routes[0]!, strategy: 'rotate', candidates: [{ ...SOL, off: true }, TERRA] }] };
+  const setConnection = (connected: boolean) => {
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected, models: {} } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+  };
+  setConnection(true);
+  const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, why: 'off' }, { ...TERRA, why: 'order' }] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  saveSpy.mockReset().mockImplementation(async change => { config = change(config); });
+  const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+  try {
+    const view = render(page());
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    const toggle = async () => {
+      resolve.mockClear();
+      await act(async () => { fireEvent.click(within(row as HTMLElement).getByRole('switch')); });
+      view.rerender(page());
+      expect(resolve).not.toHaveBeenCalled();
+    };
+    act(() => setConnection(false));
+    await toggle();
+    const reason = within(row as HTMLElement).getByText('modelGroups.settings.notConnected');
+    expect(reason.parentElement?.textContent).toBe('openai · Codex · modelGroups.settings.notConnected');
+    await toggle();
+    expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+  } finally {
+    act(() => invalidateProvidersSnapshot());
+    config = original;
+    saveSpy.mockReset();
+  }
 });
 
 describe('ModelGroupsSection route edits', () => {
@@ -298,6 +487,97 @@ describe('ModelGroupsSection route edits', () => {
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
     return screen.findByTestId('model-group-route-detail');
   };
+
+  // Tier: unit, #15304. A saved merged reference can no longer expand. The tag-only
+  // regression missed the solid edge and the enabled-looking row in the real settings page.
+  it.each(['missing owner', 'missing model', 'empty model'] as const)(
+    'dims the merged reference and breaks its graph path when the configuration has a %s, without adding detail text', async (state) => {
+      const previous = config;
+      const merged = { id: 'auto:openai', model: 'src:sol' };
+      const child = {
+        id: merged.model, name: 'Sol', strategy: 'order' as const,
+        candidates: state === 'empty model' ? [] : [SOL], parent: { id: merged.id, name: 'OpenAI' },
+      };
+      const sibling = { ...child, id: 'src:terra', name: 'Terra', candidates: [TERRA] };
+      const token = beginProvidersRefresh();
+      const provider = { id: 'openai', name: 'OpenAI', connected: state !== 'missing owner', models: {} } as ProviderView;
+      commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+      config = {
+        routes: [{ ...previous.routes[0]!, candidates: [{ ...SOL, merged }] }, state === 'missing model' ? sibling : child],
+        sourceRoutes: state === 'missing owner' ? [] : [{ id: merged.id, name: 'OpenAI', strategy: 'order', sources: [SOL] }],
+      };
+      // Identify the one edge leaving the custom route even when the provider also has a route.
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(this.dataset.modelGroupNode === 'route:r1' ? 10 : 0, 0, 0, 0);
+      });
+      try {
+        Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+        render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+        const map = screen.getByTestId('model-groups-map');
+        const source = map.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]')!;
+        expect(source.getAttribute('aria-label')).toContain('modelGroups.settings.mergedUnavailable');
+        expect(map.querySelector('svg path[d^="M10 0 C"]')?.getAttribute('stroke-dasharray')).toBe('3 3');
+        fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+        const detail = await screen.findByTestId('model-group-route-detail');
+        const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+        expect(row.className).toContain('opacity-60');
+        expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+        expect(within(row).queryAllByText('modelGroups.settings.mergedUnavailable')).toHaveLength(state === 'empty model' ? 0 : 1);
+        expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+        if (state === 'empty model') expect(row.textContent).toContain('modelGroups.sourceCount');
+      } finally {
+        bounds.mockRestore();
+        config = previous;
+        act(() => invalidateProvidersSnapshot());
+      }
+    },
+  );
+
+  // Tier: unit, #15304. A populated child with only off members used to keep a solid edge.
+  // Reopen one unobserved member in the mounted Settings page; a second route keeps its reference off.
+  it('restores the merged row and its path when one member reopens with unknown availability', async () => {
+    const previous = config;
+    const merged = { id: 'merged', model: 'sol' };
+    const reference = { ...SOL, merged };
+    const route = { ...previous.routes[0]!, candidates: [reference] };
+    const other = { ...route, id: 'other', candidates: [{ ...reference, off: true }] };
+    const member = { ...SOL, agentDeviceId: 'unobserved-device' };
+    const closed = { ...member, agentDeviceId: 'other-device', off: true };
+    const withMemberOff = (off: boolean): ModelGroupsConfig => ({
+      routes: [route, other, { ...route, id: 'child', parent: { ...merged, name: 'Merged' }, candidates: [closed, { ...member, off }] }],
+      sourceRoutes: [{ id: merged.id, name: 'Merged', strategy: 'order', sources: [closed, { ...member, off }] }],
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      return new DOMRect(id === 'route:r1' ? 10 : id === 'route:other' ? 20 : 0, 0, 0, 0);
+    });
+    try {
+      config = withMemberOff(true);
+      Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+      const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+      const view = render(page());
+      const edge = (x: number) => screen.getByTestId('model-groups-map').querySelector(`svg path[d^="M${x} 0 C"]`)!;
+      expect(edge(10).getAttribute('stroke-dasharray')).toBe('3 3');
+      fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+      expect(row.className).toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:0');
+      expect(row.textContent).not.toContain('modelGroups.settings.mergedUnavailable');
+      expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+
+      config = withMemberOff(false);
+      view.rerender(page());
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:1');
+      await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' })); });
+      expect(edge(10).getAttribute('stroke-dasharray')).toBeNull();
+      expect(edge(20).getAttribute('stroke-dasharray')).toBe('3 3');
+    } finally {
+      config = previous;
+      bounds.mockRestore();
+    }
+  });
 
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;
@@ -344,9 +624,19 @@ describe('ModelGroupsSection route edits', () => {
     }
   });
 
-  it('lets the same new name be saved again after a failed save', async () => {
+  it('supports inline header rename, cancels on Escape without leaving detail, and retries after a failed save', async () => {
     saveSpy.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
     const detail = await openDetail();
+    // 点击页头标题进入原地编辑；按 Esc 取消不保存、也不退回列表。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
+    const firstInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    fireEvent.change(firstInput, { target: { value: 'Temp' } });
+    fireEvent.keyDown(firstInput, { key: 'Escape' });
+    expect(screen.getByTestId('model-group-route-detail')).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 重新点击标题输入新名字：首次保存失败后仍停留在输入框，可再次回车重试成功。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
     const name = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
     fireEvent.change(name, { target: { value: 'Daily' } });
     fireEvent.keyDown(name, { key: 'Enter' });

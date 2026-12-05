@@ -1,3 +1,4 @@
+import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -6,6 +7,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
 import type { ProviderView } from '@cindy/model-providers';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -31,6 +33,7 @@ import {
 
 export interface ProviderWeeklyQuota {
   usedPercent: number;
+  planAllowance?: boolean;
   resetsAt?: number | null;
 }
 
@@ -159,9 +162,10 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
+  stepFunPlan?: StepFunPlanUsageSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -176,7 +180,7 @@ export function useProviderUsageSnapshots(
   scope: ProviderUsageScope,
   { web = false }: { web?: boolean } = {},
 ): ProviderUsageSnapshots {
-  const source = providerWeeklyQuotaSource(provider);
+
   // Per-provider readers do not resolve accounts of providers Cindy created; those come from
   // the picker's account-pool read below.
   const reader = providerUsageReaderSource(provider);
@@ -186,6 +190,10 @@ export function useProviderUsageSnapshots(
   const selfDeviceId = useOptionalAuthDeviceId();
   const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
   const remoteDeviceId = local ? null : scope.deviceId;
+  const source =
+    !isSourceRouteProviderId(provider.id) && local && isStepFunPlanProvider(provider)
+      ? 'stepfun-plan'
+      : providerWeeklyQuotaSource(provider);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -196,7 +204,7 @@ export function useProviderUsageSnapshots(
     provider.id,
   );
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' ? provider : undefined,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' ? provider : undefined,
     undefined,
     remoteDeviceId,
   );
@@ -228,6 +236,8 @@ export function useProviderUsageSnapshots(
     source,
     kimi: source === 'kimi' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'kimi-coding-quota' ? accountUsage.result.snapshot : null,
+    stepFunPlan: source === 'stepfun-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -244,7 +254,7 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
@@ -256,6 +266,11 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
   if (source === 'kimi') {
     const window = kimi?.windows.find(w => w.id === 'limit_7d');
     return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+  }
+  if (source === 'stepfun-plan') {
+    const buckets = currentStepFunPlanBuckets(stepFunPlan, nowMs);
+    const bucket = buckets.length === 1 ? buckets[0] : undefined;
+    return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
   }
   if (source === 'opencode-go') {
     const window = opencodeGo?.windows.find(w => w.id === 'weekly');

@@ -1,0 +1,619 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：验证独立守护进程在 Windows 与 Linux（X11 / GNOME Wayland / Hyprland）上的
+ *   真实显示器边界探测、视频源与快照帧采集（`resolveVideoSource` / `readFrame` / `startVideoPump` 静止帧去重与
+ *   光标增量更新、`viewerHidden` 暂停/恢复关键帧）、以及零 Electron 原生输入坐标映射（Windows 物理虚拟屏负原点、
+ *   Linux 归一化 `[0, 1]` 坐标 + `--x11`/`--gnome`/`--check` 契约）。
+ * - Bug／规则依据：PR #15119 review threads `PRRT_kwDOTgdRUs6_A6-O`、`PRRT_kwDOTgdRUs6_BBZg`、`PRRT_kwDOTgdRUs6_BBaL`。
+ * - 现有覆盖缺口：此前 Windows/Linux 缺少显示器解析、采集源/快照和归一化输入契约单测。
+ * - 最小失败输入：Windows 负原点副屏或 Linux X11 输入若传错像素坐标/缺帧源即导致点击漂移或远桌黑屏。
+ *   #15119 的输入助手异常退出必须将同一观看租约降为只看，并允许用户重新接管。
+ * - tier：unit（本地纯解析断言 + POSIX 轻量 mock helper 子进程，无固定 sleep，运行 < 1s）。
+ */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteDesktopCursor, RemoteDesktopLease } from '@cindy/device-link';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
+import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
+import {
+  buildLinuxCaptureSpawnSpec,
+  buildLinuxInputCheckArgs,
+  buildLinuxInputServeArgs,
+  computeHyprlandInputPoint,
+  detectLinuxSessionKind,
+  LinuxCaptureSession,
+  parseHyprlandMonitorsJson,
+  parseLinuxGnomeMonitorsJson,
+  parseXrandrOutputs,
+  type LinuxNativeDisplay,
+} from '../platform/linuxPlatform.js';
+import {
+  buildWindowsVideoSource,
+  parseWindowsDisplaysJson,
+  type WindowsNativeDisplay,
+} from '../platform/windowsPlatform.js';
+
+const FAKE_JPEG_1 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]).toString('base64');
+const FAKE_JPEG_2 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x11, 0xff, 0xd9]).toString('base64');
+const FAKE_CURSOR_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function makeLease(display: { id: string; name: string; width: number; height: number }): RemoteDesktopLease {
+  return {
+    lease: 'lease-test-1',
+    display,
+    controlling: true,
+  };
+}
+
+describe('native display capture, snapshots, and input coordinate mapping', () => {
+  let tmpRoot = '';
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-xplat-cap-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('parses Windows physical multi-monitor bounds (including negative origins), rejects invalid bounds, and builds windows-display source', () => {
+    const displays = parseWindowsDisplaysJson(
+      JSON.stringify([
+        {
+          id: 'display:1',
+          name: 'Primary 4K',
+          x: 0,
+          y: 0,
+          width: 3840,
+          height: 2160,
+          scaleFactor: 1.5,
+          primary: true,
+        },
+        {
+          id: 'display:2',
+          name: 'Left Portrait',
+          x: -1080,
+          y: 200,
+          width: 1080,
+          height: 1920,
+          scaleFactor: 1,
+          primary: false,
+        },
+        // Invalid entries must be dropped (zero width, NaN, oversized).
+        { id: 'bad:0', name: 'Zero', x: 0, y: 0, width: 0, height: 1080, scaleFactor: 1 },
+        { id: 'bad:huge', name: 'Huge', x: 0, y: 0, width: 99999, height: 1080, scaleFactor: 1 },
+      ]),
+    );
+
+    expect(displays).toHaveLength(2);
+    expect(displays[1]).toMatchObject({
+      id: 'display:2',
+      x: -1080,
+      y: 200,
+      width: 1080,
+      height: 1920,
+      scaleFactor: 1,
+      primary: false,
+    });
+
+    const source = buildWindowsVideoSource(
+      displays[0],
+      { quality: 'saver', fps: 60, audio: false },
+      { cursorOverlay: true },
+    );
+    expect(source).toEqual({
+      kind: 'windows-display',
+      x: 0,
+      y: 0,
+      width: 3840,
+      height: 2160,
+      scaleFactor: 1.5,
+      fps: 60,
+      maxEdge: 1600,
+      cursorOverlay: true,
+    });
+  });
+
+  it('parses Linux X11 xrandr (multi-monitor + negative origin + headless Xvfb), GNOME Mutter, and Hyprland monitors', () => {
+    expect(detectLinuxSessionKind({ DISPLAY: ':99' })).toBe('x11');
+    expect(
+      detectLinuxSessionKind({ WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' }),
+    ).toBe('gnome-wayland');
+    expect(
+      detectLinuxSessionKind({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 'abc' }),
+    ).toBe('hyprland');
+    expect(detectLinuxSessionKind({})).toBe('unsupported');
+
+    // Multi-monitor X11 with negative offset normalizes relative to screen top-left.
+    const x11Displays = parseXrandrOutputs([
+      'Screen 0: minimum 320 x 200, current 3840 x 1080, maximum 8192 x 8192',
+      'DP-1 connected primary 1920x1080+0+0 (normal) 527mm x 296mm',
+      'HDMI-1 connected 1920x1080-1920+0 (normal) 527mm x 296mm',
+      'BAD-1 connected 9000x1080+0+0 (normal)',
+    ].join('\n'));
+    expect(x11Displays).toEqual([
+      {
+        id: 'x11:DP-1',
+        name: 'DP-1',
+        x: 1920,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        scale: 1,
+        sessionKind: 'x11',
+        captureOutput: 'x11:1920,0,1920,1080',
+      },
+      {
+        id: 'x11:HDMI-1',
+        name: 'HDMI-1',
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        scale: 1,
+        sessionKind: 'x11',
+        captureOutput: 'x11:0,0,1920,1080',
+      },
+    ]);
+
+    // Headless Xvfb fallback (`Screen 0: ... current 1280 x 720`).
+    const xvfb = parseXrandrOutputs('Screen 0: minimum 1 x 1, current 1280 x 720, maximum 8192 x 8192\n');
+    expect(xvfb).toHaveLength(1);
+    expect(xvfb[0]).toMatchObject({
+      id: 'x11:screen0',
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720,
+      captureOutput: 'x11:0,0,1280,720',
+    });
+
+    // GNOME Mutter logical monitors
+    const gnome = parseLinuxGnomeMonitorsJson(
+      JSON.stringify([{ id: 'DP-2', name: 'Studio', x: 0, y: 0, width: 2560, height: 1440, scale: 2 }]),
+    );
+    expect(gnome).toHaveLength(1);
+    expect(gnome[0]).toMatchObject({
+      id: 'gnome:DP-2',
+      gnomeConnector: 'DP-2',
+      captureOutput: 'gnome:DP-2',
+      scale: 2,
+    });
+    expect(buildLinuxInputCheckArgs('gnome-wayland')).toEqual(['--gnome', '--check']);
+    expect(buildLinuxInputServeArgs(gnome[0])).toEqual(['--gnome', 'DP-2']);
+
+    // Hyprland rotated + scaled multi-monitor coordinate mapping across negative origin
+    const hypr = parseHyprlandMonitorsJson(
+      JSON.stringify([
+        { name: 'DP-1', x: -1080, y: 0, width: 1920, height: 1080, scale: 1, transform: 1 },
+        { name: 'HDMI-A-1', x: 0, y: 0, width: 3840, height: 2160, scale: 2, transform: 0 },
+      ]),
+    );
+    expect(hypr).toHaveLength(2);
+    expect(hypr[0]).toMatchObject({ id: 'hyprland:DP-1', width: 1080, height: 1920 });
+    expect(hypr[1]).toMatchObject({ id: 'hyprland:HDMI-A-1', width: 1920, height: 1080 });
+    // Center of right monitor (x: 0..1920) inside total width 1080 + 1920 = 3000
+    const mapped = computeHyprlandInputPoint(hypr, 'hyprland:HDMI-A-1', 0.5, 0.5);
+    expect(mapped).not.toBeNull();
+    expect(mapped!.x).toBeCloseTo((1080 + 0.5 * 1919) / 3000, 4);
+    expect(mapped!.y).toBeCloseTo((0.5 * 1079) / 1920, 4);
+    expect(buildLinuxInputCheckArgs('hyprland')).toEqual(['--check']);
+    expect(buildLinuxInputServeArgs(hypr[0])).toEqual([]);
+  });
+
+  it('wires Windows adapter listDisplays, resolveVideoSource, readFrame, fail-closed checks, and physical-coordinate input', async () => {
+    if (process.platform === 'win32') return;
+    const mediaScript = path.join(tmpRoot, 'fake-win-media');
+    await fs.writeFile(
+      mediaScript,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '--list-displays') {
+  process.stdout.write(JSON.stringify([
+    { id: 'display:1', name: 'Primary', x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1, primary: true },
+    { id: 'display:2', name: 'Left', x: -1920, y: 100, width: 1920, height: 1080, scaleFactor: 1, primary: false }
+  ]) + '\\n');
+  process.exit(0);
+}
+if (args[0] === '--snapshot') {
+  if (args.includes('--cursor-overlay')) {
+    process.stdout.write(JSON.stringify({
+      jpeg: ${JSON.stringify(FAKE_JPEG_1)},
+      cursor: { x: 0.25, y: 0.75, width: 16, height: 16, hotX: 1, hotY: 1, png: ${JSON.stringify(FAKE_CURSOR_PNG)}, visible: true, shape: 'arrow' }
+    }) + '\\n');
+  } else {
+    process.stdout.write(${JSON.stringify(FAKE_JPEG_1)} + '\\n');
+  }
+  process.exit(0);
+}
+process.exit(2);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const inputLog = path.join(tmpRoot, 'win-input.jsonl');
+    const inputScript = path.join(tmpRoot, 'fake-win-input');
+    await fs.writeFile(
+      inputScript,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(inputLog)}, line + '\\n');
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const adapter = createDefaultPlatformAdapter({
+      platform: 'win32',
+      mediaBinaryPath: mediaScript,
+      inputBinaryPath: inputScript,
+    });
+
+    const displays = await adapter.listDisplays();
+    expect(displays).toEqual([
+      { id: 'display:1', name: 'Primary', width: 1920, height: 1080 },
+      { id: 'display:2', name: 'Left', width: 1920, height: 1080 },
+    ]);
+
+    const videoSource = await adapter.resolveVideoSource!(
+      makeLease(displays[1]),
+      { quality: 'hd', fps: 30, audio: false },
+      { cursorOverlay: true },
+    );
+    expect(videoSource).toEqual({
+      kind: 'windows-display',
+      x: -1920,
+      y: 100,
+      width: 1920,
+      height: 1080,
+      scaleFactor: 1,
+      fps: 30,
+      maxEdge: 2560,
+      cursorOverlay: true,
+    });
+
+    await expect(
+      adapter.resolveVideoSource!(makeLease({ id: 'missing', name: 'None', width: 100, height: 100 })),
+    ).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+
+    expect(await adapter.readFrame!('display:2', false)).toBe(FAKE_JPEG_1);
+    expect(await adapter.readFrame!('display:2', true)).toEqual({
+      jpeg: FAKE_JPEG_1,
+      cursor: {
+        x: 0.25,
+        y: 0.75,
+        width: 16,
+        height: 16,
+        hotX: 1,
+        hotY: 1,
+        png: FAKE_CURSOR_PNG,
+        visible: true,
+        shape: 'arrow',
+      },
+    });
+
+    expect(await adapter.canControl()).toBe(true);
+    await adapter.startInput!('display:2');
+    const injected = await adapter.injectInput!([{ kind: 'move', x: 0.5, y: 0.5 }]);
+    expect(injected).toBe(true);
+    await adapter.releaseInput!();
+
+    const firstInput = JSON.parse((await fs.readFile(inputLog, 'utf8')).trim().split('\n')[0]);
+    expect(firstInput).toEqual([{ kind: 'move', x: -960, y: 640 }]);
+  });
+
+  it('releases control after the native input helper exits and reacquires on the same viewing lease', async () => {
+    if (process.platform === 'win32') return;
+    const inputScript = path.join(tmpRoot, 'exiting-input');
+    await fs.writeFile(inputScript, `#!${process.execPath}
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (JSON.parse(line).some((event) => event.kind === 'move')) process.exit(1);
+  process.stdout.write('ok\\n');
+});
+`, { mode: 0o755 });
+    const display: WindowsNativeDisplay = {
+      id: 'display:1', name: 'Primary', x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1, primary: true,
+    };
+    const adapter = createDefaultPlatformAdapter({
+      platform: 'win32',
+      inputBinaryPath: inputScript,
+      probeDisplaysOverride: async () => [display],
+    });
+    const service = new RemoteDesktopService({
+      adapter,
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    try {
+      const { lease, controlling } = await service.handleRequest('viewer', {
+        op: 'start', displayId: display.id, control: true,
+      }) as RemoteDesktopLease;
+      expect(controlling).toBe(true);
+      await expect(adapter.injectInput!([])).resolves.toBe(true);
+      await expect(adapter.injectInput!([{ kind: 'move', x: 0, y: 0 }])).resolves.toBe(false);
+      await expect(service.handleRequest('viewer', { op: 'heartbeat', lease })).resolves.toEqual({ controlling: false });
+      await expect(service.handleRequest('viewer', { op: 'control', lease, enabled: true })).resolves.toEqual({ controlling: true });
+      await expect(adapter.injectInput!([])).resolves.toBe(true);
+    } finally {
+      service.dispose();
+      await adapter.releaseInput?.();
+    }
+  });
+
+  it('returns only the requested macOS snapshot and rejects unavailable or invalid frames', async () => {
+    if (process.platform === 'win32') return;
+    const capture = path.join(tmpRoot, 'fake-macos-capture');
+    await fs.writeFile(capture, `#!${process.execPath}
+const [mode, display] = process.argv.slice(2);
+if (mode !== '--snapshot') process.exit(2);
+if (display === '31') process.stdout.write(Buffer.from(${JSON.stringify(FAKE_JPEG_1)}, 'base64'));
+else if (display === '32') process.stdout.write('not a JPEG');
+else if (display === '33') process.stdout.write(Buffer.alloc(180001));
+else process.exit(3);
+`, { mode: 0o755 });
+    const adapter = createDefaultPlatformAdapter({ platform: 'darwin', macCaptureBinaryPath: capture });
+    await expect(adapter.readFrame?.('31')).resolves.toBe(FAKE_JPEG_1);
+    for (const display of ['32', '33', '34', '-1', '4294967296']) {
+      await expect(adapter.readFrame?.(display)).resolves.toBeNull();
+    }
+  });
+
+  it('continues the same Linux pump after capture exits and after a snapshot changes helper settings', async () => {
+    if (process.platform === 'win32') return;
+    const capture = path.join(tmpRoot, 'restarting-linux-capture');
+    const marker = path.join(tmpRoot, 'capture-started');
+    await fs.writeFile(capture, `#!${process.execPath}
+const fs = require('node:fs');
+process.stdin.on('data', () => {
+  const marker = ${JSON.stringify(marker)};
+  try { fs.writeFileSync(marker, '', { flag: 'wx' }); process.exit(1); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const jpeg = process.argv[4] === '85' ? ${JSON.stringify(FAKE_JPEG_1)} : ${JSON.stringify(FAKE_JPEG_2)};
+  process.stdout.write(jpeg + '\\n');
+});
+`, { mode: 0o755 });
+    const display: LinuxNativeDisplay = {
+      id: 'x11:DP-1', name: 'DP-1', x: 0, y: 0, width: 1280, height: 720,
+      scale: 1, sessionKind: 'x11', captureOutput: 'x11:0,0,1280,720',
+    };
+    const session = new LinuxCaptureSession({ captureBinaryPath: capture });
+    const exited = Promise.withResolvers<void>();
+    const firstFrame = Promise.withResolvers<string>();
+    const secondFrame = Promise.withResolvers<string>();
+    const readFrame = session.readFrame.bind(session);
+    const reads = vi.spyOn(session, 'readFrame').mockImplementation(async (...args) => {
+      const result = await readFrame(...args);
+      if (result === null) exited.resolve();
+      return result;
+    });
+    const pushed = vi.fn((_lease: string, jpeg: string) => {
+      (pushed.mock.calls.length === 1 ? firstFrame : secondFrame).resolve(jpeg);
+      return true;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump('same-lease', display, {
+        pushH264Frame: () => {}, pushJpegFrame: pushed, updateCursor: () => true,
+      }, { quality: 'hd', fps: 30, audio: false });
+      await exited.promise;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(reads).toHaveBeenCalledTimes(2);
+      await expect(firstFrame.promise).resolves.toBe(FAKE_JPEG_1);
+      await expect(session.readFrame(display)).resolves.toBe(FAKE_JPEG_2);
+      session.requestKeyframe('same-lease');
+      await vi.advanceTimersByTimeAsync(42);
+      expect(reads).toHaveBeenCalledTimes(4);
+      await expect(secondFrame.promise).resolves.toBe(FAKE_JPEG_1);
+      session.stop('same-lease');
+      const before = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(reads).toHaveBeenCalledTimes(before);
+    } finally {
+      session.stop('same-lease');
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends a newly static Linux desktop frame after the media process becomes available', async () => {
+    const display: LinuxNativeDisplay = {
+      id: 'x11:DP-1', name: 'DP-1', x: 0, y: 0, width: 1280, height: 720,
+      scale: 1, sessionKind: 'x11', captureOutput: 'x11:0,0,1280,720',
+    };
+    const session = new LinuxCaptureSession();
+    vi.spyOn(session, 'readFrame').mockResolvedValueOnce(FAKE_JPEG_1).mockResolvedValue(FAKE_JPEG_2);
+    const sent: string[] = [];
+    let available = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump('lease', display, {
+        pushH264Frame: () => {},
+        pushJpegFrame: (_lease, jpeg) => {
+          if (available) sent.push(jpeg);
+          return available;
+        },
+        updateCursor: () => true,
+      }, { quality: 'hd', fps: 30, audio: false });
+      await vi.advanceTimersByTimeAsync(70);
+      available = true;
+      await vi.advanceTimersByTimeAsync(70);
+      expect(sent).toEqual([FAKE_JPEG_2]);
+    } finally {
+      session.stop('lease');
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs LinuxCaptureSession pump (dedup + cursor updates + viewerHidden + teardown) and sends normalized Linux input', async () => {
+    if (process.platform === 'win32') return;
+    const capScript = path.join(tmpRoot, 'fake-linux-capture');
+    await fs.writeFile(
+      capScript,
+      `#!${process.execPath}
+const overlay = process.argv[2] === 'cursor-overlay';
+let seq = 0;
+process.stdin.on('data', (chunk) => {
+  for (const b of chunk) {
+    if (b !== 0x66) continue;
+    seq += 1;
+    if (!overlay) {
+      process.stdout.write(${JSON.stringify(FAKE_JPEG_1)} + '\\n');
+      continue;
+    }
+    if (seq === 1) {
+      process.stdout.write(JSON.stringify({ jpeg: ${JSON.stringify(FAKE_JPEG_1)}, cursor: { x: 0.1, y: 0.2, width: 16, height: 16, hotX: 1, hotY: 1, png: ${JSON.stringify(FAKE_CURSOR_PNG)}, visible: true, shape: 'arrow' } }) + '\\n');
+    } else if (seq === 2) {
+      // Stationary pixels, moved cursor!
+      process.stdout.write(JSON.stringify({ same: true, cursor: { x: 0.4, y: 0.5, width: 16, height: 16, hotX: 1, hotY: 1, png: ${JSON.stringify(FAKE_CURSOR_PNG)}, visible: true, shape: 'pointer' } }) + '\\n');
+    } else {
+      process.stdout.write(JSON.stringify({ jpeg: ${JSON.stringify(FAKE_JPEG_2)}, cursor: { x: 0.8, y: 0.9, width: 16, height: 16, hotX: 1, hotY: 1, png: ${JSON.stringify(FAKE_CURSOR_PNG)}, visible: true, shape: 'text' } }) + '\\n');
+    }
+  }
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const linuxDisplay: LinuxNativeDisplay = {
+      id: 'x11:DP-1',
+      name: 'DP-1',
+      x: 1920,
+      y: 0,
+      width: 1920,
+      height: 1080,
+      scale: 1,
+      sessionKind: 'x11',
+      captureOutput: 'x11:1920,0,1920,1080',
+    };
+
+    const spec = buildLinuxCaptureSpawnSpec(linuxDisplay, {
+      cursorOverlay: true,
+      quality: 80,
+      captureBinaryPath: capScript,
+    });
+    expect(spec).toEqual({
+      executable: capScript,
+      args: ['cursor-overlay', '1', '80', 'x11:1920,0,1920,1080'],
+    });
+
+    const session = new LinuxCaptureSession({ captureBinaryPath: capScript });
+    const pushedFrames: Array<{ jpeg: string; cursor?: RemoteDesktopCursor | null }> = [];
+    const cursorUpdates: Array<RemoteDesktopCursor | null> = [];
+    const firstFrame = Promise.withResolvers<void>();
+    const cursorMoved = Promise.withResolvers<void>();
+    const secondFrame = Promise.withResolvers<void>();
+    const resumedFrame = Promise.withResolvers<void>();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump(
+        'lease-linux',
+        linuxDisplay,
+        {
+          pushH264Frame: () => {},
+          pushJpegFrame: (_lease, jpeg, _durationMs, cursor) => {
+            pushedFrames.push({ jpeg, cursor: cursor as RemoteDesktopCursor | null | undefined });
+            [firstFrame, secondFrame, resumedFrame][pushedFrames.length - 1]?.resolve();
+            return true;
+          },
+          updateCursor: (_lease, cursor) => {
+            cursorUpdates.push(cursor as RemoteDesktopCursor | null);
+            cursorMoved.resolve();
+            return true;
+          },
+        },
+        { quality: 'auto', fps: 30, audio: false },
+        { cursorOverlay: true },
+      );
+      await firstFrame.promise;
+      await vi.advanceTimersByTimeAsync(42);
+      await cursorMoved.promise;
+      await vi.advanceTimersByTimeAsync(42);
+      await secondFrame.promise;
+
+      session.setHidden('lease-linux', true);
+      const readFrame = vi.spyOn(session, 'readFrame');
+      try {
+        await vi.advanceTimersByTimeAsync(400);
+        expect(readFrame).not.toHaveBeenCalled();
+      } finally {
+        readFrame.mockRestore();
+      }
+      session.setHidden('lease-linux', false);
+      await vi.advanceTimersByTimeAsync(100);
+      await resumedFrame.promise;
+      expect(pushedFrames[2]?.jpeg).toBe(FAKE_JPEG_2);
+    } finally {
+      session.stop('lease-linux');
+      vi.useRealTimers();
+    }
+
+    expect(pushedFrames[0]?.jpeg).toBe(FAKE_JPEG_1);
+    expect(pushedFrames[1]?.jpeg).toBe(FAKE_JPEG_2);
+    expect(cursorUpdates[0]).toEqual({
+      x: 0.4,
+      y: 0.5,
+      width: 16,
+      height: 16,
+      hotX: 1,
+      hotY: 1,
+      png: FAKE_CURSOR_PNG,
+      visible: true,
+      shape: 'pointer',
+    });
+
+    // Linux NativeInputBridge must pass `--x11 --check`, `--x11 <x> <y> <w> <h>`, and NORMALIZED [0, 1] coords!
+    const linuxInputLog = path.join(tmpRoot, 'linux-input.jsonl');
+    const linuxInputScript = path.join(tmpRoot, 'fake-linux-input');
+    await fs.writeFile(
+      linuxInputScript,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--x11' && args[1] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(linuxInputLog)}, JSON.stringify({ argv: args }) + '\\n');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(linuxInputLog)}, line + '\\n');
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const linuxAdapter = createDefaultPlatformAdapter({
+      platform: 'linux',
+      env: { DISPLAY: ':99' },
+      linuxCaptureBinaryPath: capScript,
+      inputBinaryPath: linuxInputScript,
+      probeDisplaysOverride: async () => [linuxDisplay],
+    });
+
+    expect(await linuxAdapter.canControl()).toBe(true);
+    expect(await linuxAdapter.resolveVideoSource!(makeLease(linuxDisplay))).toEqual({ kind: 'external' });
+    expect(await linuxAdapter.readFrame!(linuxDisplay.id, false)).toBe(FAKE_JPEG_1);
+
+    await linuxAdapter.startInput!(linuxDisplay.id);
+    expect(await linuxAdapter.injectInput!([{ kind: 'move', x: 0.25, y: 0.75 }])).toBe(true);
+    await linuxAdapter.releaseInput!();
+    linuxAdapter.stopVideoPump?.();
+
+    const lines = (await fs.readFile(linuxInputLog, 'utf8')).trim().split('\n');
+    expect(JSON.parse(lines[0])).toEqual({ argv: ['--x11', '1920', '0', '1920', '1080'] });
+    // Normalized coordinates preserved (NOT multiplied by 1920/1080)!
+    expect(JSON.parse(lines[1])).toEqual([{ kind: 'move', x: 0.25, y: 0.75 }]);
+  });
+});

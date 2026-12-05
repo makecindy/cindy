@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   authChanged: () => {},
   write: vi.fn(),
   deleteSecrets: vi.fn(),
+  forgetSharingRelay: vi.fn(),
   restart: vi.fn(),
   deploy: vi.fn(),
   uninstall: vi.fn(),
@@ -83,6 +84,7 @@ vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => 
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Test computer' }));
 vi.mock('../providerShareApi.js', () => ({ providerShareLinkApp: () => 'cindy' }));
+vi.mock('../agentNetSharing.js', () => ({ forgetAgentNetSharingRelay: h.forgetSharingRelay }));
 vi.mock('../settings-store.desktop.js', () => {
   const read = (): Record<string, unknown> => ({ keepAwake: true, agentNetEnabled: h.agentNetEnabled, agentNetOnlyEncrypted: h.onlyEncrypted, ...h.switchSettings });
   const waitForCommit = async (key: string) => {
@@ -119,7 +121,7 @@ vi.mock('../index.js', () => ({
   broadcast: vi.fn(), getDeviceLinkConnectionIssue: () => null,
   remoteBackgroundInvoke: h.invoke,
   getDeviceLinkPeerLinks: () => ({ links: [] }),
-  restartDeviceLinkForRelayChange: h.restart, setKeepAwakeEnabled: vi.fn(), rejoinThisDevice: h.rejoin,
+  restartDeviceLinkForRelayChange: h.restart, setKeepAwakeEnabled: vi.fn(), setRemoteTerminalEnabled: vi.fn(), rejoinThisDevice: h.rejoin,
 }));
 vi.mock('@cindy/device-link-relay', () => ({
   createDeviceCredential: () => ({ credential: 'fake-credential' }),
@@ -243,6 +245,20 @@ it('refuses to send a disable when the controller cannot reconnect over Device L
   expect(result.peer).toMatchObject({ ok: false, message: expect.stringContaining('[AGENT_NET_SWITCH_CONTROLLER_ENCRYPTION_REQUIRED]') });
   expect(h.invoke).not.toHaveBeenCalled();
   expect(h.onlyEncrypted).toBe(true);
+});
+
+// #15726, unit: run the remote target handler through the settings and reconnect ports.
+// An accepted switch with no encrypted link must restore the persisted value at its deadline.
+it('persists the previous setting and reconnects when the remote enable is never confirmed', async () => {
+  const handler = agentNetSwitchRemoteHandler()!;
+  const accepted = await handler.handle({ action: 'set', enabled: true, switchId: 'switch-no-node' }, 'controller', 'Other computer');
+  if (!accepted || typeof accepted !== 'object' || !('confirmWithinMs' in accepted) || typeof accepted.confirmWithinMs !== 'number') throw new Error('expected a confirmation deadline');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(getState().agentNetEnabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(accepted.confirmWithinMs);
+  expect(getState().agentNetEnabled).toBe(false);
+  expect(h.switchSettings.agentNetPendingSwitch).toBeNull();
+  expect(h.restart).toHaveBeenCalledTimes(2);
 });
 
 it('exposes and enforces the V2-only relay restriction on both ends of a switch-back', async () => {
@@ -925,6 +941,7 @@ it('joins a relay shared by another account as its own network only after approv
   await command({ type: 'use-official' });
   expect(calls).toContain('DELETE /tenants/' + encodeURIComponent('private:' + networkId));
   expect(h.deleteSecrets).toHaveBeenCalledWith(networkId);
+  expect(h.forgetSharingRelay).toHaveBeenCalledWith(networkId);
 });
 
 // 用户 2026-11-09:主人电脑不在线时尽早提示,不用等 45 秒。在线的主人电脑读到申请先回一声「收到」;

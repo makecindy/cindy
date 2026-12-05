@@ -4,6 +4,7 @@ import {
   hookConnectionNameFromOrigin,
   isHookSchedulerOrigin,
   isRealAutomationOrigin,
+  orcaMessageSender,
   toMessageAutomationOrigin,
 } from '@/lib/messageAutomationOrigin';
 
@@ -98,6 +99,57 @@ describe('toMessageAutomationOrigin', () => {
   it('keeps a generic, non-navigable session origin when the host redacted the sender', () => {
     expect(toMessageAutomationOrigin({ kind: 'session' })).toEqual({ kind: 'session' });
     expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '  ' })).toEqual({ kind: 'session' });
+    expect(toMessageAutomationOrigin({ kind: 'session', senderMessageClientId: 'secret-turn' })).toEqual({ kind: 'session' });
+  });
+
+  it('preserves sanitized senderMessageClientId on session and Orca origins and forwards it into orcaMessageSender', () => {
+    expect(
+      toMessageAutomationOrigin({
+        kind: 'session',
+        senderSessionId: 'caller',
+        senderMessageClientId: ' turn-42 ',
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'caller',
+      senderMessageClientId: 'turn-42',
+    });
+
+    const orcaOrigin = toMessageAutomationOrigin({
+      kind: 'orca',
+      senderLabel: 'QA',
+      senderSessionId: 'dev-b::worker-1',
+      senderMessageClientId: 'worker-turn-3',
+    });
+    expect(orcaOrigin).toEqual({
+      kind: 'session',
+      orca: true,
+      senderSessionId: 'dev-b::worker-1',
+      senderMessageClientId: 'worker-turn-3',
+      orcaSenderLabel: 'QA',
+    });
+    expect(orcaMessageSender('worker', orcaOrigin)).toEqual({
+      kind: 'worker',
+      role: 'QA',
+      sessionId: 'worker-1',
+      deviceId: 'dev-b',
+      messageClientId: 'worker-turn-3',
+    });
+
+    // Redacted Orca origin (no senderSessionId) and auto-bridge batch must never carry senderMessageClientId.
+    expect(
+      toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'secret-turn' }),
+    ).toEqual({ kind: 'session', orca: true, orcaSenderLabel: 'QA' });
+    expect(
+      toMessageAutomationOrigin({
+        kind: 'orca',
+        senderLabel: 'QA',
+        senderSessionId: 'worker-1',
+        senderMessageClientId: 'worker-turn-1',
+        autoBridge: true,
+        autoBridgeBatchCount: 2,
+      }),
+    ).toEqual({ kind: 'session', orca: true, orcaAutoBridgeBatchCount: 2 });
   });
 });
 

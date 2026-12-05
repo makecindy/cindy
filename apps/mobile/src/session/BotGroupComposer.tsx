@@ -37,6 +37,7 @@ import {
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
   botGroupMentionOptions,
+  canMentionBotGroupMember,
   type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
@@ -62,6 +63,7 @@ import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRem
 import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
+import { useIncomingShareComposer } from './useIncomingShareComposer';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
 
 const CONTROL_SIZE = 34;
@@ -89,7 +91,7 @@ const mentionHintKeys = {
 } as const;
 
 export interface BotGroupComposerHandle {
-  mentionBot(botId: string): void;
+  mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
 }
 
@@ -103,7 +105,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
@@ -128,6 +130,8 @@ export function BotGroupComposer({
   placeholder?: string;
   /** The message being replied to; part of the send intent. */
   quoteMessageId?: string;
+  /** Mailbox destination key for OS shares routed into this group chat. */
+  incomingShareDestination?: string;
   /** Rejects with the host's error; the draft comes back and the attachments stay. */
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
@@ -248,6 +252,20 @@ export function BotGroupComposer({
     setForcedSelection({ start: next.caret, end: next.caret });
   };
 
+  useIncomingShareComposer({
+    destination: incomingShareDestination ?? '',
+    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
+    attachmentsSupported,
+    appendText: (incoming) => {
+      const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
+      applyTextAndCaret({ text: next, caret: next.length });
+    },
+    attachmentCount: tray.attachments.length,
+    enqueueUploads: tray.enqueueUploads,
+    getPendingUploadCount: tray.getPendingUploadCount,
+    onError: tray.setError,
+  });
+
   const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
     const next = insertBotGroupMention(draft, range, option.label);
     applyTextAndCaret(next);
@@ -278,10 +296,10 @@ export function BotGroupComposer({
       }
       focusFromTimeline(inputRef.current);
     },
-    mentionBot(botId) {
+    mentionMember(botId) {
       if (!online) return;
-      const member = mentionCandidates.find(candidate => candidate.botId === botId && candidate.actorKind !== 'human');
-      if (!member?.name.trim()) return;
+      const member = mentionCandidates.find(candidate => candidate.botId === botId);
+      if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
       onParticipate?.();
       const current = textRef.current;
       // A timeline gesture keeps the whole draft, including any selected text.

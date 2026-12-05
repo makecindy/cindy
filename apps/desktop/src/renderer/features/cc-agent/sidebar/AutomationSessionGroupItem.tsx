@@ -57,6 +57,7 @@ import {
   resolveCollapsedGroupRightStatus,
 } from './projectCollapsedAttention';
 import { AutomationTimerIcon } from './AutomationTimerIcon';
+import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
@@ -67,6 +68,7 @@ export interface AutomationSessionGroupItemProps {
   inboxMode?: boolean;
   hideInboxActions?: boolean;
   activeSessionId?: string;
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -91,6 +93,8 @@ export interface AutomationSessionGroupItemProps {
   sourceLabelMap?: ReadonlyMap<string, string>;
   /** 搜索命中字符下标；分组后的子行仍沿用普通会话行高亮。 */
   matchMap?: ReadonlyMap<string, readonly number[]>;
+  /** 按设备分组时隐藏子行重复的远程设备图标。 */
+  hideRemoteIcon?: boolean;
   /** 项目置顶列表模式下，展开的自动化运行也使用同一套列表行。 */
   sessionVariant?: 'text' | 'list';
 }
@@ -122,6 +126,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     inboxMode = false,
     hideInboxActions = false,
     activeSessionId,
+    navigationActiveSessionId = activeSessionId,
     runningSessionIds,
     attachedSessionIds,
     notifications,
@@ -138,6 +143,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     foldExemptSessionIds,
     sourceLabelMap,
     matchMap,
+    hideRemoteIcon = false,
     sessionVariant = 'text',
   }: AutomationSessionGroupItemProps & SidebarNavigationProps) {
     const { t } = useTranslation();
@@ -626,11 +632,11 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                   aria-label={scheduleBindingLabel}
                   onClick={(event) => {
                     event.stopPropagation();
-                    navigate(
-                      group.scheduleId && !isRemoteGroup
-                        ? scheduleFocusPath(group.scheduleId)
-                        : '/cc-agent/scheduled',
-                    );
+                    if (group.deviceLinkDeviceId) {
+                      openRemoteScheduleSettings(navigate, group.deviceLinkDeviceId);
+                      return;
+                    }
+                    navigate(group.scheduleId ? scheduleFocusPath(group.scheduleId) : '/cc-agent/scheduled');
                   }}
                   onPointerDown={(event) => event.stopPropagation()}
                   className={cn(
@@ -954,6 +960,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 inboxMode,
                 hideInboxActions,
                 isActive: session.id === activeSessionId,
+                isNavigationActive: session.id === navigationActiveSessionId,
                 isRunning: runningSessionIds.has(session.id),
                 isAttached: attachedSessionIds.has(session.id),
                 hasAttentionNotification: notifications.has(session.id),
@@ -966,12 +973,14 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 projectOptions,
                 matchIndices: matchMap?.get(session.id),
                 sourceLabel: sourceLabelMap?.get(session.id),
+                hideRemoteIcon,
               };
 
               return sessionVariant === 'list' ? (
                 <SessionCard
                   key={sessionRowKey(session)}
                   {...commonProps}
+                  insideAutomationGroup
                   variant="list"
                   isFirst={index === 0}
                   hideBottomDivider={nextHighlighted}

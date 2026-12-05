@@ -34,7 +34,9 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
-function createRoundTripFixture() {
+function createRoundTripFixture(
+  runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
   let currentPermissionMode: 'ask' | 'auto' | 'bypassPermissions' = 'ask';
@@ -61,6 +63,7 @@ function createRoundTripFixture() {
   let steeredItem: AgentInputQueuedMessage | null = null;
   const serviceDeps: SessionControlServiceDeps = {
     sessionExists: async (id) => id === 'studio-task',
+    isPluginEngineTask: async () => false,
     getLiveSession: (id) => (id === 'studio-task' ? live : null),
     getSessionActivitySnapshot: async (id) => ({
       sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
@@ -95,7 +98,7 @@ function createRoundTripFixture() {
         pendingMutation: null,
       };
     }),
-    runSessionAction: vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+    runSessionAction,
     assertExternalInputAllowed: async () => {},
     createQueuedMessage: async ({ targetSessionId, queuedMessageId, message, remoteSender, taskActionDeliveryGuard }) => {
       const item = {
@@ -216,6 +219,32 @@ function createRoundTripFixture() {
 }
 
 describe('createRemoteSessionControl', () => {
+  // #15048: the existing round-trip only covers successful controls. A retry with no
+  // recovery must keep the target's rejection through handoff/service/invokeWrite,
+  // not tell callers the operation may have happened (unit, in-memory transport).
+  it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const rejection = { ok: false as const, errorCode: 'RETRY_NOT_STARTED', message: 'No recoverable input.' };
+      const runSessionAction = vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>()
+        .mockResolvedValueOnce(rejection)
+        .mockResolvedValueOnce({ ok: true, result: { action: 'retry', status: 'requested' } });
+      const f = createRoundTripFixture(runSessionAction);
+      const retry = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', action: 'retry' as const };
+
+      expect(await f.remote.controlSession(retry)).toEqual(rejection);
+      expect(runSessionAction).toHaveBeenCalledTimes(1);
+      // A later explicit retry can still be accepted; the rejection is not cached.
+      expect(await f.remote.controlSession(retry)).toEqual({
+        ok: true, result: { action: 'retry', status: 'requested' },
+      });
+      expect(runSessionAction).toHaveBeenCalledTimes(2);
+      expect(f.getQueue()).toHaveLength(0);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
   it('completes end-to-end runtime, control, steer, and queue operations across real transport ends', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
@@ -443,6 +472,60 @@ describe('createRemoteSessionControl', () => {
       ok: false,
       errorCode: 'HOST_NOT_READY',
     });
+  });
+
+  // 2026-12-02 回归：跨电脑 set_session_runtime(model_group) 由 sessionControlModelGroup: 1 能力位门控，
+  // 旧端缺该能力位时直接返回 REMOTE_UNSUPPORTED，不发送写入也不静默降级。
+  it('gates remote set_session_runtime(modelGroup) on sessionControlModelGroup capability', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+      }
+      throw new Error('old peer should not receive set-runtime');
+    });
+    const oldRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: oldInvoke,
+    });
+    expect(await oldRemote.setSessionRuntime({
+      deviceId: 'old-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert' },
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke).toHaveBeenCalledTimes(1);
+
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; patch?: { modelGroup?: string } };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1, sessionControlModelGroup: 1 } };
+      }
+      expect(req.patch).toMatchObject({ modelGroup: 'expert', effort: 'high' });
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          status: 'applied',
+          generation: 4,
+          modelGroup: 'expert',
+          effectiveProfile: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', effort: 'high', fastMode: false },
+          pendingMutation: null,
+        },
+      };
+    });
+    const newRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: newInvoke,
+    });
+    expect(await newRemote.setSessionRuntime({
+      deviceId: 'new-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert', effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'applied', generation: 4, modelGroup: 'expert' });
+    expect(newInvoke).toHaveBeenCalledTimes(2);
   });
 });
 

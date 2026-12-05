@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { createLiziMcpProviders } from '@cindy/mcps';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { assertTaskActionCurrent, captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
 import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteSessionCreation.js';
@@ -52,8 +54,13 @@ export function createHostGroupTaskTool(ports: {
     if (returningResult) await assertTaskActionCurrent();
     await guard();
     const id = target ?? randomUUID();
-    const forwarded = await captureAgentRequest(dispatcherSessionId, message, ports.provenance(dispatcherSessionId),
-      async () => [], !returningResult, false, id);
+    const provenance = ports.provenance(dispatcherSessionId);
+    const [forwarded, senderMessageClientId] = await Promise.all([
+      captureAgentRequest(dispatcherSessionId, message, provenance, async () => [], !returningResult, false, id),
+      readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, dispatcherSessionId, {
+        candidateClientIds: [input, provenance?.clientId],
+      }),
+    ]);
     let created: Extract<Awaited<ReturnType<typeof handoff.create>>, { ok: true }> | undefined;
     if (!target) {
       const agent = source.agentKind === 'cc' ? 'claude-code' : source.agentKind;
@@ -67,7 +74,11 @@ export function createHostGroupTaskTool(ports: {
       });
       if (!parsed.success) return { ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid group task target.' };
       const result = await handoff.create(id, parsed.data, guard, {
-        createdBySession: buildSessionCreatedBy({ sessionId: dispatcherSessionId, title: source.title }) ?? undefined,
+        createdBySession: buildSessionCreatedBy({
+          sessionId: dispatcherSessionId,
+          title: source.title,
+          messageClientId: senderMessageClientId,
+        }) ?? undefined,
       });
       if (!result.ok) return { ok: false, errorCode: result.errorCode === 'DELIVERY_UNKNOWN' ? 'DELIVERY_UNKNOWN' : 'INVALID_ARGS',
         message: result.message, ...(result.errorCode === 'DELIVERY_UNKNOWN' ? { recoverySessionId: id } : {}) };
@@ -77,8 +88,22 @@ export function createHostGroupTaskTool(ports: {
       const delivery: SessionHandoffSendParams = {
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
+          ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
+        ...(options.silent === true
+          ? {
+              silent: true,
+              ...(!target
+                ? {
+                    quietArchiveOnSilentComplete: {
+                      startedAtMs: Date.now(),
+                      createdForSilentDispatch: true,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
       };
       const opening = created;
       const result = opening && input

@@ -15,18 +15,41 @@ export class BrowserResultCache {
     return this.originals.get(id)?.source;
   }
 
-  digest(
-    value: Record<string, unknown>,
-    source: { profile?: string; targetId?: string } = {},
-  ): Record<string, unknown> {
-    const json = JSON.stringify(value);
-    if (json.length <= 16_384) return value;
-    // Oversize results keep the existing explicit truncation fallback. Never
-    // advertise an original that could not be retained within the memory budget.
-    if (json.length > 2_000_000) return value;
+  private retain(json: string, source: { profile?: string; targetId?: string }) {
     if (this.originals.size >= 4) this.originals.delete(this.originals.keys().next().value!);
     const id = `result-${randomUUID()}`;
     this.originals.set(id, { text: json, source });
+    return { id, chars: json.length, read: { action: 'readResult', resultId: id, offset: 0, maxChars: 12_000 } };
+  }
+
+  previewRead(page: Record<string, unknown>, source: { profile?: string; targetId: string }) {
+    const text = page.text;
+    if (page.ok !== true || typeof text !== 'string' || text.length <= 4096) return page;
+    const json = JSON.stringify(page);
+    if (json.length > 2_000_000) return page;
+    const { head, tail } = headTail(text);
+    return { ...page, text: head, truncated: true, nextOffset: head.length,
+      windowTail: { offset: text.length - tail.length, text: tail }, fullResult: this.retain(json, source) };
+  }
+
+  digest(
+    value: Record<string, unknown>,
+    source: { profile?: string; targetId?: string } = {},
+    previewSmallSnapshots = true,
+  ): Record<string, unknown> {
+    const json = JSON.stringify(value);
+    // Oversize results keep the existing explicit truncation fallback. Never
+    // advertise an original that could not be retained within the memory budget.
+    if (json.length > 2_000_000) return value;
+    const data = value.data as Record<string, unknown> | undefined;
+    const snapshot = data?.snapshot;
+    const preview = value.ok === true && value.action === 'snapshot' && typeof snapshot === 'string' && snapshot.length > 4096
+      ? headTail(snapshot) : undefined;
+    if (json.length <= 16_384) {
+      if (!preview || !previewSmallSnapshots) return value;
+      return { ...value, data: { ...data, snapshot: preview.head, truncated: true }, truncated: true,
+        snapshotPreview: { tail: preview.tail, chars: preview.chars }, fullResult: this.retain(json, source) };
+    }
     return {
       ok: value.ok,
       action: value.action,
@@ -40,11 +63,8 @@ export class BrowserResultCache {
       ...(value.maintenanceMessage ? { maintenanceMessage: value.maintenanceMessage } : {}),
       truncated: true,
       summary: sample(value, 0, { remaining: 6_000 }),
-      fullResult: {
-        id,
-        chars: json.length,
-        read: { action: 'readResult', resultId: id, offset: 0, maxChars: 12_000 },
-      },
+      ...(preview ? { snapshotPreview: preview } : {}),
+      fullResult: this.retain(json, source),
       hint: '摘要不是完整结果。缺少事实或页面 ref 时用 readResult 分段补读；不要猜测或重放动作。原文仅留在当前工具会话，最多保留最近四份大结果。',
     };
   }
@@ -78,6 +98,13 @@ export class BrowserResultCache {
       nextOffset: end < text.length ? end : null,
     };
   }
+}
+
+function headTail(text: string) {
+  const headEnd = isHighSurrogate(text.charCodeAt(1199)) ? 1199 : 1200;
+  const tailStart = text.length - 1200;
+  const offset = isLowSurrogate(text.charCodeAt(tailStart)) ? tailStart + 1 : tailStart;
+  return { head: text.slice(0, headEnd), tail: text.slice(offset), chars: text.length };
 }
 
 function isHighSurrogate(code: number): boolean {

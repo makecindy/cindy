@@ -15,6 +15,7 @@ import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js'
 import type { OpenClawConfig } from './shim/config-contracts.js';
 import type {
   BrowserControlAction,
+  BrowserControlCallOptions,
   BrowserControlRequest,
   BrowserControlResult,
   BrowserControlRuntime,
@@ -22,6 +23,11 @@ import type {
 import { parseBrowserProxyServer, redactBrowserProxyText } from './proxy.js';
 import { RecipeBrowserSessions } from './recipe-sessions.js';
 import { openRecipeSocket } from './recipe-socket.js';
+import {
+  consumeManagedLaunchRefusal,
+  ManagedLaunchRefusedError,
+  runWithManagedLaunchGuard,
+} from './shim/managed-launch-guard.js';
 import { resolveTargetIdFromTabs } from './_generated/extension/src/browser/target-id.js';
 
 type Method = 'GET' | 'POST' | 'DELETE';
@@ -252,7 +258,10 @@ export function createBrowserControlRuntime(
   const recipeSessions = new RecipeBrowserSessions();
 
   return {
-    async call(request: BrowserControlRequest): Promise<BrowserControlResult> {
+    async call(
+      request: BrowserControlRequest,
+      options?: BrowserControlCallOptions,
+    ): Promise<BrowserControlResult> {
       if (request.action === 'recipeCommand') {
         try {
           const command = request.recipeCommand;
@@ -290,12 +299,27 @@ export function createBrowserControlRuntime(
         };
       }
       try {
-        const res = await dispatchBrowserControlRequest({
-          method: plan.method,
-          path: plan.path,
-          query: plan.query,
-          body: plan.body,
+        // The host guard must survive the launch boundary: the vendored
+        // start path awaits runtime reconciliation and CDP/HTTP/port probes,
+        // then writes the managed profile and spawns processes. Installing it
+        // per call keeps concurrent runtimes isolated.
+        // Consume the refusal inside the guard scope: after this await the
+        // async context is gone, and the dispatcher has already turned the
+        // throw into a generic 500 body.
+        let refused: unknown;
+        const res = await runWithManagedLaunchGuard(options?.assertBeforeStart, async () => {
+          const response = await dispatchBrowserControlRequest({
+            method: plan.method,
+            path: plan.path,
+            query: plan.query,
+            body: plan.body,
+          });
+          refused = consumeManagedLaunchRefusal();
+          return response;
         });
+        // Rethrow the host's original error so the backend keeps its
+        // identity (owner changed, profile held, …).
+        if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
         return {
           ok,
@@ -324,6 +348,7 @@ export function createBrowserControlRuntime(
               }),
         };
       } catch (err) {
+        if (err instanceof ManagedLaunchRefusedError) throw err.cause ?? err;
         const message = redactBrowserProxyText(err);
         const disabled = /browser control disabled/i.test(message);
         return {

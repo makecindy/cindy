@@ -61,7 +61,9 @@
     "all": "全員",
     "allHint": "人のみ",
     "label": "仲間をメンション",
-    "avatarHint": "この仲間を下書きの末尾にメンションします。",
+    "memberAction": "@ {{name}}",
+    "copyName": "名前をコピー",
+    "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
     "allBotsHint": "仲間のみ"
@@ -89,6 +91,8 @@
   "timeline": {
     "newMessages_one": "新着メッセージ {{count}} 件",
     "newMessages_other": "新着メッセージ {{count}} 件",
+    "today": "今日",
+    "yesterday": "昨日",
     "emptyTitle": "このグループにはまだメッセージがありません",
     "emptyDescription": "話しかけると仲間たちが会話を続けます。@ で仲間を指名すると、その仲間だけが返信します。",
     "roundEnded": "仲間たちの発言が終わりました",
@@ -574,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "実行するコンピュータ",
     "chooseComputer": "コンピュータを選択",
+    "thisComputer": "このパソコン",
     "tabSettings": "設定",
     "youAreOwner": "あなたはオーナーです",
     "youAreAdmin": "あなたは管理者です",

@@ -3,6 +3,18 @@ import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
+  connectionKeys: {
+    id: 'providers.connectionKeys',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.editAria',
+    descriptionKey: 'settings.providers.custom.keySync.help',
+    keywordKeys: [
+      'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.keySync.title',
+    ],
+    sectionKey: 'settings.tabs.providers',
+  },
   localImport: {
     id: 'providers.localImport',
     tab: 'providers',
@@ -123,7 +135,7 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
       'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
-      'settings.providers.order.hint'],
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',
@@ -170,6 +182,9 @@ export const providersSettings = defineSettings({
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
       'settings.providers.wizard.officialModelPlugins',
+      'settings.providers.wizard.googleGeminiSubscription.subtitle',
+      'settings.providers.wizard.googleGeminiSubscription.signingInHint',
+      'settings.providers.wizard.googleGeminiSubscription.cliSetupHint',
       'settings.ghosts.detail.settingsTitle',
     ],
     sectionKey: 'settings.tabs.providers',

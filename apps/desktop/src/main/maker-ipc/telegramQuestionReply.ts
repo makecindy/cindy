@@ -9,7 +9,8 @@ const log = createLogger('telegram-question');
 // The capability belongs to the live turn. A session binding or a client-supplied
 // question id alone must never make ordinary App input public.
 interface QuestionRoute {
-  activate(session: object): void;
+  activate(session: object, clientId?: string): void | (() => void);
+  source?: SendOrigin;
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
 }
@@ -24,12 +25,28 @@ export function telegramQuestionOrigin(activate: (session: object) => void, perm
   return origin;
 }
 
-export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
+/** Use the same queue receipt as Telegram, preserving the original hook turn for same-turn steer. */
+export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate']): SendOrigin {
+  const answerOrigin: SendOrigin = { kind: 'user' };
+  routes.set(answerOrigin, { activate, answerOrigin, source });
+  return answerOrigin;
+}
+
+export function questionSourceTurn(origin: SendOrigin): SendOrigin {
+  return routes.get(origin)?.source ?? origin;
+}
+
+export function hasChannelQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
   return !!origin && routes.has(origin);
 }
 
-export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object): void {
-  if (origin) routes.get(origin)?.activate(session);
+export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
+  return hasChannelQuestionRoute(origin) && !routes.get(origin)?.source;
+}
+
+export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object, clientId?: string) {
+  const route = origin && routes.get(origin);
+  if (route) return route.source ? route.activate(session, clientId) : route.activate(session);
 }
 
 type QueuedAnswer = AgentInputQueuedMessage & {
@@ -65,6 +82,13 @@ export async function withTelegramQuestionPolicy(
   const permissions = origin && routes.get(origin)?.permissions;
   if (!permissions) return send({});
   if (permissions.session !== session) throw new Error('Question runtime changed');
+  return withImTurnPermissions(permissions, send);
+}
+
+export async function withImTurnPermissions(
+  permissions: { session: Session; policy: TurnPermissionPolicy },
+  send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
+): Promise<SessionSendResult> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};

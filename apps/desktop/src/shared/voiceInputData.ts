@@ -1,5 +1,22 @@
-import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from './realtimeVoice.js';
-import { normalizeVoiceConversationPreferences, normalizeVoiceConversationSelection, normalizeSentencePlaybackOverrides, type VoiceConversationSelection } from './voiceConversation';
+import {
+  normalizeRealtimeTierVoicePreferences,
+  normalizeRealtimeVoicePreferences,
+  normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreferences,
+} from './realtimeVoice.js';
+import {
+  normalizeCompanionVoiceOverrides,
+  normalizeVoiceCallMode,
+  normalizeVoiceConversationPreferences,
+  normalizeVoiceConversationSelection,
+  normalizeSentencePlaybackOverrides,
+  type CompanionVoiceOverride,
+  type VoiceCallMode,
+  type VoiceConversationSelection,
+} from './voiceConversation';
 import type {
   DictationDictionaryAdviceInput,
   DictationDictionaryLearningAction,
@@ -93,13 +110,30 @@ export interface VoiceInputDictionaryCandidate {
 }
 
 export interface VoiceInputSettings {
-  /** Explicit speech selection; absent means follow the available catalog. */
+  /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
+  voiceCallMode?: VoiceCallMode | null;
+  /** Server-switchable recommended realtime tier override ('pro'); absent follows 'standard'. */
+  defaultRealtimeTier?: RealtimeVoiceTier | null;
+  /** Per-tier voice/speed preferences while following recommended tiers (never snapshots modelId). */
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
+  /** App-wide global realtime voice selection override (Custom mode); absent follows recommended tiers. */
+  defaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** Last saved global realtime selection when cleared/switched, for picker continuity. */
+  previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** App-wide global sentence playback override for speech mode; absent follows enabled default (true). */
+  defaultSentencePlaybackOverride?: boolean | null;
+  /** App-wide global AI opening greeting override for voice calls; absent follows enabled default (true). */
+  defaultOpeningGreetingOverride?: boolean | null;
+  /** Lightweight per-companion overrides (mode + voice) layered on top of global settings. */
+  companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
+  /** Explicit global speech (TTS) selection; absent means follow the available catalog. */
   conversationSelection?: VoiceConversationSelection | null;
-  /** Per-companion overrides; absence inherits the default without copying it. */
+  /** Legacy per-companion speech overrides; kept for backwards compatibility. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
+  /** Legacy per-companion realtime overrides; kept for backwards compatibility. */
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
   previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
-  /** Missing entries follow the enabled default; false waits for the complete reply. */
+  /** Legacy per-companion sentence playback overrides; kept for backwards compatibility. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
   microphoneDeviceId: string | null;
@@ -315,8 +349,74 @@ export const DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS = [
   '遇到“不对”“不是”“我的意思是”等自我修正，以后面的说法为准。',
 ].join('\n');
 
-export function getDefaultVoiceInputShortcut(platform?: string): VoiceInputShortcut | null {
-  if (platform === 'linux') {
+export interface VoiceInputNormalizationOptions {
+  /** Whether the current Linux desktop session is X11 (enables global voice shortcut). */
+  linuxX11Supported?: boolean;
+}
+
+export function isLinuxX11GlobalVoiceSupported(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform !== 'linux' || !env) return false;
+  const display = typeof env.DISPLAY === 'string' ? env.DISPLAY.trim() : '';
+  if (!display) return false;
+  const sessionType = typeof env.XDG_SESSION_TYPE === 'string'
+    ? env.XDG_SESSION_TYPE.trim().toLowerCase()
+    : '';
+  if (sessionType === 'wayland') return false;
+  const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
+  if (waylandDisplay) return false;
+  return true;
+}
+
+export function supportsGlobalVoiceShortcut(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform === 'darwin' || platform === 'win32') return true;
+  return isLinuxX11GlobalVoiceSupported(platform, env);
+}
+
+const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-supported=';
+
+/**
+ * Build the BrowserWindow `webPreferences.additionalArguments` flag conveying
+ * whether global voice shortcuts are supported in the current desktop session.
+ *
+ * Sandboxed preloads have an empty `process.env`, so main computes session
+ * availability once and passes it through argv (mirroring windowBackdropMaterial).
+ */
+export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
+  return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+/**
+ * Read global voice shortcut support from preload `process.argv`.
+ * Prefers the trailing BrowserWindow-injected argument; when absent or invalid,
+ * falls back to `platform === 'darwin' || platform === 'win32'` (fail-closed
+ * `false` on Linux).
+ */
+export function readVoiceGlobalShortcutSupportedFromArgv(
+  argv: readonly string[],
+  platform?: string,
+): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT.length);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    break;
+  }
+  return platform === 'darwin' || platform === 'win32';
+}
+
+export function getDefaultVoiceInputShortcut(
+  platform?: string,
+  options?: VoiceInputNormalizationOptions,
+): VoiceInputShortcut | null {
+  if (platform === 'linux' && !options?.linuxX11Supported) {
     return null;
   }
   if (platform === 'darwin') {
@@ -535,6 +635,7 @@ function getMacNativeShortcutKey(shortcut: VoiceInputShortcut): string | null {
 export function getDefaultVoiceInputSettings(
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
   return {
     // Global cannot assume a spoken language; the Mainland China build uses
@@ -558,7 +659,7 @@ export function getDefaultVoiceInputSettings(
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
-    shortcut: getDefaultVoiceInputShortcut(platform),
+    shortcut: getDefaultVoiceInputShortcut(platform, options),
   };
 }
 
@@ -566,10 +667,31 @@ export function normalizeVoiceInputSettings(
   raw: unknown,
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
-  const defaults = getDefaultVoiceInputSettings(platform, region);
+  const defaults = getDefaultVoiceInputSettings(platform, region, options);
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
+  const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const rawRealtimeTier = normalizeRealtimeVoiceTier(candidate.defaultRealtimeTier);
+  const defaultRealtimeTier = rawRealtimeTier === 'pro' ? 'pro' : undefined;
+  const realtimeTierVoicePreferences = normalizeRealtimeTierVoicePreferences(
+    candidate.realtimeTierVoicePreferences,
+  );
+  const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
+  const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
+    candidate.previousDefaultRealtimeSelection,
+  );
+  const defaultSentencePlaybackOverride =
+    typeof candidate.defaultSentencePlaybackOverride === 'boolean'
+      ? candidate.defaultSentencePlaybackOverride
+      : undefined;
+  const defaultOpeningGreetingOverride =
+    typeof candidate.defaultOpeningGreetingOverride === 'boolean'
+      ? candidate.defaultOpeningGreetingOverride
+      : undefined;
+  const companionVoiceOverrides = normalizeCompanionVoiceOverrides(candidate.companionVoiceOverrides);
+  const conversationSelection = normalizeVoiceConversationSelection(candidate.conversationSelection);
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
   const realtimeSelections = normalizeRealtimeVoicePreferences(candidate.realtimeSelections);
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
@@ -580,8 +702,15 @@ export function normalizeVoiceInputSettings(
       ? normalizeVoiceInputShortcut(candidate.shortcut)
       : defaults.shortcut;
   return {
-    ...(normalizeVoiceConversationSelection(candidate.conversationSelection)
-      ? { conversationSelection: normalizeVoiceConversationSelection(candidate.conversationSelection) } : {}),
+    ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeTier ? { defaultRealtimeTier } : {}),
+    ...(Object.keys(realtimeTierVoicePreferences).length ? { realtimeTierVoicePreferences } : {}),
+    ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
+    ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
+    ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
+    ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
+    ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
+    ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
     ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),
     ...(Object.keys(previousRealtimeSelections).length ? { previousRealtimeSelections } : {}),
@@ -642,23 +771,24 @@ export function normalizeVoiceInputSettings(
     suppressedAutomaticDictionaryTexts: normalizeSuppressedAutomaticDictionaryTexts(
       candidate.suppressedAutomaticDictionaryTexts,
     ),
-    shortcut: platform === 'linux' ? null : shortcut,
+    shortcut,
   };
 }
 
 export function normalizeVoiceInputDataSnapshot(
   raw: unknown,
   platform?: string,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputDataSnapshot {
   if (!raw || typeof raw !== 'object') {
     return {
-      settings: getDefaultVoiceInputSettings(platform),
+      settings: getDefaultVoiceInputSettings(platform, undefined, options),
       history: [],
     };
   }
   const candidate = raw as Partial<VoiceInputDataSnapshot>;
   return {
-    settings: normalizeVoiceInputSettings(candidate.settings, platform),
+    settings: normalizeVoiceInputSettings(candidate.settings, platform, undefined, options),
     history: normalizeVoiceInputHistory(candidate.history),
   };
 }

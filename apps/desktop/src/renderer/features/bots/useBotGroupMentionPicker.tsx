@@ -38,6 +38,7 @@ import { BotAvatar } from './BotAvatar';
 import {
   ambiguousBotGroupMentionLabels,
   findBotGroupMentionQuery,
+  insertBotGroupMemberMention,
   insertBotGroupMention,
   botGroupReplyMention,
   resolveBotGroupMentions,
@@ -110,8 +111,20 @@ export function useBotGroupMentionPicker({
   const [focused, setFocused] = useState(false);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
-  const [tracked, setTracked] = useState<BotGroupTrackedMention[]>(initialTracked ?? []);
+  const [tracked, setTrackedState] = useState<BotGroupTrackedMention[]>(initialTracked ?? []);
+  const trackedRef = useRef<BotGroupTrackedMention[]>(tracked);
+  trackedRef.current = tracked;
+  const setTracked = (
+    next: BotGroupTrackedMention[] | ((current: BotGroupTrackedMention[]) => BotGroupTrackedMention[]),
+  ) => {
+    setTrackedState((current) => {
+      const resolved = typeof next === 'function' ? next(current) : next;
+      trackedRef.current = resolved;
+      return resolved;
+    });
+  };
   const selectionRef = useRef({ start: 0, end: 0 });
+  const hasSelectionRef = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
   const pendingCaretRef = useRef<number | null>(null);
@@ -174,6 +187,7 @@ export function useBotGroupMentionPicker({
       start: element.selectionStart ?? element.value.length,
       end: element.selectionEnd ?? element.value.length,
     };
+    hasSelectionRef.current = true;
     setCaret(selectionRef.current.start);
   };
 
@@ -187,6 +201,7 @@ export function useBotGroupMentionPicker({
     textRef.current = next.text;
     onTextChange(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
+    hasSelectionRef.current = true;
     setCaret(next.caret);
     setHighlightKey(null);
     return true;
@@ -211,24 +226,28 @@ export function useBotGroupMentionPicker({
     textareaRef.current?.focus();
   };
 
-  const choose = (option: MentionOption | undefined) => {
-    if (!option || !query || disabledRef.current) return;
+  // Blurring lets the IME commit before we read text and full-text selection offsets.
+  const settleComposition = (apply: (input: BotGroupTextInput) => void): boolean => {
     const input = textareaRef.current;
     const element = botGroupInputElement(input);
-    if (!composingRef.current || !input || !element) {
-      applyChoice(option, text, query.start, caret);
-      return;
-    }
-    // A pointer pick can finish composition. Let the IME settle the draft before
-    // replacing the query, whose length may have changed when the IME committed.
+    if (!composingRef.current || !input || !element) return false;
     element.blur();
     requestAnimationFrame(() => {
-      if (textareaRef.current !== input || element.ownerDocument.activeElement !== element.ownerDocument.body) return;
+      if (!disabledRef.current && textareaRef.current === input && element.ownerDocument.activeElement === element.ownerDocument.body) {
+        apply(input);
+      }
+    });
+    return true;
+  };
+
+  const choose = (option: MentionOption | undefined) => {
+    if (!option || !query || disabledRef.current) return;
+    if (!settleComposition(input => {
       const value = input.value;
       const end = input.selectionStart ?? value.length;
       const current = findBotGroupMentionQuery(value, end, activeMembers);
       if (current?.start === query.start) applyChoice(option, value, current.start, end);
-    });
+    })) applyChoice(option, text, query.start, caret);
   };
 
   /** Typing reads the updated DOM; programmatic edits supply the previous range. */
@@ -251,6 +270,7 @@ export function useBotGroupMentionPicker({
       }),
     );
     selectionRef.current = { start: nextCaret, end: nextCaret };
+    hasSelectionRef.current = true;
     setCaret(nextCaret);
     setHighlightKey(null);
     // A dismissed picker stays closed only for the `@` it was closed on.
@@ -302,7 +322,9 @@ export function useBotGroupMentionPicker({
   /** The text was sent or replaced from outside: forget picks and the caret. */
   const reset = () => {
     selectionRef.current = { start: 0, end: 0 };
+    hasSelectionRef.current = false;
     setCaret(0);
+    trackedRef.current = [];
     setTracked([]);
     setHighlightKey(null);
     setDismissedStart(null);
@@ -370,8 +392,44 @@ export function useBotGroupMentionPicker({
     mentionReplyAuthor(authorId: string | null) {
       if (disabledRef.current || conversationKind === 'direct') return;
       const author = activeMembers.find(member => member.botId === authorId);
-      const next = botGroupReplyMention(textRef.current, tracked, author);
-      if (next && applyTextAndCaret(next)) setTracked(next.tracked);
+      const next = botGroupReplyMention(textRef.current, trackedRef.current, author);
+      if (next && applyTextAndCaret(next)) {
+        trackedRef.current = next.tracked;
+        setTracked(next.tracked);
+      }
+    },
+    mentionMember(memberId: string): boolean {
+      if (disabledRef.current || conversationKind === 'direct') return false;
+      const target = activeMembers.find(member => member.botId === memberId && member.isSelf !== true);
+      if (!target) return false;
+      const input = textareaRef.current;
+      const apply = (value: string, selection: { start: number; end: number }) => {
+        const next = insertBotGroupMemberMention(value, trackedRef.current, selection, target);
+        if (!next) return false;
+        if (next.duplicated) {
+          input?.focus();
+          input?.setSelectionRange(next.caret, next.caret);
+          return true;
+        }
+        if (!applyTextAndCaret(next)) return false;
+        trackedRef.current = next.tracked;
+        setTracked(next.tracked);
+        input?.focus();
+        return true;
+      };
+      if (settleComposition(committed => {
+        const value = committed.value;
+        apply(value, { start: committed.selectionStart ?? value.length, end: committed.selectionEnd ?? value.length });
+      })) return true;
+      const value = textRef.current;
+      const domEl = botGroupInputElement(input);
+      const isActive = Boolean(domEl && domEl.ownerDocument.activeElement === domEl);
+      const selection = isActive && input && pendingCaretRef.current === null
+        ? { start: input.selectionStart ?? textRef.current.length, end: input.selectionEnd ?? textRef.current.length }
+        : hasSelectionRef.current
+          ? selectionRef.current
+          : { start: textRef.current.length, end: textRef.current.length };
+      return apply(value, selection);
     },
     tracked,
     setTracked,

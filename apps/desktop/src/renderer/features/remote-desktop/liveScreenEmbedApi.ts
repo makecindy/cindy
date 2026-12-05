@@ -36,7 +36,8 @@ export function createLiveScreenEmbedApi(
       })),
     request: (generation, request, mediaAttempt) =>
       bridge.request(embedId, generation, request, mediaAttempt),
-    ice: (generation, mediaAttempt) => bridge.ice(embedId, generation, mediaAttempt),
+    ice: (generation, mediaAttempt, direct) =>
+      bridge.ice(embedId, generation, mediaAttempt, direct),
     clipboard: async () => {
       throw new Error('CLIPBOARD_UNSUPPORTED');
     },

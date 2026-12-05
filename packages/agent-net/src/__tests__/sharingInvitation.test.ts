@@ -8,7 +8,7 @@ import { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 import { toBase64Url, utf8 } from '../portableBytes.js';
 import { syncAgentNetSharingOrigins } from '../sharingOrigins.js';
 import { createPrivateNetwork, createDelegation, generateIdentity, issueCertificate, signature, verifyCertificate, verifySignature, verifyDelegation } from '@cindy/agent-net-relay';
-import { sharingOriginsPayload } from '@cindy/agent-net-protocol';
+import { sharingOriginsPayload, sharingOriginsPolicyValid } from '@cindy/agent-net-protocol';
 import { AgentNetSharingClient } from '../sharingClient.js';
 import { AgentNetSharingTransport } from '../sharingTransport.js';
 
@@ -40,6 +40,31 @@ it('syncs only device-signed public origins from the pinned own-account network'
     signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
     origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
   expect(found).toEqual([origin]); expect(request).toHaveBeenCalledTimes(2);
+});
+// Unit: sh-prod 15h logs showed ~1.7k 400 rejections on POST /sharing-origins.
+// syncAgentNetSharingOrigins previously posted duplicate origins without deduplicating, violating
+// sharingOriginsPolicyValid's `new Set(origins.map(JSON.stringify)).size === origins.length`.
+// Entry: syncAgentNetSharingOrigins(); minimal failing input: duplicate origins (including reordered keys).
+it('deduplicates published sharing origins deterministically while preserving first-seen order', async () => {
+  const { identity, bootstrap } = createPrivateNetwork('Origin dedupe');
+  const first = { server: 'https://alpha.example.test', networkId: 'private:alpha', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  const second = { server: 'https://beta.example.test', networkId: 'private:beta', rootPublicKey: bootstrap.rootPublicKey, region: 'cn' as const };
+  const reorderedFirst = { region: 'global' as const, rootPublicKey: bootstrap.rootPublicKey, networkId: 'private:alpha', server: 'https://alpha.example.test' };
+  const invalid = { server: 'http://insecure.example.test', networkId: 'private:bad', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  let posted: unknown;
+  const request = vi.fn(async (method: string, _resource: string, body?: any): Promise<any> => {
+    if (method === 'POST') { posted = body; return { ok: true }; }
+    return { origins: [] };
+  });
+  await syncAgentNetSharingOrigins({
+    client: { certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey, request },
+    signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+    // >128 total entries that collapse to 2 unique valid origins must succeed without AGENT_NET_ORIGIN_LIMIT.
+    origins: [first, invalid, second, ...Array.from({ length: 130 }, (_, i) => (i % 2 === 0 ? reorderedFirst : { ...second }))],
+    assertCurrent() {}, verifyCertificate, verifySignature,
+  });
+  expect(sharingOriginsPolicyValid(posted)).toBe(true);
+  expect((posted as { origins: unknown[] }).origins).toEqual([first, second]);
 });
 // Unit: a still-valid 50-second response is an old lease, not a fresh renewal.
 // Returning it caused repeated socket restarts once per second. Real host

@@ -3,6 +3,7 @@ import type { AgentKind } from "@cindy/model-providers/types";
 import { matchCodexBucketForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
 import type { MobileModelPricingMap } from "@/device-link/mobileMakerTransport";
+import { isMobileSourceRouteProviderId } from "./sourceRouteProviders";
 
 /** Desktop priceTierOf: standard USD output price; discounts do not change the tier. */
 export function mobileCostMarks(
@@ -22,6 +23,8 @@ export function mobileCostMarks(
 }
 export type QuotaSource = "codex" | "claude" | "xai";
 export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
+  // Synthetic source-route picker entries (`sroute:*`) never own a per-provider account or quota endpoint.
+  if (isMobileSourceRouteProviderId(p.id)) return null;
   if (
     !p.connected ||
     p.suspended ||
@@ -30,8 +33,10 @@ export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
     (p.access && p.access.kind !== "subscription")
   )
     return null;
-  if (p.id === "openai" || p.auth.native === "codex") return "codex";
-  if (p.auth.native === "claude") return "claude";
+  // Providers Cindy creates for subscription accounts (`openai-sub-*` / `anthropic-sub-*`) copy
+  // the built-in entry without its id or a native marker; `subscriptionPool` identifies them.
+  if (p.id === "openai" || p.auth.native === "codex" || p.subscriptionPool === "openai") return "codex";
+  if (p.auth.native === "claude" || p.subscriptionPool === "anthropic") return "claude";
   if (p.auth.native === "xai") return "xai";
   if (p.source !== "builtin") return null;
   return p.id === "anthropic" ? "claude" : p.id === "xai" ? "xai" : null;

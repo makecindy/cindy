@@ -27,9 +27,12 @@ import {
   applyHostModelGroupResult,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
+  buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
+  formatHostModelGroupSwitchOfferModel,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  hostModelGroupHint,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
@@ -310,11 +313,101 @@ describe('the host computer\'s model groups over device-link', () => {
 describe('host model group strategies', () => {
   it('reads the real strategy and keeps modes whose strategy this app does not know', () => {
     const groups = parseCompanionModelGroups({ routes: [
-      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', candidates: [] },
-      { id: 'n', name: 'Newer', strategy: 'someday', candidates: [] },
+      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', effort: 'high', candidates: [] },
+      { id: 'n', name: 'Newer', strategy: 'someday', effort: '   ', candidates: [
+        { agentKind: 'codex', providerId: 'a', model: 'gpt', effort: 'max', off: true },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: ' low ' },
+      ] },
       { id: 'o', name: 'Old host', strategy: 'order', candidates: [] },
     ] });
-    expect(groups?.map((group) => [group.id, group.strategy])).toEqual([['w', 'weighted'], ['n', undefined], ['o', 'order']]);
+    expect(groups?.map((group) => [group.id, group.strategy, group.effort])).toEqual([
+      ['w', 'weighted', 'high'],
+      ['n', undefined, 'low'],
+      ['o', 'order', undefined],
+    ]);
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    expect(hostModelGroupHint(groups![1]!, t)).toContain('models.options.effortLevels.low');
+  });
+
+  // 2026-12-04 回归（含旧主机混合配置）：
+  // 1) 新主机下启用来源各有不同 effort 时标记 mixedEffort: true、不误报单一 effort，保留 routeEffort 与 candidateEfforts 供已落地匹配；
+  // 2) 旧主机省略 route.effort 且启用来源未统一时同样标记 mixedEffort: true，不静默归为首个来源或 medium。
+  it('detects mixed per-source efforts and preserves candidate overrides without flattening legacy routes', () => {
+    const groups = parseCompanionModelGroups({
+      routes: [
+        {
+          id: 'mixed',
+          name: 'Expert',
+          strategy: 'expiring',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', merged: { id: 'auto:anthropic', model: 'opus' } },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+          ],
+        },
+        {
+          id: 'legacy-mixed',
+          name: 'Legacy',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'low' },
+          ],
+        },
+        {
+          id: 'uniform-override',
+          name: 'Uniform',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'xhigh' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'xhigh' },
+          ],
+        },
+      ],
+    });
+    expect(groups?.[0]).toMatchObject({
+      id: 'mixed',
+      mixedEffort: true,
+      routeEffort: 'high',
+      candidateEfforts: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', mergedId: 'auto:anthropic', mergedModel: 'opus' },
+      ],
+    });
+    expect(groups?.[0]?.effort).toBeUndefined();
+    expect(groups?.[1]).toMatchObject({
+      id: 'legacy-mixed',
+      mixedEffort: true,
+    });
+    expect(groups?.[1]?.effort).toBeUndefined();
+    expect(groups?.[2]).toMatchObject({
+      id: 'uniform-override',
+      effort: 'xhigh',
+      routeEffort: 'medium',
+    });
+    expect(groups?.[2]?.mixedEffort).toBeUndefined();
+    // 新建任务显示路由默认，即使来源各自不同或全部覆写成另一个档。旧主机无路由默认时沿用迁移规则。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const setEffort = vi.fn();
+    for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
+      const group = groups![index]!;
+      const draft = buildDraftModelGroupQuickEffort(group, null, t, setEffort);
+      expect(draft.effort).toBe('');
+      expect(draft.recommendedEffort).toBe(expected);
+      expect(draft.effortLabel).toBe(`models.options.effortLevels.${expected}`);
+      expect(hostModelGroupHint(group, t)).toContain(draft.effortLabel);
+    }
+    expect(setEffort).not.toHaveBeenCalled();
+    const draft = buildDraftModelGroupQuickEffort(groups![0]!, null, t, setEffort);
+    expect(draft.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    draft.onChange('high');
+    expect(setEffort).toHaveBeenLastCalledWith('high');
+    const override = buildDraftModelGroupQuickEffort(groups![0]!, 'max', t, setEffort);
+    expect(override.effortLabel).toBe('models.options.effortLevels.max');
+    override.onChange('low');
+    expect(setEffort).toHaveBeenLastCalledWith('low');
+    override.customOption!.onSelect();
+    expect(setEffort).toHaveBeenLastCalledWith(undefined);
   });
 
   it('explains the new strategies in the route note', () => {
@@ -343,7 +436,9 @@ describe('host model group strategies', () => {
     expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
     expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
     expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('secondaryFallback')).toBe('models.modelGroups.why.secondaryFallback');
     expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
+    expect(reason('tierFallback')).toBe('models.modelGroups.why.tierFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -837,6 +932,27 @@ describe('host model group strategies', () => {
       modelId: 'claude-opus',
       agentDeviceId: null,
     });
+
+    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
+    const createdSub = {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const subPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6', name: 'GPT-6', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6' }],
+      }],
+    });
+    const mergedSub = withMobileSourceRouteProviders([createdSub], subPayload);
+    const virtualSub = mergedSub.providers.find((item) => item.id === 'sroute:auto:openai');
+    expect(virtualSub).toBeDefined();
+    expect(virtualSub?.subscriptionPool).toBeUndefined();
+    expect(virtualSub?.subscriptionAccountPool).toBeUndefined();
   });
 });
 
@@ -885,4 +1001,46 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-02 回归：手机端透传自定义路由 note（去控制字符、上限 300 字），并在副标题中展示单行说明。
+it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
+  const groups = parseCompanionModelGroups({
+    routes: [
+      { id: 'expert', name: '专家', note: '  复杂架构\x00设计\n疑难排障  ', strategy: 'expiring', candidates: [{ id: '1' }, { id: '2' }] },
+      { id: 'long', name: '长备注', note: 'x'.repeat(400), strategy: 'order', candidates: [] },
+    ],
+  }) ?? [];
+  expect(groups[0]?.note).toBe('复杂架构设计\n疑难排障');
+  expect(groups[1]?.note?.length).toBe(300);
+  const hint = hostModelGroupHint(groups[0]!, ((key: string) => key) as unknown as Parameters<typeof hostModelGroupHint>[1]);
+  expect(hint).toContain('复杂架构设计 疑难排障');
+});
+
+// 2026-12-03 回归：
+// - 生产入口与结果：formatHostModelGroupSwitchOfferModel 格式化移动端「换到 X 继续」按钮里的模型与来源，
+//   跨电脑或分享来源带出位置名，本机来源保持原样。
+// - 回归依据：Mobile 会话页此前直接拼接 `${offer.modelName} · ${offer.sourceName}` 忽略 agentDeviceId。
+// - 最小输入：本机、另一台电脑、分享三条 switchOffer；tier: unit。
+it('formats mobile switch-offer labels with remote computer or share location names', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'models.modelGroups.sourceOnDevice'
+      ? `${values?.provider} · ${values?.device}`
+      : key) as never;
+  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · sub2@huang.co');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'mac-mini' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s1' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
 });

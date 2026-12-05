@@ -1,17 +1,21 @@
 /** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
-  projectRecentWorkActivities,
+  buildWorkRhythm,
+  mergeWorkPhaseSummaries,
+  projectLiveWorkPreview,
   projectWorkActivities,
+  summarizeWorkPhase,
   type ProjectableWorkChild,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
   type ProjectedWorkActivity,
   type WorkActivityMessageLike,
   type WorkActivityProjection,
+  type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
 
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
-import type { MobileWorkChildItem } from '@/session/messageRenderModel';
+import type { MobileWorkChildItem, MobileWorkGroupItem } from '@/session/messageRenderModel';
 
 export interface MobileWorkActivityMessage extends WorkActivityMessageLike {
   normalized: NormalizedRemoteMessage;
@@ -51,13 +55,17 @@ function activityMessage(
 ): MobileWorkActivityMessage {
   const sourceContent = readRecord(normalized.source.content);
   return {
-    clientId: normalized.source.clientId || normalized.source.id || normalized.key,
+    clientId: mobileWorkActivityKey(normalized),
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
     thinkingRedacted,
     normalized,
   };
+}
+
+export function mobileWorkActivityKey(message: NormalizedRemoteMessage): string {
+  return message.source.clientId || message.source.id || message.key;
 }
 
 function readString(value: unknown): string | undefined {
@@ -89,12 +97,13 @@ function projectableChild(
   return { kind: child.type, key: child.key };
 }
 
-export function projectRecentMobileWorkActivities(
+/** Folded running preview shared with Desktop and Host lines: the latest three activities,
+ * with an older call that is still running pinned to the first row. */
+export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
-  limit: number,
 ): MobileProjectedWorkActivity[] {
-  return projectRecentWorkActivities(children.map(projectableChild), isStreaming, limit);
+  return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
 }
 
 export function projectMobileWorkActivities(
@@ -103,4 +112,45 @@ export function projectMobileWorkActivities(
   preserveRepeatedReads = false,
 ): MobileWorkActivityProjection {
   return projectWorkActivities(children.map(projectableChild), isStreaming, preserveRepeatedReads);
+}
+
+/** Reconciled render items keep their identity while unchanged, so a streaming summary only
+ *  classifies the steps of the group that is still growing. */
+const summaryByGroup = new WeakMap<MobileWorkGroupItem, WorkPhaseSummary>();
+
+function mobileGroupSummary(group: MobileWorkGroupItem): WorkPhaseSummary {
+  let summary = summaryByGroup.get(group);
+  if (!summary) {
+    // A remote running group may carry only the Host's latest lines before its details load.
+    const lines = group.isStreaming ? group.deferred?.lines : undefined;
+    summary = summarizeWorkPhase(
+      lines?.length ? lines : projectMobileWorkActivities(group.children, group.isStreaming === true).activities,
+    );
+    summaryByGroup.set(group, summary);
+  }
+  return summary;
+}
+
+function mobilePhaseSummaries(children: readonly MobileWorkChildItem[]): WorkPhaseSummary[] {
+  return children.flatMap((child) => (child.type === 'work_group' ? [mobileGroupSummary(child)] : []));
+}
+
+/**
+ * Serialised rhythm bar of a work summary (`2341|13e2`: digit = tick height, `e` = failed step,
+ * `|` between groups). A string lets the strip skip re-rendering until a tick changes.
+ */
+export function mobileWorkFoldRhythm(children: readonly MobileWorkChildItem[]): string {
+  return buildWorkRhythm(mobilePhaseSummaries(children).map((phase) => phase.beats))
+    .map((cluster) => cluster.map((beat) => `${beat.level}${beat.error ? 'e' : ''}`).join(''))
+    .join('|');
+}
+
+/**
+ * Step counts of a work summary, in the order its overview line lists them: thinking, looking,
+ * acting, editing, failed. Counted from the same steps as the ticks, so the line doubles as
+ * their legend.
+ */
+export function mobileWorkFoldCounts(children: readonly MobileWorkChildItem[]): number[] {
+  const { counts, failedCount } = mergeWorkPhaseSummaries(mobilePhaseSummaries(children));
+  return [counts[1], counts[2], counts[3], counts[4], failedCount];
 }
