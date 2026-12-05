@@ -44,6 +44,16 @@ describe('successful preparation cache', () => {
     expect(other).toHaveBeenCalledTimes(1);
   });
 
+  it('reports whether the preparation was clean, and a cached hit is always clean', async () => {
+    const cache = new PreparationCache(30_000);
+    const clean = vi.fn(async () => true);
+    await expect(cache.ensure('owner:1', clean)).resolves.toBe(true);
+    // Only a clean run is cached, so the hit reports clean without preparing again.
+    await expect(cache.ensure('owner:1', clean)).resolves.toBe(true);
+    expect(clean).toHaveBeenCalledTimes(1);
+    await expect(cache.ensure('owner:2', async () => false)).resolves.toBe(false);
+  });
+
   // #14841, unit: requests can arrive for the reconciled root and a later change
   // while the first preparation still owns the queue.
   it('reuses a verified final key for its waiter and prepares the next distinct key', async () => {

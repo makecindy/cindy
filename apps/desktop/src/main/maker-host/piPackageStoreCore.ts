@@ -69,6 +69,16 @@ export interface PiManagedPackageResources {
   promptTemplates: string[];
   /** Canonical package roots used to authenticate get_commands provenance. */
   packageRoots: string[];
+  /** A package that can be read again later was skipped, so resources may be missing. */
+  incomplete?: boolean;
+  /**
+   * When the inspection behind this palette-preview resolve was computed. A caller
+   * that caches the roster must not keep it past this inspection's own reuse
+   * window, or an install made outside Cindy stays hidden longer than the warm
+   * window promises. Only set for palette-preview reads; every other caller
+   * re-inspects before reuse, so their rosters need no cap.
+   */
+  inspectionComputedAt?: number;
 }
 export interface PiPackageSnapshotLimits {
   maxEntries: number;
@@ -101,6 +111,14 @@ export interface PiPackageStorePorts {
  * probe) lives in one instance; the desktop builds exactly one at load, and the change-token watcher
  * starts only when the first listener subscribes, not when the instance is built.
  */
+/**
+ * Command-palette reads may reuse a finished inspection for longer. They only list
+ * package Skills/prompts, and every local mutation or package-change token edge
+ * invalidates the cache, so the only stale window is an install made outside Cindy
+ * (`pi install` in a terminal). Settings keeps the blocking one-second path.
+ */
+export const PALETTE_INSPECTION_REUSE_MS = 60_000;
+
 export function createPiPackageStore(ports: PiPackageStorePorts) {
 const { getUserDataDir, getReadyBinaryPath, updateReadyPiBinary, piBinaryUpdateFailureStage } = ports;
 
@@ -698,11 +716,12 @@ class PiPackageInspectionLimitError extends Error {
 }
 
 let mutationTail: Promise<void> = Promise.resolve();
-let inspectionPromise: Promise<InspectedPackage[]> | undefined;
+let inspectionPromise: Promise<ServedInspection> | undefined;
 interface InspectionCacheEntry {
   /** Identity of the package/approval state the value was computed against. */
   readonly identity: string;
-  readonly expiresAt: number;
+  /** When the inspection ran, so every caller can cap its own reuse window. */
+  readonly computedAt: number;
   readonly value: InspectedPackage[];
 }
 let inspectionCache: InspectionCacheEntry | undefined;
@@ -2283,9 +2302,12 @@ async function inspectPackage(
       ...(staleApproval ? { staleApproval: true } : {}),
     };
   } catch (error) {
+    const limit = inspectionLimitDiagnostic(error);
     log.warn('failed to inspect Pi package', {
       source: displaySource,
-      failureCategory: piPackageMutationFailureCategory(error),
+      // A rejected local budget is not a native command failure; say which one.
+      failureCategory: limit ? 'inspection-limit' : piPackageMutationFailureCategory(error),
+      ...(limit ? { limit } : {}),
       diagnostic: piPackageCommandDiagnostic(error),
     });
     const deterministicLimit = isDurableInspectionFailure(error);
@@ -2483,6 +2505,24 @@ function invalidateInspectionCache(): void {
 }
 
 /**
+ * Warnings that mean this package's resources could not be read right now, so a
+ * cached roster would keep its Skills and prompts missing after conditions
+ * recover. `unsafe-source`, `unsupported-filter` and `no-resources` are durable
+ * answers, and a package change invalidates the cache directly.
+ */
+function isTransientInspectionWarning(warning: PiPackageView['warning']): boolean {
+  return warning === 'inspection-failed' || warning === 'inspection-limit';
+}
+
+/** What one inspection served: the packages, and when this data was computed. */
+interface ServedInspection {
+  inspected: InspectedPackage[];
+  computedAt: number;
+  /** A token edge mid-walk: the result predates the change and was not cached. */
+  identityMismatch?: boolean;
+}
+
+/**
  * Token files are tiny and local. Reading their bytes in addition to the stat
  * signature closes the same-millisecond same-size rewrite gap; an unreadable
  * token must never look like an unchanged generation.
@@ -2519,45 +2559,75 @@ async function inspectionIdentity(): Promise<string> {
   ]);
 }
 
-async function inspectAllPackages(
+async function inspectAllPackagesServed(
   startupTiming?: PiPackageStartupTiming,
-  options: { bypassListCoalesce?: boolean } = {},
-): Promise<InspectedPackage[]> {
+  options: { bypassListCoalesce?: boolean; reuseMs?: number } = {},
+): Promise<ServedInspection> {
+  const reuseMs = options.reuseMs ?? INSPECTION_CACHE_MS;
   // Keep the handoff to in-flight work synchronous: a startup joining it must
   // account for the whole wait, not only for the time after token I/O resolves.
-  if (inspectionPromise) {
+  // A fresh re-read (bypassListCoalesce) must not join the in-flight walk it is
+  // meant to replace.
+  // A forced reload (reuseMs = 0) accepts no pre-computed data at all: it must
+  // not join — nor wait behind — an in-flight walk that started before the
+  // caller arrived, because a tree change made after that walk read the
+  // package list (a terminal `pi install`, which publishes no Cindy change
+  // token) would be invisible to identity checks yet missing from the result.
+  if (inspectionPromise && reuseMs > 0 && !options.bypassListCoalesce) {
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    // A mutation or token edge during the walk means the scan we joined
+    // predates the change: its result never became cacheable and must not
+    // stand in for this caller's tree either. Fall through to a fresh read.
+    // The caller's reuse window bounds the join the same way the cache hit
+    // below is bounded; a joined result is freshly computed, so only
+    // reuseMs = 0 (a caller that allows no reuse) can fail this predicate.
+    if (!joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
+  // The identity binds the cached value to the package/approval state it was
+  // computed against, so a token edge or a local mutation invalidates it.
   const identityAtStart = await inspectionIdentity();
   if (inspectionCache && inspectionCache.identity === identityAtStart
-    && inspectionCache.expiresAt > Date.now()) {
-    return inspectionCache.value;
+    && Date.now() - inspectionCache.computedAt < reuseMs) {
+    return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
   }
-  if (inspectionPromise) {
+  if (inspectionPromise && reuseMs > 0) {
+    // Reusing in-flight work still blocks this startup. Attribute only its wait
+    // to inspection; completed-cache hits above remain skipped. A mid-walk
+    // identity mismatch still falls through: this caller's tree has moved on.
+    // The caller's reuse window bounds the join as in the handoff above.
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    if (!joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   const pending = inspectAllPackagesUncached({
     startupTiming,
     identityAtStart,
     bypassListCoalesce: options.bypassListCoalesce,
   }).then(async (value) => {
+    const computedAt = Date.now();
+    const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
     // A mutation or token edge during the walk must not let the stale result
     // become cacheable under the identity it started with.
-    if (await inspectionIdentity() === identityAtStart) {
-      inspectionCache = {
-        identity: identityAtStart,
-        expiresAt: Date.now() + INSPECTION_CACHE_MS,
-        value,
-      };
+    let identityMismatch = false;
+    if (!incomplete && await inspectionIdentity() === identityAtStart) {
+      inspectionCache = { identity: identityAtStart, computedAt, value };
+    } else {
+      identityMismatch = true;
     }
-    return value;
+    return identityMismatch ? { inspected: value, computedAt, identityMismatch } : { inspected: value, computedAt };
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;
   });
   inspectionPromise = pending;
   return pending;
+}
+
+async function inspectAllPackages(
+  startupTiming?: PiPackageStartupTiming,
+  options: { bypassListCoalesce?: boolean; reuseMs?: number } = {},
+): Promise<InspectedPackage[]> {
+  return (await inspectAllPackagesServed(startupTiming, options)).inspected;
 }
 
 async function inspectAllPackagesFreshUnderMutationLock(
@@ -2780,6 +2850,13 @@ async function resolveManagedPiPackageResources(
     snapshotRoot?: string;
     snapshotLimits?: PiPackageSnapshotLimits;
     startupTraceId?: string;
+    /**
+     * Only an explicit palette preview may reuse a warm inspection. Every other
+     * read — session startup, Bot hydration, the Bot capability catalog — keeps
+     * the short window, because its result can be stored and a warm entry would
+     * hide a package that was installed a moment earlier.
+     */
+    palettePreview?: boolean;
   },
 ): Promise<PiManagedPackageResources> {
   const startupTiming = createPiPackageStartupTiming(options?.startupTraceId);
@@ -2789,9 +2866,24 @@ async function resolveManagedPiPackageResources(
   }
   try {
     const resolveResources = async (forceFresh = false): Promise<PiManagedPackageResources> => {
-      const inspected = forceFresh
-        ? await inspectAllPackagesFreshUnderMutationLock({ startupTiming })
-        : await inspectAllPackages(startupTiming);
+      // The long window belongs to palette previews alone: they render an
+      // ephemeral catalog and nothing keeps their result. A snapshot copy
+      // verifies approved extensions against these fingerprints, and session
+      // startup freezes this list into the task's capability manifest, so both
+      // stay on the short window. The same goes for every other caller — a
+      // Bot hydration or capability catalog that kept a warm palette entry
+      // would persist a Skill as unavailable after `pi install`.
+      const served: ServedInspection = forceFresh
+        ? { inspected: await inspectAllPackagesFreshUnderMutationLock({ startupTiming }), computedAt: Date.now() }
+        : await inspectAllPackagesServed(
+            startupTiming,
+            {
+              reuseMs: options?.palettePreview
+                ? PALETTE_INSPECTION_REUSE_MS
+                : INSPECTION_CACHE_MS,
+            },
+          );
+      const inspected = served.inspected;
       if (snapshotRoot) {
         const staleApprovals = inspected
           .filter((pkg) => pkg.staleApproval)
@@ -2801,11 +2893,19 @@ async function resolveManagedPiPackageResources(
           await publishPiPackagesChanged();
         }
       }
-      const resources = {
+      const resources: PiManagedPackageResources = {
         extensions: [...new Set(inspected.flatMap((pkg) => pkg.launch.extensions))],
         skills: inspected.flatMap((pkg) => pkg.launch.skills),
         promptTemplates: [...new Set(inspected.flatMap((pkg) => pkg.launch.promptTemplates))],
         packageRoots: [...new Set(inspected.flatMap((pkg) => pkg.launch.packageRoots))],
+        // Only a palette preview serves the inspection under the long warm window,
+        // and its roster cap is the only consumer of the freshness stamp.
+        ...(options?.palettePreview ? { inspectionComputedAt: served.computedAt } : {}),
+        // The inspection cache already refuses to retain a degraded read, but a caller
+        // that caches the *roster* would keep these missing Skills past that retry.
+        ...(inspected.some((pkg) => isTransientInspectionWarning(pkg.view.warning))
+          ? { incomplete: true }
+          : {}),
       };
       if (startupTiming) {
         startupTiming.packageCount = inspected.length;
@@ -3040,16 +3140,23 @@ async function resolveManagedPiPackageResources(
       failureCategory: piPackageMutationFailureCategory(error),
       diagnostic: piPackageCommandDiagnostic(error),
     });
-    return { extensions: [], skills: [], promptTemplates: [], packageRoots: [] };
+    return { extensions: [], skills: [], promptTemplates: [], packageRoots: [], incomplete: true };
   } finally {
     emitPiPackageStartupTiming(startupTiming);
   }
 }
 
-async function listManagedPiPromptCommands(): Promise<Array<{ name: string; description: string }>> {
+async function listManagedPiPromptCommands(
+  forceReload = false,
+): Promise<Array<{ name: string; description: string }>> {
   await mutationTail;
   try {
-    const inspected = await inspectAllPackages();
+    // A forced palette refresh must observe packages installed after the long
+    // reuse window was filled; only the passive open pays the 60s reuse.
+    const inspected = await inspectAllPackages(
+      undefined,
+      { reuseMs: forceReload ? 0 : PALETTE_INSPECTION_REUSE_MS },
+    );
     return inspected.flatMap((pkg) => (
       snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands
     ));
@@ -3267,6 +3374,15 @@ class PiPackageSnapshotLimitError extends Error {
     super('Pi extension snapshot exceeds the safe resource limit');
     this.name = 'PiPackageSnapshotLimitError';
   }
+}
+
+/** Which local inspection budget rejected the package, for logs and diagnostics. */
+function inspectionLimitDiagnostic(
+  error: unknown,
+): { scope: 'package' | 'aggregate'; reason: PiPackageSnapshotLimitReason } | undefined {
+  if (error instanceof PiPackageInspectionLimitError) return { scope: 'package', reason: error.reason };
+  if (error instanceof PiPackageSnapshotLimitError) return { scope: error.scope, reason: error.reason };
+  return undefined;
 }
 
 function isDurableInspectionFailure(error: unknown): boolean {
