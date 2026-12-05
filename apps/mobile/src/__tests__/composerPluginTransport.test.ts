@@ -9,7 +9,6 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
-import { settleMobileOutboxReplyDisposition } from '@/session/inboxClearCelebration';
 
 const bridgeSource = ts.createSourceFile('MobileOutboxBridge.tsx', readFileSync(resolve(
   process.cwd(), 'src/session/MobileOutboxBridge.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -31,9 +30,9 @@ function outboxSender(invokeOwned: (record: DurableOutboxRecord) => RemoteInvoke
   const maker = (record: DurableOutboxRecord) => createMobileMakerTransport({
     deviceId: record.deviceId, invoke: invokeOwned(record),
   });
-  const compiled = ts.transpileModule(`function create(maker, invokeOwned, unarchiveSessionAfterSend, ownerInvoke, endOutboxBackgroundSend, settleMobileOutboxReplyDisposition) { return ${enqueueSource}; }`,
+  const compiled = ts.transpileModule(`function create(maker, invokeOwned, unarchiveSessionAfterSend, ownerInvoke, endOutboxBackgroundSend) { return ${enqueueSource}; }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(`${compiled}; return create;`)()(maker, invokeOwned, async () => {}, invokeOwned, endOutboxBackgroundSend, settleMobileOutboxReplyDisposition) as
+  return new Function(`${compiled}; return create;`)()(maker, invokeOwned, async () => {}, invokeOwned, endOutboxBackgroundSend) as
     (record: DurableOutboxRecord) => Promise<unknown>;
 }
 

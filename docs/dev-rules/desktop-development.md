@@ -65,7 +65,7 @@ pnpm restart:desktop:remote -- --shared
 失败时把 `code` / `message` 交给用户。若有 `next=` 且用户没有点名必须共享，
 可以执行那条 next 命令重试。不要给启动命令接会吞退出码的管道。
 
-Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，AppleScript 失败或未安装时自动回退 `Terminal.app`，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
+Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，AppleScript 失败或未安装时自动回退 `Terminal.app`，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Ghostty 里的启动脚本固定用 `/bin/zsh` 执行，不依赖用户给 Ghostty 配置的交互 shell；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
 该窗口的输出同时写入当前 checkout 的 `apps/desktop/logs/dev-terminal.log`（每次启动覆盖，
 只保留前 8MB，足够覆盖启动过程；之后的运行日志看按天轮转的 `main-*.log`），窗口关掉后仍可查；启动失败时命令会直接打印日志末尾，verdict 带 `log=` 指向该文件。
 排查启动失败先读这份日志，不要靠反复重启猜原因。
@@ -77,7 +77,7 @@ Forge 开发进程默认使用 8 GiB 的 Node 堆上限，为主进程／Worker 
 数据库初始化，默认等待 180 秒，避免在构建刚完成时误报超时。
 
 停止旧实例后的 macOS 终端标签页清理，只访问已经运行的 Ghostty / `Terminal.app`，并按旧实例的精确
-TTY 匹配标签页（Ghostty 已匹配关闭时不再继续查询 `Terminal.app`）；未运行的终端直接跳过，不能因清理 iTerm 等其他终端的 TTY 而把已关闭的终端重新拉起。
+TTY 匹配标签页（Ghostty 已匹配关闭时不再继续查询 `Terminal.app`）；未运行的终端直接跳过，不能因清理 iTerm 等其他终端的 TTY 而把已关闭的终端重新拉起。进程表读不到、无法确认哪个终端在运行时，整轮清理直接跳过并记录原因，不能默认当作 `Terminal.app` 在运行。
 实现与回归见 `scripts/restart-desktop-remote.mjs` 和 `scripts/__tests__/restart-desktop-remote.test.mjs`。
 
 Desktop 连接的是你自己的 Cindy 云端账号（remote）。这与登录页中免 Cindy 账号的

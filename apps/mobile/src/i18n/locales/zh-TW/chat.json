@@ -205,7 +205,18 @@
   "workGroup": {
     "working": "正在工作…",
     "worked": "已工作 {{duration}}",
-    "workDetails": "工作過程"
+    "workDetails": "工作過程",
+    "rhythm": {
+      "steps_one": "共 {{count}} 步",
+      "steps_other": "共 {{count}} 步",
+      "kind": {
+        "thinking": "思考",
+        "looking": "查看",
+        "acting": "執行",
+        "editing": "修改",
+        "failed": "出錯"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "已按 Gemini 建議的時間自動重試",

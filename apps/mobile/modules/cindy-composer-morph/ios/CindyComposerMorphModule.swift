@@ -15,6 +15,7 @@ public class CindyComposerMorphModule: Module {
       Prop("transitionId") { (view: CindyComposerMorphTarget, id: String) in view.transitionId = id; view.setNeedsLayout() }
       Prop("cornerRadius") { (view: CindyComposerMorphTarget, value: Double) in view.targetCornerRadius = value }
       Prop("expandToken") { (view: CindyComposerMorphTarget, token: String) in view.expandToken = token }
+      Prop("expanded") { (view: CindyComposerMorphTarget, value: Bool) in view.expanded = value }
     }
   }
 }
@@ -384,6 +385,44 @@ final class CindyComposerMorphSource: ExpoView {
       input.becomeFirstResponder()
     }
   }
+  /// Smoothly collapses the expanded composer card back down into the compact pill
+  /// on a critically damped spring (no overshoot), matching the upward expansion.
+  @available(iOS 26.0, *)
+  static func runCollapse(content: UIView, from: CGRect, cornerRadius: CGFloat) {
+    guard !UIAccessibility.isReduceMotionEnabled, let glass = content.superview as? UIVisualEffectView,
+      let host = glass.superview, let window = host.window, glass.effect is UIGlassEffect else { return }
+    running[ObjectIdentifier(glass)]?.finish()
+    let collapse = CindyComposerExpand()
+    collapse.glass = glass; collapse.content = content
+    collapse.corners = glass.cornerConfiguration
+    collapse.contentClips = content.clipsToBounds
+    collapse.contentRadius = content.layer.cornerRadius
+    let start = host.convert(from, from: window), end = host.bounds
+    let startRadius = min(cornerRadius, start.height / 2)
+    let endRadius = min(end.width, end.height) / 2
+    UIView.performWithoutAnimation {
+      glass.frame = start
+      glass.cornerConfiguration = .corners(radius: .fixed(startRadius))
+      content.bounds.origin = .zero
+      content.clipsToBounds = true
+      content.layer.cornerCurve = .continuous
+      content.layer.cornerRadius = startRadius
+      glass.layoutIfNeeded()
+    }
+    let stiffness: CGFloat = 360
+    let spring = UISpringTimingParameters(mass: 1, stiffness: stiffness, damping: 2 * stiffness.squareRoot(), initialVelocity: .zero)
+    let animator = UIViewPropertyAnimator(duration: 0.28, timingParameters: spring)
+    animator.addAnimations {
+      glass.frame = end
+      if let corners = collapse.corners as? UICornerConfiguration { glass.cornerConfiguration = corners }
+      else { glass.cornerConfiguration = .corners(radius: .fixed(endRadius)) }
+      content.layer.cornerRadius = endRadius
+    }
+    animator.addCompletion { _ in collapse.finish() }
+    collapse.animator = animator
+    running[ObjectIdentifier(glass)] = collapse
+    animator.startAnimation()
+  }
   private static func firstTextInput(in view: UIView) -> UIView? {
     if let text = view as? UITextView, text.isEditable { return text }
     if let field = view as? UITextField, field.isEnabled { return field }
@@ -422,11 +461,22 @@ final class CindyComposerMorphTarget: ExpoView {
       guard expandToken != oldValue, !expandToken.isEmpty else { return }
       expandFrom = lastRect
       expandArmedAt = CACurrentMediaTime()
+      collapseFrom = nil
+    }
+  }
+  /// Tracks card <-> pill state; flipping true -> false arms the next shorter layout for spring collapse.
+  var expanded = false {
+    didSet {
+      guard oldValue && !expanded else { return }
+      collapseFrom = lastRect
+      collapseArmedAt = CACurrentMediaTime()
     }
   }
   private var lastRect: CGRect?
   private var expandFrom: CGRect?
   private var expandArmedAt: CFTimeInterval = 0
+  private var collapseFrom: CGRect?
+  private var collapseArmedAt: CFTimeInterval = 0
   private var started = ""
   private func expandIfArmed() {
     guard let window else { lastRect = nil; return }
@@ -437,6 +487,13 @@ final class CindyComposerMorphTarget: ExpoView {
       if #available(iOS 26.0, *), CACurrentMediaTime() - expandArmedAt < 0.6, rect.height > from.height + 1,
         abs(rect.maxY - from.maxY) < 2, CindyComposerMorphAnimation.current == nil, let content = superview {
         CindyComposerExpand.run(content: content, from: from, cornerRadius: targetCornerRadius)
+      }
+    } else if let from = collapseFrom, rect.size != from.size {
+      collapseFrom = nil
+      // Card→pill change: shorter height, no entry morph in progress.
+      if #available(iOS 26.0, *), CACurrentMediaTime() - collapseArmedAt < 0.6, rect.height < from.height - 1,
+        CindyComposerMorphAnimation.current == nil, let content = superview {
+        CindyComposerExpand.runCollapse(content: content, from: from, cornerRadius: targetCornerRadius)
       }
     } else if rect.size != lastRect?.size, let content = superview {
       // Any other resize (typing, keyboard) keeps its ordinary layout.

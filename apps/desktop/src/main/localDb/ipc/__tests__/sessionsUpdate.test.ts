@@ -6,6 +6,7 @@ import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCre
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 /**
  * sessionsUpdate.test.ts — `local-db:sessions:update` handler 集成接线。
@@ -213,7 +214,13 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
-import { createSessionRuntimeCleanup, createSessionRuntimeProjection, createSessionRuntimeProjector } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import {
+  createSessionRuntimeCleanup,
+  createSessionRuntimeProjection,
+  createSessionRuntimeProjector,
+  createUpdateScheduledPreference,
+} from '../../../maker-ipc/sessionRuntimeProjection.js';
+import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 
 import {
@@ -285,6 +292,8 @@ function createDb(): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
@@ -304,7 +313,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -483,6 +492,58 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
     h.userDataDir = null;
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：经 createUserSession 验证延迟创建在模型准入期间被取消时，assertCurrent 阻止最终
+//   SQLite INSERT 落库且不触发 notifyPluginSessionCreated。
+// - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（延迟创建须受既有创建取消围栏约束）。
+// - 现有覆盖缺口：原有用例未测 createUserSession 的 assertCurrent 在模型准入完成后拦截最终写库。
+// - 最小失败输入：model admission 回调里翻转取消态，随后调用真实 createUserSession。
+// - tier：unit（内存 SQLite fixture）。
+it('does not persist a deferred dialogue cancelled while model admission was pending', async () => {
+  let current = true;
+  setSessionOpeningModelAdmission(async body => { current = false; return body; });
+  const notify = vi.fn();
+  await expect(createUserSession({ id: 'cancelled-dialogue', agentKind: 'codex', model: 'gpt-5.4', workspaceKind: 'dialogue' }, {
+    senderId: 0,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: notify,
+    assertCurrent: () => { if (!current) throw new Error('creation cancelled'); },
+  })).rejects.toThrow('creation cancelled');
+  expect(h.sqlite!.prepare('SELECT id FROM sessions WHERE id = ?').get('cancelled-dialogue')).toBeUndefined();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：经 createUserSession 验证远程延迟创建传入 ignoreLocalDraftDefaults: true 时，
+//   模型准入收到 sourceSessionId=null（不回退本机 New Maker 草稿），且 resolveContextWindow 与
+//   local-db:sessions:get 一致投影 contextWindow；未传该标记时保持原 undefined 语义。
+// - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（手机默认路由不得被电脑本地草稿劫持，返回投影含 contextWindow）。
+// - 现有覆盖缺口：原有用例未覆盖 ignoreLocalDraftDefaults 隔离本机草稿与 resolveContextWindow 投影。
+// - 最小失败输入：同一模型下传/不传 ignoreLocalDraftDefaults 调用真实 createUserSession。
+// - tier：unit（内存 SQLite fixture）。
+it('isolates deferred mobile dialogue admission from local draft defaults and projects contextWindow', async () => {
+  const seenSources: Array<string | null | undefined> = [];
+  setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
+    seenSources.push(sourceSessionId);
+    return body;
+  });
+  const remoteRow = await createUserSession({ id: 'remote-default-dialogue', agentKind: 'cc', model: 'claude-sonnet-4-6', workspaceKind: 'dialogue' }, {
+    senderId: 0,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: vi.fn(),
+    ignoreLocalDraftDefaults: true,
+    resolveContextWindow: () => 200_000,
+  });
+  const localRow = await createUserSession({ id: 'local-default-dialogue', agentKind: 'cc', model: 'claude-sonnet-4-6', workspaceKind: 'dialogue' }, {
+    senderId: 7,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: vi.fn(),
+  });
+  expect(seenSources).toEqual([null, undefined]);
+  expect(remoteRow.contextWindow).toBe(200_000);
+  expect(localRow.contextWindow).toBe(0);
 });
 
 // Unit: host IPC preserves durable history and only stops the validated linked task.
@@ -1472,8 +1533,8 @@ describe('local-db:sessions:update handler wiring', () => {
       effort: 'high',
       fastMode: false,
       permissionMode: 'bypassPermissions',
-      runtimeBaseline: undefined,
-      runtimeEffective: undefined,
+      runtimeBaseline: null,
+      runtimeEffective: null,
       runtimePending: null,
       runtimeBaselineRecoveryPending: false,
     });
@@ -1848,6 +1909,33 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.compactSessionToolResultsBestEffort).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'codex-local' }),
     );
+  });
+
+  // 2026-12-05 user decision: inbox Done settles a task that stays open (bound automation or pin).
+  // Production entries: sessions:update (this computer's Done) and patch-meta (a controller's or the
+  // phone's Done). Before this change both refused the flag, so the task could never leave Pending.
+  // Contract: the host stamps its own clock, mirrors receive inboxHandledAt rather than the request
+  // flag, updated_at is untouched (sidebar order), and a retry of a stale timestamp writes nothing.
+  it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
+    h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');
+    const inboxHandled = new Date(2).toISOString();
+    const before = Date.now();
+    await invoke('codex-local', { inboxHandled });
+    const row = h.sqlite!.prepare('SELECT inbox_handled_at AS handled, updated_at AS updated FROM sessions WHERE id = ?')
+      .get('codex-local') as { handled: number; updated: number };
+    expect(row.handled).toBeGreaterThanOrEqual(before);
+    expect(row.updated).toBe(1);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: { inboxHandledAt: new Date(row.handled).toISOString() },
+    });
+    h.tapWindowBroadcast.mockClear();
+    h.sqlite!.prepare('UPDATE sessions SET last_activity_at = 3 WHERE id = ?').run('codex-local');
+    await expect(invoke('codex-local', { inboxHandled })).rejects.toThrow('[PRECONDITION_FAILED]');
+    await expect(invoke('codex-local', { title: 'Do not apply', inboxHandled: false })).rejects.toThrow('[INVALID_PARAMS]');
+    expect(h.sqlite!.prepare('SELECT title, inbox_handled_at AS handled FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ title: expect.not.stringMatching('Do not apply'), handled: row.handled });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
   // The destructive option is command metadata. Both real IPC handlers must
@@ -3252,6 +3340,88 @@ describe('task snooze persistence', () => {
     } finally {
       setSessionRuntimeProjector(null);
     }
+  });
+
+  // 2026-12-03 regression: clearing an un-restored remote scheduledModelBaseline after a user
+  // switch lands on local ACP or local built-in must publish the real DB route (including
+  // agentKind='acp' and agentDeviceId=null) so the renderer exits the stale remote projection.
+  // Also verifies readAgentSwitchSessionRow returns scheduledModelBaseline for switch intent logic.
+  // Production entry: readAgentSwitchSessionRow + createUpdateScheduledPreference. Tier: unit.
+  it.each([
+    {
+      name: 'local ACP row after clearing remote baseline',
+      sessionId: 'acp-after-sched',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      expectedPatch: {
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high',
+        fastMode: false,
+        runtimeBaseline: null,
+        runtimeEffective: null,
+        runtimePending: null,
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+    {
+      name: 'local built-in row after clearing remote baseline',
+      sessionId: 'codex-after-sched',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'medium',
+      expectedPatch: {
+        agentKind: 'codex',
+        agentDeviceId: null,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'medium',
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+  ])('publishes persisted route when updateScheduledPreference clears baseline: $name', async (example) => {
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-clear',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'acceptEdits',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'After sched', 'active', ?, NULL, ?, ?, ?, 0, 'default', ?, 1, 1)`,
+    ).run(example.sessionId, example.agentKind, example.model, example.providerId, example.effort, remoteBaseline);
+
+    const switchRow = await readAgentSwitchSessionRow(example.sessionId);
+    expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const updateScheduledPreference = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+    const cleared = await updateScheduledPreference(example.sessionId, null);
+    expect(cleared).toBe(true);
+    const lastBroadcast = h.tapWindowBroadcast.mock.calls.at(-1);
+    expect(lastBroadcast).toEqual([
+      'local-db:sessions:patched',
+      {
+        sessionId: example.sessionId,
+        patch: expect.objectContaining(example.expectedPatch),
+      },
+    ]);
+    // Verify JSON wire round-trip (Device Link / Node Host SSE) retains explicit null clearing fields.
+    const serializedPatch = JSON.parse(
+      JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
+    ) as Record<string, unknown>;
+    expect(serializedPatch).toMatchObject(example.expectedPatch);
   });
 
   // 2026-11-27 回归：globalMemoryTidyRuntime 曾向 broadcastSessionPatched 传数字 updatedAt，

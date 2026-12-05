@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   darkColors,
   fontWeight,
+  homeAvatarRingGeometry,
   iconSize,
+  iconStroke,
   lightColors,
   lineHeight,
   motionDuration,
   palettes,
+  resolveHomeAvatarRingPalette,
   resolveThemeColors,
   textStyles,
   typeScale,
@@ -53,6 +56,47 @@ describe('theme tokens', () => {
     }
   });
 
+  // Owner-approved A2-Full (2026-12-05, DESIGN.md §2): the home avatar glow stays full-bleed
+  // (inset 0), shares Desktop Stop's 8-hue comet spectrum while connecting in standard mode,
+  // keeps friendly mode in the orange family anchored on warningFg, and leaves connected clean.
+  it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
+    const hue = (hex: string) => {
+      const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+      const max = Math.max(r, g, b);
+      const delta = max - Math.min(r, g, b);
+      const h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+      return (h * 60 + 360) % 360;
+    };
+    for (const mode of ['light', 'dark'] as const) {
+      for (const friendly of [false, true]) {
+        const inks = resolveThemeColors(mode, friendly);
+        const ring = resolveHomeAvatarRingPalette(mode, friendly);
+        expect(ring.comet.rimOpacity).toBeGreaterThan(0);
+        expect(ring.comet.rimOpacity).toBeLessThanOrEqual(1);
+        expect(ring.comet.washOpacity).toBeGreaterThan(0);
+        expect(ring.comet.washOpacity).toBeLessThanOrEqual(1);
+        if (friendly) {
+          expect(ring.comet.spectrum).toContain(inks.warningFg);
+          for (const stop of ring.comet.spectrum) {
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(25);
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeLessThanOrEqual(55);
+            for (const surface of [inks.surface, inks.surfaceElevated]) {
+              expect(contrastRatio(stop, surface), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(3);
+            }
+          }
+        } else {
+          expect(ring.comet.spectrum).toHaveLength(8);
+        }
+      }
+    }
+    for (const geometry of Object.values(homeAvatarRingGeometry)) {
+      expect(geometry.inset).toBe(0);
+      expect(geometry.cometRim).toBeGreaterThan(0);
+      expect(geometry.offlineStroke).toBeGreaterThan(0);
+      expect(geometry.offlineHaloStroke).toBeGreaterThan(geometry.offlineStroke);
+    }
+  });
+
   it('file tile micro labels meet normal-text contrast on both attachment surfaces', () => {
     for (const colors of [lightColors, darkColors]) {
       for (const background of [colors.surface, colors.surfaceElevated]) {
@@ -71,6 +115,7 @@ describe('theme tokens', () => {
 
   it('语义动效例外与 DESIGN.md §14.4 保持一致', () => {
     expect(motionDuration.spinnerCycle).toBe(1000);
+    expect(motionDuration.homeAvatarBeamCycle).toBe(3400);
     expect(motionDuration.sidebarTitleMarqueePerViewport).toBe(2400);
   });
 

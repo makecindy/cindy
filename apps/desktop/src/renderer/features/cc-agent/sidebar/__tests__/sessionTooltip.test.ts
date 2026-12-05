@@ -18,7 +18,8 @@ const { prStatuses } = vi.hoisted(() => ({
   prStatuses: new Map(),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       if (key === 'ccAgent.time.future.hour') return `还有 ${options?.count} 小时`;

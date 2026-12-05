@@ -312,9 +312,10 @@ export function UnifiedModelRow({
     // Reuse the source/account details without mounting another quota subscriber.
     !measurementOnly && (
       <ModelSourceDetails
-        className={narrowLayout ? 'min-w-0 shrink pl-0 pt-0' : undefined}
+        className={narrowLayout ? 'w-auto min-w-0 shrink pl-0 pt-0' : undefined}
         providerId={entry.providerId}
         label={sourceDisplayLabel ?? sourceLabel}
+        customProviderName={provider?.customName}
         accountIdentity={
           provider?.openAiAccount?.identity?.trim() ||
             provider?.subscriptionAccount?.identity?.trim()
@@ -487,8 +488,8 @@ export function UnifiedModelRow({
         </div>
       )}
       {narrowLayout && (sourceDetails || hasPrice) ? (
-        // 窄排法第二行:来源 / 描述 · 价格。价格定宽不缩,来源先截断。
-        <div data-model-row-second-line className="flex min-w-0 items-center gap-1.5 pl-[26px] pt-px">
+        // 窄排法第二行:来源 / 描述 · 价格。外层 w-0 min-w-full 不撑宽 w-max 面板;价格定宽不缩,来源先截断。
+        <div data-model-row-second-line className="flex w-0 min-w-full items-center gap-1.5 pl-[26px] pt-px">
           {sourceDetails}
           {sourceDetails && hasPrice && (
             <span aria-hidden className="shrink-0 text-12 leading-[1.4] text-[var(--text-tertiary)]">·</span>

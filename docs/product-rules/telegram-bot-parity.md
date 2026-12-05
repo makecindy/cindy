@@ -8,6 +8,8 @@
 > `apps/desktop/src/main/mcp-integrations/**/groupHistoryMcpServer*`、
 > `apps/desktop/src/main/hook-control/manager.ts`
 
+共享官方 Bot 群聊署名与群上下文身份标注（仅官方共享 Bot 群聊）：多位成员在同一群中共用同一个官方 Cindy 账号时，本端经 `msg.op` 直发的群聊过程消息、终稿（分片仅末片一次，代码块外空一行斜体 `*— <主人名> 的 Cindy*` / `*— <主人名>'s Cindy*`）、群内提问卡与独立通知只附带清洗后的主人可读名（不带 `@`、不含模型名/设备名、拿不到可读名或为裸数字 ID 时安全降级不署名、防双署名）；私聊与个人独立自建 Bot 一律不加署名。官方飞书 / Lark 群聊本端排版卡片同样在底部附注主人归属（多卡片仅末卡一次）。官方群窗口 `<group_chat_context>` 渲染时区分「自己的 Cindy」（`[Cindy(bot · <主人名> · 你的)]`）与「其他成员的 Cindy」（`[Cindy(bot · <主人名>)]`），兼容 `group.message.author` 可选结构化 `ownerPrincipalId` / `ownerName` 与旧服务端格式，剥离 bot 回复末尾的系统署名噪音，并在尾部说明不同主人的 Cindy 拥有独立会话、权限与记忆。实现见 `packages/lizi-im/src/sharedBotAttribution.ts`、`apps/desktop/src/main/hook-control/{telegramTurnCarrier,feishuTurnCarrier,telegramNoticeOps,groupWindow,dispatcher}.ts` 与 `apps/desktop/src/main/im/shared/groupWindowCore.ts`。
+
 2026-11-13 统一提问：普通中断式与 `delivery: async` 共用 Telegram inline keyboard 卡片。
 群里发起的问题留在原群/话题，只接受该轮原提问者点选或引用回复；不转私聊，不允许其他
 成员或个人 bot 账号本人代答。单题单选/文字直接提交，多题/多选填好后提交；不预选，不提交
@@ -471,6 +473,35 @@ Claude 会把它当作新一轮执行，而 Cindy 分不出插话是否已被原
 输出的渠道自有任务生效（重启后先在桌面发起、尚未经 IM 接线的任务，唤醒轮次留在桌面，不从中途开始转播），
 `/ctr` 接管任务仍只转播 scheduler 输出；唤醒后还没产生任何输出就直接失败的轮次（只有一个终止错误）与上一轮迟到的
 错误分不开，不识别为唤醒、不回传，失败留在桌面（与此前行为相同）。
+
+宿主替 Agent 续上的轮次（2026-12-05 补齐）：代输入结束、远程执行器（`cindy_exec`）后台命令退出后，Cindy 用一条
+隐藏指令让 Agent 接着做。这类轮次有发送，但没有自己的提问人，旧版按 Cindy 输入处理、结果只留在桌面——官方
+Telegram 群里请主人登录后「你登完我接着跑」，跑完的结果没有回群（2026-12-05 实测）。现在按下面的判据回传，回传时
+与 Agent 自己唤醒同为 `provider-wake`，个人渠道与官方 hook 都走上文路径（个人 Telegram 同样只拿到该聊天的回复媒体
+租约，不获得提问人的渠道权限）：
+
+- **去向在暂停时记下**（`maker-ipc/channelTurnSignal.ts` 的 `captureHostWakeRoute`）：代输入在 Agent 发起时记，远程
+  后台命令在唤醒时记（与 Agent 自己唤醒一样取最近实际派发的那一轮）。只有那一轮本身会回传（IM 渠道、其它任务来信、
+  回传中的唤醒等）才记下去向；在 Cindy 里发起的代输入，中途来了渠道消息也留在 Cindy。
+- **按任务记，不按运行实例记**：等待期间任务被关闭、续跑时冷启动，官方 hook 照样回传；个人渠道沿用 Agent 自己唤醒
+  的限制，只回传仍接着线的运行实例（冷启动的新实例留在桌面）。只存在内存，Cindy 重启后的续跑留在桌面。
+- **派发时仍有效才回传**：记下之后只要派发过一轮留在 Cindy 的轮次（主人在 Cindy 发的消息等，开始派发后又被退回的
+  也算），或主人从 Cindy 插话（steer）进正在跑的轮次，续跑就跟着留在 Cindy。插话可能被 Claude 当作新一轮执行而没有
+  发送，同上文「接受过插话」的取舍。
+- **只跟随宿主自己构建的那条输入**：直发时由 `runHostWake` 的异步上下文按任务 + 输入 ID 认出；排队时挂在该行的 main
+  专用 symbol 上并绑定正文，经 coordinator 派发参数交给发送事务（同 Telegram 提问回答）。出错后的自动续跑与手动重试
+  沿用同一去向：直发时宿主给 coordinator 留的恢复副本同样带上，排队行由重试边界继承。Renderer、设备或 IM 载荷带同样的
+  输入 ID 也不算；队列里被编辑或合并的行（含两条续跑合批）按 Cindy 输入处理。
+- **去向只属于预约到该轮次的发送**：等轮次租约时不登记来源，抢先派发的 Cindy 发送不会拿到续跑的去向。预约成功后，
+  续跑只在真正派发给 Agent 前校验并发布回传来源；等待前置检查或写入期间的 Cindy 轮次与插话仍会使去向失效。
+- 伙伴账号授权卡的续跑（`bot-authorization-resume`）仍按 Cindy 输入处理：授权卡只用于伙伴的主人对话，不在本次范围。
+- 已知边界：与 Agent 自己唤醒相同，静默自动任务里发起的续跑不延续该 run 的静默策略，按上面的判据回传；去向只看
+  轮次是否回传，不记录 run 的静默标记。
+
+回归见 `hook-control/__tests__/dispatcher.test.ts`（真实 Session：冷启动回群、中途 Cindy 输入、同 ID 冒充、在 Cindy
+发起）、`maker-ipc/__tests__/sendToSessionLazyResumePermission.test.ts`（代输入续跑与远程后台命令唤醒的生产片段：
+冷启动直发、直发的恢复副本、排队）、`agent-input-coordinator.test.ts`（排队与直发的重试）、`makerSendTransaction.test.ts`
+（含退回的 Cindy 发送、两次发送同时在途）、`pluginTaskAuthorshipWiring.test.ts`（共用插话事务）与 `input-handoff/__tests__/service.test.ts`。
 
 个人渠道通过 `im/shared/turnRunner.ts` 回传上述轮次的输出，无需先 `/ctr` 接管。自动任务保留任务名，
 其它来源直接显示回复正文，目的地沿用该任务原聊天和话题。正常 IM 入站轮次仍只发送一次；

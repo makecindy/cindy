@@ -62,7 +62,7 @@ async function network() {
   const memberApi = new AgentNetClient(relay.url, member, certificate, bootstrap.rootPublicKey);
   return { owner, member, hostApi, memberApi, udpServer, userId };
 }
-const hello = (socket: AgentNetSocket) => socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello',
+const hello = (socket: Pick<AgentNetSocket, 'send' | 'deviceId'>) => socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello',
   payload: { deviceName: socket.deviceId, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
 
 /** Both computers answer `test:echo` with its argument and `test:large` with a large result; returns the native side's session. */
@@ -206,6 +206,8 @@ for (const loads of [true, false]) {
       onRequest: (request) => { wasm.session(peer)!.respond(request.id, { ok: true, result: request.args[0] }); },
     }) });
     worker.useSessions({ laneFor: () => 'normal', handlers: () => ({}) });
+    hello(wasm);
+    hello(worker);
     await until(() => worker.supports(net.owner.deviceId));
     expect(await worker.connectSession(net.owner.deviceId)).toBe(true);
     await until(() => !!worker.session(net.owner.deviceId));

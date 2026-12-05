@@ -14,6 +14,8 @@ const SOURCES = [
   'UsageWidgetViews.swift',
   'SingleSourceViews.swift',
   'ComputerIntent.swift',
+  'CindyControlWidgets.swift',
+  'CindyControlLaunchIntent.swift',
   'CindyAgentActivityWidget.swift',
   'CindyAgentActivityAttributes.swift',
 ];
@@ -38,7 +40,6 @@ function extensionInfo(config) {
     CFBundleShortVersionString: '$(MARKETING_VERSION)',
     CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
     CindyAppGroupId: appGroupOf(config),
-    CindyURLScheme: Array.isArray(config.scheme) ? config.scheme[0] : config.scheme,
     UIAppFonts: FONTS,
     NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
   };
@@ -60,9 +61,10 @@ function configureProject(project, config, platformRoot, projectRoot) {
   const assets = path.join(__dirname, 'usage-widgets');
   fs.mkdirSync(directory, { recursive: true });
   for (const file of SOURCES) {
-    const source = file === 'CindyAgentActivityAttributes.swift'
-      ? path.join(projectRoot, 'modules/cindy-agent-activity/ios', file)
-      : path.join(assets, file);
+    const sourceDirectory = file === 'CindyAgentActivityAttributes.swift'
+      ? path.join(projectRoot, 'modules/cindy-agent-activity/ios')
+      : file === 'CindyControlLaunchIntent.swift' ? path.join(__dirname, 'shortcuts') : assets;
+    const source = path.join(sourceDirectory, file);
     fs.copyFileSync(source, path.join(directory, file));
   }
   for (const folder of ['Assets.xcassets', ...LOCALIZATIONS]) {
@@ -106,6 +108,7 @@ function configureProject(project, config, platformRoot, projectRoot) {
       CODE_SIGN_ENTITLEMENTS: `"${TARGET}/${TARGET}.entitlements"`,
       CODE_SIGN_STYLE: 'Automatic',
       SWIFT_VERSION: '5.0',
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: '"$(inherited) CINDY_WIDGET_EXTENSION"',
       // containerBackground and contentMarginsDisabled; older systems simply have no widgets.
       IPHONEOS_DEPLOYMENT_TARGET: '17.0',
       TARGETED_DEVICE_FAMILY: '"1,2"',

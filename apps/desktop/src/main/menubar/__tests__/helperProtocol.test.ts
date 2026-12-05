@@ -12,6 +12,15 @@ describe('parseHelperMessage', () => {
     expect(parseHelperMessage({ type: 'open-remote-control-settings' })).toEqual({ type: 'open-remote-control-settings' });
   });
 
+  // Routing tree (2026-12-03), unit: the scope message the tabs send was dropped by this parser,
+  // so the chosen scope was forgotten on reopen.
+  it('accepts the routing tree\'s scope message and keeps only a known scope', () => {
+    expect(parseHelperMessage({ type: 'settings', patch: { routingScope: 'routes' } })).toEqual({ type: 'settings', patch: { routingScope: 'routes' } });
+    expect(parseHelperMessage({ type: 'settings', patch: { routingScope: 'everything' } })).toEqual({ type: 'settings', patch: {} });
+    expect(sanitizeMenubarSettingsPatch({ routingScope: 'merged' })).toEqual({ routingScope: 'merged' });
+    expect(normalizeMenubarSettings({ routingScope: 'everything' })).not.toHaveProperty('routingScope');
+  });
+
   it('rejects malformed or unknown messages', () => {
     expect(parseHelperMessage(null)).toBeNull();
     expect(parseHelperMessage({ type: 'panel', open: 'yes' })).toBeNull();

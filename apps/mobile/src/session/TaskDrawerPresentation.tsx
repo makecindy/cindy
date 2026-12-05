@@ -2,6 +2,7 @@ import { cloneElement, createContext, useCallback, useContext, useId, useLayoutE
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useSharedValue } from 'react-native-reanimated';
 import { NavigationActionContext } from '@/utils/NavigationActionContext';
+import { HomePresentationFocus } from './HomePresentationFocus';
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
 import { useSessionPaneLayout } from './ResidentHomeList';
@@ -92,7 +93,9 @@ export function TaskDrawerPresentationProvider({ children }: { children: ReactNo
       <NavigationRouteContext.Provider value={entry.route}>
         <NavigationActionContext.Provider value={entry.action}>
           <SessionDrawerNavigationContext.Provider value={entry.handleHref}>
-            <MessageHistoryOverlay enabled={false}>{surface}</MessageHistoryOverlay>
+            <HomePresentationFocus active>
+              <MessageHistoryOverlay enabled={false}>{surface}</MessageHistoryOverlay>
+            </HomePresentationFocus>
           </SessionDrawerNavigationContext.Provider>
         </NavigationActionContext.Provider>
       </NavigationRouteContext.Provider>

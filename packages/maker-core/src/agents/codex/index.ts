@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { readCodexThreadMcpServerTools, readCodexThreadMcpServersTools } from './mcp-server-tools.js';
+import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
@@ -1997,6 +1997,15 @@ export class CodexAgent extends BaseAgent {
   private hosts = new Map<string, AppServerHost>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
+  private inFlightMemoryPreps = new Set<Promise<unknown>>();
+
+  private resolveMemoryScopeKeyForStart(
+    workingDir: string,
+    remoteHostId?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return resolveMemoryScopeKey(workingDir, remoteHostId, signal ? { signal } : undefined);
+  }
 
   /** Project the host's durable task status through Codex's own storage API. */
   async syncThreadArchiveState(opts: {
@@ -3938,6 +3947,7 @@ assertRouteCurrent();
       const startup = {
         signal, threadDispatched: false, retriedResume,
         cleanup: undefined as (() => Promise<void>) | undefined,
+        cancelMemoryPrep: undefined as (() => Promise<void>) | undefined,
         threadCleanup: undefined as (() => Promise<boolean>) | undefined,
         whenThreadReleased: undefined as (() => Promise<void>) | undefined,
         customContext: undefined as (() => Promise<void>) | undefined,
@@ -3948,6 +3958,7 @@ assertRouteCurrent();
           startup.customContext = cleanup ?? undefined;
         }, startup);
       } catch (error) {
+        await startup.cancelMemoryPrep?.();
         const retryCleanup = async (): Promise<void> => {
           if (startup.customContext) {
             try { await startup.threadCleanup?.(); }
@@ -4003,6 +4014,7 @@ assertRouteCurrent();
     opts: StartSessionOptions,
     registerFailedCustomContextStartupCleanup: (cleanup: (() => Promise<void>) | null) => void,
     startup: { signal: AbortSignal; threadDispatched: boolean; retriedResume: boolean; cleanup?: () => Promise<void>;
+      cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
     // scope 带完整 s:<sessionId> 前缀 → host logger 落盘时提取 business sessionId,
@@ -4091,33 +4103,96 @@ assertRouteCurrent();
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
-    const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
-      : (opts.makerMemoryScopeKey ?? opts.workingDir);
-    // This per-session injection flag must not mutate the shared manager.
-    if (makerMemoryEnabled && makerMemory) {
-      try {
-        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
-        const memoryContext = await loadMemoryContext({
-          manager: makerMemory, scopeKey: memoryScopeKey, hosted: !!hosted,
-          snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-        });
-        makerMemoryRules = memoryContext.rules;
-        makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'codex',
-        });
-        log.debug('maker memory loaded for session', {
-          rulesBytes: makerMemoryRules.length,
-          indexBytes: makerMemoryIndex.length,
-        });
-      } catch (e) {
-        log.warn('maker memory load failed at session start (skipping injection)', {
-          error: String(e),
-        });
+    // 提前发起异步加载但不阻塞 getSessionHost()/ensureStarted，把 Windows 上的
+    // git rev-parse 与 MEMORY.md 读盘与 codex app-server 冷启动并行重叠，到拼装
+    // developerInstructions / thread/start 前再汇合。
+    let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+    const memoryPrepAbort = new AbortController();
+    const abortMemoryPrep = () => {
+      if (!memoryPrepAbort.signal.aborted) memoryPrepAbort.abort();
+    };
+    let scopeProbePromise: Promise<unknown> | null = null;
+    startup.cancelMemoryPrep = async () => {
+      abortMemoryPrep();
+      // Wait for any in-flight git scope probe to exit after abort before
+      // startSession() returns to Maker, so Windows worktree cleanup cannot
+      // race with `git -C <workdir>` still holding the directory handle.
+      if (scopeProbePromise) {
+        await scopeProbePromise.catch(() => undefined);
       }
+    };
+    let memoryPrepPromise: Promise<{
+      scopeKey: string;
+      rules: string;
+      index: string;
+      flushController: MemoryFlushController | null;
+    }> | null = null;
+    if (makerMemoryEnabled && makerMemory) {
+      if (startup.signal.aborted) {
+        abortMemoryPrep();
+      } else {
+        startup.signal.addEventListener('abort', abortMemoryPrep, { once: true });
+      }
+      const prepPromise = (async () => {
+        let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+        if (!opts.makerMemoryScopeKey) {
+          const probe = this.resolveMemoryScopeKeyForStart(
+            opts.workingDir,
+            opts.remoteHostId,
+            memoryPrepAbort.signal,
+          );
+          scopeProbePromise = probe;
+          try {
+            scopeKey = await probe;
+          } catch (e) {
+            log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
+              error: String(e),
+            });
+          } finally {
+            if (scopeProbePromise === probe) scopeProbePromise = null;
+          }
+        }
+        // Abort before touching MakerMemoryManager if startup already failed or
+        // CodexAgent.dispose() cancelled this startup, so Maker.shutdown() cannot
+        // race with a late SQLite store open after MakerMemoryManager.dispose().
+        if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+        // This per-session injection flag must not mutate the shared manager.
+        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
+        try {
+          const memoryContext = await loadMemoryContext({
+            manager: makerMemory, scopeKey, hosted: !!hosted,
+            snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
+          });
+          const flushController = new MemoryFlushController({
+            logger: log.child('memory-flush'),
+            workdir: scopeKey,
+            agentKind: 'codex',
+          });
+          log.debug('maker memory loaded for session', {
+            rulesBytes: memoryContext.rules.length,
+            indexBytes: memoryContext.index.length,
+          });
+          return {
+            scopeKey,
+            rules: memoryContext.rules,
+            index: memoryContext.index,
+            flushController,
+          };
+        } catch (e) {
+          log.warn('maker memory load failed at session start (skipping injection)', {
+            error: String(e),
+          });
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+      })();
+      this.inFlightMemoryPreps.add(prepPromise);
+      void prepPromise.finally(() => {
+        startup.signal.removeEventListener('abort', abortMemoryPrep);
+        this.inFlightMemoryPreps.delete(prepPromise);
+      });
+      memoryPrepPromise = prepPromise;
     }
 
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
@@ -5964,6 +6039,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5980,6 +6056,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -6108,12 +6185,18 @@ assertRouteCurrent();
           );
         };
         assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
+        const { skills, errors } =
+          !useLocalSkillDiscoveryHost && refreshedSkills
+            ? refreshedSkills
+            : await this.listSkillsForHost(
+                skillDiscoveryHost,
+                opts.workingDir,
+                false,
+                CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              );
         assertCurrentSkillDiscoveryHost();
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
@@ -7358,13 +7441,14 @@ assertRouteCurrent();
     };
     let threadReleaseProof: Promise<void> | undefined;
     startup.whenThreadReleased = () => threadReleaseProof ??= host.whenThreadOwnerReleased(threadOwner);
-    function criticalThreadRpcOptions(): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
+    function criticalThreadRpcOptions(method?: typeof Method.TurnStart): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
       const linkActivity = hosted?.linkActivity;
       if (!linkActivity) return { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS };
       return {
         timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
         extendWhileProgress: {
           lastProgressAt: () => linkActivity().lastActivityAt,
+          ...(method === Method.TurnStart ? { lastApprovalAt: () => linkActivity().lastWalkApprovalAt } : {}),
           idleMs: HOSTED_THREAD_RPC_IDLE_MS,
           maxMs: HOSTED_THREAD_RPC_MAX_MS,
           describe: () => describeDeviceHostedLinkActivity(linkActivity()),
@@ -7847,6 +7931,19 @@ assertRouteCurrent();
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    if (memoryPrepPromise) {
+      try {
+        const prepared = await awaitCodexRouteSelection(memoryPrepPromise, startupRouteSignal);
+        assertCurrentHost('maker memory load');
+        memoryScopeKey = prepared.scopeKey;
+        makerMemoryRules = prepared.rules;
+        makerMemoryIndex = prepared.index;
+        memoryFlushController = prepared.flushController;
+      } catch (error) {
+        releaseHostBindingLeaseIfNeeded();
+        throw error;
+      }
+    }
     const developerInstructions = buildCodexDeveloperInstructions({
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
@@ -7900,14 +7997,16 @@ assertRouteCurrent();
     let expectedMcpNeedsRecheck = false;
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
+    let orcaProbeNotBefore = 0;
     let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
-    const expectedGatewayNames = ['cindy_helper', 'cindy'];
+    const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca'];
     const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
       const config = currentThreadWorkspaceConfig().config;
       if (!config || reviewMode) return null;
-      const expected = expectedGatewayNames.filter(name => config[`mcp_servers.${name}.enabled`] !== false
+      const expected = expectedGatewayNames.filter(name => (name !== 'cindy_orca' || vo.orcaRole === 'lead')
+        && config[`mcp_servers.${name}.enabled`] !== false
         && ['url', 'command'].some(key => {
           const value = config[`mcp_servers.${name}.${key}`];
           return typeof value === 'string' && value.trim().length > 0;
@@ -7915,10 +8014,16 @@ assertRouteCurrent();
       if (!expected.length) return null;
       return Object.fromEntries(Object.entries(config).filter(([key]) => expected.some(name => key.startsWith(`mcp_servers.${name}.`))));
     };
-    const readExpectedMcpTools = (config: Record<string, unknown>) => readCodexThreadMcpServersTools(
-      (method, params, requestOpts) => host.request(method, params, requestOpts), threadId,
-      expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`))),
-    );
+    const readExpectedMcpTools = async (config: Record<string, unknown>, respectOrcaBackoff = false) => {
+      const expected = expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`)));
+      const deadline = Date.now() + 5_000;
+      const reports = await Promise.all(expected.map(async name => [name,
+        respectOrcaBackoff && name === 'cindy_orca' && Date.now() < orcaProbeNotBefore ? null : await readCodexThreadMcpServerTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, name, deadline - Date.now(),
+        ).catch(() => undefined),
+      ] as const));
+      return new Map(reports);
+    };
     const reportExpectedRuntimeMcpAvailability = async (
       knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
     ): Promise<void> => {
@@ -7935,7 +8040,10 @@ assertRouteCurrent();
       }
       if (closed || threadId !== checkedThreadId || !isCurrentHost()
         || JSON.stringify(expectedRuntimeMcpConfig()) !== JSON.stringify(mcpConfig)) return;
-      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => report.state === 'failed' || report.state === 'pending');
+      if (reports?.has('cindy_orca') && reports.get('cindy_orca') === undefined) {
+        orcaProbeNotBefore = Date.now() + 30_000;
+      }
+      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => !report || report.state === 'failed' || report.state === 'pending');
       // A healthy helper does not prove that the plugin gateway initialized.
       // Keep its independently failed client eligible for the same cold resume.
       const helperExpected = Object.keys(mcpConfig).some(key => key.startsWith('mcp_servers.cindy_helper.'));
@@ -8861,12 +8969,17 @@ assertRouteCurrent();
           assertRecoveryCurrent();
           let reports;
           try {
-            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!), recoverySignal);
+            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!, true), recoverySignal);
           } catch { assertRecoveryCurrent(); return; }
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
           assertRecoveryCurrent();
-          if (![...reports.values()].some(report => report.state === 'failed')) return;
+          if (![...reports.values()].some(report => report?.state === 'failed')) {
+            const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
+              && [...reports].every(([name, report]) => name === 'cindy_orca' || (report && report.state !== 'pending'));
+            if (onlyOrcaNeedsRecheck) mcpRecoveryNotBefore = orcaProbeNotBefore;
+            return;
+          }
           // Unloading a thread also stops native children/terminals. Leave those
           // intact, and unknown background state is busy, just as idle cleanup.
           if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!().catch(() => true), recoverySignal)) return;
@@ -8875,7 +8988,7 @@ assertRouteCurrent();
           mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
           log.info('recovering failed Codex task MCP', {
             threadId, attempt: mcpRecoveryAttempts,
-            servers: [...reports].filter(([, report]) => report.state === 'failed').map(([name]) => name),
+            servers: [...reports].filter(([, report]) => report?.state === 'failed').map(([name]) => name),
           });
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
@@ -15585,7 +15698,7 @@ assertRouteCurrent();
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               // **发出后再复检**：RPC 在途期间 Stop / close / 撤单都拦不住它——
               // 计时器早已清空，cancelOverloadRetry 无从取消；abort() 又因为
@@ -15686,7 +15799,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(),
+            ...criticalThreadRpcOptions(Method.TurnStart),
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15791,7 +15904,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -16573,6 +16686,7 @@ assertRouteCurrent();
       async setVendorOptions(patch: Record<string, unknown>) {
         // Keep the same vendorOptions object so active MCP handlers and the
         // host bridge see runtime Orca role/workflow updates by reference.
+        if (patch.orcaRole === 'lead' && vo.orcaRole !== 'lead') expectedMcpNeedsRecheck = true;
         Object.assign(vo, patch);
         registerRootCodexMcpContext();
         for (const descendantThreadId of descendantMcpThreadIds) {
@@ -17358,6 +17472,10 @@ assertRouteCurrent();
   async dispose(): Promise<void> {
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
+    // Drain any in-flight memory preparation (git scope probes aborted above
+    // and already-started loadMemoryContext() calls) so neither Windows
+    // worktree teardown nor MakerMemoryManager.dispose() races with them.
+    const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
     const skillDiscoveryRetirement = Promise.allSettled(Array.from(this.skillDiscoveryHosts, async (host) => {
       await host.retire('CodexAgent.dispose()', { throwOnTransportError: true });
       this.skillDiscoveryHosts.delete(host);
@@ -17425,6 +17543,7 @@ assertRouteCurrent();
     // 防止用户中途切 CODEX_HOME (改 auth / 重登) 后这边还拿着老路径。
     this.codexHome = null;
     await skillDiscoveryRetirement;
+    await memoryPrepSettlement;
     if (retirements.length > 0) {
       // 并发 shutdown — 互不依赖, 一起更快收完。失败不阻断其他。
       await Promise.allSettled(retirements);

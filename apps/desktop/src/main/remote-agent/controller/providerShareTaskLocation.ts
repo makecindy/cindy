@@ -1,15 +1,27 @@
 import { allocateShareAvailability, lookupShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
 import { parseProviderSharePeer, providerShareHostPeer, type RemoteAgentKind } from '@cindy/device-link';
 
-import { getRemoteLinkCloseEpoch, openRemoteLink, remoteBackgroundInvoke } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, isPeerRestarting, notePeerRestartAuthorized, onPeerRestartRecovered, openRemoteLink, remoteBackgroundInvoke, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../../device-link/providerShareCrossRegion.js';
 import { parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuest.js';
 import { RemoteAgentRunClient, remoteAgentInvoker } from './runClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
-import { findReceivedShare, findReceivedShareForExecution, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
+import {
+  findReceivedShare,
+  findReceivedShareForExecution,
+  getConfirmedReceivedShareIds,
+  isReceivedShareExplicitlyLeft,
+  providerShareAccessEpoch,
+} from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryReason } from '../../../shared/sharedTaskRecovery.js';
+import {
+  attachStartupReplayScope,
+  probeSharedTask,
+  sharedTaskFailureReason,
+  sharedTaskRecoveryError,
+  sharedTaskRecoveryReason,
+} from '../../../shared/sharedTaskRecovery.js';
 import { readAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
 
 type SharedTaskAuthorization = { availability?: boolean; standby?: boolean; directStatusBatch?: boolean; target: string; direct: boolean; reused?: boolean; generation?: string; leaseDeadline?: number; wallDeadline?: number; authorizedUntil?: number; renewAt?: number };
@@ -20,6 +32,80 @@ const taskKey = (ownerRoute: string, sessionId: string) => JSON.stringify([owner
 /** The owner paused or removed the share, or this computer's encrypted-only switch blocks an older one:
  * that reason already has precise copy and a model-switch action. Wrapping it as an unknown machine-recovery failure would hide why the task cannot run. */
 const isShareStateError = (error: unknown) => error instanceof Error && /^\[REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)\]/.test(error.message);
+
+/**
+ * True only when the underlying transport explicitly proved the request never
+ * entered flight (never written to the socket). Any other error (e.g. timeout,
+ * link-close, or opaque failure) is uncertain delivery for non-idempotent writes.
+ */
+function transportProvedNotInFlight(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    if ((current as { inFlight?: unknown }).inFlight === false) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * Capture the caller's full ownership tuple `(owner/account, endpoint, shareAccessEpoch,
+ * memberId, target/closeEpoch, signal)` at entry so every `await`, RPC, and response
+ * immediately aborts on boundary transitions — even when callers pass no AbortSignal.
+ */
+function captureShareAuthorizationFence(
+  shareId: string,
+  options?: {
+    signal?: AbortSignal;
+    retainedWindow?: RetainedTask;
+    target?: string;
+    targetCloseEpoch?: number;
+  },
+): () => void {
+  const signal = options?.signal;
+  const retainedWindow = options?.retainedWindow;
+  const target = options?.target;
+  const targetCloseEpoch = options?.targetCloseEpoch;
+  const owner = activeOwnerScopeKey();
+  const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  // Unconditionally capture `accessEpoch` at entry even if the share list is
+  // transiently unavailable, so any subsequent pause/removal/memberId change
+  // still trips the fence. Check retained shares (not `findReceivedShare`) so
+  // transient list refresh outages or O restarting are never misclassified as
+  // permanent `'denied'`.
+  const accessEpoch = providerShareAccessEpoch(shareId);
+  const initialShare = findReceivedShare(shareId, { retainUnavailable: true });
+  const memberId = initialShare?.status === 'active' ? initialShare.memberId : undefined;
+  return () => {
+    signal?.throwIfAborted();
+    if (retainedWindow && !retainedWindow.current()) {
+      throw sharedTaskRecoveryError('authorization', 'history');
+    }
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
+      || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
+      throw sharedTaskRecoveryError('authorization', 'denied');
+    }
+    if (providerShareAccessEpoch(shareId) !== accessEpoch) {
+      throw sharedTaskRecoveryError('authorization', 'denied');
+    }
+    const retainedShare = findReceivedShare(shareId, { retainUnavailable: true });
+    if (retainedShare) {
+      if (retainedShare.status !== 'active'
+        || (memberId !== undefined && retainedShare.memberId !== memberId)) {
+        throw sharedTaskRecoveryError('authorization', 'denied');
+      }
+    } else {
+      const left = typeof isReceivedShareExplicitlyLeft === 'function' && isReceivedShareExplicitlyLeft(shareId);
+      const confirmed = typeof getConfirmedReceivedShareIds === 'function' ? getConfirmedReceivedShareIds() : null;
+      if (left || (confirmed !== null && !confirmed.has(shareId))) {
+        throw sharedTaskRecoveryError('authorization', 'denied');
+      }
+    }
+    if (target !== undefined && targetCloseEpoch !== undefined
+      && getRemoteLinkCloseEpoch(target) !== targetCloseEpoch) {
+      throw sharedTaskRecoveryError('executor', 'relay');
+    }
+  };
+}
 
 /** Process-local affinity + an existing task grant. Restart, expiry or explicit link close cannot create a grant. */
 export function rememberSharedTaskAuthorization(ownerRoute: string, sessionId: string, agentKind: RemoteAgentKind,
@@ -101,6 +187,7 @@ export async function authorizeSharedTaskExecutor(
   ownerRoute: string, sessionId: string, agentKind: RemoteAgentKind, model: string,
   deviceId: string, releaseOnFailure = false, signal?: AbortSignal,
   retainedHistory?: SharedTaskAuthorization,
+  deadlineAt?: number,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(ownerRoute);
@@ -114,31 +201,68 @@ export async function authorizeSharedTaskExecutor(
     throw sharedTaskRecoveryError('authorization', 'history');
   }
   const closeEpoch = getRemoteLinkCloseEpoch(target);
-  const owner = activeOwnerScopeKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
-  const share = findReceivedShare(shareId);
-  const accessEpoch = share?.status === 'active' ? providerShareAccessEpoch(shareId) : undefined;
+  const assertAllocationCurrent = captureShareAuthorizationFence(shareId, {
+    signal,
+    retainedWindow,
+    target,
+    targetCloseEpoch: closeEpoch,
+  });
+  const saved = await lookupShareAvailability(shareId, sessionId);
+  assertAllocationCurrent();
+  if (saved && saved.executorDeviceId !== deviceId) throw sharedTaskRecoveryError('authorization', 'history');
+  // `op: 'allocate'` is a non-idempotent write on O that mints a new server generation.
+  // Never replay `allocate` on uncertain delivery (INVOKE_TIMEOUT / LINK_CLOSED). When O
+  // is known to be restarting, wait read-only via idempotent `caps` until O recovers,
+  // then send a single `allocate`.
+  if (isPeerRestarting(ownerRoute) && !saved) {
+    await probeSharedTask(
+      'owner',
+      () => RemoteAgentRunClient.caps(remoteAgentInvoker(ownerRoute, remoteBackgroundInvoke)),
+      assertAllocationCurrent,
+      signal,
+      {
+        isRestarting: () => isPeerRestarting(ownerRoute),
+        onRecovered: (wake) => onPeerRestartRecovered(ownerRoute, wake),
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+        shouldRetryError: (err) => !isShareStateError(err),
+      },
+    ).catch(error => {
+      signal?.throwIfAborted();
+      if (isShareStateError(error)) throw error;
+      if (error instanceof Error && sharedTaskRecoveryReason(error.message)) {
+        throw attachStartupReplayScope(error, 'full-bootstrap');
+      }
+      throw attachStartupReplayScope(sharedTaskRecoveryError('owner', sharedTaskFailureReason(error), error), 'full-bootstrap');
+    });
+    assertAllocationCurrent();
+  }
   const requestedAt = performance.now();
   const requestedWall = Date.now();
-  const saved = await lookupShareAvailability(shareId, sessionId);
-  if (saved && saved.executorDeviceId !== deviceId) throw sharedTaskRecoveryError('authorization', 'history');
-  const value = await (saved ? allocateShareAvailability(shareId, sessionId, agentKind, model)
+  const requestAllocate = () => (saved ? allocateShareAvailability(shareId, sessionId, agentKind, model)
     : remoteAgentInvoker(ownerRoute, remoteBackgroundInvoke)([{
       op: 'allocate', sessionId, agentKind, model, preferredExecutorDeviceId: deviceId,
       ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
-    }])).catch(error => {
+    }]));
+  const value = await requestAllocate().catch(error => {
     signal?.throwIfAborted();
-    if (isShareStateError(error)) throw error;
-    if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
-    throw sharedTaskRecoveryError('allocation', sharedTaskFailureReason(error), error);
+    const replayScope = transportProvedNotInFlight(error) ? 'full-bootstrap' : 'none';
+    if (isShareStateError(error)) throw attachStartupReplayScope(error, 'none');
+    if (error instanceof Error && sharedTaskRecoveryReason(error.message)) {
+      throw attachStartupReplayScope(error, replayScope);
+    }
+    throw attachStartupReplayScope(
+      sharedTaskRecoveryError('allocation', sharedTaskFailureReason(error), error),
+      replayScope,
+    );
   });
   const row = value && typeof value === 'object'
     ? value as { deviceId?: unknown; generation?: unknown; linkedShareExecutor?: unknown } : null;
   const generation = typeof row?.generation === 'string' && GRANT_ID.test(row.generation) ? row.generation : undefined;
   try {
-    signal?.throwIfAborted();
+    assertAllocationCurrent();
     if (row?.deviceId !== deviceId) {
       // A legacy O returns null without a reason. Never invent an offline verdict.
-      throw sharedTaskRecoveryError('allocation', row?.deviceId ? 'history' : 'unknown');
+      throw attachStartupReplayScope(sharedTaskRecoveryError('allocation', row?.deviceId ? 'history' : 'unknown'), 'none');
     }
     const leaseDeadline = sharedTaskLeaseDeadline(value, requestedAt);
     if (row.linkedShareExecutor === true) {
@@ -146,42 +270,43 @@ export async function authorizeSharedTaskExecutor(
         requestedWall + Math.max(0, (leaseDeadline ?? requestedAt + 30 * 60_000) - requestedAt));
     }
     const requireCurrentLink = (): void => {
-      signal?.throwIfAborted();
+      assertAllocationCurrent();
       if (leaseDeadline !== undefined && performance.now() >= leaseDeadline) {
         throw sharedTaskRecoveryError('authorization', 'history');
-      }
-      if (retainedWindow && !retainedWindow.current()) {
-        throw sharedTaskRecoveryError('authorization', 'history');
-      }
-      if (getRemoteLinkCloseEpoch(target) !== closeEpoch) {
-        throw sharedTaskRecoveryError('executor', 'relay');
-      }
-      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
-        || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint
-        || (accessEpoch !== undefined && (findReceivedShare(shareId)?.status !== 'active'
-          || providerShareAccessEpoch(shareId) !== accessEpoch))) {
-        throw sharedTaskRecoveryError('authorization', 'denied');
       }
     };
     requireCurrentLink();
     // A restarted M can lose its transport while G still considers the peer
-    // ready. Reconfirm only this peer after its fresh grant, before native IDs
+    // ready. Reconfirm only this pinned peer after its fresh grant, before native IDs
     // or task contents are sent. Preserve the share's existing regional relay.
     const releaseProbe = trackActiveSharedTaskProbe(target);
+    const targetProbeOptions = {
+      isRestarting: () => isPeerRestarting(target),
+      onRecovered: (wake: () => void) => onPeerRestartRecovered(target, wake),
+      ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    };
     let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
     try {
       await probeSharedTask('executor', async () => {
         if (isCrossRegionProviderShareTarget(target)) await renewCrossRegionProviderShareLink(target);
         else await openRemoteLink(target);
-      }, requireCurrentLink, signal);
+      }, requireCurrentLink, signal, targetProbeOptions);
       requireCurrentLink();
-      caps = await probeSharedTask('capability', () => RemoteAgentRunClient.caps(remoteAgentInvoker(target, remoteBackgroundInvoke)), requireCurrentLink, signal);
+      caps = await probeSharedTask(
+        'capability',
+        () => RemoteAgentRunClient.caps(remoteAgentInvoker(target, remoteBackgroundInvoke)),
+        requireCurrentLink,
+        signal,
+        targetProbeOptions,
+      );
+      requireCurrentLink();
+      notePeerRestartAuthorized(target);
     } finally {
       releaseProbe();
     }
     requireCurrentLink();
     if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
-      throw sharedTaskRecoveryError('capability', 'unsupported');
+      throw attachStartupReplayScope(sharedTaskRecoveryError('capability', 'unsupported'), 'none');
     }
     const grant: SharedTaskAuthorization = { target, direct: true, ...(saved ? { availability: true } : {}), ...(generation ? { generation } : {}),
       ...((value as { directStatusBatch?: unknown } | null)?.directStatusBatch === true ? { directStatusBatch: true } : {}),
@@ -208,6 +333,8 @@ export async function authorizeSharedTaskExecutor(
     }
     // Only a newly authorized child opts into other failure cleanup; source history can still be live.
     if (releaseOnFailure) await releaseSharedTaskAuthorization(ownerRoute, sessionId, generation).catch(() => undefined);
+    // Allocation already succeeded (a server generation was minted): never replay full bootstrap.
+    if (error instanceof Error) attachStartupReplayScope(error, 'none');
     throw error;
   }
 }
@@ -216,24 +343,28 @@ export async function authorizeSharedTaskExecutor(
 export async function authorizeSharedTaskHistory(
   agentDeviceId: string, sessionId: string, agentKind: RemoteAgentKind, model: string, signal?: AbortSignal,
   knownPlacement?: AgentNetStandbyPlacement | null,
+  deadlineAt?: number,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
-  if (!parseProviderShareAgentDeviceId(agentDeviceId)) return { target: agentDeviceId, direct: false };
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (!shareId) return { target: agentDeviceId, direct: false };
+  const assertHistoryCurrent = captureShareAuthorizationFence(shareId, { signal });
   const retained = retainedTasks.get(taskKey(agentDeviceId, sessionId));
   if (retained?.current() && retained.agentKind === agentKind && retained.model === model) {
     try {
       const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(retained.target, remoteBackgroundInvoke));
-      signal?.throwIfAborted();
+      assertHistoryCurrent();
       if (!retained.current()) throw sharedTaskRecoveryError('authorization', 'history');
       if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
         throw sharedTaskRecoveryError('capability', 'unsupported');
       }
+      notePeerRestartAuthorized(retained.target);
       return { target: retained.target, direct: true, reused: true, availability: retained.availability, standby: retained.standby,
         directStatusBatch: retained.directStatusBatch, generation: retained.generation,
         leaseDeadline: retained.leaseDeadline, wallDeadline: retained.wallDeadline,
         authorizedUntil: retained.authorizedUntil, renewAt: retained.renewAt };
     } catch (error) {
-      signal?.throwIfAborted();
+      assertHistoryCurrent();
       // After an M restart the scoped handshake can fail before caps/open
       // can report a missing task grant (either via timeout/breaker or fast
       // LINK_NOT_OPEN when M closes the unleased link-open with 'user'). Ask O
@@ -242,31 +373,69 @@ export async function authorizeSharedTaskHistory(
       // retained.current() rejects it; explicit denials and offline propagate.
       const code = (error as { code?: unknown })?.code;
       const peer = parseProviderSharePeer(retained.target);
+      const restartReauthorizeCodes = wasPeerRecentlyRestarted(retained.target)
+        ? ['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN', 'ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'DEVICE_OFFLINE', 'LINK_CLOSED', 'PEER_RESET', 'NOT_CONNECTED', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_SESSION_CLOSED', 'NATIVE_CONNECTION_CLOSED']
+        : ['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'];
       if (!retained.current() || !peer || peer.role !== 'host'
-        || !['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'].includes(String(code))) {
+        || !restartReauthorizeCodes.includes(String(code))) {
         if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
         throw sharedTaskRecoveryError('capability', sharedTaskFailureReason(error), error);
       }
-      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained);
+      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained, deadlineAt);
     }
   }
-  const shareId = parseProviderShareAgentDeviceId(agentDeviceId)!;
   const placement = knownPlacement === undefined ? await readAgentNetStandbyPlacement(shareId, sessionId) : knownPlacement;
-  signal?.throwIfAborted();
+  assertHistoryCurrent();
   if (placement) {
     const share = findReceivedShare(shareId), target = parseProviderSharePeer(placement.target);
     if (share?.status !== 'active' || share.memberId !== placement.memberId || share.hostDeviceId !== placement.ownerDeviceId
       || target?.role !== 'host' || target.shareId !== shareId) throw sharedTaskRecoveryError('authorization', 'denied');
-    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal);
+    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal, undefined, deadlineAt);
   }
   let location: unknown;
   try {
-    const saved = await lookupShareAvailability(parseProviderShareAgentDeviceId(agentDeviceId)!, sessionId);
-    location = saved ? { deviceId: saved.executorDeviceId } : await remoteAgentInvoker(agentDeviceId, remoteBackgroundInvoke)([{ op: 'direct-locate', sessionId }]);
-    signal?.throwIfAborted();
+    const saved = await lookupShareAvailability(shareId, sessionId);
+    assertHistoryCurrent();
+    const locateOnce = () => {
+      assertHistoryCurrent();
+      return remoteAgentInvoker(agentDeviceId, remoteBackgroundInvoke)([{ op: 'direct-locate', sessionId }]);
+    };
+    location = saved
+      ? { deviceId: saved.executorDeviceId }
+      : isPeerRestarting(agentDeviceId)
+        ? await probeSharedTask(
+            'owner',
+            async () => {
+              try {
+                return await locateOnce();
+              } catch (err) {
+                const transportCode = (err as { code?: unknown })?.code;
+                const code = transportCode === undefined || transportCode === 'IPC_ERROR'
+                  ? (err instanceof Error ? /^\[([A-Z_]+)\]/.exec(err.message)?.[1] : undefined)
+                  : transportCode;
+                if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
+                  return null;
+                }
+                throw err;
+              }
+            },
+            assertHistoryCurrent,
+            signal,
+            {
+              isRestarting: () => isPeerRestarting(agentDeviceId),
+              onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
+              ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+              shouldRetryError: (err) => !isShareStateError(err),
+            },
+          )
+        : await locateOnce();
+    assertHistoryCurrent();
   } catch (error) {
     // An aborted lookup is never the legacy-server fallback, whatever its late error.
     signal?.throwIfAborted();
+    if (isShareStateError(error)) throw error;
+    if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
+    assertHistoryCurrent();
     const transportCode = (error as { code?: unknown })?.code;
     // Desktop dispatch wraps explicit domain codes in IPC_ERROR. A transport
     // timeout/denial must still outrank any message text and must never fall back.
@@ -276,14 +445,13 @@ export async function authorizeSharedTaskHistory(
     if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
       return { target: agentDeviceId, direct: false };
     }
-    if (isShareStateError(error)) throw error;
-    if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
-    throw sharedTaskRecoveryError('owner', sharedTaskFailureReason(error), error);
+    throw attachStartupReplayScope(sharedTaskRecoveryError('owner', sharedTaskFailureReason(error), error), 'full-bootstrap');
   }
   if (location === null) return { target: agentDeviceId, direct: false };
   const deviceId = location && typeof location === 'object' ? (location as { deviceId?: unknown }).deviceId : undefined;
   if (typeof deviceId !== 'string') throw new Error('[REMOTE_AGENT_INVALID] invalid shared task location');
-  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal);
+  assertHistoryCurrent();
+  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal, undefined, deadlineAt);
 }
 
 const liveTargets = new Map<string, { target: string; authorized(): boolean }>();

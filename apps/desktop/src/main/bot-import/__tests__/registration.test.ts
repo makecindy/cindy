@@ -1,7 +1,7 @@
 import { beforeAll, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ channel: 'maker:remote-resources:invoke', remote: vi.fn(), start: vi.fn(), sources: vi.fn(), preview: vi.fn(), status: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(), handlers: new Map<string, (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>>() }));
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>) => h.handlers.set(name, fn) } }));
-vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompanionImport: h.start, listCompanionImportSources: h.sources, previewCompanionImport: h.preview, getCompanionImportResult: h.status, readRemoteCompanionImport: h.remote, listNativeBotPackages: h.packages, inviteNativeBotPackage: h.invitePackage }));
+const h = vi.hoisted(() => ({ channel: 'maker:remote-resources:invoke', remote: vi.fn(), start: vi.fn(), sources: vi.fn(), preview: vi.fn(), status: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(), grokGuide: vi.fn(), openGrok: vi.fn(), pickGrok: vi.fn(), importGrokText: vi.fn(), handlers: new Map<string, (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>>() }));
+vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => null }, ipcMain: { handle: (name: string, fn: (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>) => h.handlers.set(name, fn) } }));
+vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompanionImport: h.start, listCompanionImportSources: h.sources, previewCompanionImport: h.preview, getCompanionImportResult: h.status, readRemoteCompanionImport: h.remote, listNativeBotPackages: h.packages, inviteNativeBotPackage: h.invitePackage, getGrokBotImportGuide: h.grokGuide, openGrokBotApp: h.openGrok, pickGrokBotExportFile: h.pickGrok, importGrokBotExportText: h.importGrokText }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: h.channel }) }));
 import { registerCompanionImport } from '../registration.js';
@@ -53,12 +53,12 @@ it('continues to hide unexpected provider failures from mobile', async () => {
   await expect(invoke()).rejects.toThrow('[INTERNAL] remote resource provider failed');
 });
 
-it.each([false, true])('negotiates chunk reads and the bots category without changing the legacy resource (%s)', async supported => {
+it.each([false, true])('negotiates chunk reads, bots category and grok-bot sources without changing the legacy resource (%s)', async supported => {
   h.channel = 'maker:remote-resources:get';
   h.remote.mockResolvedValueOnce({ preview: { id: 'preview', entries: [] } });
-  await h.handlers.get('maker:remote-resources:get')!({}, { ref: { collectionId: 'companion-import', kind: 'import', id: 'preview:source' }, client: { protocolVersion: 1, primitives: ['companion-import', ...(supported ? ['companion-import-chunks-v1', 'companion-import-bots-v1'] : [])] } });
-  // A controller that never advertised the bots category keeps receiving bots under connections.
-  expect(h.remote).toHaveBeenLastCalledWith('preview:source', 'phone', supported, supported);
+  await h.handlers.get('maker:remote-resources:get')!({}, { ref: { collectionId: 'companion-import', kind: 'import', id: 'preview:source' }, client: { protocolVersion: 1, primitives: ['companion-import', ...(supported ? ['companion-import-chunks-v1', 'companion-import-bots-v1', 'companion-import-grok-bot-v1'] : [])] } });
+  // A controller that never advertised the bots or grok-bot primitives stays compatible with legacy projections.
+  expect(h.remote).toHaveBeenLastCalledWith('preview:source', 'phone', supported, supported, supported);
 });
 
 it('acknowledges a selection chunk without navigating before the host accepts the full import', async () => {

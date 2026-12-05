@@ -53,6 +53,7 @@ export function DeviceInformationNativeList({
   subtitle,
   statusText,
   power,
+  onOpenRemoteTerminal,
   onImportSessions,
   onOpenProviderShares,
   update,
@@ -256,6 +257,14 @@ export function DeviceInformationNativeList({
 
         {/* 5. 管理操作:导入、我分享的供应商与重命名为普通行,删除为系统 destructive 行。 */}
         <Section title={t('devices.management.manageSection')}>
+          {onOpenRemoteTerminal ? (
+            <Button
+              label={t('remoteTerminal.title')}
+              onPress={onOpenRemoteTerminal}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.remoteTerminal"
+            />
+          ) : null}
           {onImportSessions ? (
             <Button
               label={t('devices.sessionImport.entry')}

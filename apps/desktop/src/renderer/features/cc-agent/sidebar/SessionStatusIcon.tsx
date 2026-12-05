@@ -169,9 +169,13 @@ function AgentDeviceVendorIcon({
 }
 
 export interface SessionStatusIconProps {
-  /** Inbox rows use project identity while retaining draft/attention badges. */
+  /** Inbox / project-icon rows use project or dialogue identity while retaining running/draft/attention indicators. */
   identityIcon?: ReactNode;
+  /** Controls how the left identity icon expresses running state (`ring` for project icons, `breathe` for dialogue icons). */
+  identityIconKind?: 'project' | 'dialogue';
   hideHarness?: boolean;
+  /** 收件箱已处理区不在左槽强制占 Archive 图标，与 sidebarRowIdentity 保持一致。 */
+  hideArchivedIcon?: boolean;
   /** Whether this row already displays activity beside its title or preview. */
   hasSeparateStatusIndicator?: boolean;
   session: Session;
@@ -202,7 +206,9 @@ export interface SessionStatusIconProps {
 
 export function SessionStatusIcon({
   identityIcon,
+  identityIconKind,
   hideHarness = false,
+  hideArchivedIcon = false,
   hasSeparateStatusIndicator = false,
   session,
   isRunning: isAgentRunning,
@@ -264,15 +270,36 @@ export function SessionStatusIcon({
     ? t('ccAgent.sidebar.hasDraft')
     : t('ccAgent.sidebar.hasPausedQueue');
 
-  const hideVendor = hideHarness && session.source !== 'plugin-page' && !identityIcon && !isArchived && !isOrcaLead && !isAttached;
+  const showArchivedIcon = isArchived && !hideArchivedIcon;
+  // 协同任务（Orca Lead）图标等同于 Harness 图标：关闭 Harness 图标时一并隐藏。
+  const hideVendor = hideHarness && session.source !== 'plugin-page' && !identityIcon && !showArchivedIcon && !isAttached;
   const showRunningIndicator = hideVendor && !hasSeparateStatusIndicator && isRunning;
+  const showProjectRunningRing = Boolean(identityIcon) && identityIconKind === 'project' && isRunning;
+  const projectRingIsPrimaryStatus = showProjectRunningRing && !hasSeparateStatusIndicator;
   if (hideVendor && !showRunningIndicator && !showDraftIndicator && !(showAttentionDot && hasAttentionDot)) return null;
 
   return (
-    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-[18px]") : "size-3")} aria-hidden={showRunningIndicator ? undefined : true}>
-      {identityIcon ?? (session.source === 'plugin-page' ? (
+    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-4") : "size-3")} aria-hidden={showRunningIndicator || projectRingIsPrimaryStatus ? undefined : true}>
+      {identityIcon ? (
+        identityIconKind === 'dialogue' ? (
+          <span
+            className={cn(
+              'inline-flex shrink-0',
+              isRunning
+                ? 'text-[var(--status-bar-accent)] session-status-breathing'
+                : isActive
+                  ? 'text-sidebar-item-active-foreground/70'
+                  : 'text-[var(--cmd-palette-item-meta)]',
+            )}
+          >
+            {identityIcon}
+          </span>
+        ) : (
+          identityIcon
+        )
+      ) : (session.source === 'plugin-page' ? (
         <PluginSessionIcon source={session.pluginSession} deviceId={taskDeviceId} size={size ?? 12} />
-      ) : isArchived ? (
+      ) : showArchivedIcon ? (
         <Archive
           size={size ?? 12}
           strokeWidth={1.75}
@@ -283,21 +310,23 @@ export function SessionStatusIcon({
           }
         />
       ) : isOrcaLead ? (
-        // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
-        <span
-          className={cn(
-            'inline-flex shrink-0',
-            // 用户拍板 2026-07-20:running 橙优先于选中态反相前景
-            isRunning
-              ? 'text-[var(--status-bar-accent)]'
-              : isActive
-                ? 'text-[var(--sidebar-item-active-foreground)]'
-                : 'text-[var(--cmd-palette-item-meta)]',
-            isRunning && 'session-status-breathing',
-          )}
-        >
-          <UsersRound size={size ?? 13} strokeWidth={1.75} className="shrink-0" />
-        </span>
+        hideVendor ? null : (
+          // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
+          <span
+            className={cn(
+              'inline-flex shrink-0',
+              // 用户拍板 2026-07-20:running 橙优先于选中态反相前景
+              isRunning
+                ? 'text-[var(--status-bar-accent)]'
+                : isActive
+                  ? 'text-[var(--sidebar-item-active-foreground)]'
+                  : 'text-[var(--cmd-palette-item-meta)]',
+              isRunning && 'session-status-breathing',
+            )}
+          >
+            <UsersRound size={size ?? 13} strokeWidth={1.75} className="shrink-0" />
+          </span>
+        )
       ) : isAttached ? (
         // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
         <span
@@ -357,6 +386,18 @@ export function SessionStatusIcon({
           colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}
         />
       ))}
+      {showProjectRunningRing && (
+        <span
+          data-project-icon-running="true"
+          data-size={size !== undefined && size <= 13 ? 'sm' : undefined}
+          data-sidebar-right-status={projectRingIsPrimaryStatus ? 'running' : undefined}
+          role={projectRingIsPrimaryStatus ? 'img' : undefined}
+          aria-label={projectRingIsPrimaryStatus ? t('ccAgent.sidebar.status.running', 'Running') : undefined}
+          title={projectRingIsPrimaryStatus ? t('ccAgent.sidebar.status.running', 'Running') : undefined}
+          aria-hidden={projectRingIsPrimaryStatus ? undefined : true}
+          className="project-icon-running-ring"
+        />
+      )}
       {showRunningIndicator && (
         <SidebarRightStatusIndicator kind="running" isActive={isActive} className="size-3" />
       )}
