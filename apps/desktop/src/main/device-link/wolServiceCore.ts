@@ -14,6 +14,7 @@ import {
   buildWolMagicPacket,
   collectWolInterfacesFromNetworkMap,
   extractWolErrorCode,
+  isScopedPeer,
   matchWolInterfacesBySubnet,
   parseWolProbeReply,
   parseWolProfileReply,
@@ -547,7 +548,7 @@ export function createWolService(ports: WolServicePorts) {
     options: { keepKnownVersion?: boolean; versionChanged?: boolean } = {},
   ): void {
     const normalized = peerId.trim();
-    if (!normalized) return;
+    if (!normalized || isScopedPeer(normalized)) return;
     const previous = peerCapabilities.get(normalized);
     peerCapabilities.delete(normalized);
     if (!options.keepKnownVersion) {
@@ -600,7 +601,7 @@ export function createWolService(ports: WolServicePorts) {
   ): void {
     if (!freshDirectory) return;
     for (const d of devices) {
-      if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
+      if (d.isSelf || d.deviceId === selfDeviceId || isScopedPeer(d.deviceId) || isMobilePlatform(d.platform)) continue;
       if (!d.online) {
         invalidatePeerCapability(d.deviceId);
       } else {
@@ -1816,23 +1817,37 @@ export function createWolService(ports: WolServicePorts) {
    * Invalidates cached WOL channel capability misses when a peer's link resets or reconnects
    * (or for peers matching a predicate / all peers when called without arguments on full teardown).
    * Never removes persisted MAC/subnet profiles so offline Wake-on-LAN remains available.
+   * Strictly non-throwing so best-effort WOL cache resets can never disrupt link recovery or teardown.
    */
   function handlePeerLinkReset(target?: string | ((deviceId: string) => boolean)): void {
     if (disposed) return;
-    if (target === undefined) {
-      clearAllPeerCapabilities();
-      return;
-    }
-    if (typeof target === 'function') {
-      const tracked = new Set<string>([...peerCapabilities.keys(), ...knownPeerVersions.keys()]);
-      for (const deviceId of tracked) {
-        if (target(deviceId)) {
-          invalidatePeerCapability(deviceId);
-        }
+    try {
+      if (target === undefined) {
+        clearAllPeerCapabilities();
+        return;
       }
-      return;
+      if (typeof target === 'function') {
+        const tracked = new Set<string>([...peerCapabilities.keys(), ...knownPeerVersions.keys()]);
+        for (const deviceId of tracked) {
+          if (isScopedPeer(deviceId)) continue;
+          let matched = false;
+          try {
+            matched = Boolean(target(deviceId));
+          } catch {
+            matched = false;
+          }
+          if (matched) {
+            invalidatePeerCapability(deviceId);
+          }
+        }
+        return;
+      }
+      if (typeof target === 'string') {
+        invalidatePeerCapability(target);
+      }
+    } catch {
+      // Best-effort sidecar invalidation; never propagate errors into transport lifecycle callers.
     }
-    invalidatePeerCapability(target);
   }
 
   /**
@@ -1850,7 +1865,7 @@ export function createWolService(ports: WolServicePorts) {
   }): { invalidated: boolean } {
     if (disposed) return { invalidated: false };
     const id = presence.deviceId.trim();
-    if (!id) return { invalidated: false };
+    if (!id || isScopedPeer(id)) return { invalidated: false };
     observeAccountScope();
     if (!presence.online) {
       invalidatePeerCapability(id);
@@ -1906,3 +1921,84 @@ export function createWolService(ports: WolServicePorts) {
 }
 
 export type WolService = ReturnType<typeof createWolService>;
+
+export interface WolPeerLinkResetEventSource {
+  connectionFor(deviceId: string): {
+    getConnectionEpoch(): number;
+    getPeerLinkGeneration(deviceId: string): number;
+  };
+  onPeerRouteStateChanged(
+    cb: (change: {
+      state: string;
+      deviceId: string;
+      connectionEpoch: number;
+      linkGeneration: number;
+    }) => void,
+  ): () => void;
+  onPeerTransportReset(cb: (event: { deviceId: string }) => void): () => void;
+  onStatusChange(cb: (status: string) => void): () => void;
+}
+
+/**
+ * Attaches isolated, best-effort WOL negative-capability invalidation observers to a
+ * Device Link client. Registered after primary recovery listeners (mirroring
+ * `peerLinksPush.attach(client)`) so WOL invalidation never interferes with primary
+ * route-offline, transport-reset, or disconnect recovery callbacks.
+ */
+export function attachWolPeerLinkResetObservers(
+  client: WolPeerLinkResetEventSource,
+  wolService: Pick<WolService, 'handlePeerLinkReset'>,
+  options: {
+    shouldResetOnDisconnect?: (deviceId: string) => boolean;
+  } = {},
+): () => void {
+  const safeReset = (target?: string | ((deviceId: string) => boolean)): void => {
+    try {
+      wolService.handlePeerLinkReset(target);
+    } catch {
+      // Best-effort sidecar invalidation; never disrupt client event emitters.
+    }
+  };
+  const offs: Array<() => void> = [
+    client.onPeerRouteStateChanged((change) => {
+      if (change.state !== 'offline') return;
+      let connection: ReturnType<WolPeerLinkResetEventSource['connectionFor']> | undefined;
+      try {
+        connection = client.connectionFor(change.deviceId);
+      } catch {
+        return;
+      }
+      if (
+        !connection
+        || change.connectionEpoch !== connection.getConnectionEpoch()
+        || change.linkGeneration < connection.getPeerLinkGeneration(change.deviceId)
+      ) {
+        return;
+      }
+      safeReset(change.deviceId);
+    }),
+    client.onPeerTransportReset(({ deviceId }) => {
+      safeReset(deviceId);
+    }),
+    client.onStatusChange((status) => {
+      if (status === 'online') return;
+      if (options.shouldResetOnDisconnect) {
+        safeReset(options.shouldResetOnDisconnect);
+      } else {
+        safeReset();
+      }
+    }),
+  ];
+  let detached = false;
+  return () => {
+    if (detached) return;
+    detached = true;
+    for (const off of offs) {
+      try {
+        off();
+      } catch {
+        // Ignore unsubscribe errors during teardown.
+      }
+    }
+  };
+}

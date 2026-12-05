@@ -1909,7 +1909,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // Agent-Net 会话断了又回来（sessionLinks 的 reopenLink）也走这里：链路断在上一条会话上，按同样的方式恢复这个 peer。
       resetRemoteProjectOrderPushFence(deviceId);
       suspendRemoteProjectAliases(deviceId);
-      if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       invalidatePeerLinkState(
         deviceId,
@@ -1918,6 +1917,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         noteSessionLiveStreamsInterrupted,
       );
       if (shouldRecover) void rehydrate(deviceId);
+      if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
     };
     recoverPeerOnNewSession = recoverPeerTransport;
     const offPeerTransportReset = client.onPeerTransportReset(({ deviceId }) => recoverPeerTransport(deviceId));
@@ -1982,9 +1982,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           noteMobileWolPeerVersion(snap.deviceId, effectiveSnap.appVersion, { fromPresence: source === 'ws' });
         }
       } else {
-        if (!isScopedPeer(snap.deviceId)) {
-          invalidateMobileWolPeerCapability(snap.deviceId);
-        }
         // Relay presence 是权威 availability verdict,普通目标应答不能推翻。
         suspendRemoteProjectAliases(snap.deviceId);
         markPluginResultCardCacheStaleForDevice(snap.deviceId);
@@ -1995,6 +1992,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             snap.deviceId,
           ),
         });
+        if (!isScopedPeer(snap.deviceId)) {
+          invalidateMobileWolPeerCapability(snap.deviceId);
+        }
       }
       const wipeTimers = presenceWipeTimersRef.current;
       if (!presence.available) {
@@ -2106,7 +2106,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
-        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         peerReconnectWaits.notify(deviceId);
         if (isSharedTaskPeer(deviceId)) {
@@ -2120,10 +2119,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         peerRecoverySchedulerRef.current?.cancel(deviceId);
         for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
         for (const listener of remoteTerminalHostDisconnectedListeners) listener(deviceId);
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
-        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
         if (isSharedTaskPeer(deviceId)) bumpAvailabilityVersion();
         if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
         else catalogRefresh.cancel(deviceId);
@@ -2180,6 +2179,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         } else {
           forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         }
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       },
       onProjectAliasesChanged: (deviceId, ownerStamp) => refreshProjectAliasesForClient(client, deviceId, true, ownerStamp),
       onProviderChanged: (deviceId) => {

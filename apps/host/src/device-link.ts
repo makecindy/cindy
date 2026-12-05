@@ -49,6 +49,7 @@ import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourc
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import {
+  attachWolPeerLinkResetObservers,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
   WOL_OFFICIAL_DIRECTORY_SCOPE,
@@ -1985,7 +1986,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   const unbind = dispatch.wireInboundDispatch(client);
   dispatch.setOrdinaryPeerLinkAcceptedListener((deviceId) => {
-    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
+    try { hostWolService.handlePeerLinkReset(deviceId); } catch { /* best-effort */ }
   });
   const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
   function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
@@ -1993,7 +1994,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const connectionEpoch = connection.getConnectionEpoch();
     const linkGeneration = connection.getPeerLinkGeneration(deviceId);
     if (change && (change.connectionEpoch !== connectionEpoch || change.linkGeneration !== linkGeneration)) return;
-    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
     // An owner boundary forbids recording an outbox gate for the next owner,
     // but does not defer cleanup of the controller that just went offline.
     if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
@@ -2020,16 +2020,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
-  const offPeerTransportReset = client.onPeerTransportReset(({ deviceId }) => {
-    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
-  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
       // Like the Desktop: while Agent-Net is on, controllers carried by another connection (phones and older Desktops on the
       // Device Link relay, cross-account peers on their own) are outside the main connection's fault; 2026-11-17 review: an
       // Agent-Net drop logged every phone out of this Host. Off, every controller as before.
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
-      hostWolService.handlePeerLinkReset(keepController ? (id) => !keepController(id) : undefined);
       // SSH announcements still target desktop peers carried by another live connection.
       for (const id of onlinePeers.keys()) {
         if (!keepController?.(id)) {
@@ -2048,6 +2044,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
       syncHostWolPeers();
     }
+  });
+  const offWolLinkReset = attachWolPeerLinkResetObservers(client, hostWolService, {
+    shouldResetOnDisconnect: (id) => !agentNet?.active() || client.connectionFor(id) === client,
   });
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
@@ -2544,7 +2543,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerTransportReset(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offWolLinkReset(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setOrdinaryPeerLinkAcceptedListener(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();

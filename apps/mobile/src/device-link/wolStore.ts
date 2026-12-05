@@ -9,6 +9,7 @@
  */
 import {
   extractWolErrorCode,
+  isScopedPeer,
   parseWolProbeReply,
   parseWolWakeReply,
   WOL_WAKE_CHANNEL,
@@ -203,45 +204,56 @@ export function invalidateMobileWolPeerCapability(
   target?: string | ((deviceId: string) => boolean),
   options: { keepKnownVersion?: boolean; keepKnownEpoch?: boolean } = {},
 ): void {
-  if (target === undefined) {
-    peerCapabilityScopes.clear();
-    knownPeerVersions.clear();
-    knownPeerEpochs.clear();
-    inflight.clear();
-    let changed = false;
-    for (const [id, entry] of [...proxyEntries.entries()]) {
-      if (entry.kind === 'update-required') {
-        proxyEntries.delete(id);
-        probedAt.delete(id);
-        changed = true;
+  try {
+    if (target === undefined) {
+      peerCapabilityScopes.clear();
+      knownPeerVersions.clear();
+      knownPeerEpochs.clear();
+      inflight.clear();
+      let changed = false;
+      for (const [id, entry] of [...proxyEntries.entries()]) {
+        if (entry.kind === 'update-required') {
+          proxyEntries.delete(id);
+          probedAt.delete(id);
+          changed = true;
+        }
       }
+      if (changed) publish();
+      return;
     }
-    if (changed) publish();
-    return;
-  }
-  if (typeof target === 'function') {
-    const tracked = new Set<string>([
-      ...peerCapabilityScopes.keys(),
-      ...knownPeerVersions.keys(),
-      ...knownPeerEpochs.keys(),
-      ...inflight.keys(),
-    ]);
-    for (const [id, entry] of proxyEntries.entries()) {
-      if (entry.kind === 'update-required') tracked.add(id);
-    }
-    let changed = false;
-    for (const id of tracked) {
-      if (target(id) && clearPeerCapabilityEntry(id, options)) {
-        changed = true;
+    if (typeof target === 'function') {
+      const tracked = new Set<string>([
+        ...peerCapabilityScopes.keys(),
+        ...knownPeerVersions.keys(),
+        ...knownPeerEpochs.keys(),
+        ...inflight.keys(),
+      ]);
+      for (const [id, entry] of proxyEntries.entries()) {
+        if (entry.kind === 'update-required') tracked.add(id);
       }
+      let changed = false;
+      for (const id of tracked) {
+        if (isScopedPeer(id)) continue;
+        let matched = false;
+        try {
+          matched = Boolean(target(id));
+        } catch {
+          matched = false;
+        }
+        if (matched && clearPeerCapabilityEntry(id, options)) {
+          changed = true;
+        }
+      }
+      if (changed) publish();
+      return;
     }
-    if (changed) publish();
-    return;
-  }
-  const normalized = target.trim();
-  if (!normalized) return;
-  if (clearPeerCapabilityEntry(normalized, options)) {
-    publish();
+    const normalized = target.trim();
+    if (!normalized || isScopedPeer(normalized)) return;
+    if (clearPeerCapabilityEntry(normalized, options)) {
+      publish();
+    }
+  } catch {
+    // Best-effort WOL capability cache reset must never disrupt mobile transport recovery.
   }
 }
 
@@ -250,25 +262,29 @@ export function noteMobileWolPeerVersion(
   rawVersion: string | null | undefined,
   options: { fromPresence?: boolean } = {},
 ): void {
-  const normalized = deviceId.trim();
-  const version = normalizePeerVersion(rawVersion);
-  if (!normalized || !version) return;
-  const prevKnown = knownPeerVersions.get(normalized);
-  // Live WS presence takes precedence over cached roster rows within the same link epoch
-  // so lagging REST directory snapshots cannot roll back appVersion and flap the cache.
-  if (!options.fromPresence && prevKnown?.fromPresence) {
-    return;
-  }
-  setBoundedEntry(knownPeerVersions, normalized, {
-    version,
-    fromPresence: options.fromPresence === true || prevKnown?.fromPresence === true,
-  });
-  const scope = peerCapabilityScopes.get(normalized);
-  if (
-    (scope && scope.version !== version)
-    || (!scope && proxyEntries.get(normalized)?.kind === 'update-required')
-  ) {
-    invalidateMobileWolPeerCapability(normalized, { keepKnownVersion: true, keepKnownEpoch: true });
+  try {
+    const normalized = deviceId.trim();
+    const version = normalizePeerVersion(rawVersion);
+    if (!normalized || !version || isScopedPeer(normalized)) return;
+    const prevKnown = knownPeerVersions.get(normalized);
+    // Live WS presence takes precedence over cached roster rows within the same link epoch
+    // so lagging REST directory snapshots cannot roll back appVersion and flap the cache.
+    if (!options.fromPresence && prevKnown?.fromPresence) {
+      return;
+    }
+    setBoundedEntry(knownPeerVersions, normalized, {
+      version,
+      fromPresence: options.fromPresence === true || prevKnown?.fromPresence === true,
+    });
+    const scope = peerCapabilityScopes.get(normalized);
+    if (
+      (scope && scope.version !== version)
+      || (!scope && proxyEntries.get(normalized)?.kind === 'update-required')
+    ) {
+      invalidateMobileWolPeerCapability(normalized, { keepKnownVersion: true, keepKnownEpoch: true });
+    }
+  } catch {
+    // Best-effort version observation must never disrupt presence handling.
   }
 }
 

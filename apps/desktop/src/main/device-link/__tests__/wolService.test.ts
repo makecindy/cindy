@@ -30,6 +30,7 @@ import {
   type WolRegistryFsOps,
 } from '../wolRegistryStore.js';
 import {
+  attachWolPeerLinkResetObservers,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
   readTrustedWolProxyIdsForAccount,
@@ -7869,5 +7870,102 @@ describe('WolService & WolRegistryStore', () => {
     h.advanceClock(60_000);
     await h.service.syncOnlinePeers();
     expect(h.registryStore.getDevice('global:user-1', 'peer-pc')?.interfaces[0]?.mac).toBe('AA:BB:CC:DD:EE:02');
+  });
+
+  // Regression (#15747, docs/dev-rules/remote-and-mobile-adaptation.md, unit):
+  // `handlePeerLinkReset` and `attachWolPeerLinkResetObservers` must ignore scoped peers,
+  // isolate predicate / callback exceptions so link recovery never breaks, enforce stale
+  // route-offline epoch/generation guards, and detach cleanly.
+  it('isolates handlePeerLinkReset predicate faults and detaches sidecar link-reset observers cleanly', async () => {
+    const callsByPeer: Record<string, number> = { 'legacy-a': 0, 'legacy-b': 0 };
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', appVersion: '0.1.161', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'legacy-a', online: true, platform: 'darwin', appVersion: '0.1.160', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'legacy-b', online: true, platform: 'darwin', appVersion: '0.1.158', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId) => {
+        callsByPeer[deviceId] = (callsByPeer[deviceId] ?? 0) + 1;
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
+          code: 'CHANNEL_NOT_ALLOWED',
+        });
+      },
+    });
+
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 1 });
+
+    // Scoped peer reset is a no-op and a throwing predicate on one peer still invalidates other matching peers.
+    expect(() => h.service.handlePeerLinkReset(sharedTaskGuestPeer('task-1', 'guest-1', 'guest-dev'))).not.toThrow();
+    expect(() => h.service.handlePeerLinkReset((id) => {
+      if (id === 'legacy-a') throw new Error('predicate boom');
+      return id === 'legacy-b';
+    })).not.toThrow();
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 2 });
+
+    // Sidecar observers invalidate on valid route-offline / transport-reset / disconnect and detach cleanly.
+    let routeCb!: (change: { state: string; deviceId: string; connectionEpoch: number; linkGeneration: number }) => void;
+    let resetCb!: (event: { deviceId: string }) => void;
+    let statusCb!: (status: string) => void;
+    const offRoute = vi.fn();
+    const offReset = vi.fn();
+    const offStatus = vi.fn();
+    let connEpoch = 3;
+    let linkGen = 4;
+    const detach = attachWolPeerLinkResetObservers(
+      {
+        connectionFor: () => ({ getConnectionEpoch: () => connEpoch, getPeerLinkGeneration: () => linkGen }),
+        onPeerRouteStateChanged: (cb) => { routeCb = cb; return offRoute; },
+        onPeerTransportReset: (cb) => { resetCb = cb; return offReset; },
+        onStatusChange: (cb) => { statusCb = cb; return offStatus; },
+      },
+      h.service,
+      { shouldResetOnDisconnect: (id) => id === 'legacy-a' },
+    );
+
+    // Stale route-offline (old epoch or old linkGeneration) must NOT invalidate legacy-a.
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 2, linkGeneration: 4 });
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 3 });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 1, 'legacy-b': 2 });
+
+    // Matching route-offline invalidates legacy-a only.
+    routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 4 });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 2, 'legacy-b': 2 });
+
+    // Transport reset invalidates legacy-b only.
+    resetCb({ deviceId: 'legacy-b' });
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 2, 'legacy-b': 3 });
+
+    // Disconnect scopes to shouldResetOnDisconnect (legacy-a only); online status is a no-op.
+    statusCb('online');
+    statusCb('connecting');
+    await h.service.syncOnlinePeers();
+    expect(callsByPeer).toEqual({ 'legacy-a': 3, 'legacy-b': 3 });
+
+    // Sidecar swallows errors if a wrapped service throws during observer dispatch.
+    const detachFaulty = attachWolPeerLinkResetObservers(
+      {
+        connectionFor: () => { throw new Error('conn boom'); },
+        onPeerRouteStateChanged: (cb) => { routeCb = cb; return () => {}; },
+        onPeerTransportReset: (cb) => { resetCb = cb; return () => {}; },
+        onStatusChange: (cb) => { statusCb = cb; return () => {}; },
+      },
+      { handlePeerLinkReset: () => { throw new Error('service boom'); } },
+    );
+    expect(() => routeCb({ state: 'offline', deviceId: 'legacy-a', connectionEpoch: 3, linkGeneration: 4 })).not.toThrow();
+    expect(() => resetCb({ deviceId: 'legacy-a' })).not.toThrow();
+    expect(() => statusCb('disconnected')).not.toThrow();
+    detachFaulty();
+
+    detach();
+    detach();
+    expect(offRoute).toHaveBeenCalledTimes(1);
+    expect(offReset).toHaveBeenCalledTimes(1);
+    expect(offStatus).toHaveBeenCalledTimes(1);
   });
 });

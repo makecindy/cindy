@@ -627,6 +627,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
       Object.assign(a.context, {
         replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast: vi.fn(),
+        desktopWolService: { handlePeerLinkReset: vi.fn() },
         parseSharedTaskPeer, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
       });
       inboundAcceptedRegistration.runInContext(a.context);
@@ -671,6 +672,36 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       for (const desktop of [a, b, c]) { desktop.client.stop(); desktop.registry.clearAll(); }
       vi.useRealTimers();
     }
+  });
+
+  // Regression (#15747, docs/dev-rules/remote-and-mobile-adaptation.md, unit):
+  // WOL negative capability cache reset is a best-effort sidecar. Even if
+  // `desktopWolService.handlePeerLinkReset` throws on an inbound link accept,
+  // `broadcast(PEER_LINK_REOPENED)` and `replayActiveSubscriptions` must run
+  // first and complete without throwing.
+  it('replays inbound-accepted subscriptions even when desktopWolService.handlePeerLinkReset throws', () => {
+    const order: string[] = [];
+    let registered: ((deviceId: string) => void) | undefined;
+    const broadcast = vi.fn(() => { order.push('broadcast'); });
+    const replayActiveSubscriptions = vi.fn(() => { order.push('replay'); });
+    const handlePeerLinkReset = vi.fn(() => {
+      order.push('wol-reset');
+      throw new Error('simulated WOL capability reset error');
+    });
+    inboundAcceptedRegistration.runInNewContext({
+      setOrdinaryPeerLinkAcceptedListener: (listener: (deviceId: string) => void) => { registered = listener; },
+      broadcast,
+      DEVICE_LINK_PUSH,
+      replayActiveSubscriptions,
+      shortDeviceRef,
+      desktopWolService: { handlePeerLinkReset },
+    });
+    expect(registered).toBeTypeOf('function');
+    expect(() => registered!('desktop-b')).not.toThrow();
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'desktop-b' });
+    expect(replayActiveSubscriptions).toHaveBeenCalledExactlyOnceWith('inbound-link-accepted:desktop-', 'desktop-b');
+    expect(handlePeerLinkReset).toHaveBeenCalledExactlyOnceWith('desktop-b');
+    expect(order).toEqual(['broadcast', 'replay', 'wol-reset']);
   });
 
   it('每个 relay 连接代上线时从设备目录补齐展示名与已在线桌面', () => {
