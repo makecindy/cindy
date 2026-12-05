@@ -1386,7 +1386,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestUtilityText: (prompt, opts) => {
       const graph = agentGraph;
       if (!graph) throw new Error('HOST_NOT_READY');
-      return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'orca-turn-gate', maxTokens: 8, disableReasoning: true });
+      return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'orca-turn-gate' });
     },
     t: i18n.t, publish: event => eventHub.publish(event),
   });
