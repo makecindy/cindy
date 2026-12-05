@@ -14,6 +14,7 @@ const binaryName = 'cindy-windows-taskbar.node';
 
 /** Main-owned Windows shell bridge; no native handles or methods reach renderer. */
 export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
+  launchPersonalTaskbarActivation?(executable: string, activePid: number): boolean;
   readBrowserManifest(key: string): string | null;
   setOverlayIcon(handle: Buffer, png: Buffer | null, description: string): void;
   taskbarButtonCreatedMessage(): number;

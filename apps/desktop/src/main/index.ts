@@ -38,9 +38,21 @@ import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
-import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
+import {
+  prepareCindyVersionStartup,
+  dispatchCindyVersionStartup,
+  getCurrentCindyVersionId,
+} from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
+import { getCindyVersionLockScope } from './cindy-make/versionRuntimeIdentity.js';
+import { DEEP_LINK_URL_PREFIX } from '../shared/deepLinkSchemes.js';
+import {
+  forwardWindowsLaunchActivation,
+  WINDOWS_PERSONAL_ACTIVATION_ACK,
+  WINDOWS_PERSONAL_ACTIVATION_FLAG,
+} from './windowsDeepLinkHandoff.js';
+import { loadPackagedWindowsShellNative } from './windowsTaskbarNative.js';
 
 if (process.platform === 'linux' && app.isPackaged) {
   const exePath = app.getPath('exe');
@@ -72,8 +84,30 @@ const regionUserDataDirName = resolveRegionUserDataDirName({
 if (regionUserDataDirName && !instanceConfig) {
   app.setPath('userData', path.join(app.getPath('appData'), regionUserDataDirName));
 }
+const windowsPackaged = process.platform === 'win32' && app.isPackaged;
+const windowsTaskbarLaunch = windowsPackaged && process.argv.length === 1;
+const personalActivationHelper = windowsPackaged && process.argv.length === 2 &&
+  process.argv[1] === WINDOWS_PERSONAL_ACTIVATION_FLAG;
 // A verified version handoff retains the launching original's profile and keychain identity.
 prepareCindyVersionStartup();
+
+function forwardTaskbarActivation(): boolean {
+  return forwardWindowsLaunchActivation({
+    argv: [process.execPath],
+    lockScopeDir: app.getPath('userData'),
+    deepLinkPrefix: DEEP_LINK_URL_PREFIX,
+    loadNative: loadPackagedWindowsShellNative,
+    onFailure: () => createLogger('deepLink:handoff').warn('Windows launch activation handoff failed'),
+  });
+}
+
+if (personalActivationHelper) {
+  // The personal executable resolves its own profile; no profile path, URL,
+  // or Electron startup arguments are forwarded by the original.
+  exit(getCurrentCindyVersionId() !== 'original' && forwardTaskbarActivation()
+    ? WINDOWS_PERSONAL_ACTIVATION_ACK
+    : 1);
+}
 
 // Node happy-eyeballs(autoSelectFamily)默认每个地址只给 250ms 完成 TCP 握手,
 // VPN/高 RTT 链路上直连海外端点(platform.claude.com 换 token、订阅模式模型流量等)
@@ -397,7 +431,22 @@ const mainCompileCache = startMainCompileCache({
 });
 
 async function dispatch(): Promise<void> {
-  if (await dispatchCindyVersionStartup()) return;
+  const forwardPersonalActivation = windowsTaskbarLaunch
+    ? (resolveExecutable: () => string, activePid: number) => {
+        const native = loadPackagedWindowsShellNative();
+        return native?.launchPersonalTaskbarActivation && !native.isProcessElevated()
+          ? native.launchPersonalTaskbarActivation(resolveExecutable(), activePid)
+          : false;
+      }
+    : undefined;
+  if (await dispatchCindyVersionStartup(forwardPersonalActivation)) return;
+  // An ordinary Windows launch can acquire a second Electron lock while an
+  // elevated primary is running. Try its verified pipe before loading the main
+  // bundle and before arbitration. Packaged profile locks use the final userData.
+  if (windowsTaskbarLaunch && getCindyVersionLockScope() !== 'dev' && forwardTaskbarActivation()) {
+    app.exit(0);
+    return;
+  }
   const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
   // Windows updater forceQuit() ends in process.exit(0), which bypasses Electron will-quit.
   process.once('exit', cleanupDevInstance);
