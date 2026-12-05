@@ -24,21 +24,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const guardState = vi.hoisted(() => ({
   calls: 0,
   resolve: null as null | (() => void),
+  settle: null as null | (() => void),
+  outcome: 'applied' as 'applied' | 'busy',
 }));
 
 vi.mock('@/components/chat/ImageLightbox', () => ({
   ImageLightbox: ({
     src,
     leaveGuardRef,
+    onLeaveSettled,
   }: {
     src: string;
     leaveGuardRef?: { current: ((leave: () => void) => Promise<string>) | null };
+    onLeaveSettled?: () => void;
   }) => {
+    useEffect(() => {
+      guardState.settle = onLeaveSettled ?? null;
+    }, [onLeaveSettled]);
     useEffect(() => {
       if (!leaveGuardRef) return;
       leaveGuardRef.current = (leave: () => void) =>
         new Promise<string>((resolve) => {
           guardState.calls += 1;
+          if (guardState.outcome === 'busy') {
+            resolve('busy');
+            return;
+          }
           guardState.resolve = () => {
             leave();
             resolve('applied');
@@ -102,6 +113,8 @@ describe('GhostMediaLightboxHost', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     guardState.calls = 0;
     guardState.resolve = null;
+    guardState.settle = null;
+    guardState.outcome = 'applied';
     vi.clearAllMocks();
   });
 
@@ -158,5 +171,36 @@ describe('GhostMediaLightboxHost', () => {
     expect(guardState.calls).toBe(0);
     expect(screen.queryByTestId('video-lightbox')).toBeNull();
     expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('a.png');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：图片离开守卫因独立发送操作返回 busy 时保留视频请求；
+  //   操作完成后 onLeaveSettled 重新结算，视频查看器最终挂载。
+  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TU。
+  // - 现有覆盖缺口：上一轮 busy 分支把视频请求当作取消清空，且没有操作完成回调。
+  // - 最小失败输入：image A -> video V（守卫 busy）-> 操作完成；修复前 V 永久丢失。
+  // - tier：unit；复用同一 jsdom 文件与 mock，无真实等待。
+  it('replays a video request after a busy image operation settles', async () => {
+    const host = mountHost();
+    await act(async () => host.emit({ src: 'a.png', kind: 'image' }));
+    guardState.outcome = 'busy';
+    await act(async () => host.emit({ src: 'b.mp4', kind: 'video' }));
+    expect(guardState.calls).toBe(1);
+    expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('a.png');
+    expect(screen.queryByTestId('video-lightbox')).toBeNull();
+
+    guardState.outcome = 'applied';
+    await act(async () => {
+      guardState.settle?.();
+    });
+    expect(guardState.calls).toBe(2);
+    expect(screen.getByTestId('image-lightbox').getAttribute('data-src')).toBe('a.png');
+    expect(screen.queryByTestId('video-lightbox')).toBeNull();
+
+    await act(async () => {
+      guardState.resolve?.();
+    });
+    expect(screen.queryByTestId('image-lightbox')).toBeNull();
+    expect(screen.getByTestId('video-lightbox').getAttribute('data-src')).toBe('b.mp4');
   });
 });

@@ -1083,6 +1083,15 @@ function ImageLightboxContent({
   // 又再次触发放弃(Radix 在 capture 阶段处理 Esc,本组件的 document 监听随后
   // 仍会收到同一事件)。
   const confirmPendingRef = useRef(false);
+  const onLeaveSettledRef = useRef(onLeaveSettled);
+  onLeaveSettledRef.current = onLeaveSettled;
+  // A host leave that arrives while an independent annotation operation is
+  // running is replayed once when that operation releases the editor lock.
+  const leaveRequestedDuringOperationRef = useRef(false);
+  const settleBusyLeave = useCallback(() => {
+    leaveRequestedDuringOperationRef.current = false;
+    onLeaveSettledRef.current?.();
+  }, []);
   // Direct toolbar save/send and close-confirm save share one in-flight state so
   // a host source request waits instead of starting a second leave guard. The
   // state mirrors the ref so the render-window marker updates synchronously.
@@ -1091,7 +1100,10 @@ function ImageLightboxContent({
   const setAnnotationOperationInFlight = useCallback((inFlight: boolean) => {
     annotationOperationInFlightRef.current = inFlight;
     setAnnotationOperationInFlightState(inFlight);
-  }, []);
+    if (!inFlight && !confirmPendingRef.current && leaveRequestedDuringOperationRef.current) {
+      settleBusyLeave();
+    }
+  }, [settleBusyLeave]);
   /** One predicate freezes every user-invoked annotation history mutation. */
   const annotationEditorLocked = useCallback(
     (): boolean => annotationOperationInFlightRef.current,
@@ -1303,7 +1315,7 @@ function ImageLightboxContent({
       // 两个监听之间清空),立即解除会让本组件的 keydown 再放弃一次。
       setTimeout(() => {
         confirmPendingRef.current = false;
-        onLeaveSettled?.();
+        settleBusyLeave();
       }, 0);
     }
     if (confirmed && mountedRef.current) annotationWriterRef.current.discard();
@@ -1329,7 +1341,10 @@ function ImageLightboxContent({
   );
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
-    if (confirmPendingRef.current || annotationEditorLocked()) return 'busy';
+    if (confirmPendingRef.current || annotationEditorLocked()) {
+      leaveRequestedDuringOperationRef.current = true;
+      return 'busy';
+    }
     const unsaved = hasUnsavedStrokeChanges();
     if (!unsaved) {
       leave();
@@ -1385,7 +1400,7 @@ function ImageLightboxContent({
     } finally {
       setTimeout(() => {
         confirmPendingRef.current = false;
-        onLeaveSettled?.();
+        settleBusyLeave();
       }, 0);
     }
   };
@@ -2286,15 +2301,15 @@ function ImageLightboxContent({
       // out-of-band newer stroke set re-settles the leave instead of switching.
       if (!sameStrokeSnapshot(strokesRef.current, strokes)) return 'resettle';
       baselineStrokesRef.current = strokes;
-      afterSave();
+      // A leave requested while this send was in flight is replayed by
+      // settleBusyLeave; the automatic close must not discard that request.
+      if (!leaveRequestedDuringOperationRef.current || afterSave !== handleClose) afterSave();
       return 'applied';
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
       return 'failed';
     } finally {
       setAnnotationOperationInFlight(false);
-      // A direct toolbar send has no confirm-dialog finally to settle leaves.
-      if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
   }
 
@@ -2324,14 +2339,14 @@ function ImageLightboxContent({
       // A newer stroke set keeps the editor and re-settles the pending leave.
       if (!sameStrokeSnapshot(strokesRef.current, savedStrokes)) return 'resettle';
       baselineStrokesRef.current = savedStrokes;
-      afterSave();
+      // See handleSendToChat: a busy leave owns the next transition.
+      if (!leaveRequestedDuringOperationRef.current || afterSave !== handleClose) afterSave();
       return 'applied';
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
       return 'failed';
     } finally {
       setAnnotationOperationInFlight(false);
-      if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
   }
 

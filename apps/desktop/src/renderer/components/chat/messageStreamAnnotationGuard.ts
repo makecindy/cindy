@@ -31,19 +31,31 @@ function previewAncestorHosts(preview: HTMLElement): readonly string[] {
   }
 }
 
-/** Focus a portaled unsaved preview that belongs to a collapsible/replaceable host. */
-export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
-  if (!hostId) return false;
+/** Focus the first unsaved preview owned by any of the requested hosts. */
+export function focusAnnotationPreviewForHosts(hostIds: readonly (string | null)[]): boolean {
+  const ids = new Set(hostIds.filter((id): id is string => typeof id === 'string'));
+  if (ids.size === 0) return false;
   const preview = Array.from(
     document.querySelectorAll<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR),
-  ).find(
-    (candidate) =>
-      candidate.dataset.previewPersistentNarration !== hostId &&
-      (candidate.dataset.previewHost === hostId ||
-        candidate.dataset.workGroupPreview === hostId ||
-        previewAncestorHosts(candidate).includes(hostId)),
-  );
+  ).find((candidate) => {
+    const ownedHosts = [
+      candidate.dataset.previewHost,
+      candidate.dataset.workGroupPreview,
+      ...previewAncestorHosts(candidate),
+    ];
+    return ownedHosts.some(
+      (id) =>
+        typeof id === 'string' &&
+        ids.has(id) &&
+        candidate.dataset.previewPersistentNarration !== id,
+    );
+  });
   if (!preview) return false;
   preview.focus({ preventScroll: true });
   return true;
+}
+
+/** Focus a portaled unsaved preview that belongs to a collapsible/replaceable host. */
+export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
+  return focusAnnotationPreviewForHosts(hostId ? [hostId] : []);
 }

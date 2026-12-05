@@ -3722,6 +3722,17 @@ export function MessageStream({
   const [anchoredForwardItems, setAnchoredForwardItems] = useState(() => {
     return resolveRestoredRenderWindow(restoreSnapshotRef.current).forwardItems;
   });
+  // Mirror the anchor for navigation callbacks declared before the scroll helpers.
+  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
+  firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  // One predicate for every path that can trim the current preview host. Rail
+  // and task-focus navigation pass `true` because their target outside the
+  // visible rows trims the current host even in the default tail window.
+  const blockAnnotationRenderWindowTrim = useCallback(
+    (hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null) =>
+      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId),
+    [streamInstanceId],
+  );
   const [highlightMessageClientId, setHighlightMessageClientId] = useState<string | null>(null);
   // A navigation highlight is a temporary locator. Keep its expiry independent
   // of streaming/layout updates so new content cannot leave it stuck on screen.
@@ -4651,6 +4662,9 @@ export function MessageStream({
     isNearBottomRef.current = false;
     setIsNearBottom(false);
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      // Task-focus navigation can trim the rows that own an unsaved preview
+      // just like rail navigation. Use the same coordinator before re-anchoring.
+      if (blockAnnotationRenderWindowTrim(true)) return;
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4704,6 +4718,7 @@ export function MessageStream({
     focusRequestKey,
     focusedRenderItemKey,
     visibleRenderItems,
+    blockAnnotationRenderWindowTrim,
     beginProgrammaticScroll,
     cancelFocusJump,
     settleFocusJump,
@@ -4876,16 +4891,6 @@ export function MessageStream({
   // 镜像 ref:unmount cleanup 与 ResizeObserver 回调里读最新值(闭包会 stale)。
   const windowCoversEndRef = useRef(windowCoversEnd);
   windowCoversEndRef.current = windowCoversEnd;
-  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
-  firstVisibleItemKeyRef.current = firstVisibleItemKey;
-  // One predicate for every path that can trim the current preview host. Rail
-  // navigation passes `true` because its target outside the visible rows trims
-  // the current host even when the default tail window has no anchor.
-  const blockAnnotationRenderWindowTrim = useCallback(
-    (hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null) =>
-      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId),
-    [streamInstanceId],
-  );
   // One writer for every anchor → null return to the tail window. `sync` keeps
   // the jump-to-bottom measurement after React commits the new render window.
   const clearHistoryWindowAnchor = useCallback(

@@ -64,7 +64,8 @@ const visitRailStatements = (node: ts.Node): void => {
   if (
     ts.isIfStatement(node) &&
     node.expression.getText(source).includes('!visibleRenderItems.some') &&
-    node.getText(source).includes('blockAnnotationRenderWindowTrim')
+    node.getText(source).includes('blockAnnotationRenderWindowTrim') &&
+    node.getText(source).includes('Re-anchoring outside the current window')
   ) {
     railReanchorStatement = node;
     return;
@@ -73,6 +74,32 @@ const visitRailStatements = (node: ts.Node): void => {
 };
 visitRailStatements(component.body!);
 const railReanchorCode = ts.transpileModule(railReanchorStatement!.getText(source), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+let focusReanchorStatement: ts.IfStatement | undefined;
+const focusEffectStatement = component.body!.statements.find(
+  (node): node is ts.ExpressionStatement =>
+    ts.isExpressionStatement(node) &&
+    ts.isCallExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === 'useLayoutEffect' &&
+    node.getText(source).includes('lastAppliedFocusRef.current === focusRequestKey'),
+)!;
+const focusEffectCallback = (focusEffectStatement.expression as ts.CallExpression).arguments[0];
+const visitFocusStatements = (node: ts.Node): void => {
+  if (
+    ts.isIfStatement(node) &&
+    node.expression.getText(source).includes('!visibleRenderItems.some') &&
+    node.getText(source).includes('blockAnnotationRenderWindowTrim')
+  ) {
+    focusReanchorStatement = node;
+    return;
+  }
+  ts.forEachChild(node, visitFocusStatements);
+};
+visitFocusStatements(focusEffectCallback);
+const focusReanchorCode = ts.transpileModule(focusReanchorStatement!.getText(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -379,6 +406,46 @@ it('guards rail navigation re-anchor outside the current window', () => {
   setAnchoredForwardItems.mockClear();
   runReanchor();
   expect(setFirstVisibleItemKey).toHaveBeenCalledWith('target');
+  expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实任务聚焦重锚分支在未保存标注预览存在时保留当前窗口；
+//   无阻断预览时才把窗口锚定到任务目标并恢复初始前向窗口。
+// - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TS。
+// - 现有覆盖缺口：上一轮只保护轮次导航重锚，背景任务聚焦仍直接替换 firstVisibleItemKey。
+// - 最小失败输入：目标不在 visibleRenderItems + blockAnnotationRenderWindowTrim 返回 true；
+//   修复前 setFirstVisibleItemKey(targetKey) 直接卸载当前图片宿主。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('guards task-focus re-anchor outside the current window', () => {
+  const setFirstVisibleItemKey = vi.fn();
+  const setAnchoredForwardItems = vi.fn();
+  const blockAnnotationRenderWindowTrim = vi.fn(() => true);
+  const bindings = {
+    visibleRenderItems: [] as Array<{ key: string }>,
+    targetKey: 'focus-target',
+    blockAnnotationRenderWindowTrim,
+    setFirstVisibleItemKey,
+    setAnchoredForwardItems,
+    RENDER_WINDOW_FIRST_PAINT_ITEMS: 15,
+  };
+  const runReanchor = () =>
+    new Function(
+      ...Object.keys(bindings),
+      `return (() => { ${focusReanchorCode} })();`,
+    )(...Object.values(bindings));
+
+  runReanchor();
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledTimes(1);
+  expect(blockAnnotationRenderWindowTrim).toHaveBeenCalledWith(true);
+  expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
+  expect(setAnchoredForwardItems).not.toHaveBeenCalled();
+
+  blockAnnotationRenderWindowTrim.mockReturnValue(false);
+  setFirstVisibleItemKey.mockClear();
+  setAnchoredForwardItems.mockClear();
+  runReanchor();
+  expect(setFirstVisibleItemKey).toHaveBeenCalledWith('focus-target');
   expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
 });
 

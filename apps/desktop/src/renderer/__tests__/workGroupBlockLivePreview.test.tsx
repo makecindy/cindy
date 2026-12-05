@@ -68,7 +68,10 @@ import {
   collectLiveWorkActivities,
   type WorkGroupChild,
 } from '@/components/chat/WorkGroupBlock';
-import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
+import {
+  focusAnnotationPreviewForHost,
+  focusAnnotationPreviewForHosts,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type RenderItem, type WorkGroupChildItem } from '@/components/chat/messageWorkGroups';
@@ -465,6 +468,34 @@ describe('WorkGroupBlock — running latest-three preview', () => {
       expect(document.activeElement).toBe(preview);
     } finally {
       preview.remove();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：多宿主守卫只聚焦请求集合内的预览；保留 chip 的预览不会
+  //   因为另一个 chip 将被卸载而被误拦截。
+  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。
+  // - 现有覆盖缺口：上一轮所有生成文件 chip 共享一个宿主 ID，无法表达“只检查移除项”。
+  // - 最小失败输入：两个不同 chip 宿主，仅查询将被移除的宿主；修复前会命中任意共享宿主预览。
+  // - tier：unit；复用当前 jsdom 文件，单独运行低于 5s。
+  it('focuses only previews owned by the requested host set', () => {
+    const makePreview = (hostId: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.previewHost = hostId;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const retained = makePreview('chip:retained');
+    let removed: HTMLElement | null = null;
+    try {
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(false);
+      removed = makePreview('chip:removed');
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(true);
+      expect(document.activeElement).toBe(removed);
+    } finally {
+      retained.remove();
+      removed?.remove();
     }
   });
 

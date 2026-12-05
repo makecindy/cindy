@@ -46,6 +46,11 @@ export function GhostMediaLightboxHost({
   // While a guard is settling, keep only the newest request from the panel.
   const pendingMediaRef = useRef<MediaRequest | null>(null);
   const guardInFlightRef = useRef(false);
+  // A busy image leave is replayed only after the independent annotation
+  // operation releases its lock; pendingMediaRef remains the single owner.
+  const busyLeavePendingRef = useRef(false);
+  const operationSettledRef = useRef(false);
+  const replayBusyLeaveRef = useRef<(() => void) | null>(null);
 
   const openingSession = useRef(sessionId);
   openingSession.current = sessionId;
@@ -70,14 +75,23 @@ export function GhostMediaLightboxHost({
         const guard = imageLeaveGuardRef.current;
         if (guard) {
           guardInFlightRef.current = true;
+          busyLeavePendingRef.current = false;
+          operationSettledRef.current = false;
           pendingMediaRef.current = request;
           void guard(() => {
             applyMedia(pendingMediaRef.current ?? request);
           }).then((outcome: PreviewLeaveOutcome) => {
             guardInFlightRef.current = false;
             if (outcome === 'applied') return;
+            if (outcome === 'busy') {
+              // The active annotation operation owns the transition. Keep the
+              // newest request and replay it through onLeaveSettled.
+              busyLeavePendingRef.current = true;
+              replayBusyLeaveRef.current?.();
+              return;
+            }
             // A later image request can retarget the still-mounted viewer;
-            // cancelled or busy video switches keep the current image.
+            // a cancelled video switch keeps the current image.
             const pending = pendingMediaRef.current;
             if (pending?.kind === 'image') applyMedia(pending);
             else pendingMediaRef.current = null;
@@ -89,6 +103,24 @@ export function GhostMediaLightboxHost({
     },
     [applyMedia],
   );
+  const replayBusyLeave = useCallback(() => {
+    if (
+      !busyLeavePendingRef.current ||
+      !operationSettledRef.current ||
+      guardInFlightRef.current
+    ) return;
+    const pending = pendingMediaRef.current;
+    busyLeavePendingRef.current = false;
+    operationSettledRef.current = false;
+    if (!pending) return;
+    pendingMediaRef.current = null;
+    void requestMedia(pending);
+  }, [requestMedia]);
+  replayBusyLeaveRef.current = replayBusyLeave;
+  const settlePendingMediaAfterLeave = useCallback(() => {
+    operationSettledRef.current = true;
+    replayBusyLeave();
+  }, [replayBusyLeave]);
 
   useEffect(() => {
     const api = window.electronAPI?.ghosts;
@@ -109,7 +141,11 @@ export function GhostMediaLightboxHost({
     });
   }, [requestMedia]);
 
-  const closeMedia = useCallback(() => applyMedia(null), [applyMedia]);
+  const closeMedia = useCallback(() => {
+    busyLeavePendingRef.current = false;
+    operationSettledRef.current = false;
+    applyMedia(null);
+  }, [applyMedia]);
 
   if (media == null) return null;
   if (media.kind === 'video') {
@@ -126,6 +162,7 @@ export function GhostMediaLightboxHost({
       annotationDisabled={media.annotationDisabled}
       onClose={closeMedia}
       leaveGuardRef={imageLeaveGuardRef}
+      onLeaveSettled={settlePendingMediaAfterLeave}
       onSourceChangeCancelled={(displayed) =>
         setMedia((current) =>
           current

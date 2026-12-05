@@ -310,12 +310,41 @@ describe('workdir browse remote safety', () => {
   // - tier：guard；本文件集中校验跨兄弟组件的宿主身份契约。
   it('guards generated-file folds and gives tray activations a fresh request', () => {
     const foldGuardCalls =
-      generatedFilesCardSource.match(/focusAnnotationPreviewForHost\(generatedFilesHostId\)/g) ?? [];
-    expect(foldGuardCalls.length).toBeGreaterThanOrEqual(3);
-    expect(generatedFilesCardSource).toContain('hostId={generatedFilesHostId}');
+      generatedFilesCardSource.match(/focusAnnotationPreviewForHosts\(/g) ?? [];
+    expect(foldGuardCalls.length).toBe(3);
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(file)}');
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(f)}');
+    expect(
+      generatedFilesCardSource.match(/hostId=\{chipHostId\((file|f)\)\}/g)?.length,
+    ).toBe(4);
     expect(generatedFilesCardSource).toContain('PreviewHostScope.Provider value={hostId}');
     expect(composerAttachmentsSource).toContain('setImageRequestId((id) => id + 1)');
     expect(composerAttachmentsSource).toContain('requestId={imageRequestId}');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：普通/伙伴成果/相关文件三种折叠只检查实际会被卸载的 chip 宿主；
+  //   前六张保留 chip 的未保存标注不再阻止收起。
+  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。
+  // - 现有覆盖缺口：上一轮所有 chip 共享 generatedFilesHostId，守卫无法区分保留项与移除项。
+  // - 最小失败输入：展开超过阈值的列表，标注第一张图，点 Show less；修复前折叠被误拦截。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('scopes generated-file fold guards to chips being removed', () => {
+    expect(generatedFilesCardSource).toContain(
+      'const chipHostId = (file: GeneratedFileRef): string =>',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'primary.slice(MAX_VISIBLE_BOT_ARTIFACTS).map(chipHostId)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(hiddenPrimaryHostIds)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(related.map(chipHostId))',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'filesForList.slice(MAX_VISIBLE_FILES).map(chipHostId)',
+    );
   });
 
   it('keeps empty workdir from reading local files', () => {
