@@ -576,7 +576,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         status: 'applied' | 'deferred';
         effectiveBoundary?: 'next_send';
         generation: number;
-        effectiveProfile: NonNullable<SessionRuntimeSnapshot['effectiveProfile']>;
+        effectiveProfile: NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
         modelGroup?: string;
@@ -608,7 +608,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 status: raw.status,
                 ...(raw.effectiveBoundary === 'next_send' ? { effectiveBoundary: 'next_send' as const } : {}),
                 generation: raw.generation,
-                effectiveProfile: raw.effectiveProfile as NonNullable<SessionRuntimeSnapshot['effectiveProfile']>,
+                effectiveProfile: raw.effectiveProfile as NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>,
                 pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot['pendingMutation'],
                 ...(typeof raw.permissionMode === 'string'
                   ? { permissionMode: raw.permissionMode as PermissionMode }

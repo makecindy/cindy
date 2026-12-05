@@ -2150,7 +2150,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               });
               if (!started.ok) reject(new Error(started.errorCode));
             });
-          }, signal, { refresh: () => refreshAutoModelGroupRoutes({ waitRemote: false }), pluginEngines: listPluginEngineViews });
+          }, signal, { refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }), pluginEngines: listPluginEngineViews });
         }),
       },
       providerReads: {
@@ -2218,8 +2218,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           };
           return runProviderSettingsRequest({ ...input, device: input.device === getDeviceId() ? 'local' : input.device }, {
             local: async (request, guard) => {
-              guard();
               return (await handleProviderManagementRequest(request, {
+                assertCaller: guard,
                 onGroupChanged: () => providerGroupReshare.kick('group'),
               })).result;
             },

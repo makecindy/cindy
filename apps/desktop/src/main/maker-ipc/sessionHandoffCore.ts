@@ -106,7 +106,7 @@ export interface SessionHandoffControlDeps {
       fastMode?: boolean | 'ultrafast';
       permissionMode?: PermissionMode;
     };
-  }): Promise<SessionRuntimeSetResult | SessionHandoffHostFailure>;
+  }): Promise<SessionRuntimeSetResult<EngineKind> | SessionHandoffHostFailure>;
   stopSessionTurn(params: {
     targetSessionId: string;
     beforeMutation?: () => Promise<void>;

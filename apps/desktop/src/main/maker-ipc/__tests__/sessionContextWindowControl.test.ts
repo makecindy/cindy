@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionContextWindowBounds } from '../../../shared/sessionContextWindowBounds.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
+import { createModelGroupHandlers } from '../../model-groups/handlersCore.js';
 import {
   projectSessionContextWindow,
   resolveSessionContextWindowBudget,
@@ -69,6 +70,13 @@ describe('resolveSessionContextWindowBudget', () => {
     expect(resolveSessionContextWindowBudget(view, 400_000)).toEqual({ ok: true, budget: null });
   });
 
+  it('accepts a model default above the ceiling without writing an oversized explicit budget', () => {
+    const limited = projectSessionContextWindow(source(bounds(1_000_000, 200_000)));
+    expect(limited).toMatchObject({ defaultWindow: 1_000_000, maxWindow: 200_000 });
+    expect(resolveSessionContextWindowBudget(limited, 1_000_000)).toEqual({ ok: true, budget: null });
+    expect(resolveSessionContextWindowBudget(limited, 900_000).ok).toBe(false);
+  });
+
   it('maps max to the ceiling and accepts values inside it', () => {
     expect(resolveSessionContextWindowBudget(view, 'max')).toEqual({ ok: true, budget: 1_000_000 });
     expect(resolveSessionContextWindowBudget(view, 700_000)).toEqual({ ok: true, budget: 700_000 });
@@ -94,20 +102,28 @@ function service(overrides: Partial<SessionControlServiceDeps> = {}) {
     await beforeMutation();
     stored = { ...stored, budget, budgetCustomized: budget !== null };
   });
-  const detach = vi.fn(async () => true);
+  const afterGuard = vi.fn();
+  const detach = vi.fn(async (_sessionId: string, guard: () => Promise<void>) => {
+    await guard();
+    afterGuard();
+    return true;
+  });
   let generation = 3;
   const profile = { agentKind: 'claude-code' as const, model: 'model-1', providerId: 'anthropic', effort: null, fastMode: false };
   const deps = {
     sessionExists: async (id: string) => id !== 'missing',
     isPluginEngineTask: async (id: string) => id === 'acp',
     getLiveSession: () => null,
-    getSessionRuntimeDetails: async () => ({ runtimeGeneration: generation, effectiveProfile: profile, baselineProfile: profile, pendingMutation: null }),
+    getSessionRuntimeDetails: async (id: string) => {
+      const effective = id === 'acp' ? { ...profile, agentKind: 'acp', providerId: 'plugin-engine:fixture' } : profile;
+      return { runtimeGeneration: generation, effectiveProfile: effective, baselineProfile: effective, pendingMutation: null };
+    },
     readSessionContextWindow: async () => source(stored),
     commitSessionContextWindowBudget: commit,
     detachSessionModelGroup: detach,
     ...overrides,
   } as unknown as SessionControlServiceDeps;
-  return { svc: createSessionControlService(deps), commit, detach, bump: () => { generation += 1; } };
+  return { svc: createSessionControlService(deps), commit, detach, afterGuard, bump: () => { generation += 1; } };
 }
 
 describe('session control service: context window', () => {
@@ -146,17 +162,54 @@ describe('session control service: leaving smart routing (model_group=null)', ()
   it('detaches through the shared unbind path and reports the runtime', async () => {
     const { svc, detach } = service();
     const result = await svc.setSessionRuntime({ targetSessionId: 't', expectedGeneration: 3, patch: { modelGroup: null } });
-    expect(detach).toHaveBeenCalledWith('t');
+    expect(detach).toHaveBeenCalledWith('t', expect.any(Function));
     expect(result).toMatchObject({ ok: true, status: 'applied', generation: 3, detached: true });
   });
 
   it('must be sent alone and honors the generation check', async () => {
-    const { svc, detach, bump } = service();
+    const { svc, afterGuard, bump } = service();
     expect(await svc.setSessionRuntime({ targetSessionId: 't', expectedGeneration: 3, patch: { modelGroup: null, effort: 'high' } }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     bump();
     expect(await svc.setSessionRuntime({ targetSessionId: 't', expectedGeneration: 3, patch: { modelGroup: null } }))
       .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
-    expect(detach).not.toHaveBeenCalled();
+    expect(afterGuard).not.toHaveBeenCalled();
+  });
+
+  it('detaches an ACP task without permitting ordinary runtime changes', async () => {
+    const { svc, detach } = service();
+    const targetSessionId = 'acp';
+    expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, patch: { modelGroup: null } }))
+      .toMatchObject({ ok: true, detached: true, effectiveProfile: { agentKind: 'acp', model: 'model-1', providerId: 'plugin-engine:fixture' } });
+    expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, patch: { model: 'different' } }))
+      .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(detach).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks authority inside the selection lock before clearing the saved route', async () => {
+    let authorized = true;
+    const clear = vi.fn();
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('unexpected route lookup'); },
+      routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => null,
+      withSelectionLock: async (_sessionId, work) => {
+        authorized = false;
+        return work(() => {});
+      },
+      cancelDeferredRouteChoice: async (_sessionId, guard) => {
+        await guard?.();
+        clear();
+        return true;
+      },
+    });
+    const { svc } = service({ detachSessionModelGroup: async (sessionId, guard) =>
+      (await handlers.unbindSession({ sessionId }, undefined, guard)).unbound });
+    await expect(svc.setSessionRuntime({ targetSessionId: 't', expectedGeneration: 3, patch: { modelGroup: null },
+      beforeMutation: async () => { if (!authorized) throw new Error('revoked'); },
+    })).rejects.toThrow('revoked');
+    expect(clear).not.toHaveBeenCalled();
   });
 });

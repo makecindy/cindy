@@ -12,6 +12,7 @@ import type {
 import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import {
   projectSessionContextWindow,
   resolveSessionContextWindowBudget,
@@ -88,8 +89,8 @@ export interface SessionRuntimeRouteSource {
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   permissionMode?: PermissionMode;
   runtimeGeneration: number;
-  baselineProfile: SessionRuntimeProfile;
-  effectiveProfile: SessionRuntimeProfile;
+  baselineProfile: ToolRuntimeProfile<EngineKind>;
+  effectiveProfile: ToolRuntimeProfile<EngineKind>;
   pendingMutation: SessionRuntimePendingProjection | null;
   fallbackEnabled: boolean;
   routeSource?: SessionRuntimeRouteSource;
@@ -99,13 +100,13 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
 export type SessionRuntimeResult =
   { ok: true; runtime: SessionRuntimeDetails } | Failure<'NOT_FOUND'>;
 
-export type SessionRuntimeSetResult =
+export type SessionRuntimeSetResult<Kind extends EngineKind = AgentKind> =
   | {
       ok: true;
       status: 'applied' | 'deferred';
       effectiveBoundary?: 'next_send';
       generation: number;
-      effectiveProfile: SessionRuntimeProfile;
+      effectiveProfile: ToolRuntimeProfile<Kind>;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
       modelGroup?: string;
@@ -203,7 +204,7 @@ export interface SessionControlServiceDeps {
    * 退出任务的智能路由托管（与任务里「退出智能路由」同一条：取消待生效的路由选择并解除绑定，
    * 保留当前模型与来源）。返回是否真的解除了什么。Desktop 与 Node Host 都必须接入。
    */
-  detachSessionModelGroup(sessionId: string): Promise<boolean>;
+  detachSessionModelGroup(sessionId: string, beforeMutation: () => Promise<void>): Promise<boolean>;
   /**
    * 任务窗口档位的事实（与上下文圆环浮层同一份权威边界）；null = 解不出路由（工具报不支持）。
    * Desktop 与 Node Host 都必须接入。
@@ -681,7 +682,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         fastMode?: boolean | 'ultrafast';
         permissionMode?: PermissionMode;
       };
-    }): Promise<SessionRuntimeSetResult> {
+    }): Promise<SessionRuntimeSetResult<EngineKind>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
@@ -691,12 +692,20 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         if (Object.keys(rest).length > 0) {
           return { ok: false, errorCode: 'INVALID_ARGS', message: 'model_group=null (leave smart routing) must be sent on its own.' };
         }
-        const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent);
-        const before = await deps.getSessionRuntimeDetails(params.targetSessionId);
-        await beforeMutation?.();
-        if (params.expectedGeneration !== undefined && before.runtimeGeneration !== params.expectedGeneration)
-          return { ok: false, errorCode: 'CONFLICT', message: 'Runtime generation changed; read it again before retrying.' };
-        const detached = await deps.detachSessionModelGroup(params.targetSessionId);
+        const plugin = deps.getPluginCaller?.();
+        const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin && (async () => plugin.assertCurrent()));
+        const conflict = new Error('Runtime generation changed; read it again before retrying.');
+        let detached: boolean;
+        try {
+          detached = await deps.detachSessionModelGroup(params.targetSessionId, async () => {
+            const before = await deps.getSessionRuntimeDetails(params.targetSessionId);
+            await beforeMutation?.();
+            if (params.expectedGeneration !== undefined && before.runtimeGeneration !== params.expectedGeneration) throw conflict;
+          });
+        } catch (error) {
+          if (error !== conflict) throw error;
+          return { ok: false, errorCode: 'CONFLICT', message: conflict.message };
+        }
         const after = await deps.getSessionRuntimeDetails(params.targetSessionId);
         return { ok: true, status: 'applied', generation: after.runtimeGeneration,
           effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
@@ -717,7 +726,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent);
         const { permissionMode, ...runtimePatch } = runtimeParams.patch;
         const hasRuntimePatch = Object.keys(runtimePatch).length > 0;
-        let result: SessionRuntimeSetResult;
+        let result: SessionRuntimeSetResult<EngineKind>;
         if (hasRuntimePatch) {
           const live = deps.getLiveSession(params.targetSessionId);
           if (live && (!live.capabilities.permissionModes?.some(mode => mode.id === permissionMode) ||

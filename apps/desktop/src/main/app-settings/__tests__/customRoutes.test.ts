@@ -31,6 +31,24 @@ afterEach(() => {
 });
 
 describe('manageAppModels customRoutes', () => {
+  it('allows reading existing routes but refuses writes when their catalog cannot refresh', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [{ id: 'worker', name: 'Worker', strategy: 'expiring', candidates: [] }] });
+    const broadcastChanged = vi.fn();
+    configureModelSettingsActions({
+      owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      list: async () => ({ providers: [] }),
+      broadcastChanged,
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    const sources = { refresh: async () => { throw new Error('catalog offline'); } };
+    await expect(manageAppModels({ operation: 'customRoutes', change: { action: 'list' } }, async () => {}, undefined, undefined, sources))
+      .resolves.toMatchObject({ routes: [{ id: 'worker' }] });
+    await expect(manageAppModels({ operation: 'customRoutes', change: { action: 'create', name: 'New' } }, async () => {}, undefined, undefined, sources))
+      .resolves.toMatchObject({ ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE' });
+    expect(readModelGroupsConfig().routes.map(route => route.id)).toEqual(['worker']);
+    expect(broadcastChanged).not.toHaveBeenCalled();
+  });
+
   it('lists custom routes, updates and clears route note, broadcasts change, and rejects missing routeId', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
     writeModelGroupsConfig({

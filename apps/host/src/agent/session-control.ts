@@ -15,6 +15,7 @@ import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/a
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../../../desktop/src/main/maker-ipc/sessionControlService.js';
+import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
@@ -25,7 +26,7 @@ import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/make
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
-import { findModelGroupRoute } from '../../../desktop/src/shared/modelGroups.js';
+import { findModelGroupRoute, modelGroupAutoSwitchFor } from '../../../desktop/src/shared/modelGroups.js';
 import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
@@ -123,17 +124,18 @@ export function createHostSessionControl(ports: {
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {
-      const profiles = await ports.runtime.readSessionRuntimeProfiles(id);
+      const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),
       ]);
       const effectiveDeviceId = profiles.effective.agentDeviceId ?? null;
       const locationKind = !effectiveDeviceId ? 'local' : isProviderShareAgentDeviceId(effectiveDeviceId) ? 'share' : 'device';
-      const accountId = locationKind === 'local' && !meta?.remoteHostId
+      const accountId = builtin && locationKind === 'local' && !meta?.remoteHostId
         ? readSessionSubscriptionAccountBinding(id)?.poolAccountId ?? readTaskPoolAccount(id, {
           status: state.recordStatus ?? 'active',
-          agentKind: makerToDbAgentKind(profiles.effective.agentKind),
+          agentKind: makerToDbAgentKind(builtin.effective.agentKind),
           providerId: profiles.effective.providerId,
         })?.accountId
         : null;
@@ -154,7 +156,8 @@ export function createHostSessionControl(ports: {
         baselineProfile: profiles.baseline,
         effectiveProfile: profiles.effective,
         pendingMutation: profiles.pendingMutation,
-        fallbackEnabled: !hasExplicitModel && ports.runtime.readSessionRuntimeFallbackSettings().enabled,
+        fallbackEnabled: !hasExplicitModel && (builtin ? ports.runtime.readSessionRuntimeFallbackSettings().enabled
+          : modelGroupBinding !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection)),
         routeSource: {
           kind: locationKind,
           providerDeviceId: effectiveDeviceId ?? 'local',
@@ -169,7 +172,7 @@ export function createHostSessionControl(ports: {
     },
     readSessionContextWindow: id => ports.readSessionContextWindow(id),
     commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
-    detachSessionModelGroup: id => ports.detachSessionModelGroup(id),
+    detachSessionModelGroup: (id, beforeMutation) => ports.detachSessionModelGroup(id, beforeMutation),
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
       ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,

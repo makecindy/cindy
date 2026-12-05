@@ -430,6 +430,7 @@ import {
   createReadSessionRuntimeProfiles,
   createRecoverRenamedSessionModelOnSend,
   createSelectSameAgentModel,
+  readAcpSessionRuntimeProfiles,
 } from './sessionRuntimeSelectionLanding.js';
 import { captureModelChoice } from '../product-token-usage/reporting.js';
 import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
@@ -4406,7 +4407,7 @@ interface OrcaCollabService {
         status: 'applied' | 'deferred';
         effectiveBoundary?: 'next_send';
         generation: number;
-        effectiveProfile: SessionRuntimeProfile;
+        effectiveProfile: import('@cindy/mcps').SessionRuntimeProfile<EngineKind>;
         pendingMutation: import('./sessionControlService.js').SessionRuntimePendingProjection | null;
       }
     | {
@@ -13900,9 +13901,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
       }
     },
-    cancelDeferredRouteChoice: async (sessionId) => {
+    cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();
       const saved = await modelChoiceStore.read(sessionId);
+      await beforeMutation?.();
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while canceling the route');
       return saved && saved.choice.kind !== 'manual' ? modelChoiceStore.clear(sessionId, saved.raw) : false;
     },
@@ -18345,8 +18347,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               ),
             commitPermissionMode: (id, mode, beforeMutation) =>
               commitSessionPermissionMode(id, mode, false, beforeMutation),
-            getBuiltinSessionRuntime: (id) =>
-              sessionControlService.getSessionRuntime({ targetSessionId: id }),
+            getBuiltinSessionRuntime: async (id) => {
+              const result = await sessionControlService.getSessionRuntime({ targetSessionId: id });
+              if (!result.ok) return result;
+              const { effectiveProfile, ...runtime } = result.runtime;
+              const agentKind = builtinAgentKindOrNull(effectiveProfile.agentKind);
+              return agentKind
+                ? { ok: true, runtime: { ...runtime, effectiveProfile: { ...effectiveProfile, agentKind } } }
+                : { ok: false, message: 'This task now runs on a plugin engine.' };
+            },
             setBuiltinSessionRuntime: (params) =>
               sessionControlService.setSessionRuntime(params),
             setBuiltinPermissionMode: ({ targetSessionId, expectedGeneration, beforeMutation, permissionMode: mode }) =>
@@ -21808,7 +21817,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return !!meta && !hasBuiltinAgentKind(meta);
     },
     // 与任务里「退出智能路由」同一条（model-groups:unbind-session）：取消待生效路由并解除托管，保留当前模型与来源。
-    detachSessionModelGroup: async (sessionId) => (await desktopModelGroupHandlers.unbindSession({ sessionId })).unbound,
+    detachSessionModelGroup: async (sessionId, beforeMutation) =>
+      (await desktopModelGroupHandlers.unbindSession({ sessionId }, undefined, beforeMutation)).unbound,
     // 与上下文圆环浮层同一份权威边界与写入链路（GET_CONTEXT_WINDOW_BOUNDS / SET_CONTEXT_WINDOW_BUDGET）。
     readSessionContextWindow: async (sessionId) => {
       const read = await readSessionContextWindowBoundsForSession(sessionId);
@@ -21827,7 +21837,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getLiveSession: (sessionId) => maker.getSession(sessionId) ?? null,
     getSessionActivitySnapshot: readCanonicalSessionActivity,
     getSessionRuntimeDetails: async (sessionId) => {
-      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const builtin = await readSessionRuntimeProfiles(sessionId);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
       if (!profiles) throw new Error(`session ${sessionId} not found`);
       const [activity, meta, persistedRouteChange] = await Promise.all([
         readCanonicalSessionActivity(sessionId),
@@ -21837,7 +21848,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : readLatestAgentSwitchAttribution(sessionId).catch(() => null),
       ]);
       const turnControl = maker.getSession(sessionId)?.getTurnControlSnapshot();
-      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective);
+      const botFallback = builtin ? await readBotFallbackCandidate(sessionId, builtin.effective) : null;
       const effectiveDeviceId = profiles.effective.agentDeviceId ?? null;
       const locationKind: 'local' | 'device' | 'share' = !effectiveDeviceId
         ? 'local'
@@ -21846,12 +21857,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : 'device';
       const providerDeviceName = locationKind === 'share' ? null : describeAgentDevice(effectiveDeviceId);
       let accountId: string | null = null;
-      if (locationKind === 'local' && !meta?.remoteHostId) {
+      if (builtin && locationKind === 'local' && !meta?.remoteHostId) {
         const candidateAccountId =
           readSessionSubscriptionAccountBinding(sessionId)?.poolAccountId ??
           readTaskPoolAccount(sessionId, {
             status: activity.recordStatus ?? 'active',
-            agentKind: makerToDbAgentKind(profiles.effective.agentKind),
+            agentKind: makerToDbAgentKind(builtin.effective.agentKind),
             providerId: profiles.effective.providerId,
             agentDeviceId: null,
             remoteHostId: null,
@@ -21859,7 +21870,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           null;
         accountId = accountIdValid(candidateAccountId) ? candidateAccountId : null;
       }
-      const modelGroupBinding = readModelGroupSessionBinding(sessionId);
+      const modelGroupBinding = readModelGroupSessionBinding(sessionId, { repair: false });
       const boundModelGroup = modelGroupBinding
         ? {
             id: modelGroupBinding.selection.id,
@@ -21890,9 +21901,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(boundModelGroup ? { modelGroup: boundModelGroup } : {}),
         },
         lastRouteChange: visibleRouteChange(sessionId, profiles.control.lastRouteChange ?? persistedRouteChange),
-        fallbackEnabled: await hasExplicitSessionTaskModel(sessionId) ? false : botFallback.isBot
+        fallbackEnabled: await hasExplicitSessionTaskModel(sessionId) ? false : botFallback?.isBot
           ? botFallback.candidate !== null
-          : ordinaryFallbackEnabled(modelGroupBinding),
+          : builtin ? ordinaryFallbackEnabled(modelGroupBinding)
+            : modelGroupBinding !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection),
       };
     },
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -22750,6 +22762,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const assertGenerationCurrent = () => {
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
+        const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
+          const result = await sessionControlService.setSessionRuntime(params);
+          if (!result.ok) return result;
+          const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
+          return agentKind
+            ? { ...result, effectiveProfile: { ...result.effectiveProfile, agentKind } }
+            : { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This Worker now runs on a plugin engine.' };
+        };
         assertGenerationCurrent();
         const requestedModelGroup = patch.modelGroup?.trim() || undefined;
         if (requestedModelGroup) {
@@ -22896,7 +22916,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             await agentSwitchPending.restore?.(found.sessionId);
             const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
-            const result = await sessionControlService.setSessionRuntime({
+            const result = await setBuiltinWorkerRuntime({
               targetSessionId: found.sessionId,
               expectedGeneration: generation,
               beforeMutation: assertCurrent,
@@ -22937,7 +22957,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         }
         const { modelGroup: _ignoredModelGroup, ...concretePatch } = patch;
-        const result = await sessionControlService.setSessionRuntime({
+        const result = await setBuiltinWorkerRuntime({
           targetSessionId: found.sessionId, expectedGeneration: generation, beforeMutation: assertCurrent, patch: concretePatch,
         });
         return result.ok ? { ...result, workerId: found.workerId, sessionId: found.sessionId } : result;

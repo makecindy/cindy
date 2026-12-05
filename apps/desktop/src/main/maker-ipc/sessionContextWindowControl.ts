@@ -115,6 +115,7 @@ export function resolveSessionContextWindowBudget(
     if (!Number.isInteger(request) || request < MIN_CONTEXT_WINDOW_BUDGET || request > MAX_CONTEXT_WINDOW_BUDGET) {
       return { ok: false, message: `窗口必须是 ${MIN_CONTEXT_WINDOW_BUDGET} 到 ${MAX_CONTEXT_WINDOW_BUDGET} 之间的整数 tokens，或 "default" / "max"。` };
     }
+    if (request === view.defaultWindow) return { ok: true, budget: null };
     if (view.maxWindow !== null && request > view.maxWindow) {
       return { ok: false, message: `超过这个任务能用的上限 ${view.maxWindow} tokens。要更大的上限请先在模型设置里调整该模型的上下文上限。` };
     }

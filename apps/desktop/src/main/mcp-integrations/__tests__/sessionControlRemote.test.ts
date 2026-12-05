@@ -493,7 +493,7 @@ describe('createRemoteSessionControl', () => {
         await beforeMutation();
         budget = next;
       });
-      const detach = vi.fn(async () => true);
+      const detach = vi.fn(async (_sessionId: string, guard: () => Promise<void>) => { await guard(); return true; });
       const f = createRoundTripFixture(undefined, {
         readSessionContextWindow: async () => ({
           agent: 'claude-code', providerId: 'anthropic', modelId: 'claude-opus-4-6', compactionPercent: 80,
@@ -520,7 +520,7 @@ describe('createRemoteSessionControl', () => {
       expect(await f.remote.setSessionRuntime({
         deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 3, patch: { modelGroup: null },
       })).toMatchObject({ ok: true, status: 'applied', detached: true });
-      expect(detach).toHaveBeenCalledWith('studio-task');
+      expect(detach).toHaveBeenCalledWith('studio-task', expect.any(Function));
     } finally {
       setRemoteBotSessionLookup(null);
     }

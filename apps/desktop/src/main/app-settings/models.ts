@@ -60,7 +60,14 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
     (name, endpoints) => requestSecret(name, endpoints, { signal, deadline })) };
   if (input.operation === 'customRoutes') {
     // Refresh the automatic merged routes from the live catalog, as the settings page does when it opens.
-    await routeSources?.refresh?.().catch(() => undefined);
+    try {
+      await routeSources?.refresh?.();
+    } catch {
+      if (input.change.action !== 'list' && input.change.action !== 'get') {
+        await guard();
+        return { ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE', message: '未能刷新路由目录，未保存任何改动。' };
+      }
+    }
     const catalog = await api.list(false);
     await guard();
     // No await from here on: the read, validation and write cannot interleave with another settings save.

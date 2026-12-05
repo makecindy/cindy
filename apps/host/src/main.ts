@@ -2627,7 +2627,8 @@ const hostSessionControl = createHostSessionControl({
     await beforeMutation();
     await serverDeps.updateSession(sessionId, { contextWindowBudget: budget });
   },
-  detachSessionModelGroup: async id => (await hostModelGroups.handlers.unbindSession({ sessionId: id })).unbound,
+  detachSessionModelGroup: async (id, beforeMutation) =>
+    (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);

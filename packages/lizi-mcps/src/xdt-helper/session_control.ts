@@ -233,7 +233,7 @@ export interface SessionControlDeps {
         status: 'applied' | 'deferred';
         effectiveBoundary?: 'next_send';
         generation: number;
-        effectiveProfile: SessionRuntimeProfile;
+        effectiveProfile: SessionRuntimeProfile<EngineKind>;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
         modelGroup?: string;
