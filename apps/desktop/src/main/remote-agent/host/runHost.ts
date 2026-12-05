@@ -130,7 +130,7 @@ import {
 } from './guestIsolation';
 import {
   isRemoteExecMcpUnreadyError,
-  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  startupMcpErrorMessage,
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
@@ -2458,7 +2458,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
-          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+          throw new Error(startupMcpErrorMessage(unready));
         }
         const skippedServers = skippedStartupMcpServerCount(handshakes);
         if (skippedServers) {
