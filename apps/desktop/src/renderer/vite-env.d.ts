@@ -33,6 +33,7 @@ type VoiceInputConnectionTestResult =
   import('../shared/voiceInputConnectionTest').VoiceInputConnectionTestResult;
 type DesktopLoginAction = import('../shared/authIpc').DesktopLoginAction;
 type DesktopLoginActionResult = import('../shared/authIpc').DesktopLoginActionResult;
+type DesktopActiveOrgSplash = import('../shared/orgSplash').DesktopActiveOrgSplash;
 type UtilityTextFailure = import('../shared/utilityTextResult').UtilityTextFailure;
 type ProviderRoutingPayload = import('@cindy/model-providers').Provider['routing'];
 type MakerSessionTreeSnapshot = import('@cindy/maker-core').SessionTreeSnapshot;
@@ -324,11 +325,15 @@ type VoiceInputModelSelectionResultData = {
     refinerProviderChainSource: 'default' | 'configured';
     configPath: string;
   };
+  defaultAsrProvider?: VoiceInputProviderKindData;
   asrProfiles: Array<{
     id: VoiceInputProviderKindData;
     model: string;
+    displayName?: string;
+    source?: 'cindy' | 'byok' | 'local';
     mode: VoiceInputAsrModeData;
     auth: 'api-key' | 'codex' | 'local';
+    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKindData;
@@ -441,6 +446,7 @@ interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  updateSource?: 'background' | 'status-only';
 }
 
 type ComputerDriverPermissionGrantResult = ComputerDriverInstallResult & { continueToScreenRecording?: boolean };
@@ -450,15 +456,19 @@ interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
   checkError?: { kind: 'rate_limited' | 'network' };
+  /** The latest background update in this app run. */
+  autoUpdated?: { fromVersion: string; version: string; at: number; permissionsNeedAttention: boolean };
 }
 
 interface ComputerDriverUpdateProgress {
   phase: 'downloading' | 'installing' | 'done';
   downloadedBytes: number | null;
   totalBytes: number | null;
+  background?: true;
   /** Standard progress (speed, time left) for the shared DownloadMeter. */
   download?: import('../shared/downloadProgress').DownloadProgress;
 }
@@ -1343,6 +1353,8 @@ interface ElectronAPI {
   appPreferenceControl?: import('../shared/appPreferenceControl').AppPreferenceControlBridge;
   appearanceSettings: {
     loadPluginFont?: (role: string) => Promise<{ family: string; bytes: ArrayBuffer }>;
+    onWallpaperPlaylistChanged: (listener: () => void) => () => void;
+    wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction) => Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist>;
     importWallpaper: () => Promise<import('../shared/appearanceSettings').AppearanceSettings | null>;
     ensureWallpaperVideo?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
     ensureWallpaperImage?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
@@ -2505,6 +2517,8 @@ interface ElectronAPI {
   // ── Auth (delegated to main process authManager) ──
   /** 首启亮色门会话线索:主进程是否持有存量会话(sendSync,首帧前判定用)。 */
   authHasPersistedSessionHintSync: () => boolean;
+  /** 企业定制启动图同步缓存读取(sendSync,首帧前判定用;未配置或个人空间返回 null)。 */
+  authGetOrgSplashSync?: () => DesktopActiveOrgSplash | null;
   authInitialize: () => Promise<{
     user: AuthUser | null;
     mode: 'signed-out' | 'local' | 'cloud';
@@ -3468,6 +3482,10 @@ interface ElectronAPI {
   notificationSetAppAttentionCount: (
     snapshot: import('../shared/sessionAttention').AppAttentionSnapshot,
   ) => Promise<void>;
+  /** 主窗口把当前账号的自定义设备图标与已知官方云主机同步给菜单栏 / 托盘设备页。 */
+  menubarSetDeviceIconPrefs: (
+    prefs: import('../shared/menubarDeviceIcons').MenubarDeviceIconPrefs,
+  ) => Promise<void>;
   /** 将对应 session 标记为需要关注，同步灵动岛状态。 */
   notificationMarkSessionAttention: (sessionId: string) => Promise<void>;
   /** 用户查看或处置对应 session 后，同步逐任务已读回执。 */
@@ -3576,6 +3594,7 @@ interface ElectronAPI {
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
+        | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
     ) => void,
   ) => () => void;
@@ -3604,6 +3623,7 @@ interface ElectronAPI {
     | { type: 'gift-card'; code: string }
     | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
     | { type: 'plugin-engine-settings'; engineKey: string }
+    | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' }
     | null
   >;
@@ -8244,6 +8264,7 @@ interface ElectronAPI {
           }
         | UtilityTextFailure
       >;
+      feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
       listRuns: (id: string, limit?: number) => Promise<unknown[]>;
       /** { runs, inflightRunIds, inflightPolicies } —— 形态见 features/scheduler/lib/scheduleSidebarIndexRuns。 */
       listSidebarIndexRuns: () => Promise<unknown>;

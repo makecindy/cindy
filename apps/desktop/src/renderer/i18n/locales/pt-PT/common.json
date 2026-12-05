@@ -107,6 +107,24 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "mimo": {
+      "usage": "Ver utilização do MiMo Token Plan",
+      "period": "Ciclo atual",
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes",
+      "resetsAt": "Repõe em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "error": {
+        "no-credentials": "Não existe nenhuma chave API do MiMo Token Plan disponível para este fornecedor. Edite o fornecedor e adicione a chave.",
+        "auth": "O MiMo Token Plan rejeitou esta chave API. Verifique a sua chave pessoal do Token Plan (tp-) e o endpoint regional e tente novamente.",
+        "rate-limited": "O MiMo Token Plan está a limitar as consultas de quota. Tente mais tarde.",
+        "network": "O Cindy não consegue contactar o MiMo Token Plan. Verifique a rede e tente novamente.",
+        "server": "O MiMo Token Plan não consegue devolver a quota neste momento. Tente mais tarde.",
+        "invalid-response": "O MiMo Token Plan devolveu dados de quota ilegíveis. Tente mais tarde.",
+        "throttled": "A quota acabou de ser atualizada. Tente daqui a pouco.",
+        "unknown": "O Cindy não consegue carregar a quota do MiMo Token Plan. Tente mais tarde.",
+        "updating": "A ligação mudou. Atualize para obter a respetiva quota."
+      }
     }
   },
   "localAgent": {
@@ -1314,6 +1332,12 @@
       "settings": "Controlos",
       "sound": "Som",
       "showConnectionInfo": "Mostrar informações da ligação sobre a imagem",
+      "connectionRoute": "Escolha de rota",
+      "routeAuto": "Auto",
+      "routeDirect": "Direta",
+      "routeRelay": "Retransmissão",
+      "connectionRouteHint": "Auto adapta-se à rede. Mude para Retransmissão se a ligação direta entre regiões encravar.",
+      "connectionRouteRelayUnavailable": "Nenhuma retransmissão está configurada nesta rede. A regressar à ligação direta.",
       "fullscreen": "Ecrã completo",
       "exitFullscreen": "Sair do ecrã completo",
       "fps": "Taxa de fotogramas",
@@ -1655,7 +1679,8 @@
       "kimiMonthCode": "Programação mensal",
       "session": "{{hours}} horas",
       "week": "Semanal",
-      "scoped": "{{model}} semanal"
+      "scoped": "{{model}} semanal",
+      "planCycle": "Ciclo atual"
     },
     "headline": {
       "recommend": "{{name}} tem mais disponível.",
@@ -1935,7 +1960,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Visto {{time}}",
-      "devicesRemoteSettings": "Definições de controlo remoto",
+      "devicesManage": "Gerir dispositivos",
       "gateTitle": "Iniciar sessão para ver o que resta",
       "gateBody": "Inicie sessão no Cindy ou escolha Ignorar início de sessão, e este painel apresenta a quota da sua subscrição e a utilização de hoje.",
       "settings": "Gerir",
@@ -2539,6 +2564,24 @@
         "aria": "Alterar estilo da lista de sessões"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Lista de fundos",
+          "import": "Adicionar ficheiros locais",
+          "add": "Adicionar fundo integrado",
+          "current": "Fundo atual",
+          "remove": "Remover",
+          "next": "Fundo seguinte",
+          "stop": "Parar reprodução",
+          "order": "Ordem de reprodução",
+          "sequence": "Por ordem",
+          "random": "Aleatória",
+          "trigger": "Mudar de fundo",
+          "manual": "Manualmente",
+          "interval": "Periodicamente",
+          "startup": "Ao iniciar",
+          "minutes": "Intervalo (minutos)",
+          "error": "Não foi possível atualizar a lista de fundos."
+        },
         "title": "Imagem de fundo",
         "description": "Escolha uma cena do Cindy, uma imagem ou um vídeo para toda a aplicação, independentemente do tema.",
         "reset": "Repor",
@@ -3352,17 +3395,21 @@
         "localHint": "Os serviços da conta Cindy estão indisponíveis sem sessão iniciada; ligue um serviço ASR em tempo real com credenciais de voz separadas.",
         "ariaLabel": "Origem do serviço de voz",
         "options": {
-          "cindy": "Serviço oficial do Cindy",
-          "byok": "Serviço de voz personalizado"
+          "cindy": "Predefinição Cindy",
+          "byok": "Personalizado"
         },
         "optionDescriptions": {
           "cindy": "Usa a sua sessão do Cindy, sem chaves para configurar",
-          "byok": "Usa um serviço compatível com ASR e as respetivas credenciais de voz"
+          "byok": "Escolha um modelo da Cindy AI ou o seu próprio serviço ASR em tempo real",
+          "cindyWithModel": "Atualmente {{model}} · Sem chaves para configurar"
         },
         "asr": {
           "label": "Modelo de reconhecimento",
           "hint": "Modelo ASR usado para converter voz em texto.",
-          "ariaLabel": "Modelo de reconhecimento de voz"
+          "ariaLabel": "Modelo de reconhecimento de voz",
+          "byokGroup": "Serviços próprios (BYOK)",
+          "cindyModel": "{{model}} · Gateway Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Cerca de {{price}} / min"
         },
         "connectionTest": {
           "action": "Testar ligação",
@@ -3437,7 +3484,8 @@
           "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado."
         },
         "manageProviders": "Abrir fornecedores de modelos",
-        "reset": "Repor predefinição"
+        "reset": "Repor predefinição",
+        "activeDefaultHint": "A utilizar atualmente {{model}} · A Cindy gere e atualiza o modelo predefinido automaticamente, sem chaves para configurar."
       },
       "historyToggle": {
         "show": "Mostrar histórico recente",
@@ -3772,7 +3820,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz em tempo real",
-          "hint": "Usado em chamadas de voz bidirecionais."
+          "hint": "Usado em chamadas de voz bidirecionais.",
+          "tiers": {
+            "standard": "Predefinido (Padrão)",
+            "pro": "Alta qualidade (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível"
+          },
+          "tierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+          "tierActiveHint": "A utilizar atualmente {{model}}",
+          "tierActiveHintWithPrice": "A utilizar atualmente {{model}} · cerca de {{price}} / min consoante utilização",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Escolha entre modelos em tempo real compatíveis da Cindy AI ou os seus próprios fornecedores.",
+          "byokGroup": "Chave própria (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntese de voz",
@@ -5995,6 +6055,7 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são experimentados pela ordem escolhida e também servem de alternativa à revisão automática quando os modelos integrados estão indisponíveis. Os fornecedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes das tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de ficheiros e sistema operativo.",
+      "claudeSubscriptionHint": "As subscrições Claude funcionam com o motor Claude Code integrado. Para usar um modelo Claude aqui, escolha um fornecedor compatível configurado com uma chave de API. A utilização da API é faturada separadamente da subscrição.",
       "signInHint": "Inicie sessão na Cindy para utilizar as recomendações automáticas. Sem sessão iniciada, escolha um modelo configurado de outro fornecedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
       "backToAgents": "Voltar à seleção de Agent",
@@ -6735,6 +6796,11 @@
           "action": "Atualizar",
           "updating": "A atualizar…",
           "installing": "Transferência concluída, a instalar…",
+          "autoUpdated": "Atualizado automaticamente para v{{version}}",
+          "permissionNotice": {
+            "title": "A automatização do computador precisa de permissão novamente",
+            "body": "O cua-driver foi atualizado automaticamente para v{{version}}. O macOS exige que volte a conceder as permissões para continuar a automatização do computador. Clique para abrir as Definições."
+          },
           "toast": {
             "success": "cua-driver atualizado para a versão mais recente",
             "failed": "Falha ao atualizar cua-driver. Tente novamente mais tarde."
@@ -9422,6 +9488,10 @@
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
+      "openCompanion": {
+        "label": "Abrir conversa do amigo",
+        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem."
+      },
       "quickSwitchRange": {
         "label": "Mudança rápida para tarefas visíveis 1–9",
         "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",
@@ -9433,6 +9503,10 @@
         "terminalPreferCtrl": {
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Prima f fora de campos de texto (ou no modo Normal) para mostrar marcadores de navegação rápida; prima Esc na caixa de conversação para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
@@ -11212,6 +11286,7 @@
         "identity": "A identidade do diretório precisa de revisão",
         "conflict": "Conflitos de fusão por resolver",
         "submodule": "Contém submódulos do Git inicializados",
+        "missing": "Dados do Git em falta",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Em fila"
       },
@@ -13687,7 +13762,10 @@
         "label": "Mencionar um amigo",
         "allBots": "Todos os amigos",
         "groupBuddyTag": "Amigo do grupo",
-        "allBotsHint": "Apenas amigos"
+        "allBotsHint": "Apenas amigos",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Abrir conversa direta",
+        "copyName": "Copiar nome"
       },
       "composer": {
         "label": "Mensagem da conversa de grupo",
@@ -14903,6 +14981,7 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
+        "estimatedPerMinute": "Cerca de {{price}}/min",
         "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens; varia conforme a densidade e a duração da conversa).",
         "proCostHint": "O nível Pro oferece melhor compreensão falada e cumprimento de instruções, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens a uma tarifa superior ao padrão; varia conforme a densidade e a duração da conversa).",
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
@@ -15008,6 +15087,7 @@
         "quota": "Quota ou saldo esgotado. Verifique a sua conta do fornecedor ou mude para outro modelo.",
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
+        "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido"
       },
       "voiceIdHint": "Introduza um ID de voz disponível para esta conta do fornecedor.",
@@ -16148,6 +16228,7 @@
           "companionDmNew": "Aqui partilha a mesma sessão de longa duração com o amigo, por isso o histórico e a memória são mantidos. Para organizar o contexto, reinicie o amigo no Cindy.",
           "newConversation": "Nova conversa iniciada.",
           "unknownCommand": "Comando desconhecido. Envie /help para ver os comandos disponíveis.",
+          "queueExpired": "[{{receivedAt}}] Esta mensagem do WeChat esteve 30 minutos em espera sem ser processada. Volte a enviá-la com os anexos.",
           "overloaded": "Há demasiadas tarefas do WeChat neste momento. Tente novamente mais tarde."
         },
         "preDispatch": {
@@ -17490,6 +17571,9 @@
       "directDoneToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos em segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17616,6 +17700,15 @@
     "verificationFailed": "O Cindy não conseguiu confirmar se o início de sessão no ChatGPT foi restabelecido. Verifique novamente."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "A tentar novamente",
+      "retryCurrentSource": "A tentar novamente com a origem atual",
+      "sourceSwitched": "Mudou para outra fonte",
+      "tryAnotherSource": "A tentar outra origem…",
+      "retryRecord": "Nova tentativa automática",
+      "retrySucceeded": "Nova tentativa automática bem-sucedida",
+      "retryFailed": "Falha na nova tentativa automática"
+    },
     "pluginModelRoute": {
       "routed": "escolheu para esta tarefa",
       "kept": {
@@ -17986,6 +18079,8 @@
       "attachmentAccessDeniedRecovery": "Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia através do botão de anexos antes de voltar a enviar.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido e tenta enviar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. A tentar novamente ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} está temporariamente sobrecarregado. A tentar novamente…",
+      "overloadRetryingNoCount": "O serviço do modelo está ocupado. A tentar novamente de forma automática…",
       "overloadBusyWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Clica em «Tentar novamente» ou muda de modelo.",
       "overloadBusyNoRetryWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",
       "streamInterruptedWithProvider": "A resposta de {{provider}} foi interrompida a meio da transmissão. Clica em «Tentar novamente».",
@@ -19465,6 +19560,7 @@
       "createSessionFailed": "Falha ao criar a sessão. Tente novamente",
       "piRemoteUnsupported": "O Pi só é executado localmente e não pode usar anfitriões remotos SSH. Mude para Claude ou Codex para usar este anfitrião.",
       "localWorktreeCleanupPending": "A sessão anterior do worktree local ainda aguarda limpeza. Tente novamente quando a limpeza terminar.",
+      "worktreeTemporaryLocation": "Este repositório está numa pasta temporária do sistema, que é limpa periodicamente, pelo que as alterações desta worktree podem perder-se. Mantenha o trabalho de longo prazo noutra pasta.",
       "remoteWorktreeCleanupPending": "O worktree remoto anterior ainda aguarda limpeza. Volte a ligar o dispositivo e tente novamente.",
       "remoteWorktreeCleanupOpenSettings": "Limpeza de worktrees",
       "remoteWorktreeCleanup": {
@@ -19707,7 +19803,8 @@
         "running": "Em execução",
         "needsAttention": "A aguardar a sua resposta",
         "done": "Concluída — clicar para ver",
-        "error": "Falhou — clicar para ver"
+        "error": "Falhou — clicar para ver",
+        "autoContinuePending": "A aguardar para continuar automaticamente"
       },
       "scheduleBinding": {
         "label": "Associada a automatização",
@@ -20137,6 +20234,7 @@
           "worktreeRecycleSingleTitle": "Limpeza do worktree «{{name}}» em pausa",
           "worktreeRecycleConflictDesc": "Conflitos de fusão do Git por resolver interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
           "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
+          "worktreeRecycleMissingDesc": "Os dados do Git do diretório estão em falta; talvez o sistema os tenha apagado ou o diretório tenha sido movido. A limpeza automática foi interrompida. Elimine-o manualmente se já não precisar dele ou mantenha o diretório.",
           "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
           "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
           "worktreeRecycleIntegrityDesc": "A verificação da cópia de segurança falhou; o diretório foi mantido intacto.",
@@ -20735,6 +20833,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
+    "feishuUnavailable": "Os resultados ficam neste computador. Verifique a ligação do Feishu e a conversa associada.",
+    "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",
+    "feishuDelivery": {
+      "SILENT": "Execução silenciosa. Nada foi enviado.",
+      "boundConversation": "Conversa do Feishu associada a {{name}}",
+      "owner": "Conversa privada com o proprietário do bot",
+      "sent": "Entrega no Feishu confirmada: {{kind}}.",
+      "failed": "Sem entrega no Feishu: {{kind}}. {{reason}}",
+      "unknown": "Entrega de {{kind}} não confirmada. Verifique a conversa original.",
+      "text": "Texto",
+      "card": "Cartão",
+      "CONFIRM": "Falta autorização ou o plano ou vínculo mudou. Confirme nos detalhes do plano.",
+      "UNSUPPORTED": "Este servidor ainda não permite criar cartões agendados.",
+      "INVALID_ARGS": "Os parâmetros do cartão são inválidos.",
+      "BINDING_MISMATCH": "O vínculo mudou. Confirme novamente.",
+      "BOUND_SCOPE_UNAVAILABLE": "A conversa original está indisponível.",
+      "NOT_CHAT_MEMBER": "O proprietário saiu do grupo ou o bot não pode consultar os membros.",
+      "RATE_LIMITED": "Envios muito frequentes.",
+      "IDEMPOTENCY_CONFLICT": "O conteúdo mudou ao repetir o envio.",
+      "CARD_UNAVAILABLE": "O servidor não conseguiu enviar o cartão.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "A aplicação da loja não tem permissão para escrever cartões.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "A aplicação da organização não tem permissão para escrever cartões.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "O bot pessoal não tem permissão para escrever cartões.",
+      "api": "O Feishu recusou a pedido ({{code}}).",
+      "FAILED": "O Feishu recusou o envio.",
+      "CONNECTION": "A ligação do bot original está indisponível.",
+      "topic": "Tópico"
+    },
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
@@ -22988,7 +23115,7 @@
       "upstreamResponseIdleTimeout": "O modelo deixou de responder durante muito tempo, pelo que este turno foi interrompido para evitar um bloqueio indefinido. As chamadas de ferramentas concluídas são preservadas — envie a próxima mensagem para continuar.",
       "codexHistoryOversized": "O histórico de imagens é demasiado grande para retomar automaticamente. Envie “Continuar” e o Cindy retomará a tarefa atual.",
       "codexHistoryOversizedRemote": "O histórico desta tarefa inclui imagens demasiado grandes, pelo que a compactação remota não pode terminar. Abra a tarefa na máquina onde o Codex está em execução e envie novamente; o Cindy omitirá essas imagens nessa máquina.",
-      "codexCompactionNotConverging": "O Codex continuou a compactar o contexto, mas o tamanho não diminuiu, pelo que este turno foi parado para evitar um ciclo. As instruções fixas e as definições de ferramentas estão a ocupar esse espaço e não podem ser removidas pela compactação. Inicie uma nova tarefa para continuar.",
+      "codexCompactionNotConverging": "O Codex compactou o contexto repetidamente sem reduzir o suficiente o tamanho indicado, pelo que este turno foi interrompido automaticamente para evitar um ciclo. A causa ainda não foi determinada.",
       "codexCompactionNotConvergingModelSwitch": "O Codex continuou a compactar o contexto, mas o tamanho não diminuiu, pelo que este turno foi parado. Esta tarefa mudou de modelo e o Codex continua a usar o limite de contexto anterior. Volte ao modelo original ou inicie uma nova tarefa.",
       "turnNoEventTimeout": "Este turno não apresentou atividade durante muito tempo (o modelo, as ferramentas e os processos em segundo plano estavam todos inativos), pelo que foi interrompido para evitar um bloqueio indefinido. Envie a próxima mensagem para continuar.",
       "toolUseLoopDetected": "O modelo repetiu uma chamada de ferramenta demasiadas vezes, pelo que o Cindy interrompeu este turno para evitar um ciclo infinito. Envie uma nova mensagem para continuar.",
@@ -26062,6 +26189,7 @@
     "failed": "Não foi possível ler ou atualizar a conta. Verifique a sessão da CLI e a ligação à rede e tente novamente.",
     "unreachable": "Não foi possível contactar o serviço da conta, por isso não é possível confirmar a sessão. Verifique a ligação à rede e tente novamente.",
     "openDirectory": "Abrir pasta da conta",
+    "claudeSettingsDirectoryHint": "Os hooks do utilizador são lidos de settings.json neste diretório. O Cindy não sincroniza hooks automaticamente entre diretórios de contas, incluindo ~/.claude.",
     "openDirectoryFailed": "Não foi possível abrir a pasta da conta. Pode ter sido movida ou eliminada.",
     "loginAgain": "Iniciar sessão novamente",
     "login": "Iniciar sessão",
@@ -26229,8 +26357,8 @@
       "autoBalance": "Assume a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Equilibrada por folga de quota e carga ({{left}}% de quota restante)",
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
-      "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização",
-      "paygReserve": "Reserva de pagamento por utilização; usada apenas quando as restantes fontes estiverem indisponíveis",
+      "paygFallback": "As fontes principais e de reserva estão indisponíveis. É utilizada uma fonte de contingência com pagamento por utilização.",
+      "paygReserve": "Fonte de contingência com pagamento por utilização, usada quando as fontes de maior prioridade estão indisponíveis",
       "standbyQuotaNeutral": "Restam {{left}}% da quota, reposta {{reset}}; não escolhida desta vez",
       "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
       "secondaryReserve": "Nível de reserva; guardado enquanto houver fontes principais disponíveis",
@@ -26330,8 +26458,7 @@
       "tier": "Prioridade",
       "tierAria": "Prioridade de «{{name}}»",
       "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por quota e carga.",
-      "tierDefault": "Predefinição",
-      "tierFollowSource": "Seguir fonte",
+      "sourceTierHint": "Cada fonte começa no nível Principal. Pode alterá-la para Reserva ou Contingência.",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Reserva",
@@ -26776,5 +26903,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Prima ? ou Esc para fechar. Enter continua a enviar mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e deslocação",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Deslocar vista principal para baixo / cima",
+        "scrollHalfPage": "Deslocar meia página para baixo / cima",
+        "scrollSidebar": "Deslocar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (prima novamente para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Palavra seguinte / anterior / fim de palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro carácter / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Eliminar intervalo / linha / até ao fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até ao fim da linha",
+        "deleteChar": "Eliminar sob / antes do cursor / substituir carácter",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   }
 }

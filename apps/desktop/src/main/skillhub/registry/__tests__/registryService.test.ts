@@ -7,18 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-// ── mock electron ─────────────────────────────────────────────────────────────
-
 let userDataDir: string;
-
-vi.mock('electron', () => ({
-  app: {
-    getPath: (name: string) => {
-      if (name === 'userData') return userDataDir;
-      return userDataDir;
-    },
-  },
-}));
 
 // ── setup ─────────────────────────────────────────────────────────────────────
 
@@ -42,6 +31,9 @@ let updateCatalogScopeForSkill: typeof import('../registryService.js').updateCat
 
 beforeEach(async () => {
   vi.resetModules();
+  const { configureAppDataDir, configureUserDataDir } = await import('../../../userDataPath.js');
+  configureAppDataDir(userDataDir);
+  configureUserDataDir(userDataDir);
   const svc = await import('../registryService.js');
   addInstall = svc.addInstall;
   updateInstall = svc.updateInstall;

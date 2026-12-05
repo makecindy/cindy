@@ -107,6 +107,24 @@
       "invalid-response": "プロバイダーが認識できない残高データを返しました。後でもう一度お試しください。",
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan の使用量を表示",
+      "period": "現在の周期",
+      "creditsLine": "残り {{remaining}} / {{total}} credits",
+      "resetsAt": "リセット時刻 {{at}}",
+      "expiresAt": "有効期限 {{at}}",
+      "error": {
+        "no-credentials": "このプロバイダーには MiMo Token Plan の API キーがありません。プロバイダーを編集してキーを追加してください。",
+        "auth": "MiMo Token Plan がこの API キーを拒否しました。個人版 Token Plan の専用キー（tp-）とリージョンのエンドポイントを確認して再試行してください。",
+        "rate-limited": "MiMo Token Plan がクォータの照会を制限しています。後でもう一度お試しください。",
+        "network": "MiMo Token Plan に接続できません。ネットワークを確認して再試行してください。",
+        "server": "MiMo Token Plan のクォータを取得できません。後でもう一度お試しください。",
+        "invalid-response": "MiMo Token Plan のクォータデータを読み取れません。後でもう一度お試しください。",
+        "throttled": "クォータは更新されたばかりです。少し待って再試行してください。",
+        "unknown": "MiMo Token Plan のクォータを読み込めません。後でもう一度お試しください。",
+        "updating": "接続が変更されました。更新してクォータを取得してください。"
+      }
     }
   },
   "localAgent": {
@@ -1285,6 +1303,12 @@
       "settings": "操作",
       "sound": "音声",
       "showConnectionInfo": "画面に接続情報を表示",
+      "connectionRoute": "経路の選択",
+      "routeAuto": "自動",
+      "routeDirect": "直接",
+      "routeRelay": "中継",
+      "connectionRouteHint": "自動はネットワーク状況に応じて経路を選びます。地域をまたぐ直接接続が不安定なときは中継に切り替えてください。",
+      "connectionRouteRelayUnavailable": "このネットワークには中継が設定されていないため、直接接続にフォールバックしました。",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -1609,7 +1633,8 @@
       "kimiMonthCode": "月間コーディング",
       "session": "{{hours}} 時間",
       "week": "今週",
-      "scoped": "{{model}} 今週"
+      "scoped": "{{model}} 今週",
+      "planCycle": "現在の周期"
     },
     "headline": {
       "recommend": "{{name}} がいちばん余裕があります。",
@@ -1864,7 +1889,7 @@
       "deviceOnline": "オンライン",
       "deviceBusy": "使用中",
       "deviceSeen": "最終オンライン：{{time}}",
-      "devicesRemoteSettings": "リモート操作の設定",
+      "devicesManage": "デバイスを管理",
       "gateTitle": "ログインすると残りを確認できます",
       "gateBody": "Cindy にログインするか、ログインをスキップすると、ここにサブスクリプションの残りと今日の使用量が表示されます。",
       "settings": "管理",
@@ -2454,6 +2479,24 @@
         "aria": "セッションリストの表示を切り替える"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙リスト",
+          "import": "ローカルファイルを追加",
+          "add": "内蔵壁紙を追加",
+          "current": "現在の壁紙",
+          "remove": "削除",
+          "next": "次の壁紙",
+          "stop": "再生を停止",
+          "order": "再生順",
+          "sequence": "順番",
+          "random": "ランダム",
+          "trigger": "切り替え",
+          "manual": "手動",
+          "interval": "一定間隔",
+          "startup": "起動時",
+          "minutes": "間隔（分）",
+          "error": "壁紙リストを更新できませんでした。"
+        },
         "title": "壁紙",
         "description": "アプリ全体に Cindy の壁紙や自分の画像・動画を設定できます。テーマは独立して選べます。",
         "reset": "デフォルトに戻す",
@@ -3267,17 +3310,21 @@
         "localHint": "未ログイン状態では Cindy アカウントサービスを使用しません。リアルタイム ASR 対応サービスと専用の音声認証情報を設定してください。",
         "ariaLabel": "音声サービスソースの選択",
         "options": {
-          "cindy": "Cindy 公式サービス",
-          "byok": "カスタム音声サービス"
+          "cindy": "Cindy デフォルト",
+          "byok": "カスタム"
         },
         "optionDescriptions": {
           "cindy": "Cindy のログイン情報を使用し、キーの設定は不要です",
-          "byok": "ASR 対応サービスと専用の音声認証情報を使用します"
+          "byok": "Cindy AI のモデルまたは任意のリアルタイム ASR サービスを選択",
+          "cindyWithModel": "現在 {{model}} を使用中 · キー設定不要"
         },
         "asr": {
           "label": "認識モデル",
           "hint": "音声をテキストに変換する ASR モデル。",
-          "ariaLabel": "音声認識モデルの選択"
+          "ariaLabel": "音声認識モデルの選択",
+          "byokGroup": "独自サービス（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI ゲートウェイ",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "接続をテスト",
@@ -3352,7 +3399,8 @@
           "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
         },
         "manageProviders": "モデルプロバイダーを開く",
-        "reset": "既定に戻す"
+        "reset": "既定に戻す",
+        "activeDefaultHint": "現在 {{model}} を使用中 · Cindy が既定の音声認識モデルを自動更新します。キー設定は不要です。"
       },
       "historyToggle": {
         "show": "履歴を表示",
@@ -3687,7 +3735,19 @@
         },
         "realtimeModel": {
           "label": "リアルタイム音声モデル",
-          "hint": "双方向リアルタイム音声会話に使用します。"
+          "hint": "双方向リアルタイム音声会話に使用します。",
+          "tiers": {
+            "standard": "デフォルト（標準）",
+            "pro": "高品質（Pro）",
+            "custom": "カスタム",
+            "customHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択"
+          },
+          "tierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+          "tierActiveHint": "現在 {{model}} を使用中",
+          "tierActiveHintWithPrice": "現在 {{model}} を使用中 · 約 {{price}} / 分（従量課金）",
+          "customModelLabel": "カスタムモデル",
+          "customModelHint": "Cindy AI の互換リアルタイム音声モデル、または独自設定のプロバイダーモデルを選択できます。",
+          "byokGroup": "独自 API キー（BYOK）"
         },
         "speechModel": {
           "label": "音声合成モデル",
@@ -5855,6 +5915,7 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
       "chooseAgent": "Agent を選択",
       "backToAgents": "Agent の選択に戻る",
@@ -6595,6 +6656,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "ダウンロード完了、インストール中…",
+          "autoUpdated": "v{{version}} に自動更新しました",
+          "permissionNotice": {
+            "title": "コンピュータ自動操作の再許可が必要です",
+            "body": "cua-driver を v{{version}} に自動更新しました。コンピュータ自動操作を続けるには、macOS で権限を再度許可する必要があります。クリックして設定を開きます。"
+          },
           "toast": {
             "success": "cua-driver を最新バージョンに更新しました",
             "failed": "cua-driver の更新に失敗しました。しばらくしてからもう一度お試しください。"
@@ -9266,6 +9332,10 @@
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
       },
+      "openCompanion": {
+        "label": "仲間との会話を開く",
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+      },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
         "description": "修飾キー長押しで番号を表示。展開すると個別に設定・削除できます",
@@ -9277,6 +9347,10 @@
         "terminalPreferCtrl": {
           "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
           "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
+        },
+        "vimMode": {
+          "label": "Vim モード",
+          "description": "入力外または Normal モードで f を押すとクリック可能な要素のナビゲーションヒントを表示します。チャット入力欄で Esc を押すと Normal モードに入り、w/b/e/$/^/d/y/c などの操作が使えます。"
         },
         "voiceInput": {
           "label": "音声入力ショートカット",
@@ -11048,6 +11122,7 @@
         "identity": "ディレクトリの確認が必要",
         "conflict": "未解決のマージ競合があります",
         "submodule": "初期化済みの Git サブモジュールが含まれています",
+        "missing": "Git 情報が失われています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -13496,7 +13571,10 @@
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
         "groupBuddyTag": "グループの仲間",
-        "allBotsHint": "仲間のみ"
+        "allBotsHint": "仲間のみ",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "ダイレクトチャットを開く",
+        "copyName": "名前をコピー"
       },
       "composer": {
         "label": "グループチャットのメッセージ",
@@ -14699,6 +14777,7 @@
         "add": "リアルタイム音声モデルを追加",
         "off": "音声合成を使用",
         "proTitle": "リアルタイム音声 Pro",
+        "estimatedPerMinute": "目安 {{price}}/分",
         "standardCostHint": "標準プランは応答が速く低コストで、目安は {{price}}/分程度です（実際のトークン使用量に応じて課金され、発話量や通話時間により変動します）。",
         "proCostHint": "Pro プランは音声理解と指示追従に優れ、目安は {{price}}/分程度です（実際のトークン使用量に応じて標準より高い単価で課金され、発話量や通話時間により変動します）。",
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
@@ -14804,6 +14883,7 @@
         "quota": "クォータまたは残高が不足しています。プロバイダーのアカウントを確認するか、別のモデルに切り替えてください。",
         "send": "メッセージは受け付けられませんでした。テキストは保持されています。",
         "speech": "読み上げに失敗しました。返答のテキストは会話に残っています。",
+        "guideOutdated": "モデルの音声設定が変更されました。音声設定を開いてもう一度お試しください。",
         "speechTimeout": "音声の応答がタイムアウトしました"
       },
       "voiceIdHint": "このプロバイダーのアカウントで利用できる音声 ID を入力してください。",
@@ -15921,6 +16001,7 @@
           "companionDmNew": "ここでは仲間と同じ長期セッションを共有しているため、履歴と記憶は保持されます。コンテキストを整理したいときは、Cindy で仲間を再起動してください。",
           "newConversation": "新しい会話を始めました。",
           "unknownCommand": "不明なコマンドです。/help を送ると使えるコマンドを確認できます。",
+          "queueExpired": "[{{receivedAt}}] この微信メッセージは30分間待機しましたが、処理されませんでした。添付ファイルとともに再送してください。",
           "overloaded": "現在 WeChat のタスクが混み合っています。しばらくしてからもう一度お試しください。"
         },
         "preDispatch": {
@@ -17244,6 +17325,9 @@
       "directDoneToast": "worktree を {{count}} 件整理し、約 {{size}} を解放しました",
       "directNothingRemoved": "選択した worktree は現在自動整理できません",
       "directFailed": "worktree の整理に失敗しました"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17366,6 +17450,15 @@
     "verificationFailed": "ChatGPT ログインが復旧したか確認できませんでした。再確認してください。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "自動で再試行中",
+      "retryCurrentSource": "現在のソースで再試行中",
+      "sourceSwitched": "別のソースに切り替えました",
+      "tryAnotherSource": "別のソースを試しています…",
+      "retryRecord": "自動再試行",
+      "retrySucceeded": "自動再試行に成功しました",
+      "retryFailed": "自動再試行に失敗しました"
+    },
     "pluginModelRoute": {
       "routed": "がこのタスクに選んだモデル：",
       "kept": {
@@ -17754,6 +17847,8 @@
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整して再送信してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中…",
+      "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
       "overloadBusyWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
@@ -19159,6 +19254,7 @@
       "createSessionFailed": "セッションの作成に失敗しました。再試行してください",
       "piRemoteUnsupported": "Pi はローカルでのみ動作し、SSH リモートホストは利用できません。このホストを使うには Claude または Codex に切り替えてください。",
       "localWorktreeCleanupPending": "前回のローカル worktree セッションのクリーンアップが完了していません。完了後に再試行してください。",
+      "worktreeTemporaryLocation": "このリポジトリはシステムの一時フォルダにあります。古いファイルは定期的に削除されるため、この worktree の変更が失われる可能性があります。長期の作業は別のフォルダで行ってください。",
       "remoteWorktreeCleanupPending": "前回のリモート worktree はまだクリーンアップ待ちです。デバイスを再接続してから再試行してください。",
       "remoteWorktreeCleanupOpenSettings": "worktree のクリーンアップ",
       "remoteWorktreeCleanup": {
@@ -19400,7 +19496,8 @@
         "running": "実行中",
         "needsAttention": "操作待ち",
         "done": "完了 — クリックして確認",
-        "error": "エラー — クリックして確認"
+        "error": "エラー — クリックして確認",
+        "autoContinuePending": "自動で続行するのを待っています"
       },
       "scheduleBinding": {
         "label": "自動化タスクと連携中",
@@ -19810,6 +19907,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
+          "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
@@ -20365,6 +20463,35 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
+    "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
+    "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
+    "feishuDelivery": {
+      "SILENT": "サイレント実行のため、送信しませんでした。",
+      "boundConversation": "{{name}} に紐づいた Feishu チャット",
+      "owner": "ボットの所有者との個別チャット",
+      "sent": "{{kind}}を飛書に送信しました。",
+      "failed": "{{kind}}を飛書に送信できませんでした。{{reason}}",
+      "unknown": "{{kind}}の送達は未確認です。元のチャットを確認してください。",
+      "text": "テキスト",
+      "card": "カード",
+      "CONFIRM": "未承認、またはプランや紐付けが変わりました。プラン詳細で確認してください。",
+      "UNSUPPORTED": "このサーバーはまだスケジュールからのカード作成に対応していません。",
+      "INVALID_ARGS": "カードの引数が無効です。",
+      "BINDING_MISMATCH": "紐付けが変わりました。再度確認してください。",
+      "BOUND_SCOPE_UNAVAILABLE": "元のチャットを利用できません。",
+      "NOT_CHAT_MEMBER": "所有者が退会したか、ボットにメンバーの確認権限がありません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "IDEMPOTENCY_CONFLICT": "再送時に内容が変わりました。",
+      "CARD_UNAVAILABLE": "サーバーがカードを送信できません。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "ストアアプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "組織アプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人ボットにカード書き込み権限がありません。",
+      "api": "飛書がリクエストを拒否しました（{{code}}）。",
+      "FAILED": "飛書が送信を拒否しました。",
+      "CONNECTION": "元のボットに接続できません。",
+      "topic": "トピック"
+    },
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
@@ -22598,7 +22725,7 @@
       "upstreamResponseIdleTimeout": "モデルから長時間応答がなかったため、無限待機を避けるためこのターンを自動中断しました。完了したツール呼び出しは保持されています。次のメッセージを送信して続行できます。",
       "codexHistoryOversized": "画像の履歴が大きすぎて、自動では再開できません。「続けて」と送ると、Cindy が現在のタスクを再開します。",
       "codexHistoryOversizedRemote": "履歴に過大な画像があり、リモート圧縮を完了できません。Codex を実行している端末でこのタスクを開いて再送信してください。Cindy が画像を省略して続けます。",
-      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、無限ループを避けるためにこのターンを停止しました。減らない分は固定の説明とツール定義です。新しいセッションを開始して続けてください。",
+      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返しても報告されたサイズが十分に減らなかったため、ループを防ぐためにこのターンを自動的に停止しました。原因はまだ特定されていません。",
       "codexCompactionNotConvergingModelSwitch": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、このターンを停止しました。このタスクは途中でモデルを切り替えており、Codex は切り替え前の上限で判断しています。元のモデルに戻すか、新しいセッションを開始して続けてください。",
       "turnNoEventTimeout": "このターンは長時間まったく進展がなかったため（モデル・ツール・バックグラウンド処理のすべてが無反応）、無限待機を避けるため自動中断しました。次のメッセージを送信して続行できます。",
       "toolUseLoopDetected": "モデルがツール呼び出しを繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
@@ -25613,6 +25740,7 @@
     "failed": "アカウントの取得または更新ができませんでした。CLI のログインとネットワーク接続を確認して、もう一度お試しください。",
     "unreachable": "アカウントサービスに接続できないため、ログイン状態を確認できません。ネットワークを確認して、もう一度お試しください。",
     "openDirectory": "アカウントフォルダーを開く",
+    "claudeSettingsDirectoryHint": "ユーザーフックはこのディレクトリの settings.json から読み込まれます。Cindy は ~/.claude を含むアカウントディレクトリ間でフックを自動同期しません。",
     "openDirectoryFailed": "アカウントフォルダーを開けませんでした。移動または削除された可能性があります。",
     "loginAgain": "再ログイン",
     "login": "ログイン",
@@ -25777,8 +25905,8 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック",
-      "paygReserve": "従量課金ソース（他のソースが使えないときの予備）",
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "paygReserve": "従量課金のフォールバック。主力と予備が利用できないときに使用",
       "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）",
       "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
       "secondaryReserve": "予備段階。主力ソースが使える間は温存",
@@ -25878,8 +26006,7 @@
       "tier": "優先度",
       "tierAria": "「{{name}}」の優先度",
       "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
-      "tierDefault": "デフォルト",
-      "tierFollowSource": "ソースに従う",
+      "sourceTierHint": "各ソースの初期設定は「主力」です。個別に「予備」または「フォールバック」に変更できます。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "予備",
@@ -26313,5 +26440,37 @@
     "allow": "リモートターミナルを許可",
     "allowHint": "同じアカウントのデバイスから、現在のシステムユーザー権限でこのコンピューターの対話型シェルを開くことを許可します。共有タスクのゲストには公開されません。オフにすると実行中のリモートターミナルをすべて終了します。",
     "saveError": "リモートターミナル設定を更新できませんでした。もう一度お試しください。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "クイックナビゲーションヒント",
+    "help": {
+      "title": "Vim モードショートカット",
+      "footerHint": "? または Esc で閉じます。Normal モードでも Enter で送信できます。",
+      "groups": {
+        "navigation": "ナビゲーションとスクロール",
+        "motions": "入力欄のモードと移動",
+        "editing": "入力欄の編集"
+      },
+      "items": {
+        "hints": "クリック可能な要素のヒントを表示（Esc でキャンセル）",
+        "scrollMain": "メイン表示を上下にスクロール",
+        "scrollHalfPage": "メイン表示を半画面ずつ上下にスクロール",
+        "scrollSidebar": "左サイドバーを上下にスクロール",
+        "toggleHelp": "このショートカット一覧を表示 / 非表示",
+        "enterNormal": "Normal モードへ移行（再押しで実行中タスクを停止）",
+        "enterInsert": "Insert モードへ移行",
+        "moveCharLine": "左 / 下 / 上 / 右へ移動",
+        "moveWord": "次の単語 / 前の単語 / 単語末（W/B/E は空白区切り）",
+        "moveLineEdge": "行頭 / 最初の非空白文字 / 行末",
+        "moveDocEdge": "先頭 / 末尾へ移動",
+        "delete": "範囲削除 / 行削除 / 行末まで削除",
+        "yank": "範囲コピー / 行コピー",
+        "change": "範囲変更 / 行変更 / 行末まで変更して Insert へ",
+        "deleteChar": "カーソル文字 / 直前文字を削除 / 1文字置換",
+        "paste": "カーソル後 / 前に貼り付け",
+        "undoRedo": "元に戻す / やり直す",
+        "countPrefix": "回数指定で繰り返し実行"
+      }
+    }
   }
 }

@@ -844,11 +844,17 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.listingReadCoalescer.clear(stoppedError);
     this.retiredReadInvokes.clear();
     this.scheduler.clear(stoppedError);
-    if (options?.retainResultCache) this.invokeResultCache.fence(); else this.invokeResultCache.clear();
+    if (options?.retainResultCache) {
+      this.invokeResultCache.fence();
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+    } else {
+      this.invokeResultCache.clear();
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+    }
     this.inboundTransfer.clear();
     this.deltaBases.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
     for (const peer of this.peers.values()) this.clearReplaceGrace(peer);
     this.peers.clear();
     this.sessionCapablePeers.clear();

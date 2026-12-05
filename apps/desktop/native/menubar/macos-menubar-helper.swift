@@ -210,6 +210,8 @@ struct MBDevice: Decodable, Identifiable, Equatable {
   let isSelf: Bool
   let controlling: Bool
   let lastSeenAtMs: Double?
+  /// Key into `MBView.deviceIcons`; optional for older main, which sends only the kind.
+  let icon: String?
 
   var symbol: String {
     switch kind {
@@ -338,6 +340,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let quotaAlert: MBQuotaAlert?
   let childIds: [String]
   let detailId: String?
+  let detailGroupId: String?
 }
 
 struct MBRoutingScope: Decodable, Equatable, Identifiable {
@@ -385,6 +388,9 @@ struct MBView: Decodable, Equatable {
   let remotelyControlled: Bool?
   /// Optional for older main: without it the header shows no devices chip.
   let devices: [MBDevice]?
+  /// The devices' icons by `MBDevice.icon`: an SVG document or `cindy:mark` drawn as a template,
+  /// or the user's PNG as a data URL drawn as is.
+  let deviceIcons: [String: String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -1163,7 +1169,7 @@ final class MenubarStore: ObservableObject {
         routePath.append(node.id)
       }
     } else if let detail = node.detailId, view?.details[detail] != nil {
-      openDetail(detail)
+      openDetail(detail, groupId: node.detailGroupId)
     }
   }
 
@@ -5645,7 +5651,7 @@ struct DevicesPage: View {
     return VStack(alignment: .leading, spacing: 0) {
       heading(store.s("devicesOnline"), online.count)
       VStack(spacing: 0) {
-        ForEach(online) { DeviceRow(store: store, device: $0, controllers: controllers) }
+        ForEach(online) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
       }
       .padding(.horizontal, 8)
       if !offline.isEmpty {
@@ -5659,18 +5665,23 @@ struct DevicesPage: View {
         .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
         if store.offlineDevicesShown {
           VStack(spacing: 0) {
-            ForEach(offline) { DeviceRow(store: store, device: $0, controllers: controllers) }
+            ForEach(offline) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
           }
           .padding(.horizontal, 8)
           .transition(.opacity)
         }
       }
-      SettingsLinkRow(title: store.s("devicesRemoteSettings")) {
-        controller.emitAndClose(["type": "open-remote-control-settings"])
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
       }
       .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
     }
     .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private func iconSource(_ device: MBDevice) -> String? {
+    guard let key = device.icon else { return nil }
+    return view.deviceIcons?[key]
   }
 
   /// A section title with its count; `expanded` adds the disclosure chevron after the count.
@@ -5692,10 +5703,12 @@ struct DevicesPage: View {
   }
 }
 
-/// One device: its symbol, name, and one quiet line saying what it is doing.
+/// One device: its icon, name, and one quiet line saying what it is doing.
 struct DeviceRow: View {
   @ObservedObject var store: MenubarStore
   let device: MBDevice
+  /// The icon Cindy shows for this device elsewhere; nil draws the kind's symbol.
+  let icon: String?
   /// Names of the devices controlling this computer, for this computer's own line.
   let controllers: [String]
 
@@ -5721,9 +5734,7 @@ struct DeviceRow: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: device.symbol)
-        .font(.system(size: 14, weight: .regular))
-        .foregroundStyle(Palette.ink2)
+      DeviceIconView(source: icon, symbol: device.symbol)
         .frame(width: 30, height: 30)
         .background(Circle().fill(Palette.ink5))
         .accessibilityHidden(true)
@@ -5764,6 +5775,47 @@ struct DeviceRow: View {
     .padding(.vertical, 6)
     .opacity(device.online ? 1 : 0.6)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// A device's icon at the app's tile size: a 16pt glyph tinted like the panel's symbols, or the
+/// user's picture with 25% corners; without either, the kind's symbol.
+struct DeviceIconView: View {
+  let source: String?
+  let symbol: String
+
+  var body: some View {
+    if let source, let picture = DeviceIcons.picture(source) {
+      Image(nsImage: picture)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 16, height: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    } else if let source, Logos.image(source) != nil {
+      LogoView(svg: source, size: 16, color: Palette.ink2)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+    }
+  }
+}
+
+enum DeviceIcons {
+  private static let prefix = "data:image/png;base64,"
+  private static var cache: [String: NSImage] = [:]
+
+  /// The user's uploaded picture; nil for anything that is not a PNG data URL.
+  static func picture(_ source: String) -> NSImage? {
+    guard source.hasPrefix(prefix) else { return nil }
+    if let cached = cache[source] { return cached }
+    guard let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          let image = NSImage(data: data) else { return nil }
+    // A handful of devices at most; a new picture for the same device replaces nothing worth keeping.
+    if cache.count > 64 { cache.removeAll() }
+    cache[source] = image
+    return image
   }
 }
 

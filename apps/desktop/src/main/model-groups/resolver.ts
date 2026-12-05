@@ -37,7 +37,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
@@ -64,6 +64,8 @@ export interface LocalPluginEngineProbeResult {
 }
 
 export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  plan?: RoutingQuotaPlan;
+  agent?: AgentKind;
   scopedTo?: string | null;
   models?: readonly string[];
 }
@@ -525,11 +527,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
-        const defaultTier = defaultModelGroupSourceTier({
-          agentKind: 'acp',
-          providerId: candidate.providerId,
-          agentDeviceId,
-        });
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
             ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
@@ -556,7 +553,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
             ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
-            defaultTier,
             ...(needsPrice ? { price: null } : {}),
             ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
             ...(acceptsImage !== undefined ? { acceptsImage } : {}),
@@ -596,7 +592,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : null;
       const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
         // 只对某个模型生效的窗口，只在候选就是那个模型时参与。
-        ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        ?.filter((window) => (!window.plan || (window.agent === agent && view && routingPlanReaders[window.plan](view, agent)))
+          && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
@@ -634,14 +631,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sourceName = accountFact?.label
         ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
         : baseSourceName;
-      const defaultTier = defaultModelGroupSourceTier({
-        agentKind: candidate.agentKind,
+      const payAsYouGo = isPayAsYouGoRoute({
+        agent,
         providerId: candidate.providerId,
         agentDeviceId,
         provider: view,
         accountPayAsYouGo: accountFact?.payAsYouGo ?? poolFact?.payAsYouGo,
       });
-      const payAsYouGo = defaultTier === 'fallback';
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
@@ -667,7 +663,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        defaultTier,
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }

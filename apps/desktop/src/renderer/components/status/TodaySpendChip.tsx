@@ -1,4 +1,5 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -143,6 +144,7 @@ import {
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
   buildStepFunPlanUsageCard,
+  buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
@@ -150,6 +152,7 @@ import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
   isBailianPersonalProviderView,
+  isMimoTokenPlanProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
 } from '@/lib/providerAccountUsageView';
@@ -1143,7 +1146,8 @@ export function TodaySpendChip({
   const usesKimiCodingForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
   const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1198,8 +1202,12 @@ export function TodaySpendChip({
     usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge) ? sessionAccount : null, t,
   );
   const readsTaskAccountUsage = taskAccount?.replacesUsage === true;
+  // Created subscription providers (`subscriptionPool`) and synthetic `sroute:*` entries do not
+  // own per-provider `maker:usage:*` readers; created pools are read through the task account pool.
+  const hasPerProviderUsageReader =
+    !selectedQuotaProvider?.subscriptionPool && !isSourceRouteProviderId(providerId);
   const shouldReadLocalCodexAccountUsage =
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage;
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader;
   // 会话金额只由已发生的 turn 决定，不由当前选中的 provider/模型决定。实际费用从
   // session ledger 读取，订阅价值从消息明细重建，再统一汇总成“本对话”投影。
   const sessionUsage = useSessionUsageMoney(sessionId, sessionInitialMoney, sessionInitialCostUsd, sessionInitialUsdApproximate);
@@ -1228,7 +1236,10 @@ export function TodaySpendChip({
   );
   // device-link 远程 codex / chatgpt-bridge:账号所在电脑的权威组合 payload 镜像,选槽 / 选桶
   // 与本机同口径在消费点执行(selectRemoteCodexAccountUsage)。
-  const remoteCodexDeviceId = isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage ? accountDeviceId : null;
+  const remoteCodexDeviceId =
+    isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage && hasPerProviderUsageReader
+      ? accountDeviceId
+      : null;
   const liveRemoteCodex = Boolean(remoteCodexDeviceId && !isChatgptBridge && !isProviderShareAgentDeviceId(remoteCodexDeviceId));
   const remoteCodexAccountPayload = useRemoteCodexAccountUsage(
     remoteCodexDeviceId,
@@ -1262,7 +1273,7 @@ export function TodaySpendChip({
     failed: codexQuotaReadFailed,
     refreshing: codexQuotaRefreshing,
   } = useCodexRateLimits(
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage,
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader,
     providerId ?? 'openai',
   );
   const manualReset = useCodexRateLimitReset(codexRateLimits, refreshCodexRateLimits, providerId ?? 'openai');
@@ -1302,11 +1313,18 @@ export function TodaySpendChip({
   // 优先(不消耗 Claude 订阅额度),此时不读。device-link 远程会话 / 远程 Agent 读账号所在
   // 电脑的镜像,本机快照与其无关(额度事实在那台),两个 hook 的 enabled 互斥。
   const localClaudeSubscriptionUsage = useClaudeSubscriptionUsage(
-    isClaudeSubscription && !isSubscriptionBridge && !isDeviceLinkRemote && !readsTaskAccountUsage,
+    isClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !isDeviceLinkRemote &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader,
     providerId ?? 'anthropic',
   );
   const remoteClaudeSubscriptionUsage = useRemoteClaudeSubscriptionUsage(
-    isDeviceLinkRemoteClaudeSubscription && !isSubscriptionBridge && !readsTaskAccountUsage
+    isDeviceLinkRemoteClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader
       ? accountDeviceId
       : null,
     providerId ?? 'anthropic',
@@ -1598,6 +1616,8 @@ export function TodaySpendChip({
             ? t('providerAccountUsage.kimi.usage')
             : usesBailianPersonalForm
               ? t('providerAccountUsage.bailian.dashboard')
+            : usesMimoTokenPlanForm
+              ? t('providerAccountUsage.mimo.usage')
             : usesStepFunPlanForm ? 'Step Plan'
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
@@ -1617,10 +1637,34 @@ export function TodaySpendChip({
   const bailianChipWindow = providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale
     ? null
     : bailianWindow;
+  const mimoChipWindow =
+    providerAccountSnapshot?.kind === 'mimo-token-plan-quota'
+    && providerAccountUsage.result?.status === 'ready'
+    && !providerAccountUsage.result.stale
+    && (
+      providerAccountSnapshot.resetsAt === null
+      || providerAccountSnapshot.resetsAt > windowLabelNowMs
+      || (providerAccountSnapshot.autoRenew !== false && isResetPending(providerAccountSnapshot.resetsAt, windowLabelNowMs))
+    )
+      ? providerAccountSnapshot
+      : null;
   const chipWindows: ChipWindowSegment[] = usesBailianPersonalForm && bailianChipWindow
     ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
         resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
+    : usesMimoTokenPlanForm && mimoChipWindow
+    ? [{
+        key: 'mimo-period',
+        label: formatCompactTimeUntilReset(
+          mimoChipWindow.resetsAt !== null ? mimoChipWindow.resetsAt / 1000 : null,
+          windowLabelNowMs,
+          t,
+        ) ?? t('providerAccountUsage.mimo.period'),
+        remainingPercent: 100 - clampPercent(mimoChipWindow.usedPercent),
+        resetsAtMs: mimoChipWindow.resetsAt,
+        resetPending: isResetPending(mimoChipWindow.resetsAt, windowLabelNowMs),
+        level: quotaLevelFromUsed(mimoChipWindow.usedPercent),
+      }]
     : usesKimiCodingForm
     ? (providerAccountSnapshot?.kind === 'kimi-coding-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
@@ -1770,6 +1814,7 @@ export function TodaySpendChip({
       && !usesXaiQuotaForm
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
+      && !usesMimoTokenPlanForm
       && !usesKimiCodingForm
       && !quotaPopoverOpen
     ) {
@@ -1785,6 +1830,7 @@ export function TodaySpendChip({
     usesXaiQuotaForm,
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
+    usesMimoTokenPlanForm,
     usesKimiCodingForm,
     quotaPopoverOpen,
     windowLabelNowMs,
@@ -1807,6 +1853,7 @@ export function TodaySpendChip({
     // 悬念期催刷按账号所在分路:device-link 远程 / 远程 Agent 催账号所在电脑(经隧道,那台
     // 节流兜底),本机催本机(按所选供应商账号,#4197);不得拿本机通道替远程会话催刷(账号不同)。
     if (isChatgptBridge || (isDeviceLinkRemote && usesCodexQuotaForm)) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemote) {
         if (accountDeviceId)
           requestRemoteCodexAccountRefresh(accountDeviceId, providerId ?? 'openai');
@@ -1821,6 +1868,7 @@ export function TodaySpendChip({
         requestXaiSubscriptionRefresh(providerId ?? 'xai');
       }
     } else if (isClaudeSubscription && !usesCodexQuotaForm) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemoteClaudeSubscription && accountDeviceId) {
         requestRemoteClaudeSubscriptionRefresh(accountDeviceId, providerId ?? 'anthropic');
       } else if (!isDeviceLinkRemote) {
@@ -1837,6 +1885,8 @@ export function TodaySpendChip({
     accountDeviceId,
     usesCodexQuotaForm,
     usesXaiQuotaForm,
+    hasPerProviderUsageReader,
+    readsTaskAccountUsage,
     providerId,
     windowLabelNowMs,
   ]);
@@ -1934,6 +1984,13 @@ export function TodaySpendChip({
     if (!remoteHostId) {
       account = usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesMimoTokenPlanForm
+        ? buildMimoTokenPlanUsageCard(
+            providerAccountSnapshot?.kind === 'mimo-token-plan-quota' ? providerAccountSnapshot : null,
+            t,
+            windowLabelNowMs,
+            formatterLocale,
+          )
         : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesStepFunPlanForm
@@ -1964,9 +2021,9 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&

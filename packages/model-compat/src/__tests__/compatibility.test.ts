@@ -14,6 +14,29 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
+  // #15403, unit: exercise the outbound Codex policy with a self-configured Agnes URL.
+  // A gateway rejecting the standard search declaration also needs matching forced/allowed selectors.
+  it('sends the preview search dialect only to Agnes while preserving callable tools and history', () => {
+    const route = { harness: 'codex', protocol: 'openai-responses', model: 'agnes-3.0-flash',
+      upstreamBase: 'https://apihub.agnes-ai.com/v1/' } as const;
+    const fn = { type: 'function', name: 'web_search' };
+    const input = [{ type: 'web_search_call', id: 'ws_1', status: 'completed' }];
+    const search = { type: 'web_search', search_context_size: 'low' };
+    const preview = { ...search, type: 'web_search_preview' };
+    for (const restriction of [{ external_web_access: false }, { filters: { allowed_domains: ['example.org'] } }]) {
+      const restricted = { tools: [{ ...search, ...restriction }], tool_choice: { type: 'web_search' } };
+      expect(normalizeProviderRequest(restricted, route)).toBe(restricted);
+    }
+    for (const [choice, expected] of [
+      [{ type: 'web_search' }, { type: 'web_search_preview' }],
+      [{ type: 'allowed_tools', mode: 'required', tools: [fn, { type: 'web_search' }] },
+        { type: 'allowed_tools', mode: 'required', tools: [fn, { type: 'web_search_preview' }] }],
+    ]) {
+      const body = { tools: [fn, search], input, tool_choice: choice };
+      expect(normalizeProviderRequest(body, route)).toEqual({ tools: [fn, preview], input, tool_choice: expected });
+      expect(normalizeProviderRequest(body, { ...route, upstreamBase: 'https://api.openai.com/v1' })).toEqual(body);
+    }
+  });
   // #14563 review, unit: an unselected x.x must not shadow the selected bare x
   // during provider echo repair. Cover both call kinds and selector forms through
   // the production JSON/SSE pipeline; selected namespace and auto are controls.

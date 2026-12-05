@@ -531,7 +531,7 @@
     },
     "slots": false,
     "card": {
-      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。",
+      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostCardNeeds"
@@ -805,7 +805,7 @@
       "type": "object",
       "properties": {
         "hostTools": {
-          "description": "Independently approved groups of the same Host tools exposed to Agents.",
+          "description": "Whole-package install/update approved groups of the same Host tools exposed to Agents.",
           "type": "array",
           "items": {
             "type": "string"
@@ -2436,6 +2436,17 @@
         },
         "icon": {
           "type": "string"
+        },
+        "showPluginName": {
+          "description": "Append the plugin name to a sidebar.section title unless explicitly false.",
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
         },
         "fontSize": {
           "description": "Status bar button label in host typography steps. Unknown values use the default.",

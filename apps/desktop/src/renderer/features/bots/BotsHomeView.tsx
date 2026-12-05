@@ -18,7 +18,7 @@ import {
   ChevronRight,
   FolderOpen,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBotTranslation } from './botPronounContext';
 
 import { Spinner } from '@/components/ui/spinner';
@@ -825,6 +825,9 @@ export function BotSettings({
 
 export function BotsHomeView() {
   const { t } = useBotTranslation();
+  const location = useLocation();
+  const locationStateRef = useRef(location.state);
+  locationStateRef.current = location.state;
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
@@ -1042,7 +1045,10 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+              replace: true,
+              ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
+            });
           }
         })
         .catch(async () => {

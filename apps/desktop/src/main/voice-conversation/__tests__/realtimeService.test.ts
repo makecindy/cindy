@@ -8,7 +8,7 @@ import { SpeechError } from '../speechError.js';
 import { nativeVoiceCallInstructions, type NativeVoiceCallReference } from '@cindy/maker-core';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
-import { CINDY_REALTIME_MODEL_ID } from '../../../shared/realtimeVoice.js';
+import { CINDY_REALTIME_MODEL_ID, type RealtimeVoiceGuide } from '../../../shared/realtimeVoice.js';
 import { resolveRealtimeConnection, type RealtimeConnection } from '../realtimeModels.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
@@ -22,8 +22,15 @@ afterEach(async () => {
 async function fixture(
   protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime',
   rejectStatus?: number,
-  extraDeps?: { realtimeDialRetryDelaysMs?: readonly number[] },
+  onSessionUpdateOrExtraDeps?:
+    | ((socket: WebSocket, update: { event_id?: string; session: object }) => void)
+    | { realtimeDialRetryDelaysMs?: readonly number[] },
+  extraDepsArg?: { realtimeDialRetryDelaysMs?: readonly number[] },
 ) {
+  const onSessionUpdate =
+    typeof onSessionUpdateOrExtraDeps === 'function' ? onSessionUpdateOrExtraDeps : undefined;
+  const extraDeps =
+    typeof onSessionUpdateOrExtraDeps === 'object' ? onSessionUpdateOrExtraDeps : extraDepsArg;
   const handshakeLocales: (string | undefined)[] = [];
   const server = new WebSocketServer({
     host: '127.0.0.1',
@@ -53,7 +60,10 @@ async function fixture(
     socket.on('message', (bytes) => {
       const e = JSON.parse(bytes.toString());
       received.push(e);
-      if (e.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (e.type === 'session.update') {
+        if (onSessionUpdate) onSessionUpdate(socket, e);
+        else socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
     });
   });
   const deps = {
@@ -133,6 +143,53 @@ it('uses the native production call entrance with exact ownership, mute generati
   await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
 });
 
+// Main integration: close the original loopback socket after the retry frame
+// but before ACK. The new socket needs its own initial setup, not a new refresh.
+it.each(['accepted', 'rejected'] as const)('uses the refreshed guide on a new connection without granting another refresh (%s)', async outcome => {
+  const guide = (voice: string, max: number): RealtimeVoiceGuide => ({
+    voices: [{ id: voice, name: voice }], defaultVoiceId: voice,
+    speed: { min: 0.5, max, default: 1 }, tools: { supported: true },
+    inputTranscription: { supported: false },
+  });
+  let current = guide('old', 2);
+  const sockets: WebSocket[] = [];
+  const f = await fixture('openai-realtime', undefined, (socket, update) => {
+    sockets.push(socket);
+    if (sockets.length === 2) return socket.close(1011);
+    if (sockets.length === 1 || outcome === 'rejected') {
+      socket.send(JSON.stringify({
+        type: 'error', error: { code: 'realtime_guide_outdated', type: 'invalid_request_error',
+          param: 'session.audio.output.speed', event_id: update.event_id },
+      }));
+    } else socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+  });
+  const readGuide = vi.fn(async (_id: string, force: boolean) => {
+    if (force) current = guide('new', 1.25);
+    return current;
+  });
+  const service = new VoiceConversationService({ ...f.deps, realtimeGuide: readGuide });
+  cleanups.unshift(async () => { await service.end(1); });
+  const selection = {
+    ...f.selection, providerId: 'xd', agent: undefined, modelId: 'cindy/example-voice', voice: 'old', speed: 2,
+  };
+  const start = service.start(1, selection);
+  if (outcome === 'accepted') await expect(start).resolves.toMatchObject({ callId: selection.callId });
+  else await expect(start).rejects.toThrow('realtime_guide_outdated');
+
+  expect(sockets).toHaveLength(3);
+  expect(sockets[0]).toBe(sockets[1]);
+  expect(sockets[2]).not.toBe(sockets[1]);
+  // A guide that no longer lists the saved voice means the model changed, so the
+  // refreshed connection takes the new guide's default voice and default speed.
+  expect(f.received.filter(e => e.type === 'session.update').map(e => e.session.audio.output)).toEqual([
+    expect.objectContaining({ voice: 'old', speed: 2 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+  ]);
+  expect(readGuide.mock.calls.map(([, force]) => force)).toEqual([false, true, false]);
+  expect(f.deps.emit.mock.calls.filter(([, event]) => event.event.type === 'error')).toHaveLength(outcome === 'rejected' ? 1 : 0);
+});
+
 it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket refusal', async (status) => {
   const f = await fixture('openai-realtime', status, { realtimeDialRetryDelaysMs: [] });
   const baseUrl = f.deps.realtimeConnection().url.replace('ws:', 'http:') + '/fixture-path';
@@ -163,6 +220,10 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
       providers: gateway ? BUNDLED_CATALOG.providers : [privateProvider],
     },
     gatewayAllowed: gateway,
+    gatewayModels: gateway ? [{
+      id: selection.modelId, mode: 'realtime', availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    }] : [],
     disabled: () => false,
     readKey: () => 'fixture-byok-key',
     gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
@@ -174,7 +235,7 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
   expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
     callId: selection.callId,
     provider: gateway ? 'xd' : 'custom',
-    requestedModel: gateway ? CINDY_REALTIME_MODEL_ID : 'custom',
+    requestedModel: 'custom',
     credentialSource: gateway ? 'gateway' : 'byok',
     protocol: 'openai-realtime',
     stage: 'websocket_handshake',
