@@ -1598,7 +1598,7 @@
       "permissionPromptTitle": "Confirmar permiso",
       "permissionPromptTitleWithTool": "¿Permitir {{toolName}}?",
       "allowOnce": "Permitir una vez",
-      "alwaysAllowForSession": "Permitir siempre esta sesión",
+      "alwaysAllowForSession": "Permitir siempre en esta sesión",
       "deny": "Denegar"
     }
   },
@@ -15630,7 +15630,7 @@
           "permissionTool": "Herramienta: `{{tool}}`",
           "permissionTitle": "🔐 Solicitud de permiso: {{title}}",
           "allowOnce": "Permitir una vez",
-          "alwaysAllowForSession": "Permitir siempre esta sesión",
+          "alwaysAllowForSession": "Permitir siempre en esta sesión",
           "deny": "Denegar",
           "permissionTimeout": "Se agotó el tiempo de espera de la autorización. Se denegó la solicitud de permiso."
         },
