@@ -528,11 +528,11 @@ import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
+  createHostGhostComposerRead,
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
   createHostRelaunchActivityClientDelegate,
   readHostCapabilities,
-  registerHostDelegatedChannel,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   resolveHostDelegation,
@@ -1589,6 +1589,7 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 /** Client mode: re-align the mirror cache with an auth state accepted outside applyHostAuthStateImpl (auth:initialize). */
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
+let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function projectWindowOwnerStamp() {
   if (!hostClientMode) return getActiveDataOwnerPushStamp();
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
@@ -1660,18 +1661,13 @@ function installHostClientMode(): boolean {
       || relaunchActivityPolicy.isLocalBusy(),
     readScheduleBusy: async () => (await readRelaunchBlockingActivity()).busy,
   }));
-  // The Host routes this window may add after it advertises them (see
-  // hostCapabilities below). Until then the desktop's own handler stays in place.
   const negotiatedChannels = ['ghosts:composer-list'];
-  // Filled in place once the Host answers; `registerHostDelegatedChannel` checks it.
-  const negotiatedCapabilities = new Set<string>();
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     assertTrusted: assertTrustedAppRendererEvent,
     relaunchActivity: relaunchActivityPolicy,
     deferChannels: negotiatedChannels,
-    capabilities: negotiatedCapabilities,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;
@@ -1766,9 +1762,8 @@ function installHostClientMode(): boolean {
   // handshake) keeps the desktop's own synchronous reads and local composer list.
   const hostCapabilities = readHostCapabilities(hostClient);
   void hostCapabilities.then((capabilities) => {
-    for (const capability of capabilities) negotiatedCapabilities.add(capability);
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
-      registerHostDelegatedChannel(delegatedIpcDeps, 'ghosts:composer-list');
+      hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
     }
   });
   void hostCapabilities.then((capabilities) => {
@@ -3651,7 +3646,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc();
+registerGhostIpc(() => hostGhostComposerRead);
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.

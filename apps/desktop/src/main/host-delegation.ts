@@ -18,6 +18,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { createIpcError } from '../shared/ipc-errors.js';
+import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -126,11 +127,6 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostMirrors: 'ghosts-mirrors',
   ghostComposerList: 'ghosts-composer-list',
 } as const;
-
-/** Which optional route must be advertised before a channel may be delegated. */
-const NEGOTIATED_CHANNEL_CAPABILITIES: Readonly<Record<string, string>> = {
-  'ghosts:composer-list': HOST_CLIENT_CAPABILITIES.ghostComposerList,
-};
 
 /**
  * The Host's optional-route advertisement. An older Host (or an unreachable
@@ -373,15 +369,8 @@ export interface HostDelegatedIpcDeps {
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   /** Authoritative owner shown by the windows; composer-list requests carry it and re-check it after the reply. */
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
-  /**
-   * Entries that stay on the desktop's own handler until the Host advertises the
-   * matching optional route. `registerHostDelegatedChannel` installs them later.
-   */
+  /** Entries whose own Desktop handler chooses whether to delegate. */
   readonly deferChannels?: readonly string[];
-  /** Optional routes the Host advertised in `/control/attachment`. */
-  readonly capabilities?: ReadonlySet<string>;
-  /** Internal: install only these proxied entries (one-channel negotiation). */
-  readonly onlyChannels?: readonly string[];
   readonly ipcMain: {
     removeHandler(channel: string): void;
     handle(
@@ -389,6 +378,40 @@ export interface HostDelegatedIpcDeps {
       listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
     ): void;
   };
+}
+
+async function requestHostDelegatedEntry(
+  deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>,
+  entry: ProxiedChannel,
+  args: unknown[],
+): Promise<unknown> {
+  const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
+  if (entry.ownerBound && !owner) {
+    throw createIpcError('PRECONDITION_FAILED', 'The active account is required');
+  }
+  const stillSameOwner = () => {
+    if (!owner) return true;
+    const now = deps.readOwner?.();
+    return !!now && now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+  };
+  const body = owner
+    ? { ...(entry.body(args) as object), ownerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }
+    : entry.body(args);
+  let response: unknown;
+  try {
+    response = await deps.client.request(entry.path, body);
+  } catch (error) {
+    if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+    throw error;
+  }
+  if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+  return entry.map ? entry.map(response) : response;
+}
+
+export function createHostGhostComposerRead(deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>) {
+  const entry = PROXIED_CHANNELS.find(({ channel }) => channel === GHOST_COMPOSER_LIST_CHANNEL);
+  if (!entry?.ownerBound) throw new Error('Owner-bound Host composer route missing');
+  return (workingDir?: unknown) => requestHostDelegatedEntry(deps, entry, [workingDir]);
 }
 
 /**
@@ -413,10 +436,8 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     : target.handle.bind(target);
 
   const deferred = new Set(deps.deferChannels ?? []);
-  const only = deps.onlyChannels ? new Set(deps.onlyChannels) : null;
   for (const entry of PROXIED_CHANNELS) {
     if (deferred.has(entry.channel)) continue;
-    if (only && !only.has(entry.channel)) continue;
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
       if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
@@ -484,50 +505,11 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           return { busy: true, categories: [], companionNames: [] };
         }
       }
-      const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
-      if (entry.ownerBound && !owner) {
-        throw createIpcError('PRECONDITION_FAILED', 'The active account is required');
-      }
-      const stillSameOwner = () => {
-        if (!owner) return true;
-        const now = deps.readOwner?.();
-        return !!now && now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
-      };
-      const body = owner
-        ? { ...(entry.body(args) as object), ownerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }
-        : entry.body(args);
-      let response: unknown;
-      try {
-        response = await deps.client.request(entry.path, body);
-      } catch (error) {
-        // The Host's own 409 carries the right code when it noticed the switch; if it
-        // did not, this window did, and the renderer must still see OWNER_CHANGED.
-        if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
-        throw error;
-      }
-      if (!stillSameOwner()) {
-        throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
-      }
-      return entry.map ? entry.map(response) : response;
+      return requestHostDelegatedEntry(deps, entry, args);
     });
     installed.push(entry.channel);
   }
   return installed;
-}
-
-/**
- * Install one proxied channel after the Host advertised its optional route.
- * Removing the local handler here is what makes the Host authoritative; until
- * then the desktop's own registration keeps serving (base-point behaviour).
- */
-export function registerHostDelegatedChannel(deps: HostDelegatedIpcDeps, channel: string): boolean {
-  if ((deps.deferChannels ?? []).includes(channel) === false) return false;
-  const required = NEGOTIATED_CHANNEL_CAPABILITIES[channel];
-  if (!required || deps.capabilities?.has(required) !== true) return false;
-  const entry = PROXIED_CHANNELS.find((candidate) => candidate.channel === channel);
-  if (!entry) return false;
-  registerHostDelegatedIpc({ ...deps, deferChannels: [], onlyChannels: [channel] });
-  return true;
 }
 
 export interface UnsupportedMakerFallbackDeps {

@@ -502,7 +502,7 @@ describe('host ghost sync mirrors', () => {
     expect(onBroadcast).toHaveBeenCalledExactlyOnceWith({ recentIds: [] }, ownerA);
   });
 
-  it('delivers errand invalidations once after the corresponding read is ready', async () => {
+  it('notifies the editor on invalidation and once again when its new config is ready', async () => {
     const ipc = createFakeIpc();
     const window = { webContents: { send: vi.fn() } };
     const channel = 'ghosts:errand-prefs-changed';
@@ -531,7 +531,9 @@ describe('host ghost sync mirrors', () => {
     const full = deferred<HostGhostMirrorsSnapshot>();
     snapshot = full.promise;
     deliver({}, ownerA, mirrors.applyPush);
-    expect(window.webContents.send).not.toHaveBeenCalled();
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, { ghostId: null }, ownerA);
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({ ready: false });
+    window.webContents.send.mockClear();
     full.resolve({ ownerStamp: ownerA, errandPrefs: { byGhostId: { demo: { model: 'full' } } } });
     await full.promise;
     expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, { ghostId: null }, ownerA);
@@ -541,6 +543,7 @@ describe('host ghost sync mirrors', () => {
     const late = deferred<HostGhostMirrorsSnapshot>();
     snapshot = late.promise;
     deliver({}, ownerA, mirrors.applyPush);
+    window.webContents.send.mockClear();
     boundaryPending = true;
     owner = ownerB;
     mirrors.updateOwner(ownerB);
@@ -549,6 +552,44 @@ describe('host ghost sync mirrors', () => {
     boundaryPending = false;
     deliver({}, ownerA, mirrors.applyPush);
     expect(window.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing body', async (): Promise<null> => null],
+    ['wrong-generation body', async () => ({ ownerStamp: { ...ownerA, ownerGeneration: 0 } })],
+    ['missing errand data', async () => ({ ownerStamp: ownerA, errandPrefs: { ready: true } })],
+    ['transport failure', async () => { throw new Error('offline'); }],
+  ] as const)('keeps task prefs locked across %s and older requests until a fresh projection arrives', async (_label, failedRead) => {
+    const ipc = createFakeIpc();
+    const onErrandPrefsChanged = vi.fn();
+    const saved = { ownerStamp: ownerA, errandPrefs: { byGhostId: { demo: { model: 'saved' } } } };
+    let request: () => Promise<unknown> = async () => saved;
+    const mirrors = registerHostGhostMirrors({
+      client: { request: () => request() }, readOwner: () => ownerA, isTrusted: () => true,
+      mirrors: [{ channel: 'ghosts:errand-prefs' }], ipcMain: ipc.ipcMain, onErrandPrefsChanged,
+    });
+    await mirrors.ready;
+    onErrandPrefsChanged.mockClear();
+
+    const late = deferred<HostGhostMirrorsSnapshot>();
+    request = () => late.promise;
+    const older = mirrors.refresh();
+    const failure = failedRead();
+    request = () => failure;
+    expect(mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo' }, ownerA)).toBe(true);
+    expect(onErrandPrefsChanged).toHaveBeenCalledExactlyOnceWith(null, ownerA);
+    await failure.catch(() => undefined);
+    late.resolve(saved);
+    await older;
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({ config: { model: 'saved' }, ready: false });
+    expect(onErrandPrefsChanged).toHaveBeenCalledTimes(1);
+
+    const fresh = Promise.resolve({ ownerStamp: ownerA, errandPrefs: { byGhostId: { demo: { model: 'fresh' } } } });
+    request = () => fresh;
+    mirrors.resumeAfterBoundary();
+    await fresh;
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({ config: { model: 'fresh' }, ready: true });
+    expect(onErrandPrefsChanged).toHaveBeenCalledTimes(2);
   });
 
   it('broadcasts hydrated unread and recent usage with the current owner after a cold renderer read', async () => {

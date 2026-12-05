@@ -258,6 +258,16 @@ export function registerHostGhostMirrors(input: {
   let auxiliaryModelLabel: string | null = null;
   // The full errand slice has not arrived yet: `{}` is "unknown", not "no preferences".
   let errandPrefsReady = false;
+  const revokeErrandReadiness = (through: number): boolean => {
+    let changed = errandPrefsReady;
+    errandPrefsReady = false;
+    for (const [ghostId, version] of errandReadyKeys) {
+      if (version > through) continue;
+      errandReadyKeys.delete(ghostId);
+      changed = true;
+    }
+    return changed;
+  };
   // A refresh skipped by an owner boundary must run once the boundary ends.
   let deferred = false;
 
@@ -347,13 +357,16 @@ export function registerHostGhostMirrors(input: {
   // mirror channel; the Host cache is the only producer of these synchronous reads.
   claimProxiedEventChannels(input.ipcMain, input.mirrors.map(({ channel }) => channel), () => undefined);
 
-  const refresh = async (options?: { broadcast?: boolean; notifyErrand?: boolean }): Promise<void> => {
+  const refresh = async (options?: { broadcast?: boolean }): Promise<void> => {
     if (input.isBoundaryPending?.()) {
       deferred = true;
       return;
     }
     const request = ++sequence;
     const requestEpoch = epoch;
+    const defer = () => {
+      if (requestEpoch === epoch) deferred = true;
+    };
     const owner = { ...input.readOwner() };
     // Every slice, not just the first, is fenced by the same owner/boundary test:
     // a boundary that starts while the response is in flight must leave the cache alone.
@@ -368,11 +381,11 @@ export function registerHostGhostMirrors(input: {
     refreshes.add(request);
     try {
       const raw = await input.client.request('/api/ghosts/mirrors');
-      if (!writable()) { deferred = true; return; }
-      if (!raw || typeof raw !== 'object') return;
+      if (!writable() || !raw || typeof raw !== 'object') { defer(); return; }
       const snapshot = raw as HostGhostMirrorsSnapshot;
-      if (!matchesHostIpcOwnerStamp(snapshot.ownerStamp, owner)) return;
+      if (!matchesHostIpcOwnerStamp(snapshot.ownerStamp, owner)) { defer(); return; }
       const errandWasReady = errandPrefsReady;
+      const previousLabel = auxiliaryModelLabel;
       let errandChanged = false;
       if (writable() && isRecommendationsSnapshot(snapshot.recommendations) && take('recommendations')) {
         recommendations = cloneRecommendations(snapshot.recommendations);
@@ -400,28 +413,28 @@ export function registerHostGhostMirrors(input: {
           disabledByWorkdir, workdirKeys, request);
       }
       if (writable() && snapshot.errandPrefs && take('errandPrefs')) {
-        if (snapshot.errandPrefs.ready === false) {
+        const { byGhostId, ready } = snapshot.errandPrefs;
+        if ((ready !== undefined && ready !== true) || !byGhostId || typeof byGhostId !== 'object' || Array.isArray(byGhostId)) {
           // The Host could not read a preference source. Keep the last good values
           // for display but stop publishing the slice as authoritative, including
           // keyed proofs that predate this snapshot.
-          errandPrefsReady = false;
-          for (const [ghostId, version] of errandReadyKeys) {
-            if (version <= request) errandReadyKeys.delete(ghostId);
-          }
+          errandChanged = revokeErrandReadiness(request);
+          defer();
         } else {
-          const next = mergeSnapshotKeys(sanitizeErrandMap(snapshot.errandPrefs.byGhostId),
+          const next = mergeSnapshotKeys(sanitizeErrandMap(byGhostId),
             errandByGhostId, errandKeys, request);
           errandChanged = !sameErrandMap(next, errandByGhostId);
           errandByGhostId = next;
           errandPrefsReady = true;
         }
       }
+      if (writable() && selected.has('ghosts:errand-prefs') && !snapshot.errandPrefs && !errandPrefsReady) defer();
       if (writable() && snapshot.errandPrefs && take('auxiliaryModelLabel')) {
         auxiliaryModelLabel = typeof snapshot.errandPrefs.auxiliaryModelLabel === 'string'
           ? snapshot.errandPrefs.auxiliaryModelLabel
           : null;
       }
-      if (writable() && (options?.notifyErrand || errandChanged || errandPrefsReady !== errandWasReady)) {
+      if (writable() && (errandChanged || errandPrefsReady !== errandWasReady || auxiliaryModelLabel !== previousLabel)) {
         // The mounted editor re-reads the mirror on every authority or value change,
         // so a reconnect that updates the saved model cannot leave a stale card.
         onErrandPrefsChanged?.(null, owner);
@@ -430,7 +443,7 @@ export function registerHostGhostMirrors(input: {
     } catch (error) {
       // A failed prefetch is not an authoritative empty configuration; retry on the
       // next auth/connection event instead of ever presenting `{}` as saved values.
-      deferred = true;
+      defer();
       throw error;
     } finally {
       refreshes.delete(request);
@@ -514,7 +527,11 @@ export function registerHostGhostMirrors(input: {
         auxiliaryModelLabel?: unknown;
       } | null;
       if (!p || typeof p.ghostId !== 'string' || !Object.hasOwn(p, 'config')) {
-        void refresh({ notifyErrand: true }).catch(() => undefined);
+        const invalidatedAt = sequence + 1;
+        noteFull('errandPrefs');
+        noteFull('auxiliaryModelLabel');
+        if (revokeErrandReadiness(invalidatedAt)) onErrandPrefsChanged?.(null, activeOwner);
+        void refresh().catch(() => undefined);
         return true;
       }
       noteKey(errandKeys, p.ghostId);

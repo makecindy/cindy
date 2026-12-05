@@ -12,10 +12,10 @@ import {
   claimProxiedChannels,
   claimProxiedEventChannels,
   createHostClient,
+  createHostGhostComposerRead,
   createHostRelaunchActivityClientDelegate,
   installUnsupportedMakerFallbacks,
   readHostCapabilities,
-  registerHostDelegatedChannel,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   resolveHostDelegation,
@@ -293,23 +293,9 @@ describe('createHostClient', () => {
 describe('delegated failure exits', () => {
   it('re-checks the owner on the failure exit and keeps the business error when it is unchanged', async () => {
     let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
-    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
-    const ipcMain = {
-      removeHandler: (channel: string) => { handlers.delete(channel); },
-      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
-        handlers.set(channel, listener);
-      },
-    };
     const boom = new Error('boom');
-    registerHostDelegatedIpc({ client: { request: async () => { throw boom; } }, ipcMain,
-      readOwner: () => owner, capabilities: new Set(['ghosts-composer-list']),
-      deferChannels: ['ghosts:composer-list'], assertTrusted: () => {} });
-    registerHostDelegatedChannel({ client: { request: async () => { throw boom; } }, ipcMain,
-      readOwner: () => owner, capabilities: new Set(['ghosts-composer-list']),
-      deferChannels: ['ghosts:composer-list'], assertTrusted: () => {} }, 'ghosts:composer-list');
-
-    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
-      .rejects.toBe(boom);
+    const read = createHostGhostComposerRead({ client: { request: async () => { throw boom; } }, readOwner: () => owner });
+    await expect(read('/proj')).rejects.toBe(boom);
 
     // The reply lands after the account switched: the switch wins over the old owner's error.
     const switching = {
@@ -318,10 +304,8 @@ describe('delegated failure exits', () => {
         throw boom;
       },
     };
-    registerHostDelegatedChannel({ client: switching, ipcMain, readOwner: () => owner,
-      capabilities: new Set(['ghosts-composer-list']), deferChannels: ['ghosts:composer-list'],
-      assertTrusted: () => {} }, 'ghosts:composer-list');
-    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
+    const readWhileSwitching = createHostGhostComposerRead({ client: switching, readOwner: () => owner });
+    await expect(readWhileSwitching('/proj'))
       .rejects.toMatchObject({ code: 'OWNER_CHANGED' });
   });
 
@@ -383,8 +367,7 @@ describe('Host capability negotiation', () => {
     const { handlers, ipcMain } = fakeIpc();
     const localComposer = async () => [{ manifest: { id: 'local-plugin', name: 'Local' } }];
     handlers.set('ghosts:composer-list', localComposer);
-    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const,
-      capabilities };
+    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const };
     registerHostDelegatedIpc(deps);
     claimProxiedChannels(ipcMain, () => {}, [], deps.deferChannels);
     // The desktop registers its own handler later (registerGhostIpc); it must survive.
@@ -392,13 +375,10 @@ describe('Host capability negotiation', () => {
     ipcMain.handle('ghosts:composer-list', desktopOwned);
     expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
 
-    // Only an explicit capability grants the Host proxy.
-    expect(registerHostDelegatedChannel(deps, 'ghosts:composer-list')).toBe(false);
-    expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
     host.close();
   });
 
-  it('hands the composer channel to the Host only after it advertises the route', async () => {
+  it('uses the advertised Host composer route with the current owner stamp', async () => {
     const seen: Array<{ pathname: string; body: unknown }> = [];
     const host = await hostReply((pathname, body) => {
       seen.push({ pathname, body });
@@ -413,15 +393,9 @@ describe('Host capability negotiation', () => {
     const capabilities = await readHostCapabilities(client);
     expect([...capabilities].sort()).toEqual(['ghosts-composer-list', 'ghosts-mirrors']);
 
-    const { handlers, ipcMain } = fakeIpc();
     const owner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
-    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const, readOwner: () => owner,
-      capabilities, assertTrusted: () => {} };
-    registerHostDelegatedIpc(deps);
-    ipcMain.handle('ghosts:composer-list', async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }]);
-    expect(registerHostDelegatedChannel(deps, 'ghosts:composer-list')).toBe(true);
-
-    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
+    const read = createHostGhostComposerRead({ client, readOwner: () => owner });
+    await expect(read('/proj'))
       .resolves.toEqual([{ manifest: { id: 'host-plugin', name: 'Host' } }]);
     expect(seen.at(-1)).toEqual({
       pathname: '/api/ghosts/composer-list',
