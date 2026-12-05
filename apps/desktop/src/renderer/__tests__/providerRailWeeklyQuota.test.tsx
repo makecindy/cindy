@@ -1032,6 +1032,33 @@ describe('shared provider rail weekly quota', () => {
     expect(bar()).toBeNull();
   });
 
+  it.each([
+    { first: 'short', shortMs: 10_000, weeklyMs: 20_000, afterFirst: '80' },
+    { first: 'weekly', shortMs: 20_000, weeklyMs: 10_000, afterFirst: undefined },
+  ])('preserves both share windows when the $first window resets first', async ({ shortMs, weeklyMs, afterFirst }) => {
+    const now = Date.now();
+    const view = insight();
+    const windows = view.quota!.accounts[0].windows;
+    windows[0] = { ...windows[0], remainingPercent: 80, resetsAt: now + weeklyMs };
+    windows.push({ kind: 'session', label: null, remainingPercent: 25, resetsAt: now + shortMs, windowMinutes: 300 });
+    command.mockResolvedValue(view);
+    const rail = render(<Rail />);
+    await act(async () => {});
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('25');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBe('80');
+    expect(screen.getByRole('button', { name: 'OpenAI · 来自 Alice 的分享' }).getAttribute('aria-description')).not.toContain('每周');
+
+    vi.setSystemTime(now + 10_000);
+    rail.rerender(<Rail />);
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe(afterFirst);
+    expect(bar()?.getAttribute('data-cycle-remaining') ?? null).toBeNull();
+
+    vi.setSystemTime(now + 20_000);
+    rail.rerender(<Rail />);
+    expect(bar()).toBeNull();
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
   it('hides revoked, grouped, multiple, unavailable, balance-only and non-weekly quotas', async () => {
     await act(async () => {
       render(<Rail />);
