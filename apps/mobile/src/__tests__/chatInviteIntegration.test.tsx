@@ -106,6 +106,18 @@ it('recognizes the same external link during a manual preview without changing i
   expect(getChatInviteIntent()?.hasOtherInvitation).toBe(true);
   expect(h.accept).not.toHaveBeenCalled();
 });
+it('does not revive a manually previewed public address from the clipboard after closing', async () => {
+  const publicLink = 'https://share.cindy.app/g/cindy-feedback';
+  h.clipboard.mockResolvedValue(publicLink);
+  await account('owner'); ready = true; openManualChatInvite(); await render();
+  await act(async () => h.view.model.setInput(publicLink));
+  await act(async () => h.view.model.read());
+  expect(h.view.model.phase).toBe('preview');
+  await act(async () => h.view.model.close());
+  await act(async () => h.view.model.closed());
+  await appState('background'); await appState('active');
+  expect(getChatInviteIntent()).toBeNull();
+});
 it('does not reopen a manually previewed clipboard invitation after cancellation and another link', async () => {
   await account('owner'); ready = true; openManualChatInvite(); await render();
   const link = `cindy://chat-invite/${token}`;

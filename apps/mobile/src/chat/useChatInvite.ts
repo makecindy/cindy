@@ -60,7 +60,10 @@ export function useChatInvite(props: ChatInviteSheetProps) {
     // A link from the other region is resolved only by that region's app. Keep the
     // manual input editable and never let the current endpoint accept it silently.
     if (foreignChatInviteRegion(target.current)) { setState({ owner: api.owner, phase: 'error', error: 'region' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
+    // Keep an official public-address URL as the manual target: the clipboard hook
+    // deduplicates by this value, and the original host is what lets a later run
+    // reject the other region. Custom hosts and native inputs stay canonical.
+    if (!accept) callbacks.current.onTargetChange?.(address ? parseChatInviteLink(target.current) ?? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
     // Existing members see their status first; opening never accepts the invitation again.
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };

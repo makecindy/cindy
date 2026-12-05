@@ -265,6 +265,15 @@ it('guides a cross-region public group link without previewing it', async () => 
   expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
   expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
 });
+it('keeps an official public group URL as the manual target for clipboard dedup', async () => {
+  h.buildRegion = 'global';
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  const link = 'https://share.cindy.app/g/cindy-feedback';
+  await act(async () => model.setInput(link));
+  await act(async () => model.read());
+  expect(model.phase).toBe('preview');
+  expect(props.onTargetChange).toHaveBeenLastCalledWith(link);
+});
 it('cancels shared-token lookup before a late response can preview or navigate', async () => {
   const pending = deferred<Response>(); h.fetch.mockReturnValueOnce(pending.promise);
   props.link = `https://other.example.test/chat-invite/${'s'.repeat(32)}`; await render();
