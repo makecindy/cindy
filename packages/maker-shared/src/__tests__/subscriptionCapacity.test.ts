@@ -394,10 +394,9 @@ describe('subscriptionCapacity', () => {
 
   it('formats capacity money & tokens cleanly', () => {
     expect(percentileSorted([100, 200, 300, 400], 0.75)).toBe(325);
-    expect(formatCapacityMoney(220.4, 'USD', 'en-US')).toBe('~$220');
-    expect(formatCapacityMoney(4.56, 'USD', 'en-US')).toBe('~$4.6');
-    expect(formatCapacityMoney(220, 'CNY', 'zh-CN')).toBe('~¥1,474');
-    expect(formatCapacityMoney(12_500, 'USD', 'en-US')).toBe('~$12.5k');
+    expect(formatCapacityMoney(220.4, 'en-US')).toBe('~$220');
+    expect(formatCapacityMoney(4.56, 'en-US')).toBe('~$4.6');
+    expect(formatCapacityMoney(12_500, 'en-US')).toBe('~$12.5k');
     expect(formatCapacityTokens(42_500_000)).toBe('42.5M');
     expect(formatCapacityTokens(1_250_000_000)).toBe('1.3B');
     expect(formatCapacityTokens(850_000)).toBe('850k');

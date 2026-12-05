@@ -19,7 +19,7 @@ import {
   waitForSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
-import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -246,6 +246,7 @@ function botTaskDispatchHarness(
   };
   const dbClient = { drizzle: { select: () => dbChain } };
   const stubs: Record<string, unknown> = {
+    INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
     getSessionActiveInputClientIds: () => [],

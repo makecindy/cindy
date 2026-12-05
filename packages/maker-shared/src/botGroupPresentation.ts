@@ -166,6 +166,17 @@ export function chatGroupMentionRoster(
   return roster;
 }
 
+/** Whether a member can be directly @-mentioned from an avatar, name, or member row in this group. */
+export function canMentionBotGroupMember(
+  member: BotGroupMemberView | null | undefined,
+  options: { assistantEnabled?: boolean; direct?: boolean; readOnly?: boolean } = {},
+): member is BotGroupMemberView {
+  if (!member || options.direct || options.readOnly) return false;
+  if (member.isSelf === true) return false;
+  if (member.assistant === true && !options.assistantEnabled) return false;
+  return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
+}
+
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
