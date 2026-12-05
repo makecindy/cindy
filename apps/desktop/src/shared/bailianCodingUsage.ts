@@ -12,6 +12,11 @@ export function isBailianCodingUsageRoute(route: Pick<RoutingDescriptor, 'catalo
     PATHS.has(url.pathname.replace(/\/+$/, ''));
 }
 
+export function isDedicatedBailianCodingUsageConnection(routes: readonly (Parameters<typeof isBailianCodingUsageRoute>[0])[]): boolean {
+  const enabled = routes.filter(route => route?.upstream && !route.disabled);
+  return enabled.length > 0 && enabled.every(isBailianCodingUsageRoute);
+}
+
 export const BAILIAN_CODING_DASHBOARD = 'https://bailian.console.aliyun.com/cn-beijing/?tab=plan#/efm/subscription/coding-plan';
 const WINDOW_IDS = ['per5Hour', 'perWeek', 'perBillMonth'] as const;
 

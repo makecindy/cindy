@@ -161,8 +161,9 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
         const raw = await readOfficialCli().catch(() => undefined);
         if (!revision || bindingRevision() !== revision) return unavailable('no-credentials');
         if (authFailed) {
-          await clear(session);
-          return unavailable('auth');
+          return await clear(session) ? unavailable('auth') : {
+            ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' },
+          };
         }
         const fetchedAt = Date.now();
         const snapshot = parseBailianCodingUsage(raw, fetchedAt);

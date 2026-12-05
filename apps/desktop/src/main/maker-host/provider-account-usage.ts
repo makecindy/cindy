@@ -1,5 +1,5 @@
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
-import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
+import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 /**
  * provider-account-usage —— 供应商官方余额与订阅配额查询。
  *
@@ -178,9 +178,8 @@ export function invalidateChangedBailianCodingBinding(): void {
 }
 function hasBailianCodingRoute(provider: Provider | undefined, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
-    !hasMimoTokenPlanRoute(provider) &&
-    !Object.values(provider.routing).some(isBailianPersonalUsageRoute) &&
-    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianCodingUsageRoute);
+    isDedicatedBailianCodingUsageConnection(Object.values(provider.routing)) &&
+    (!agent || isBailianCodingUsageRoute(provider.routing[agent]));
 }
 function currentCodingBindingStamp(providerId: string): string | undefined {
   const owner = ownerStampReader();
@@ -199,6 +198,8 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   const dashboardUrl = BAILIAN_CODING_DASHBOARD;
   const unavailable = (error: Extract<ProviderAccountUsageResult, { status: 'unavailable' }>['error']): ProviderAccountUsageResult =>
     ({ status: 'unavailable', error, dashboardUrl });
+  const disconnectRequired = (): ProviderAccountUsageResult =>
+    ({ ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } });
   const adapter = bailianCodingAdapter;
   const provider = providerReader(request.providerId);
   if (!adapter || !hasBailianCodingRoute(provider, request.agent)) return { status: 'unsupported' };
@@ -211,25 +212,31 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   const current = () => currentCodingBindingStamp(request.providerId) === stamp;
   if (codingConnecting) return unavailable('updating');
   if (action === 'connect' && codingBinding?.stamp === stamp && codingBinding.disconnectRequired) {
-    return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
+    return disconnectRequired();
   }
   if (action === 'connect') {
     codingConnecting = true;
-    const binding = { providerId: request.providerId, stamp, confirmed: false, confirmationId: randomUUID() };
-    codingBinding = binding;
+    const binding: NonNullable<typeof codingBinding> = { providerId: request.providerId, stamp, confirmed: false, confirmationId: randomUUID() };
+    const previous = codingBinding;
+    if (previous) previous.disconnectRequired = true;
     try {
       // Start a fresh isolated OAuth session; never reuse another route's approval.
       const disconnected = await adapter.disconnect(owner);
       if (disconnected.status === 'unavailable' && disconnected.error !== 'no-credentials') {
-        codingBinding = undefined;
-        return { ...disconnected, dashboardUrl };
+        return previous?.stamp === stamp && codingBinding === previous ? disconnectRequired() : { ...disconnected, dashboardUrl };
       }
-      if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+      if (codingBinding !== previous) return unavailable('no-credentials');
+      codingBinding = undefined;
+      if (!current()) return unavailable('no-credentials');
+      codingBinding = binding;
       const result = await adapter.connect(owner);
       if (!current() || codingBinding !== binding) return unavailable('no-credentials');
       if (result.status !== 'ready') {
+        binding.disconnectRequired = true;
+        const cleaned = await adapter.disconnect(owner);
+        if (codingBinding !== binding || !current()) return unavailable('no-credentials');
+        if (cleaned.status !== 'unavailable' || cleaned.error !== 'no-credentials') return disconnectRequired();
         codingBinding = undefined;
-        await adapter.disconnect(owner);
         return { ...result, dashboardUrl };
       }
       return { ...unavailable('bailian-confirmation-required'), bailianCodingBinding: { state: 'pending', confirmationId: binding.confirmationId } };
@@ -245,13 +252,17 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
       codingBinding = undefined;
       return { ...result, dashboardUrl };
     }
-    return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
+    return disconnectRequired();
   }
-  if (binding.disconnectRequired) return { ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' } };
+  if (binding.disconnectRequired) return disconnectRequired();
   if (action === 'confirm' && !binding.confirmed && binding.confirmationId === confirmationId) binding.confirmed = true;
   if (!binding.confirmed) return { ...unavailable('bailian-confirmation-required'), bailianCodingBinding: { state: 'pending', confirmationId: binding.confirmationId } };
   const result = await adapter.read(owner, request.forceRefresh === true);
   if (!current() || codingBinding !== binding || binding.disconnectRequired) return unavailable('no-credentials');
+  if (result.bailianCodingBinding?.state === 'disconnect-required') {
+    binding.disconnectRequired = true;
+    return disconnectRequired();
+  }
   if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
   return { ...result, dashboardUrl, ...(codingBinding === binding ? { bailianCodingBinding: { state: 'confirmed' as const } } : {}) };
 }

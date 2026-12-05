@@ -115,7 +115,7 @@ describe('Bailian Coding Plan binding', () => {
       authStrategy: 'api-key-header',
       catalogPresetId: 'aliyun-bailian-coding',
     } } });
-    setAccountUsageProviderReader(id => id === 'coding' ? provider : undefined);
+    setAccountUsageProviderReader(id => id === 'coding' ? provider : id === 'coding-b' ? { ...provider, id } : undefined);
     setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
     let modelKey = 'original-test-key';
     setAccountUsageKeyReader(() => modelKey);
@@ -148,9 +148,7 @@ describe('Bailian Coding Plan binding', () => {
       error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' },
     });
     adapter.disconnect.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown' } as never);
-    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({
-      status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' },
-    });
+    await expect(mutateBailianPersonalUsage('coding-b', 'connect')).resolves.toMatchObject({ error: 'unknown' });
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
       status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' },
     });
@@ -158,6 +156,12 @@ describe('Bailian Coding Plan binding', () => {
     const replacement = await mutateBailianPersonalUsage('coding', 'connect');
     const replacementId = replacement.bailianCodingBinding?.state === 'pending' ? replacement.bailianCodingBinding.confirmationId : undefined;
     await expect(mutateBailianPersonalUsage('coding', 'confirm', replacementId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown', bailianCodingBinding: { state: 'disconnect-required' } } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ bailianCodingBinding: { state: 'disconnect-required' } });
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    const afterCleanup = await mutateBailianPersonalUsage('coding', 'connect');
+    const afterCleanupId = afterCleanup.bailianCodingBinding?.state === 'pending' ? afterCleanup.bailianCodingBinding.confirmationId : undefined;
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', afterCleanupId)).resolves.toMatchObject(receipt);
     await expect(readProviderAccountUsage(request, undefined, false)).resolves.toEqual({ status: 'unsupported' });
     modelKey = 'replacement-test-key';
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });

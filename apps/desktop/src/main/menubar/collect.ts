@@ -1,5 +1,5 @@
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
-import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
+import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isDisplayOnlyQuota } from './snapshot.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
@@ -219,7 +219,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     const displayedPlan = plans.find(source => source.windows.length > 0) ?? plans[0];
     if (displayedPlan?.family === 'stepfun-plan') return displayedPlan;
     if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'
-      && Object.values(provider.routing).some(isBailianCodingUsageRoute)) {
+      && isDedicatedBailianCodingUsageConnection(Object.values(provider.routing))) {
       const result = await safe(`bailian-coding:${provider.id}`, () => deps.readBailianCoding!(provider.id), null);
       const source = bailianCodingSource(provider, result, deps.nowMs);
       if (source) return source;
