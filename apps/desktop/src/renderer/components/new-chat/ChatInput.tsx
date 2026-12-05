@@ -297,7 +297,7 @@ import {
   type Node as ProseMirrorNode,
   type Schema,
 } from '@tiptap/pm/model';
-import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
 import { classifyCindyMakeCommand, tryStartCindyMakeCommand } from '@/lib/cindyMakeCommand';
@@ -1782,8 +1782,24 @@ function parseOversizedStructuredClipboard(
   if (atoms.length !== atomTags.length) return null;
 
   const atomProjections: string[] = [];
-  for (const atom of atoms) {
-    const paragraph = schema.nodes.paragraph?.create(null, atom);
+  const atomProjectionPunctuation: string[] = [];
+  for (const [atomIndex, atom] of atoms.entries()) {
+    const htmlRange = atomHtmlTextRanges[atomIndex];
+    if (!htmlRange) return null;
+    const projectionNodes = [atom];
+    let punctuation = '';
+    if (atom.type.name === 'mentionChip') {
+      const nextCodePoint = htmlClipboardText.codePointAt(htmlRange.end);
+      if (nextCodePoint !== undefined) {
+        const nextCharacter = String.fromCodePoint(nextCodePoint);
+        if (/^\p{P}/u.test(nextCharacter)) {
+          punctuation = nextCharacter;
+          projectionNodes.push(schema.text(punctuation));
+        }
+      }
+    }
+    atomProjectionPunctuation.push(punctuation);
+    const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(projectionNodes));
     if (!paragraph) return null;
     try {
       const projection = serializeEditorSlice(
@@ -1880,6 +1896,9 @@ function parseOversizedStructuredClipboard(
       output.push(card);
     }
     output.push(atom);
+    if (atomProjectionPunctuation[atomIndex]) {
+      output.push(schema.text(atomProjectionPunctuation[atomIndex]));
+    }
     cursor = nextCursor;
   }
 
@@ -1910,22 +1929,32 @@ function handleOversizedPastedTextChipClipboard(
   deleteSelection: boolean,
 ): boolean {
   const { selection } = view.state;
-  if (!(selection instanceof NodeSelection)) return false;
-  const node = selection.node;
-  if (
-    node.type.name !== 'pastedTextChip' ||
-    (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS
-  ) {
-    return false;
-  }
+  if (selection.empty) return false;
+  const slice = selection.content();
+  let containsOversizedPastedText = false;
+  slice.content.descendants((node) => {
+    if (
+      node.type.name === 'pastedTextChip' &&
+      (node.attrs as PastedTextChipAttrs).text.length > LONG_PASTE_MAX_CHARS
+    ) {
+      containsOversizedPastedText = true;
+      return false;
+    }
+    return !containsOversizedPastedText;
+  });
+  if (!containsOversizedPastedText) return false;
   const clipboard = event.clipboardData;
   if (!clipboard) return false;
 
-  // Rich editors prefer HTML, where an oversized chip contains only a label.
-  // Replace that representation with the full text before any copy or cut.
+  // The bounded rich representation of an oversized chip contains only its
+  // label and metadata. Copy the selected slice through the existing plain
+  // serializer so range selections stay lossless in rich-text destinations too.
+  const text = view.someProp('clipboardTextSerializer', (serializer) =>
+    serializer(slice, view),
+  ) ?? slice.content.textBetween(0, slice.content.size, '\n\n');
   event.preventDefault();
   clipboard.clearData('text/html');
-  clipboard.setData('text/plain', (node.attrs as PastedTextChipAttrs).text);
+  clipboard.setData('text/plain', text);
   if (deleteSelection) view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
   return true;
 }
