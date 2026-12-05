@@ -65,7 +65,8 @@ void mountPage({ route: '/', host: ctx => {
     maker: { getCapabilities: async () => capabilities('device-a'), listAvailableAgents: async () => ['codex'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providers'), send: forbid('maker.send') },
-    deviceLink: { onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
+    deviceLink: { onControlTargetChanged: subscription('controlTarget'),
+      onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
       onStatusChanged: subscription('status'), onPresenceChanged: subscription('presence'),
       invoke: async (host: string, channel: string, args: unknown[] = []) => {
         calls.push({ host, channel, args });
