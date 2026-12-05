@@ -281,6 +281,29 @@ describe('official Codex profiles', () => {
     expect(h.spawn.mock.calls[0][1]).toEqual(['app-server', '--disable', 'plugins', '--disable', 'remote_plugin']);
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/legacy');
   });
+
+  // 2026-12-06 user report, unit: "use expiring quota first" never saw an account's banked reset cards.
+  // Production entry: readNativeAccountUsage on the account/rateLimits/read reply. Minimal input: one
+  // redeemed, one non-expiring and two available cards out of order. Only expiry times of available,
+  // expiring Codex cards survive (ascending); ids that could redeem a card never leave the reader.
+  it('keeps only the expiry times of available expiring Codex reset cards', async () => {
+    const card = (id: string, status: string, expiresAt: number | null) => ({
+      id, resetType: 'codexRateLimits', status, grantedAt: 1_795_000_000, expiresAt, title: null, description: null,
+    });
+    h.accountResult = {
+      rateLimits: { planType: 'pro', primary: { usedPercent: 54, windowDurationMins: 10080, resetsAt: Date.now() / 1000 + 86400 } },
+      rateLimitResetCredits: { availableCount: 3, credits: [
+        card('card-late', 'available', 1_798_276_455),
+        card('card-redeemed', 'redeemed', 1_797_000_000),
+        card('card-soon', 'available', 1_797_121_320),
+        card('card-forever', 'available', null),
+      ] },
+    };
+    const usage = await readNativeAccountUsage('openai', '/fixture/second');
+    expect(usage).toMatchObject({ codexResetCreditExpiries: [1_797_121_320_000, 1_798_276_455_000] });
+    expect(JSON.stringify(usage)).not.toContain('card-');
+  });
+
   // Upgrade 2026-11-11, standard: a revoked imported login cannot be resurrected
   // by reading its still-present token file; successful reads keep the old native profile.
   it('honors the old connection revocation before reading its native account', async () => {
