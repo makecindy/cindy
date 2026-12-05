@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Cota do plano"
+      "allowance": "Cota do plano",
+      "resetsAt": "Renova em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "expiresIn": "Expira em {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir o painel de uso do Bailian",
@@ -1739,6 +1742,7 @@
       "lastsDays": "~{{n}}d restantes",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Renova em {{duration}}",
+      "expiresAt": "Expira {{date}}",
       "credits": "créditos"
     },
     "a11y": {
@@ -21709,6 +21713,7 @@
       "runDeleted": "Execução excluída",
       "restarted": "Reiniciada",
       "runFailed": "Falha ao executar: {{error}}",
+      "runOutcomeUnknown": "O resultado da execução é desconhecido — consulte o histórico.",
       "actionFailed": "Falha na ação: {{error}}",
       "renameFailed": "Falha ao renomear: {{error}}",
       "deleteFailed": "Falha ao excluir: {{error}}",

@@ -81,6 +81,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.stepFunPlan.expiresIn': '{{time}}后到期',
         'quotaCard.fiveHourLabel': '5 小时',
         'quotaCard.weeklyLabel': '周限',
         'quotaCard.includedLabel': '其中 {{name}}',
@@ -356,6 +357,41 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   const card = screen.getByTestId('quota-hover-card');
   expect(within(card).getByText(`providerAccountUsage.error.${error}`)).toBeTruthy();
   expect(within(card).queryByText('等待额度数据')).toBeNull();
+});
+
+// 真实任务芯片和悬浮卡使用含未来到期、无重置的 Step Plan 快照，验证未打开悬浮卡也能走字（unit/jsdom）。
+it('ticks the Step Plan expiry on the closed chip and labels it separately from a real reset', async () => {
+  mocks.providers = [{
+    id: 'stepfun-plan',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    snapshot: {
+      kind: 'stepfun-plan-quota',
+      fetchedAt: now,
+      buckets: [
+        { total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 30_000 },
+        { total: '100', remaining: '80', usedPercent: 20, resetsAt: now + 40_000, expiresAt: now + 50_000 },
+      ],
+    },
+  });
+  const view = render(<TodaySpendChip vendorKey="pi" providerId="ordinary-api" sessionId="session-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  view.rerender(<TodaySpendChip vendorKey="pi" providerId="stepfun-plan" sessionId="session-1" />);
+  await act(async () => {});
+  const chip = screen.getByTestId('task-usage-trigger');
+  expect(chip.textContent).toContain('20秒后到期');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(chip.textContent).toContain('19秒后到期');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('providerAccountUsage.stepFunPlan.expiresAt')).toBeTruthy();
+  expect(within(card).getByText('providerAccountUsage.stepFunPlan.resetsAt')).toBeTruthy();
 });
 
 // 测试价值

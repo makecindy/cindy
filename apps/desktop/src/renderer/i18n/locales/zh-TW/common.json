@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "方案額度"
+      "allowance": "方案額度",
+      "resetsAt": "恢復時間 {{at}}",
+      "expiresAt": "到期時間 {{at}}",
+      "expiresIn": "{{time}} 後過期"
     },
     "bailian": {
       "dashboard": "開啟百煉用量頁",
@@ -1683,6 +1686,7 @@
       "lastsDays": "約{{n}}天",
       "lastsDaysShort": "{{n}}天",
       "resetsIn": "{{duration}}後重置",
+      "expiresAt": "{{date}}到期",
       "credits": "credits"
     },
     "a11y": {
@@ -21339,6 +21343,7 @@
       "runDeleted": "執行記錄已刪除",
       "restarted": "已重啟",
       "runFailed": "執行失敗：{{error}}",
+      "runOutcomeUnknown": "執行結果未知，請以執行紀錄為準",
       "actionFailed": "操作失敗：{{error}}",
       "renameFailed": "重新命名失敗：{{error}}",
       "deleteFailed": "刪除失敗：{{error}}",
