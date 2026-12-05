@@ -204,7 +204,6 @@ import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
-import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getFeishuLocalDesktopPort } from '../feishu-local/desktopPort.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
