@@ -2740,6 +2740,24 @@ it('coalesces batched taskResults with dynamic fences, formats waiting_interacti
   f.send({ type: 'response.done', response: { id: 'resp-batch', status: 'completed' } });
   await f.drainEvents();
 
+  f.send({ type: 'response.created', response: { id: 'resp-budget' } });
+  await f.drainEvents();
+  expect(f.session.deliverResult('budget-old', `旧结果 ${'>'.repeat(11_990)}`)).toBe(true);
+  expect(f.session.deliverResult('budget-new', `新结果 ${'<'.repeat(11_990)}`)).toBe(true);
+  f.send({ type: 'response.done', response: { id: 'resp-budget', status: 'completed' } });
+  const budgetItem = await vi.waitFor(() => {
+    const item = f.received.find((event) => event.item?.content?.[0]?.text?.includes('"taskId":"budget-new"'));
+    expect(item).toBeDefined();
+    return item;
+  });
+  const budgetText = JSON.parse(budgetItem.item.content[0].text).taskResult.text;
+  expect(budgetText.length).toBeLessThanOrEqual(24_000);
+  expect(budgetText).toContain('旧结果');
+  expect(budgetText).toContain('新结果');
+  f.send({ type: 'response.created', response: { id: 'resp-budget-batch' } });
+  f.send({ type: 'response.done', response: { id: 'resp-budget-batch', status: 'completed' } });
+  await f.drainEvents();
+
   // 3. activeTasksUpdate-only syncChatContext is accepted and fenced without triggering response.create.
   const createsBeforeSync = f.received.filter((e) => e.type === 'response.create').length;
   expect(
@@ -2776,6 +2794,16 @@ it('coalesces batched taskResults with dynamic fences, formats waiting_interacti
     .filter((e) => e.type === 'conversation.item.create' && e.item?.id?.startsWith('cs_'))
     .at(-1);
   expect(JSON.parse(latestSyncItem.item.content[0].text).liveChatUpdate.activeTasks.count).toBe(1);
+
+  const activeTaskSnapshots = () => f.received
+    .filter((event) => event.item?.id?.startsWith('cs_'))
+    .map((event) => JSON.parse(event.item.content[0].text).liveChatUpdate.activeTasks);
+  f.session.syncChatContext({
+    messages: [], state: null, activeTasksUpdate: { count: 0, summary: '', changedToEmpty: true },
+  });
+  await vi.waitFor(() => expect(activeTaskSnapshots().at(-1)).toEqual({ count: 0, changedToEmpty: true }));
+  f.session.syncChatContext({ messages: [{ role: 'user', text: '还有什么新消息？' }], state: null });
+  await vi.waitFor(() => expect(activeTaskSnapshots().at(-1)).toEqual({ count: 0 }));
 
   // 4. Unconfirmed stop_chat triggers a follow-up response even when the model already pre-spoke in the same response.
   const createsBeforeStop = f.received.filter((e) => e.type === 'response.create').length;

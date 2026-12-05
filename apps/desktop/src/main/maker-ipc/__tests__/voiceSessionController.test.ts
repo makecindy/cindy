@@ -573,21 +573,17 @@ describe('createVoiceSessionController', () => {
       summary: '运行命令 git status',
     });
 
-    const redactedPerm = summarizeInteractionRequestForVoice({
-      requestId: 'perm-secret',
-      kind: 'permission',
-      toolName: 'Bash',
-      input: {
-        command:
-          'curl -u admin:MyPass -H "Authorization: Bearer sk_live_secret123456" postgres://dbuser:SuperSecret@prod.db:5432/app',
-        cwd: '/Users/alice/private-repo',
-      },
-    });
-    expect(redactedPerm?.kind).toBe('permission');
-    expect(redactedPerm?.summary).not.toContain('MyPass');
-    expect(redactedPerm?.summary).not.toContain('sk_live_secret123456');
-    expect(redactedPerm?.summary).not.toContain('SuperSecret');
-    expect(redactedPerm?.summary).not.toContain('/Users/alice');
+    for (const input of [
+      { command: 'curl -uadmin:demo-password https://example.test', cwd: '/Users/alice/private-repo' },
+      { cmd: ['curl', '--user', 'demo:example with spaces', 'https://example.test'] },
+      { command: ['git', 'status'] },
+    ]) {
+      expect(summarizeInteractionRequestForVoice({
+        requestId: 'perm-command', kind: 'permission', toolName: 'Bash', input,
+      })).toEqual({
+        requestId: 'perm-command', kind: 'permission', summary: 'command execution approval',
+      });
+    }
 
     const browserPerm = summarizeInteractionRequestForVoice({
       requestId: 'perm-browser',

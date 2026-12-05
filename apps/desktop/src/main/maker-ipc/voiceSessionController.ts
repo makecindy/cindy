@@ -215,8 +215,6 @@ export interface VoiceSessionControllerDeps {
 
 const HOME_PATH_PREFIX_RE =
   /(?:\/(?:Users|home)\/[^/\s"'`<>|;]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|;]+)/g;
-const CLI_CREDENTIAL_FLAG_ONLY_RE =
-  /^(?:--?(?:password|passwd|pass|token|api-key|apikey|secret|auth-token|access-token|private-token)|-[upP])$/i;
 
 function scrubVoiceSummaryText(raw: string): string {
   // Scrub full un-truncated string FIRST (URL userinfo, CLI flags, vendor tokens,
@@ -273,27 +271,11 @@ function extractSafeBrowserSummary(input: Record<string, unknown>): string {
   return `browser ${action}`;
 }
 
-function extractRawCommand(input: Record<string, unknown>): string {
-  const raw = input.command ?? input.cmd;
-  if (typeof raw === 'string') return raw.trim();
-  if (Array.isArray(raw)) {
-    return raw
-      .map((part, idx) =>
-        idx > 0 && typeof raw[idx - 1] === 'string' && CLI_CREDENTIAL_FLAG_ONLY_RE.test(String(raw[idx - 1]).trim())
-          ? '[REDACTED]'
-          : String(part ?? ''),
-      )
-      .join(' ')
-      .trim();
-  }
-  return '';
-}
-
 /**
  * Project a pending interaction into a least-privilege, scrubbed summary safe
  * to send to external realtime voice providers:
  * - Scrubs full strings BEFORE any truncation (`scrubToolLoopEvidence`)
- * - Never forwards raw file diffs, browser typed text, raw MCP/plugin arg values,
+ * - Never forwards shell commands, raw file diffs, browser typed text, raw MCP/plugin arg values,
  *   or full local home paths/cwd annotations.
  */
 export function summarizeInteractionRequestForVoice(
@@ -315,8 +297,7 @@ export function summarizeInteractionRequestForVoice(
     const action = describePermissionAction(toolName, input);
     let rawSummary: string;
     if (action.kind === 'command') {
-      const cmd = extractRawCommand(input);
-      rawSummary = cmd ? scrubVoiceSummaryText(cmd) : 'command execution approval';
+      rawSummary = 'command execution approval';
     } else if (action.kind === 'file-read' || action.kind === 'file-write') {
       const files = extractSafeBasenames(input);
       const verb = action.kind === 'file-read' ? 'read file' : 'edit file';

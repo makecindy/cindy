@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { messages, sessions } from '../../localDb/schema.js';
 import type { VoiceCallLiveSessionState } from '@cindy/maker-core';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type {
   VoiceSessionQueueManageInput,
   VoiceSessionQueueManageResult,
@@ -36,6 +37,11 @@ const h = vi.hoisted(() => ({
   dispatch: vi.fn(),
   dispatchWithReceipt: null as ((input: VoiceTaskDispatchInput) => Promise<VoiceTaskDispatchResult>) | null,
   liveState: null as VoiceCallLiveSessionState | null,
+  activityListeners: new Set<(transition: {
+    sessionId: string;
+    previous: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null;
+    current: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null;
+  }) => void>(),
   readLiveStateImpl: null as (() => Promise<VoiceCallLiveSessionState | null>) | null,
   listTasksImpl: null as
     | ((input?: { view?: string; limit?: number; currentSessionId?: string }) => Promise<{
@@ -63,6 +69,14 @@ const h = vi.hoisted(() => ({
     queuedMessageId: input.queuedMessageId,
   })),
   emit: vi.fn(),
+}));
+vi.mock('../../agent-island/service.js', () => ({
+  getAgentIslandService: () => ({
+    subscribeSessionActivity(listener: Parameters<typeof h.activityListeners.add>[0]) {
+      h.activityListeners.add(listener);
+      return () => h.activityListeners.delete(listener);
+    },
+  }),
 }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
@@ -1312,7 +1326,8 @@ it('classifies error rows into sanitized structured results and emits immediate 
   await vi.advanceTimersByTimeAsync(700);
   expect(progresses).toHaveLength(0);
   acceptProgress = true;
-  await vi.advanceTimersByTimeAsync(700);
+  h.readLiveStateImpl = () => new Promise(() => undefined);
+  await vi.advanceTimersByTimeAsync(2_100);
   expect(progresses).toHaveLength(1);
   expect(progresses[0]).toMatchObject({
     taskId,
@@ -1321,6 +1336,7 @@ it('classifies error rows into sanitized structured results and emits immediate 
       summary: '运行数据库迁移命令',
     },
   });
+  h.readLiveStateImpl = null;
   await vi.advanceTimersByTimeAsync(1_200);
   expect(progresses).toHaveLength(1);
 
@@ -1361,13 +1377,14 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
       action: '正在跑压测',
     },
   ];
-  h.listTasksImpl = async () => ({
+  const listTasks = vi.fn(async () => ({
     ok: true,
     view: 'all',
     totalMatching: runningTasks.length,
     counts: { inbox: runningTasks.length, working: runningTasks.filter((t) => t.phase === 'running').length, needsAttention: 0 },
     tasks: runningTasks,
-  });
+  }));
+  h.listTasksImpl = listTasks;
   h.liveState = {
     phase: 'running',
     activeTurnRunning: true,
@@ -1433,18 +1450,29 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   ]);
   expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toHaveLength(1);
 
+  let resolveOldRead!: (state: VoiceCallLiveSessionState) => void;
+  const oldRead = new Promise<VoiceCallLiveSessionState>((resolve) => { resolveOldRead = resolve; });
+  h.readLiveStateImpl = () => oldRead;
+  const staleLookup = call.getChatState(4);
+  h.readLiveStateImpl = async () => h.liveState;
+  expect((await call.getChatState(4)).session?.phase).toBe('running');
+  resolveOldRead({ phase: 'idle', activeTurnRunning: false, queue: [] });
+  expect((await staleLookup).session?.phase).toBe('running');
+
   // Slow read (>1.5s) falls back without clearing previously known latestLiveState,
   // while cross-task transition from active -> empty emits changedToEmpty: true and
   // reconnect context does not resurrect stale call-start activeTasks.
   runningTasks = [];
   h.readLiveStateImpl = () => new Promise<VoiceCallLiveSessionState | null>(() => undefined);
-  await vi.advanceTimersByTimeAsync(5_100);
-  await messageStore.createMessage('main', {
-    clientId: 'typed-after-empty',
-    role: 'user',
-    content: '其他任务都跑完了吗',
-  });
-  await vi.advanceTimersByTimeAsync(1_700);
+  const readsBefore = listTasks.mock.calls.length;
+  for (const listener of h.activityListeners) {
+    listener({ sessionId: 'sess-other', previous: { phase: 'running', attention: false }, current: null });
+    listener({ sessionId: 'sess-other-2', previous: { phase: 'running', attention: false }, current: null });
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore);
+  await vi.advanceTimersByTimeAsync(5_700);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 1);
   const lastSync = syncUpdates.at(-1);
   expect(lastSync?.state?.currentActionSummary).toBe('正在排查');
   expect(lastSync?.activeTasksUpdate).toEqual({

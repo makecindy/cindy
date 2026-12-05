@@ -24,6 +24,7 @@ import {
 } from '../../shared/providerErrors.js';
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getAgentIslandService } from '../agent-island/service.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import {
@@ -401,14 +402,18 @@ export class CompanionCallDialogue {
   private readonly handoffReceipts = new Map<string, VoiceTaskDispatchResult>();
   private readonly steeredHandoffTargetTurnIds = new Map<string, string>();
   private latestLiveState: VoiceCallLiveSessionState | null = null;
+  private liveStateReadId = 0;
+  private appliedLiveStateReadId = 0;
   private observedMainChat: VoiceCallMainChatTurn[] = [];
   private observedActiveTasks: VoiceCallActiveTaskSummary[] = [];
   private lastSyncedStateFingerprint: string | null = null;
   private lastSyncedActiveTasksFingerprint: string | null = null;
   private lastActiveTasksSyncCheckAt = 0;
   private forceActiveTasksCheck = false;
+  private activeTasksRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly announcedInteractionIds = new Set<string>();
   private unsubscribeBroadcast: (() => void) | undefined;
+  private unsubscribeActivity: (() => void) | undefined;
   private ended = false;
   private clearBoundary: number | null = null;
   private polling = false;
@@ -570,6 +575,15 @@ export class CompanionCallDialogue {
   private async readLiveStateSafe(targetSessionId = this.input.sessionId): Promise<VoiceCallLiveSessionState | null> {
     const res = await this.readLiveStateBounded(targetSessionId);
     return res.ok ? res.state : null;
+  }
+
+  private async refreshLiveState(): Promise<void> {
+    const readId = ++this.liveStateReadId;
+    const result = await this.readLiveStateBounded();
+    if (result.ok && readId > this.appliedLiveStateReadId && !this.ended && this.current()) {
+      this.appliedLiveStateReadId = readId;
+      this.latestLiveState = result.state;
+    }
   }
 
   private async readActiveTasksSnapshotBounded(): Promise<
@@ -795,12 +809,12 @@ export class CompanionCallDialogue {
       .catch(() => null);
     this.chatSyncStartRowId = typeof maxRow?.maxRowId === 'number' ? maxRow.maxRowId : 0;
     this.assertActive();
-    const [activeTasks, liveSessionState] = await Promise.all([
+    const [activeTasks] = await Promise.all([
       this.readActiveTasksSnapshot(),
-      this.readLiveStateSafe(),
+      this.refreshLiveState(),
     ]);
+    const liveSessionState = this.latestLiveState;
     this.observedActiveTasks = activeTasks;
-    this.latestLiveState = liveSessionState;
     this.lastSyncedStateFingerprint = liveSessionState
       ? computeLiveStateFingerprint(liveSessionState)
       : null;
@@ -1245,7 +1259,7 @@ export class CompanionCallDialogue {
     }
 
     const [sessionRaw, rows] = await Promise.all([
-      this.readLiveStateSafe(targetSessionId),
+      isCurrent ? this.refreshLiveState() : this.readLiveStateSafe(targetSessionId),
       this.db
         ? this.db.client.query<{
             role: string;
@@ -1264,8 +1278,7 @@ export class CompanionCallDialogue {
         : Promise.resolve([]),
     ]);
     this.assertActive();
-    if (isCurrent) this.latestLiveState = sessionRaw;
-    const session = isCurrent ? this.attachInFlightHandoffs(sessionRaw) : sessionRaw;
+    const session = isCurrent ? this.attachInFlightHandoffs(this.latestLiveState) : sessionRaw ?? null;
     const locale = this.nativeReference.locale;
     const recentMessages: VoiceChatMessageSnapshot[] = [];
     for (const row of rows) {
@@ -1453,11 +1466,42 @@ export class CompanionCallDialogue {
       this.nudgePoll();
       this.scheduleChatSync();
     });
+    if (this.input.nativeChatSync) {
+      this.unsubscribeActivity = getAgentIslandService()?.subscribeSessionActivity(
+        ({ sessionId, previous, current }) => {
+          if (previous?.phase === current?.phase && previous?.attention === current?.attention) return;
+          if (sessionId === this.input.sessionId) {
+            this.nudgePoll();
+            this.scheduleChatSync();
+          } else {
+            this.scheduleActiveTasksRefresh();
+          }
+        },
+      );
+    }
   }
 
   private clearMessageSubscription(): void {
     this.unsubscribeBroadcast?.();
     this.unsubscribeBroadcast = undefined;
+    this.unsubscribeActivity?.();
+    this.unsubscribeActivity = undefined;
+    clearTimeout(this.activeTasksRefreshTimer);
+    this.activeTasksRefreshTimer = undefined;
+  }
+
+  private scheduleActiveTasksRefresh(): void {
+    if (this.ended || !this.current() || this.activeTasksRefreshTimer || this.forceActiveTasksCheck) return;
+    const now = (this.input.now ?? Date.now)();
+    const remaining = this.lastActiveTasksSyncCheckAt + ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS - now;
+    if (remaining <= 0) {
+      this.requestChatSync();
+    } else {
+      this.activeTasksRefreshTimer = setTimeout(() => {
+        this.activeTasksRefreshTimer = undefined;
+        this.requestChatSync();
+      }, remaining);
+    }
   }
 
   private scheduleChatSync(): void {
@@ -1575,16 +1619,21 @@ export class CompanionCallDialogue {
         this.forceActiveTasksCheck ||
         (newMessages.length > 0 &&
           now - this.lastActiveTasksSyncCheckAt >= ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS);
-      const [liveStateRes, activeTasksRes] = await Promise.all([
-        this.readLiveStateBounded(),
+      if (shouldCheckActiveTasks) {
+        this.lastActiveTasksSyncCheckAt = now;
+        this.forceActiveTasksCheck = false;
+        clearTimeout(this.activeTasksRefreshTimer);
+        this.activeTasksRefreshTimer = undefined;
+      }
+      const [, activeTasksRes] = await Promise.all([
+        this.refreshLiveState(),
         shouldCheckActiveTasks
           ? this.readActiveTasksSnapshotBounded()
           : Promise.resolve(null),
       ]);
       if (this.ended || !this.current()) return;
 
-      const rawLiveState = liveStateRes.ok ? liveStateRes.state : this.latestLiveState;
-      const resolvedState = this.attachInFlightHandoffs(rawLiveState, now);
+      const resolvedState = this.attachInFlightHandoffs(this.latestLiveState, now);
       const nextStateFp = resolvedState ? computeLiveStateFingerprint(resolvedState) : null;
       const stateChanged =
         nextStateFp !== null && nextStateFp !== this.lastSyncedStateFingerprint;
@@ -1607,14 +1656,7 @@ export class CompanionCallDialogue {
             summary: compact.summary,
             ...(changedToEmpty ? { changedToEmpty: true } : {}),
           };
-        } else {
-          this.lastActiveTasksSyncCheckAt = now;
-          this.forceActiveTasksCheck = false;
         }
-      }
-
-      if (liveStateRes.ok) {
-        this.latestLiveState = liveStateRes.state;
       }
 
       if (newMessages.length > 0 || stateChanged || activeTasksUpdate) {
@@ -1651,12 +1693,7 @@ export class CompanionCallDialogue {
           }
           if (nextActiveTasksFp !== null) {
             this.lastSyncedActiveTasksFingerprint = nextActiveTasksFp;
-            this.lastActiveTasksSyncCheckAt = now;
-            this.forceActiveTasksCheck = false;
           }
-        } else if (activeTasksUpdate) {
-          // Delivery failed: keep forceActiveTasksCheck armed so reconnect/wake retries immediately.
-          this.forceActiveTasksCheck = true;
         }
       }
     } catch {
@@ -1864,19 +1901,16 @@ export class CompanionCallDialogue {
     return true;
   }
 
-  private async maybeEmitWaitingInteractionProgress(taskId: string): Promise<boolean> {
+  private maybeEmitWaitingInteractionProgress(taskId: string): boolean {
     if (!this.input.nativeProgress || this.ended || !this.current()) return false;
-    const liveRes = await this.readLiveStateBounded();
-    if (!liveRes.ok || !liveRes.state || this.ended || !this.current()) return false;
-    const live = liveRes.state;
-    this.latestLiveState = live;
+    const live = this.latestLiveState;
     const waiting =
-      live.phase === 'waiting_interaction' || (live.pendingInteractionCount ?? 0) > 0;
+      live?.phase === 'waiting_interaction' || (live?.pendingInteractionCount ?? 0) > 0;
     if (!waiting) {
       this.announcedInteractionIds.clear();
       return false;
     }
-    const interaction = live.pendingInteraction ?? undefined;
+    const interaction = live?.pendingInteraction ?? undefined;
     const key = interaction?.requestId ?? `${taskId}:waiting_interaction`;
     if (this.announcedInteractionIds.has(key)) return true;
 
@@ -1904,8 +1938,10 @@ export class CompanionCallDialogue {
     this.polling = true;
     try {
       if (!this.current() || this.ended || !this.context || !this.db) return;
-      let checkedWaitingInteraction = false;
-      let sessionWaitingInteraction = false;
+      const progressCandidates: Array<{
+        taskId: string;
+        rows: Array<{ row: { role: string; content: string; meta: string | null }; meta: Record<string, unknown> | null }>;
+      }> = [];
       for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
         // Re-check in case an earlier sibling steered onto the same turn already settled this task.
         if (task.state !== 'accepted') continue;
@@ -2024,15 +2060,18 @@ export class CompanionCallDialogue {
 
         const siblings = this.acceptedTurnSiblings(this.handoffTurnRoot(task.id));
         if (siblings.at(-1)?.id === task.id) {
-          if (!checkedWaitingInteraction) {
-            checkedWaitingInteraction = true;
-            sessionWaitingInteraction = await this.maybeEmitWaitingInteractionProgress(task.id);
-          }
-          if (!sessionWaitingInteraction) {
-            this.maybeEmitTaskProgress(
-              task.id,
-              matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
-            );
+          progressCandidates.push({
+            taskId: task.id,
+            rows: matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
+          });
+        }
+      }
+      if (progressCandidates.length && this.input.nativeProgress) {
+        await this.refreshLiveState();
+        if (this.ended || !this.current()) return;
+        if (!this.maybeEmitWaitingInteractionProgress(progressCandidates.at(-1)!.taskId)) {
+          for (const { taskId, rows } of progressCandidates) {
+            this.maybeEmitTaskProgress(taskId, rows);
           }
         }
       }

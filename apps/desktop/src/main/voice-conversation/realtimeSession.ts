@@ -138,6 +138,28 @@ function storeCachedOpeningGreetingAudio(key: string, pcm: Buffer): void {
 }
 
 const MAX_COALESCED_RESULT_CHARS = 24_000;
+const MIN_FENCED_RESULT_CHARS = fenceQuotedText('…').length;
+
+function fenceTaskResultWithinBudget(text: string, budget: number): string {
+  if (text.length <= budget) {
+    const full = fenceQuotedText(text);
+    if (full.length <= budget) return full;
+  }
+  let lower = 0;
+  let upper = Math.min(text.length, budget);
+  let best = fenceQuotedText('…');
+  while (lower < upper) {
+    const middle = Math.floor((lower + upper) / 2);
+    const fenced = fenceQuotedText(`${text.slice(0, middle)}…`);
+    if (fenced.length <= budget) {
+      best = fenced;
+      lower = middle + 1;
+    } else {
+      upper = middle;
+    }
+  }
+  return best;
+}
 
 function buildTaskResultNarrationRequirement(textLength: number, batchCount = 1): string {
   const securityAndStyle =
@@ -169,50 +191,36 @@ function buildCoalescedTaskResultPayload(
       payload: JSON.stringify({
         taskResult: {
           taskId: item.taskId,
-          text: fenceQuotedText(item.text),
+          text: fenceTaskResultWithinBudget(item.text, MAX_COALESCED_RESULT_CHARS),
         },
         untrustedData: true,
         narrationRequirement: buildTaskResultNarrationRequirement(item.text.length, 1),
       }),
     };
   }
-  // Multiple results settled together: keep full text when total fits inside budget;
-  // otherwise allocate newest items first while staying strictly within MAX_COALESCED_RESULT_CHARS.
   const total = items.length;
   const totalRawChars = items.reduce((sum, item) => sum + item.text.length, 0);
-  const budgets = new Array<number>(total);
-  if (totalRawChars <= MAX_COALESCED_RESULT_CHARS) {
-    for (let i = 0; i < total; i += 1) {
-      budgets[i] = items[i]!.text.length;
-    }
-  } else {
-    const minOlderFloor = Math.min(200, Math.floor(MAX_COALESCED_RESULT_CHARS / total));
-    let remaining = MAX_COALESCED_RESULT_CHARS;
-    for (let i = total - 1; i >= 0; i -= 1) {
-      const reservedForOlder = i * minOlderFloor;
-      const available = Math.max(0, remaining - reservedForOlder);
-      const allocated = Math.min(items[i]!.text.length, available);
-      budgets[i] = allocated;
-      remaining = Math.max(0, remaining - allocated);
-    }
-  }
-  const sections: string[] = [];
-  for (let i = 0; i < total; i += 1) {
-    const item = items[i]!;
-    const isLatest = i === total - 1;
-    const budget = budgets[i]!;
-    const bounded =
-      item.text.length <= budget
-        ? item.text
-        : budget <= 1
-          ? '…'
-          : `${item.text.slice(0, budget - 1).trimEnd()}…`;
-    const header = isLatest
-      ? `[${i + 1}/${total} task=${item.taskId} (latest)]`
-      : `[${i + 1}/${total} task=${item.taskId}]`;
-    sections.push(`${header}\n${fenceQuotedText(bounded)}`);
-  }
   const latest = items[total - 1]!;
+  const headers = items.map(
+    (item, index) => `[${index + 1}/${total} task=${item.taskId}${index === total - 1 ? ' (latest)' : ''}]\n`,
+  );
+  const overhead = headers.reduce((sum, header) => sum + header.length, 2 * (total - 1));
+  let remaining = MAX_COALESCED_RESULT_CHARS - overhead;
+  if (remaining < total * MIN_FENCED_RESULT_CHARS) {
+    return buildCoalescedTaskResultPayload([latest]);
+  }
+  const olderFloor = Math.min(200, Math.floor(remaining / total));
+  const floors = items.map(({ text }) =>
+    text.length < olderFloor ? Math.min(olderFloor, fenceQuotedText(text).length) : olderFloor,
+  );
+  let reservedForOlder = floors.reduce((sum, floor) => sum + floor, 0);
+  const sections = new Array<string>(total);
+  for (let index = total - 1; index >= 0; index -= 1) {
+    reservedForOlder -= floors[index]!;
+    const fenced = fenceTaskResultWithinBudget(items[index]!.text, remaining - reservedForOlder);
+    sections[index] = headers[index]! + fenced;
+    remaining -= fenced.length;
+  }
   return {
     taskId: latest.taskId,
     rawChars: totalRawChars,
@@ -2046,14 +2054,15 @@ export class RealtimeVoiceSession {
       ? [...prevRolling, ...batch.messages].slice(-MAX_SYNC_ROLLING_MESSAGES)
       : prevRolling;
     const nextLiveState = batch.state !== null ? batch.state : prevLiveState;
-    const nextActiveTasks =
-      batch.activeTasksUpdate !== undefined ? batch.activeTasksUpdate : prevActiveTasks;
+    const nextActiveTasks = batch.activeTasksUpdate
+      ? { count: batch.activeTasksUpdate.count, summary: batch.activeTasksUpdate.summary }
+      : prevActiveTasks;
     const syncItemId = this.adapter.supportsItemDeletion
       ? `cs_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
       : undefined;
     const messagesToSend = syncItemId ? nextRolling : batch.messages;
     const stateToSend = syncItemId ? nextLiveState : batch.state;
-    const activeTasksToSend = syncItemId ? nextActiveTasks : batch.activeTasksUpdate;
+    const activeTasksToSend = batch.activeTasksUpdate ?? (syncItemId ? nextActiveTasks : undefined);
     const stateJson =
       stateToSend || activeTasksToSend
         ? JSON.stringify({
