@@ -86,7 +86,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   let held = true;
   let holdGeneration = 0;
   let projectRead = () => {};
-  let projectCommitCheck = () => {};
   let discover = async () => {};
   sqlite.prepare("INSERT INTO sessions (id, source, status, workspace_kind, working_dir) VALUES ('project-task', ?, 'active', 'project', ?)")
     .run(DESKTOP_VISIBLE_SESSION_SOURCES[0], project);
@@ -171,7 +170,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       return verified;
     },
     getProjectRoots: async aliases => { projectRead(); return listAllowedSkillhubProjectRoots(aliases); },
-    getProjectRootsSync: () => { projectCommitCheck(); return listAllowedSkillhubProjectRootsSync(); },
+    getProjectRootsSync: () => listAllowedSkillhubProjectRootsSync(),
     usageDiscovery: { homeDir: sandboxHome, userDataDir: profile, appDataDir: sandboxHome, env: {},
       readTranscriptFile: (file, signal) => readTranscript(file, signal) },
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
@@ -300,20 +299,45 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   const prefs = path.join(profile, 'skillhub', 'activation-preferences.json');
   fs.mkdirSync(path.dirname(prefs), { recursive: true });
   fs.writeFileSync(prefs, '{"disabledPaths":[]}');
-  let pendingToggle;
-  await withCrossProcessLock(prefs + '.lock', { label: 'fixture' }, async lock => {
-    assert.equal(lock.held, true);
-    const waiting = Promise.withResolvers();
-    let checks = 0;
-    projectCommitCheck = () => { if (++checks === 2) waiting.resolve(); };
-    pendingToggle = invoke('set-enabled', [toggle]);
-    await waiting.promise;
-    setProjectActive(false);
-  });
-  assert.equal((await pendingToggle).body.error?.code, 'PERMISSION_DENIED', 'project revoked while waiting for preferences lock');
-  assert.equal(fs.readFileSync(prefs, 'utf8'), '{"disabledPaths":[]}');
-  projectCommitCheck = () => {};
-  setProjectActive(true);
+  const prefsLock = prefs + '.lock';
+  for (const scenario of [
+    { label: 'profile hold', code: 'PRECONDITION_FAILED', invalidate: () => { held = true; holdGeneration++; } },
+    { label: 'hold generation changed', code: 'PRECONDITION_FAILED', invalidate: () => { holdGeneration += 2; } },
+    { label: 'project revoked', code: 'PERMISSION_DENIED', invalidate: () => setProjectActive(false) },
+    { label: 'request aborted', code: 'ABORTED', invalidate: controller => controller.abort() },
+  ]) {
+    const controller = new AbortController();
+    let pendingToggle;
+    try {
+      await withCrossProcessLock(prefsLock, { label: 'fixture' }, async lock => {
+        assert.equal(lock.held, true);
+        const retried = Promise.withResolvers();
+        const open = fs.promises.open;
+        let attempts = 0;
+        const stub = context.mock.method(fs.promises, 'open', async (file, flags, ...args) => {
+          if (file !== prefsLock || flags !== 'wx') return open(file, flags, ...args);
+          const attempt = ++attempts;
+          if (attempt > 1) retried.resolve('reopened lock');
+          try { return await open(file, flags, ...args); }
+          catch (error) {
+            if (attempt === 1) scenario.invalidate(controller);
+            throw error;
+          }
+        });
+        try {
+          pendingToggle = invoke('set-enabled', [toggle], undefined, 'doc-a', controller.signal);
+          const result = await Promise.race([pendingToggle.then(({ body }) => body.error?.code), retried.promise]);
+          assert.equal(result, scenario.code, scenario.label + ': exits while the lock is held without reopening it');
+          assert.equal(attempts, 1, scenario.label);
+          assert.equal(fs.readFileSync(prefs, 'utf8'), '{"disabledPaths":[]}');
+        } finally { stub.mock.restore(); }
+      });
+    } finally {
+      await pendingToggle;
+      held = false;
+      setProjectActive(true);
+    }
+  }
   assert.equal((await call('set-enabled', toggle)).cindyEnabled, false);
   assert.equal((await call('scan', scan)).skills.find(skill => skill.name === 'fixture').cindyEnabled, false);
   // Renew the same path's grant while an actual filesystem read is paused.

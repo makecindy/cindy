@@ -692,7 +692,6 @@ export async function renameLocalSkill(params: {
     releaseShared = await acquireSharedSkillMutationLease([oldName, newName]);
     if (!releaseShared) return { success: false, error: 'Skill is busy; retry after the current operation' };
     await renameSkillWithActivation(absolutePath, newAbsolutePath, () => {
-      if (!canMutate()) throw new Error('Skill mutation context changed');
       // Recheck after waiting for the preferences lock; never replace a new entity.
       const current = fs.lstatSync(absolutePath);
       if (current.dev !== stat.dev || current.ino !== stat.ino || fs.existsSync(newAbsolutePath)) {
@@ -714,7 +713,7 @@ export async function renameLocalSkill(params: {
       fs.renameSync(newSkillMd, backupPath);
       backedUp = true;
       fs.renameSync(tmpPath, newSkillMd);
-    });
+    }, canMutate);
     // packageIgnore excludes this reserved backup from browsing, hashes,
     // snapshots and ZIPs even if Windows keeps it locked after commit.
     try { fs.unlinkSync(backupPath); } catch { /* Do not roll back committed preferences. */ }
