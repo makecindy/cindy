@@ -176,6 +176,28 @@ describe('pinned device hosts', () => {
       expect(store.get).toHaveBeenCalledWith('cindy-device-abc');
     } finally { await pool.dispose(); }
   });
+  it.each(['SHA256:rotated', null] as const)(
+    're-verifies an already-ready pinned host when its stored fingerprint changes to %s',
+    async (nextStored) => {
+      let stored: string | null = matching;
+      const store = {
+        reload: vi.fn(),
+        get: vi.fn(async () => stored),
+        set: vi.fn(async (_key: string, next: string) => { stored = next; }),
+      };
+      const pool = new ConnectionPool({ logger, hostKeys: store });
+      pool.add(pinned);
+      try {
+        await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+        expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+        stored = nextStored;
+        await expect(pool.connect(pinned.id, { allowFirstTrust: false })).rejects.toMatchObject({
+          code: nextStored === null ? 'SSH_HOST_UNVERIFIED' : 'SSH_HOST_KEY_MISMATCH',
+        });
+        expect(store.set).not.toHaveBeenCalled();
+      } finally { await pool.dispose(); }
+    },
+  );
 });
 
 describe('trusted-only SSH connections (#8403)', () => {

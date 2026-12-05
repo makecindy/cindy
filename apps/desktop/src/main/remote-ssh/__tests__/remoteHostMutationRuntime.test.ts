@@ -139,6 +139,7 @@ vi.mock('../../maker-host/index.js', () => ({
 }));
 
 import {
+  ensureRemoteHostReady,
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
   isRemoteHostKeyKnown,
@@ -1055,5 +1056,41 @@ describe('hosts for the person\'s own devices', () => {
     delete raw['cindy-device-known01'];
     writeFileSync(store.filePath, JSON.stringify(raw, null, 2));
     await expect(isRemoteHostKeyKnown('203.0.113.40', 22, 'cindy-device-known01')).resolves.toBe(false);
+  });
+
+  it('invalidates the live host runtime when upsertPinnedDeviceHost rotates the pinned fingerprint on unchanged address fields', async () => {
+    const initial = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-first',
+    });
+    const hostOnDisk = onDisk(initial);
+    await getRemoteSshHostKeyStore().pin(initial.hostKeyAlias, initial.hostKeyFingerprint);
+    await getRemoteSshPool().hydrate([hostOnDisk]);
+    const poolHost = getRemoteSshPool().get(initial.alias)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+
+    // Unchanged config + unchanged fingerprint: keep live connection intact.
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(initial, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).not.toHaveBeenCalled();
+
+    // Unchanged config + rotated fingerprint: must invalidate the live runtime state.
+    const rotated = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-second',
+    });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(rotated, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(await getRemoteSshHostKeyStore().get(initial.hostKeyAlias)).toBe('SHA256:rekey-second');
+
+    // ensureRemoteHostReady must still delegate through pool.connect on a ready host so RemoteHost can re-verify its trust record.
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    const connectSpy = vi.spyOn(getRemoteSshPool(), 'connect').mockResolvedValueOnce(undefined);
+    await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
+    expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
+    connectSpy.mockRestore();
   });
 });

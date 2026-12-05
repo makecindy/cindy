@@ -636,6 +636,8 @@ export class RemoteHost {
    */
   private hostKeyError: string | null = null;
   private hostKeyMismatch: HostSnapshot['hostKeyMismatch'];
+  /** Host-key store identity and fingerprint verified during the current live handshake. */
+  private verifiedHostKey: { key: string; fingerprint: string } | null = null;
   /**
    * 已登记的 remote forwarding 愿望清单 (key = localHost:localPort)。
    * 连接断开不清空 — 重连成功后 doConnect 会逐个 re-arm, 尽量绑回原端口。
@@ -702,7 +704,14 @@ export class RemoteHost {
    * the in-flight promise. Throws on definitive failure (auth, network).
    */
   async connect(options: ConnectOpts = {}): Promise<void> {
-    if (this.status === 'ready') return;
+    if (this.getStatus() === 'ready') {
+      const epochBefore = this.connectionEpoch;
+      const current = await this.isVerifiedHostKeyCurrent();
+      if (current && this.connectionEpoch === epochBefore && this.getStatus() === 'ready') return;
+      if (!current && this.connectionEpoch === epochBefore && this.getStatus() === 'ready') {
+        await this.disconnect();
+      }
+    }
     if (this.status === 'connecting' || this.status === 'authenticating') {
       // Share the actual in-flight attempt instead of waiting only for a
       // future status event. A disconnect can invalidate an attempt after it
@@ -773,6 +782,7 @@ export class RemoteHost {
     this.userDisconnected = true;
     this.networkRecoveryArmed = false;
     this.connectionEpoch += 1;
+    this.verifiedHostKey = null;
     this.clearReconnectTimer();
     this.markForwardsDisarmed();
     if (this.client) {
@@ -1447,7 +1457,10 @@ export class RemoteHost {
     if (!isCurrentAttempt()) return false;
 
     const decision = decideHostKey(stored, presented);
-    if (decision === 'match') return true;
+    if (decision === 'match') {
+      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+      return true;
+    }
     if (decision === 'trust-new') {
       if (!trust.allowFirstTrust || strict) {
         this.hostKeyUnverified = true;
@@ -1474,6 +1487,7 @@ export class RemoteHost {
         return false;
       }
       if (!isCurrentAttempt()) return false;
+      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
       trust.trustedOnFirstUse = true;
       this.log.info('ssh host key trusted on first use', {
         id: this.id,
@@ -1496,6 +1510,25 @@ export class RemoteHost {
       trusted: stored,
     });
     return false;
+  }
+
+  /**
+   * Confirm that a live connection's verified host-key identity and fingerprint
+   * still match the trust store on disk (e.g. a pinned HostKeyAlias fingerprint
+   * was rotated or removed while the connection stayed ready).
+   */
+  private async isVerifiedHostKeyCurrent(): Promise<boolean> {
+    const store = this.hostKeys;
+    const verified = this.verifiedHostKey;
+    if (!store || !verified) return true;
+    const expectedKey = hostKeyId(this.cfg.hostname, this.cfg.port, this.cfg.hostKeyAlias);
+    if (verified.key !== expectedKey) return false;
+    store.reload();
+    try {
+      return (await store.get(expectedKey)) === verified.fingerprint;
+    } catch {
+      return false;
+    }
   }
 
   private hostKeyFailure(details: HostKeyErrorDetails): string {
@@ -1548,6 +1581,7 @@ export class RemoteHost {
     this.hostKeyError = null;
     this.hostKeyUnverified = false;
     this.hostKeyMismatch = undefined;
+    this.verifiedHostKey = null;
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
@@ -1767,6 +1801,7 @@ export class RemoteHost {
 
   private handlePostReadyClose(): void {
     this.client = null;
+    this.verifiedHostKey = null;
     this.markForwardsDisarmed();
     if (this.userDisconnected) {
       this.setStatus('disconnected');
