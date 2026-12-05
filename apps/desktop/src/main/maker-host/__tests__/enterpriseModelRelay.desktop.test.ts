@@ -14,15 +14,16 @@ const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
   fetch: vi.fn(),
+  send: vi.fn(),
   opened: vi.fn<(...args: [Relay]) => Promise<Awaited<ReturnType<typeof openEnterpriseModelRelay>>>>(),
   record: vi.fn(async (_data: unknown) => {}),
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'fixture-owner',
   isAppSessionBoundaryPending: () => false,
-  onAppSessionInvalidated: vi.fn(),
+  onAppSessionInvalidated: () => () => {},
 }));
-vi.mock('../../authManager.js', () => ({ onAuthStateChange: vi.fn() }));
+vi.mock('../../authManager.js', () => ({ onAuthStateChange: () => () => {} }));
 vi.mock('../../cindy-brain/index.js', () => ({
   findGhostForInstanceId: () => ({
     enabled: true, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
@@ -33,7 +34,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({
     list: () => [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', enterpriseModelRelay: true }],
-    onChange: vi.fn(),
+    onChange: () => () => {},
   }),
 }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn() }));
@@ -44,7 +45,7 @@ vi.mock('../../usage/turnUsageAdmission.js', () => ({
 vi.mock('../active-catalog.js', () => ({
   getActiveCatalog: () => ({ providers: state.providers }),
   setManagedProviders: (providers: Provider[]) => { state.providers = providers; },
-  onActiveCatalogChanged: vi.fn(),
+  onActiveCatalogChanged: () => () => {},
 }));
 vi.mock('../provider-route.js', () => ({
   beginProviderRouteMutation: (id: string) => Object.assign(() => {}, {
@@ -55,13 +56,15 @@ vi.mock('../provider-route.js', () => ({
 vi.mock('../enterpriseModelRelay.js', () => ({ openEnterpriseModelRelay: state.opened }));
 vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({}),
-  getHostModelAccessStore: () => ({ onChanged: vi.fn() }),
+  getHostModelAccessStore: () => ({ onChanged: () => () => {} }),
 }));
-vi.mock('../plugin-engine-prefs-store.js', () => ({ readPluginEnginePrefs: () => ({}), onPluginEnginePrefsChanged: vi.fn() }));
-vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
+vi.mock('../plugin-engine-prefs-store.js', () => ({ readPluginEnginePrefs: () => ({}), onPluginEnginePrefsChanged: () => () => {} }));
+vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: state.send }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.fetch }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), warn: vi.fn() }) }));
+import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
+import { directCompanyTokenRoute } from '../../usage/companyTokenRoute.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
@@ -82,7 +85,7 @@ async function setup() {
   async function sync(provider: typeof initial & { imageBinding?: ByokProvider['imageBinding'] } = initial, apiKey = 'invalid-fixture-key') {
     state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
       .mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: [{
-        providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.invalid/v1', apiKey,
+        providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
       }] });
     await runtime.sync();
     expect(runtime.getStatus().state).toBe('ready');
@@ -143,9 +146,51 @@ describe('Desktop enterprise relay authority and accounting', () => {
     expect(relay.current()).toBe(true);
   });
 
+  // H3, loopback integration: real Desktop assembly plus the real relay. The existing
+  // company reporting suite owns server policy / revision invalidation; this boundary
+  // must capture just the actual BYOK request and deliver its usage to that service.
+  it.each([true, false])('reports upstream usage once only for a direct company route (%s)', async direct => {
+    const report = vi.fn();
+    installCompanyUsageCapture(() => report);
+    installExecutionReporting({
+      direct(id, kind) {
+        if (kind === 'acp') return false;
+        const route = state.providers.find(p => p.id === id)?.routing?.[kind];
+        return directCompanyTokenRoute(id, route, direct ? '' : 'https://gateway.fixture.example');
+      },
+      available: () => true,
+      challenge: () => null, issue: async () => null, redeem: async () => undefined,
+    });
+    const actual = await vi.importActual<typeof import('../enterpriseModelRelay.js')>('../enterpriseModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openEnterpriseModelRelay);
+    state.send.mockResolvedValueOnce(Response.json({ usage: {
+      input_tokens: 4, output_tokens: 3, cache_read_input_tokens: 2, cache_creation_input_tokens: 1,
+    } }));
+    let handle: Awaited<ReturnType<typeof openEnterpriseModelRelay>> | undefined;
+    try {
+      await setup();
+      handle = await state.opened.mock.results[0].value;
+      const response = await fetch(`${handle!.url}/v1/messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${handle!.token}` },
+        body: JSON.stringify({ model: modelId, messages: [] }),
+      });
+      expect(response.status).toBe(200);
+      await response.json();
+      expect(state.record).toHaveBeenCalledOnce();
+      if (direct) expect(report).toHaveBeenCalledExactlyOnceWith([
+        { model: modelId, input: 4, output: 3, cacheRead: 2, cacheWrite: 1 },
+      ]);
+      else expect(report).not.toHaveBeenCalled();
+    } finally {
+      await handle?.close();
+      installCompanyUsageCapture(() => undefined);
+      installExecutionReporting(undefined);
+    }
+  });
+
   it('labels the accounting row with the executing engine and bills the BYOK supplier', async () => {
     const { relay } = await setup();
-    relay.recordUsage({ input_tokens: 4, output_tokens: 3 }, 20);
+    relay.beginUsage()({ input_tokens: 4, output_tokens: 3 }, 20);
     expect(state.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       providerId: `acp-plugin:${harnessKey}@${providerId}`, engineName: 'Factory Droid',
       sessionId: 'fixture-task', model: modelId, attribution: { provider: providerId, billingSource: 'provider' },

@@ -158,7 +158,8 @@ interface EnterpriseModelRelayPorts {
   /** Never put a real provider key on inbound request state or the wrapper-facing handle. */
   resolveUpstream(): { url: string; key: string } | null;
   outboundFetch(url: string, init: RequestInit, beforeDispatch: () => void): Promise<Response>;
-  recordUsage(usage: Usage, at: number): void;
+  /** Capture the accounting scope once, before dispatch, never at response time. */
+  beginUsage(): (usage: Usage, at: number) => void;
   watchAuthority(recheck: () => void): () => void;
 }
 
@@ -245,6 +246,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
         const signal = AbortSignal.any([caller.signal, lifetime.signal]);
         pending++;
         try {
+          const recordUsage = ports.beginUsage();
           for (let attempt = 0; ; attempt++) {
             authorizeForward(signal);
             const upstream = ports.resolveUpstream();
@@ -383,7 +385,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
             } finally {
               await reader.cancel().catch(() => {});
               if (Object.keys(usage).length) {
-                try { ports.recordUsage(usage, Date.now()); } catch { /* Do not interrupt Anthropic delivery for local accounting. */ }
+                try { recordUsage(usage, Date.now()); } catch { /* Do not interrupt Anthropic delivery for local accounting. */ }
               }
             }
             return;

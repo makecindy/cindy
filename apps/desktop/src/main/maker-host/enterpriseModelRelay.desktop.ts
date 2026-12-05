@@ -8,6 +8,7 @@ import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
 import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster.js';
+import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from '../usage/companyTokenFacts.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getActiveCatalog, onActiveCatalogChanged } from './active-catalog.js';
 import { openEnterpriseModelRelay } from './enterpriseModelRelay.js';
@@ -98,18 +99,30 @@ export async function openDesktopEnterpriseModelRelay(
       ];
       return () => stops.forEach(stop => stop());
     },
-    recordUsage(usage, recordedAt) {
-      if (!ownerCurrent()) return;
-      void turnUsageAdmission.run(ownerCurrent, () => recordModelTurnUsage({
-        sessionId, recordedAt, agentKind: 'acp', model: modelId,
-        providerId: pluginEngineHostRoutedProviderId(harnessKey, providerId),
-        engineName: readPluginEnginePrefs(harnessKey).name ?? harness.name,
-        attribution: { provider: providerId, billingSource: 'provider' },
-        inputTokensDelta: usage.input_tokens ?? 0,
-        outputTokensDelta: usage.output_tokens ?? 0,
-        cacheReadTokensDelta: usage.cache_read_input_tokens ?? 0,
-        cacheCreateTokensDelta: usage.cache_creation_input_tokens ?? 0,
-      }).then(() => { if (ownerCurrent()) return rebroadcastTodaySpend(scope); })).catch(() => {});
+    beginUsage() {
+      // This is the concrete provider/Claude route, not an ACP-reported turn.
+      // The capture owns the current company policy, owner and revision checks.
+      const company = companyExecutionReporting()?.direct(providerId, CLAUDE) ? startCompanyUsage() : undefined;
+      return (usage, recordedAt) => {
+        if (!ownerCurrent()) return;
+        const deltas = {
+          inputTokens: usage.input_tokens ?? 0,
+          outputTokens: usage.output_tokens ?? 0,
+          cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+          cacheCreateTokens: usage.cache_creation_input_tokens ?? 0,
+        };
+        void turnUsageAdmission.run(ownerCurrent, () => recordModelTurnUsage({
+          sessionId, recordedAt, agentKind: 'acp', model: modelId,
+          providerId: pluginEngineHostRoutedProviderId(harnessKey, providerId),
+          engineName: readPluginEnginePrefs(harnessKey).name ?? harness.name,
+          attribution: { provider: providerId, billingSource: 'provider' },
+          inputTokensDelta: deltas.inputTokens,
+          outputTokensDelta: deltas.outputTokens,
+          cacheReadTokensDelta: deltas.cacheReadTokens,
+          cacheCreateTokensDelta: deltas.cacheCreateTokens,
+        }).then(() => { if (ownerCurrent()) return rebroadcastTodaySpend(scope); })).catch(() => {});
+        company?.([companyModelTokens(modelId, deltas)]);
+      };
     },
   });
 }

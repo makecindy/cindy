@@ -27,7 +27,7 @@ function fixture(outboundFetch: Ports['outboundFetch']) {
     current: () => state.current,
     resolveUpstream: () => state.upstreamReady ? { url: 'https://example.invalid/v1/messages', key: upstreamKey } : null,
     outboundFetch,
-    recordUsage,
+    beginUsage: () => recordUsage,
     watchAuthority: fn => { state.changed = fn; return () => { state.changed = () => {}; }; },
   });
   return { open, state, recordUsage };
