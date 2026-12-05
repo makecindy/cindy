@@ -330,6 +330,8 @@ interface View {
   transport: ViewTransport;
   initialized: boolean;
   generation: number;
+  /** 打开这个 View 时的注册代次；删除后同名重建要吊销它（不进持久化 revision）。 */
+  serverGeneration: number;
   documentTransport: Transport;
   documentReady: Promise<void>;
   restartDocument(): Promise<void>;
@@ -358,7 +360,12 @@ const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
     .update('cindy:mcp-app-server-revision:v1\0')
-    .update(JSON.stringify(config.plugin ? [config.id, config.transport, config.plugin.instance, config.plugin.revision, config.plugin.packageSha256, config.plugin.directory, config.url] : [config.id, config.url, config.transport, config.headers, config.generation ?? 0]))
+    // 非插件卡片只认配置本身（id/地址/传输/请求头）：这个值会写进持久化的
+    // McpAppRecord.serverRevision，而「注册代次」只活在进程内，放进来会让升级前保存的卡片、
+    // 以及 generation>1 的记录在重启后永远对不上。删除后同名重建的吊销由活跃连接
+    // （serverProxy 的 canKeepCapturedConfig）和已打开的 View（View.serverGeneration）
+    // 另行核对，见 #15725 的讨论。
+    .update(JSON.stringify(config.plugin ? [config.id, config.transport, config.plugin.instance, config.plugin.revision, config.plugin.packageSha256, config.plugin.directory, config.url] : [config.id, config.url, config.transport, config.headers]))
     .digest('hex');
 }
 
@@ -382,6 +389,8 @@ export class McpAppsHost {
       clientId: string;
       serverId: string;
       revision: string;
+      /** 注册代次（仅自定义 MCP）；删除后同名重建要一并吊销这份上下文。 */
+      generation: number;
       value: unknown;
       assertSource?: () => Promise<void>;
     }
@@ -734,6 +743,7 @@ export class McpAppsHost {
         resourceBinding,
         serverId,
         serverRevision,
+        serverGeneration: config.generation ?? 0,
         connection,
         bridge,
         transport,
@@ -1277,6 +1287,7 @@ export class McpAppsHost {
             clientId,
             serverId,
             revision: serverRevision,
+            generation: config.generation ?? 0,
             ...(resourceBinding ? { assertSource: async () => { await resourceBinding.assertCurrent(); await resourceBinding.assertOperation?.(); } } : {}),
             value: next,
           });
@@ -1514,7 +1525,12 @@ export class McpAppsHost {
   private view(caller: string, sessionId: string | null, id: string): View {
     const view = this.ownedView(caller, sessionId, id);
     const config = view.resourceBinding?.config ?? this.deps.config(view.serverId);
-    if (!config || this.serverRevision(config) !== view.serverRevision)
+    if (
+      !config
+      || this.serverRevision(config) !== view.serverRevision
+      // 删除后同名重建：配置指纹一样，但代次变了，已打开的 View 必须吊销。
+      || (config.generation ?? 0) !== view.serverGeneration
+    )
       throw new Error('MCP_APP_SERVER_CHANGED');
     config.plugin?.assertCurrent(sessionId ?? undefined);
     view.lastUsed = Date.now();
@@ -1850,7 +1866,9 @@ export class McpAppsHost {
           const config = item.assertSource ? undefined : this.deps.config(item.serverId);
           current =
             item.owner === this.deps.owner() &&
-            (item.assertSource !== undefined || !!config && this.serverRevision(config) === item.revision) &&
+            (item.assertSource !== undefined
+              || !!config && this.serverRevision(config) === item.revision
+                && (config.generation ?? 0) === item.generation) &&
             (!card || card.serverId === item.serverId && card.serverRevision === item.revision);
         } catch {
           // Unavailable cards cannot contribute model context.
@@ -1865,7 +1883,7 @@ export class McpAppsHost {
     const owner = this.deps.owner();
     const empty: McpAppModelContext = { text: '', async assertCurrent() {}, consume() {} };
     const values: unknown[] = [];
-    const captured: Array<{ clientId: string; serverId: string; revision: string; assertSource?: () => Promise<void> }> = [];
+    const captured: Array<{ clientId: string; serverId: string; revision: string; generation: number; assertSource?: () => Promise<void> }> = [];
     const removals: Array<() => void> = [];
     for (const [key, item] of [...this.contexts]) {
       if (item.owner !== owner || item.sessionId !== sessionId) continue;
@@ -1878,7 +1896,8 @@ export class McpAppsHost {
         const config = item.assertSource ? undefined : this.deps.config(item.serverId);
         if (owner !== this.deps.owner()) return empty;
         if (
-          (!item.assertSource && (!config || this.serverRevision(config) !== item.revision)) ||
+          (!item.assertSource && (!config || this.serverRevision(config) !== item.revision
+            || (config.generation ?? 0) !== item.generation)) ||
           (card && card.serverRevision !== item.revision)
         ) {
           remove();
@@ -1907,7 +1926,8 @@ export class McpAppsHost {
         for (const [index, item] of captured.entries()) {
           const config = item.assertSource ? undefined : this.deps.config(item.serverId);
           if (
-            (!item.assertSource && (!config || this.serverRevision(config) !== item.revision)) ||
+            (!item.assertSource && (!config || this.serverRevision(config) !== item.revision
+              || (config.generation ?? 0) !== item.generation)) ||
             (cards[index] && cards[index]!.serverRevision !== item.revision)
           )
             throw new Error('MCP_APP_SERVER_CHANGED');
